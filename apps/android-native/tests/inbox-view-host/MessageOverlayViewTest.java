@@ -340,10 +340,17 @@ final class MessageOverlayViewTest {
                     pressed.performLongClick();
                     String name = route + " " + held.senderId + " kind " + held.kind + " " + held.id;
                     check(chat.h.overlay() != null, name + " opens");
-                    check(one[1].equals(labels(chat.h.bar())), name + " bar: " + labels(chat.h.bar()));
-                    if (!"".equals(one[2])) {
+                    // Only an encrypted chat takes a bump, which is always under More.
+                    boolean bumps = route == Kind.ENCRYPTED;
+                    String bar = (String) one[1], more = (String) one[2];
+                    if (bumps) {
+                        if (more.isEmpty()) bar += ",More";
+                        more = more.isEmpty() ? "Bump" : more + ",Bump";
+                    }
+                    check(bar.equals(labels(chat.h.bar())), name + " bar: " + labels(chat.h.bar()));
+                    if (!more.isEmpty()) {
                         chat.h.tap("More");
-                        check(one[2].equals(labels(chat.h.sheet())), name + " More: " + labels(chat.h.sheet()));
+                        check(more.equals(labels(chat.h.sheet())), name + " More: " + labels(chat.h.sheet()));
                     }
                     check(chat.h.pill().getChildCount() == 7, name + " reactions");
                 }

@@ -125,6 +125,9 @@ final class NativeWebSession {
      */
     static native long sendE2eeTimerNative(long handle, String threadId, int seconds);
 
+    /** Brings up a saved message of an encrypted chat again, on the same terms as {@link #sendE2eeTextNative}. */
+    static native long bumpE2eeNative(long handle, String threadId, String messageId);
+
     /**
      * One reaction on the checked route. An empty emoji removes it. The worker verifies that
      * the target belongs to this thread. A zero return means nothing was queued.

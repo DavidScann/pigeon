@@ -238,6 +238,17 @@ pub fn encode_played_application(key: &super::common::MessageKey, at_ms: u64,
     Ok(armadillo_content(6, &notice, franking_key, None))
 }
 
+/// `Armadillo.payload.content.bumpExistingMessage (11)`: only the key of the message brought up.
+pub fn encode_bump_application(key: &super::common::MessageKey, franking_key: &[u8; FRANKING_KEY_LEN],
+    timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
+    if key.id.as_deref().is_none_or(str::is_empty) {
+        return Err(EncodeError::EmptyTarget);
+    }
+    let mut bump = Writer::new();
+    bump.message(1, &encode_message_key(key));
+    Ok(armadillo_content(11, &bump, franking_key, timer))
+}
+
 /// One member of `Armadillo.payload (1).content (1)` in its envelope.
 fn armadillo_content(field: u32, body: &Writer, franking_key: &[u8; FRANKING_KEY_LEN],
     timer: Option<&EphemeralSetting>) -> Vec<u8> {

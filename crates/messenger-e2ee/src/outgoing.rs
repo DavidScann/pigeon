@@ -94,6 +94,8 @@ enum Outgoing<'a> {
     Media(&'a MediaStub),
     /// Our own word that a view-once picture or video of this chat was opened.
     Played(&'a messenger_protocol::e2ee_message::common::MessageKey),
+    /// An earlier message brought up again.
+    Bump(&'a messenger_protocol::e2ee_message::common::MessageKey),
     /// Where we are now.
     Location(Point),
     Reaction(&'a Reaction),
@@ -110,7 +112,7 @@ impl Outgoing<'_> {
         match self {
             // The web client's stanza type for a message without a payload is "text" too.
             Self::Text(_) | Self::Reply { .. } | Self::Mention { .. } | Self::Location(_) | Self::Timer(_)
-            | Self::Played(_) | Self::Sync(_) => ContentAttrs::TEXT,
+            | Self::Played(_) | Self::Bump(_) | Self::Sync(_) => ContentAttrs::TEXT,
             Self::Media(stub) if stub.voice_note == Some(true) => ContentAttrs::media(Some("ptt")),
             Self::Media(stub) => ContentAttrs::media(stub.kind.map(crate::media::label)),
             Self::Reaction(_) => ContentAttrs::REACTION,
@@ -181,6 +183,13 @@ impl<T: Transport> Client<T> {
     pub fn send_mention(&mut self, peer: &str, text: &str, mentions: &[Mention], reply: Option<(&str, &str)>,
         timeout: Duration) -> SendReport {
         self.send_payload(peer, Outgoing::Mention { text, mentions, reply }, timeout)
+    }
+
+    /// Brings up the message `key` names. The key is sent as given: in a one-to-one chat it names
+    /// the author, not the chat. Same at-most-once contract as [`Client::send_text`].
+    pub fn send_bump(&mut self, peer: &str, key: &messenger_protocol::e2ee_message::common::MessageKey,
+        timeout: Duration) -> SendReport {
+        self.send_payload(peer, Outgoing::Bump(key), timeout)
     }
 
     /// Sends one place, as an encrypted text is sent. Same at-most-once contract as
@@ -677,7 +686,7 @@ impl<T: Transport> Client<T> {
         // Content only; see `timed`.
         let timer = self.timer.filter(|_| matches!(operation,
             Outgoing::Text(_) | Outgoing::Reply { .. } | Outgoing::Mention { .. } | Outgoing::Media(_)
-            | Outgoing::Location(_)));
+            | Outgoing::Location(_) | Outgoing::Bump(_)));
         let setting = timer.as_ref().map(|timer| &timer.setting);
         let application = match operation {
             Outgoing::Text(text) => encode_text_application(text, &franking_key, setting),
@@ -690,6 +699,7 @@ impl<T: Transport> Client<T> {
             Outgoing::Media(stub) => messenger_protocol::e2ee_message::encode::encode_media_application(stub, &franking_key, setting),
             Outgoing::Played(key) => messenger_protocol::e2ee_message::encode::encode_played_application(
                 key, unix_millis(), &franking_key),
+            Outgoing::Bump(key) => messenger_protocol::e2ee_message::encode::encode_bump_application(key, &franking_key, setting),
             Outgoing::Location(point) => encode_location_application(point, &franking_key, setting),
             Outgoing::Reaction(reaction) => encode_reaction_application(reaction, &franking_key),
             Outgoing::Edit(edit) => encode_edit_application(edit, &franking_key),

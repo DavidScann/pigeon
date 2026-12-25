@@ -98,6 +98,11 @@ public final class SettingsViewTest {
 
     private static void rowsAreDrawnWithTheirState() {
         Screen screen = new Screen();
+        check(screen.show("").row(SettingsRows.BACKGROUND_ROW) == null, "no word of a restriction there is not");
+        screen.facts.restricted = true;
+        screen.show("").row(SettingsRows.BACKGROUND_ROW).performClick();
+        check(screen.host.events.equals(Arrays.asList("press BACKGROUND")), "a restricted app says so and leads out");
+        screen = new Screen();
         screen.facts.sending = screen.facts.account = true;
         screen.show("");
         ViewGroup requests = screen.row("Blocked");

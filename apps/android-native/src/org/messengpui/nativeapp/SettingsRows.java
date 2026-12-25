@@ -15,7 +15,7 @@ import java.util.List;
  * on top of it, and follows the account's once that is known.
  */
 final class SettingsRows {
-    enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, SOUNDS, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
+    enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, SOUNDS, BACKGROUND, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
             CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, BLOCKED, RESTRICTED, DELIVERY, OWN_LINK,
             OWN_ACTIVE, SEE_ACTIVE, RESTORE, VERSION, SETTINGS }
 
@@ -47,6 +47,10 @@ final class SettingsRows {
     static final String SENDING_NOTE = "Send messages, attachments and reactions in supported chats. "
             + "Opening a chat without end-to-end encryption also marks it read for others. "
             + "If Messenger doesn't confirm a send, check your phone. The app never retries automatically.";
+    /** Shown only while Android restricts the app: it then ends the connection soon after the app is left. */
+    static final String BACKGROUND_ROW = "Restricted by Android", BACKGROUND_NOTE = "This phone stops the app in the "
+            + "background, so new messages and notifications wait until you open it. Tap, then choose another "
+            + "setting under battery usage.";
     static final String PREVIEWS_NOTE = "Show names and text in message notifications";
     static final String ACTIVITY_NOTE = "Share typing and encrypted read receipts";
     static final String LOCK_NOTE = "Ask for your fingerprint, face or screen lock when you come back. It hides "
@@ -86,6 +90,8 @@ final class SettingsRows {
         String version = "";
         /** Android lets the app post notifications. */
         boolean notifications;
+        /** Android stops this app in the background. */
+        boolean restricted;
         /** A sign-out has already removed the account from this phone. */
         boolean loggedOut;
         DarkMode.Choice dark = DarkMode.Choice.SYSTEM;
@@ -132,6 +138,7 @@ final class SettingsRows {
         preferences.add(row(Id.DARK_MODE, "Dark mode", facts.dark.label, open));
         preferences.add(row(Id.SOUNDS, "Notifications & sounds",
                 facts.notifications ? "On" : "Off in Android settings", open));
+        if (facts.restricted) preferences.add(row(Id.BACKGROUND, BACKGROUND_ROW, BACKGROUND_NOTE, open));
         if (switches)
             preferences.add(toggle(Id.PREVIEWS, "Notification previews", PREVIEWS_NOTE, facts.previews, true));
         preferences.add(toggle(Id.DATA_SAVER, "Data saver",

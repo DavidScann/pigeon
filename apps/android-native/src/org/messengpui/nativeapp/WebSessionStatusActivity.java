@@ -283,6 +283,35 @@ public final class WebSessionStatusActivity extends Activity {
         return view;
     }
 
+    private static final String RESTRICTED_TOLD = "restricted_told";
+
+    private boolean restricted() {
+        android.app.ActivityManager manager = getSystemService(android.app.ActivityManager.class);
+        return android.os.Build.VERSION.SDK_INT >= 28 && manager != null && manager.isBackgroundRestricted();
+    }
+
+    private void openAppSettings() {
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.fromParts("package", getPackageName(), null)));
+        } catch (RuntimeException unavailable) { /* No such screen on this phone. */ }
+    }
+
+    /** Said once each time Android starts to restrict the app: without it messages just seem not to come. */
+    private void warnRestricted() {
+        android.content.SharedPreferences saved = getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE);
+        boolean restricted = restricted(), told = saved.getBoolean(RESTRICTED_TOLD, false);
+        if (!restricted && told) saved.edit().remove(RESTRICTED_TOLD).apply();
+        if (!restricted || told || accountId == null || signedOut || isFinishing()) return;
+        saved.edit().putBoolean(RESTRICTED_TOLD, true).apply();
+        new ChatQuestion(this).setTitle(SettingsRows.BACKGROUND_ROW)
+                .setMessage("This phone stops the app in the background, so new messages and notifications wait until "
+                        + "you open it. You can choose another setting under battery usage.")
+                .setNegativeButton("Not now", null)
+                .setPositiveButton("Open settings", (dialog, which) -> openAppSettings())
+                .show();
+    }
+
     /** Starts the service, or reaches the one that runs, and asks once for permission to notify. */
     private void startService() {
         requestedAt = SystemClock.elapsedRealtime();
@@ -552,6 +581,7 @@ public final class WebSessionStatusActivity extends Activity {
         facts.screenLock = LockGate.screenLock(this);
         facts.lockAfter = AppLock.label(LockGate.after(this));
         facts.notifications = MessageNotifier.allowed(this);
+        facts.restricted = restricted();
         facts.loggedOut = loggedOut;
         facts.dark = DarkMode.choice(DarkMode.of(this));
         facts.canSavePhotos = SavePhotos.supported();
@@ -588,6 +618,7 @@ public final class WebSessionStatusActivity extends Activity {
         @Override public void press(SettingsRows.Id id) {
             switch (id) {
                 case SOUNDS: openNotificationSettings(); break;
+                case BACKGROUND: openAppSettings(); break;
                 case BLOCKED: if (openChatTools()) chatTools.showBlocked(); break;
                 case RESTRICTED: if (openChatTools()) chatTools.showRestricted(thread -> openFromSettings(thread)); break;
                 case RESTORE: openRestore(); break;
@@ -1004,6 +1035,10 @@ public final class WebSessionStatusActivity extends Activity {
         super.onResume();
         MessengerSyncState.watch(seen, null);
         gate.resume();
+        // Android may have ended the connection while the screen was away. One the person ended stays ended.
+        if (!signedOut && !MessengerSyncState.signingOut && MessengerSyncState.get().phase == MessengerSyncState.Phase.IDLE
+                && SyncRestartReceiver.wanted(this)) startService();
+        warnRestricted();
         // A pause can span several syncs. Re-read once when the screen returns.
         MessageExpiry.resumed();
         if (inboxView != null && inboxPath != null) NativeInbox.Changes.publish(inboxPath, accountId);

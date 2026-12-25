@@ -2043,6 +2043,7 @@ final class NativeInboxView {
         facts.tools = features != null;
         facts.reminders = features != null && features.reminders() && !message.unsaved && !stale();
         facts.removal = removal;
+        facts.bumpable = !message.unsaved && facts.sendable && sendBar.canBump(message.threadId);
         // Of the held message only: nothing else asks.
         facts.sealedPin = message == choosing && heldSealedPin;
         return facts;
@@ -2121,6 +2122,7 @@ final class NativeInboxView {
             case FORWARD: features.forward(message); return;
             case COPY_LINK: features.copy(message.card.url); return;
             case REMIND: features.remind(message); return;
+            case BUMP: if (sendBar != null) sendBar.bump(message.threadId, message.id); return;
             case PIN: features.pinMessage(message, true); return;
             case UNPIN: features.pinMessage(message, false); return;
             case REMOVE_FOR_YOU: features.removeMessage(message, false); return;

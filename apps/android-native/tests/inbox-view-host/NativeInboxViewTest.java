@@ -2097,6 +2097,7 @@ public final class NativeInboxViewTest {
         @Override public long react(String thread, Kind kind, String messageId, String emoji) { sent.add(thread + "|react|" + messageId + "|" + emoji); return next++; }
         @Override public long edit(String thread, Kind kind, String messageId, String newText) { sent.add(thread + "|edit|" + messageId + "|" + newText); return next++; }
         @Override public long unsend(String thread, Kind kind, String messageId) { sent.add(thread + "|unsend|" + messageId); return next++; }
+        @Override public long bump(String thread, String messageId) { sent.add(thread + "|bump|" + messageId); return next++; }
         @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
         /** Which saved message each request is. */
         final java.util.Map<Long, String> savedAs = new java.util.HashMap<>();
@@ -2177,7 +2178,7 @@ public final class NativeInboxViewTest {
             reacting.checks.remove(0).accept(Kind.ENCRYPTED);
             body.performLongClick();
             check(h.overlay() != null && options.getVisibility() == View.GONE, "the overlay, not the old panel");
-            check("Reply".equals(labels(h.bar())), "reply only, with no phone tools: " + labels(h.bar()));
+            check("Reply,More".equals(labels(h.bar())), "reply, with a bump under More: " + labels(h.bar()));
             check("\u2764\uFE0F,\uD83D\uDE06,\uD83D\uDE2E,\uD83D\uDE22,\uD83D\uDE21,\uD83D\uDC4D,+".equals(labels(h.pill())),
                     "six reactions in order and a plus: " + labels(h.pill()));
             LinearLayout hiddenBar = (LinearLayout)h.rootView.getChildAt(7);
@@ -2199,6 +2200,13 @@ public final class NativeInboxViewTest {
             for (int i = 0; i < h.pill().getChildCount(); i++)
                 check(!h.pill().getChildAt(i).getContentDescription().toString().startsWith("Remove your"),
                         "do not offer to remove a reaction the saved message does not have");
+            h.tap("More");
+            check(reacting.sent.size() == 1, "looking under More sends nothing");
+            TextView bump = h.button("Bump");
+            bump.performClick();
+            bump.performClick();
+            check(reacting.sent.size() == 2 && reacting.sent.get(1).startsWith(SECOND.threadId + "|bump|") && h.overlay() == null,
+                    "one bump of that message, closed: " + reacting.sent);
         }
         // An allowed plain conversation offers the same reactions.
         ScriptedSender plainChat = new ScriptedSender();
@@ -2212,6 +2220,7 @@ public final class NativeInboxViewTest {
             plainChat.checks.remove(0).accept(Kind.PLAIN);
             ((TextView) h.row(0, null).getChildAt(4)).performLongClick();
             check(h.overlay() != null && plainChat.sent.isEmpty(), "plain reactions need a deliberate press");
+            check("Reply".equals(labels(h.bar())), "no bump outside encrypted chats: " + labels(h.bar()));
             TextView like = (TextView) h.pill().getChildAt(5);
             like.performClick();
             like.performClick();
@@ -4383,7 +4392,7 @@ public final class NativeInboxViewTest {
             session.checks.remove(0).accept(Kind.ENCRYPTED);
             body.performLongClick();
             check(h.overlay() != null, "overlay shown");
-            check("Reply,Edit,Unsend".equals(labels(h.bar())), "own message: " + labels(h.bar()));
+            check("Reply,Edit,Unsend,More".equals(labels(h.bar())), "own message: " + labels(h.bar()));
             h.tap("Edit");
             check(h.overlay() == null, "closes on edit");
             LinearLayout bar = (LinearLayout) h.rootView.getChildAt(7);

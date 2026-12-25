@@ -156,7 +156,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Remove for you | **yes**: in encrypted chats our other devices are told | `MessageActions.java:18`, `web_connector/removals.rs` | live |
 | Pin a message and list pins | **yes** | `MessageActions.java:17`, `PinnedMessagesScreen.java:22` | live, facts |
 | Share a message out to other apps | **yes** | `MessageActions.java:17` | — |
-| Bump a message † | **no** | ref “%s bumped your message” | facts |
+| Bump a message † | **partly**: encrypted chats, under More on a held message; sending not yet tried live | `MessageActions.java`, `e2ee_connector.rs` | live |
 | Report a message | **no** | ref “Report” | facts |
 
 ## Photo and video viewer

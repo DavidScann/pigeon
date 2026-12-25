@@ -78,6 +78,12 @@ final class MessageActionIcon extends Drawable {
             case REMIND:
                 path.moveTo(12, 7); path.lineTo(12, 12); path.lineTo(15.5f, 14);
                 break;
+            case BUMP:
+                // Brought up: an arrow to a line at the top.
+                path.moveTo(5, 4); path.lineTo(19, 4);
+                path.moveTo(12, 20); path.lineTo(12, 8.5f);
+                path.moveTo(6.5f, 14); path.lineTo(12, 8.5f); path.lineTo(17.5f, 14);
+                break;
             case REMOVE_FOR_YOU:
             case REMOVE_FROM_DEVICE:
                 path.moveTo(4.5f, 6.5f); path.lineTo(19.5f, 6.5f);

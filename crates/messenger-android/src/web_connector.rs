@@ -1553,6 +1553,19 @@ mod jni_boundary {
         })).unwrap_or(0)
     }
 
+    /// Brings up a saved message of an encrypted chat again. 0 when refused; otherwise as for text.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_bumpE2eeNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_id: JString<'_>, target: JString<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let Some(shared) = super::session(handle as u64) else { return 0 };
+            let Ok(thread_id) = crate::inbox_jni::identifier(&mut env,&thread_id) else { return 0 };
+            let Ok(target) = crate::inbox_jni::identifier(&mut env,&target) else { return 0 };
+            shared.queue_e2ee_bump(&thread_id, &target).map_or(0, |request| request as jlong)
+        })).unwrap_or(0)
+    }
+
     /// The disappearing setting of an encrypted one-to-one chat, after the person confirmed it:
     /// `seconds` long, or 0 for off. 0 when refused; otherwise as for text.
     #[unsafe(no_mangle)]

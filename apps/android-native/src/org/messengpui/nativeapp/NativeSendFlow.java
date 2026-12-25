@@ -178,6 +178,7 @@ final class NativeSendFlow {
 
         /** Hands where the person is to the session once, for an encrypted chat. 0 means nothing was queued. */
         default long location(String thread, double latitude, double longitude) { return 0; }
+        default long bump(String thread, String messageId) { return 0; }
 
         /** Bytes sent and in all of a large upload that is not settled, else null. */
         default long[] progress(long request) { return null; }
@@ -545,6 +546,15 @@ final class NativeSendFlow {
     boolean submitLocation(String target, double latitude, double longitude) {
         if (!canReact(target) || kind != Kind.ENCRYPTED || !LocationShare.valid(latitude, longitude)) return false;
         return accepted(sender.location(target, latitude, longitude), null, null, Thing.LOCATION, "");
+    }
+
+    /** Whether a message of {@code target} can be bumped now: only encrypted chats have it. */
+    boolean canBump(String target) { return canReact(target) && kind == Kind.ENCRYPTED; }
+
+    /** One bump, one request, on the same terms as a reaction. */
+    boolean submitBump(String target, String messageId) {
+        if (!canBump(target) || messageId == null || messageId.isEmpty()) return false;
+        return accepted(sender.bump(target, messageId), null);
     }
 
     /** Within what fits in memory, or for one sent from disk within its route's limit. */

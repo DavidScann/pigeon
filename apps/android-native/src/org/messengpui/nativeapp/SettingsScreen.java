@@ -162,6 +162,7 @@ final class SettingsScreen implements SettingsList.Host {
             case ARCHIVED: return ChatHeaderIcon.Icon.ARCHIVE;
             case DARK_MODE: return ChatHeaderIcon.Icon.MOON;
             case SOUNDS: return ChatHeaderIcon.Icon.BELL;
+            case BACKGROUND: return ChatHeaderIcon.Icon.SIGNAL;
             case PREVIEWS: return ChatHeaderIcon.Icon.PREVIEW;
             case DATA_SAVER: return ChatHeaderIcon.Icon.DATA;
             case OWN_ACTIVE: return ChatHeaderIcon.Icon.PERSON;

@@ -14,7 +14,7 @@ final class MessageActions {
     /** Listed in the order they are offered. The labels are the reference app's where it has them. */
     enum Action {
         REPLY("Reply"), COPY("Copy"), FORWARD("Forward"), EDIT("Edit"), UNSEND("Unsend"),
-        SHARE("Share"), COPY_LINK("Copy link"), PIN("Pin"), UNPIN("Unpin"), REMIND("Set a reminder"),
+        SHARE("Share"), COPY_LINK("Copy link"), PIN("Pin"), UNPIN("Unpin"), REMIND("Set a reminder"), BUMP("Bump"),
         REMOVE_FOR_YOU("Remove for you"), REMOVE_FROM_DEVICE("Remove from this device");
 
         final String label;
@@ -47,6 +47,8 @@ final class MessageActions {
         int removal;
         /** An encrypted chat would take a pin or unpin of this message. */
         boolean sealedPin;
+        /** This chat takes a bump now. */
+        boolean bumpable;
     }
 
     /** As {@code NativeInboxView.Features.removalKind} answers. */
@@ -92,6 +94,7 @@ final class MessageActions {
         // An encrypted chat says so for each message.
         if (f.tools && (f.removal == FOR_YOU || f.sealedPin)) out.add(f.pinned ? Action.UNPIN : Action.PIN);
         if (f.tools && f.reminders && f.kind != NativeInbox.KIND_VIEW_ONCE) out.add(Action.REMIND);
+        if (f.bumpable && f.kind != NativeInbox.KIND_BUMPED && f.kind != NativeInbox.KIND_VIEW_ONCE) out.add(Action.BUMP);
         if (f.tools && f.removal == FOR_YOU) out.add(Action.REMOVE_FOR_YOU);
         if (f.tools && f.removal == FROM_DEVICE) out.add(Action.REMOVE_FROM_DEVICE);
         return out;

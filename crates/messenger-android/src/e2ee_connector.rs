@@ -421,6 +421,8 @@ enum SendAction {
     File(Upload),
     /// Where we are, once. It is not kept anywhere but here until it is sent and saved.
     Location(Point),
+    /// An earlier message of the chat brought up again.
+    Bump(String),
     /// A text naming members of a group, optionally a reply.
     Mention { mentions: Vec<Mention>, reply: Option<String> },
     /// A large file that is on the server already; only the message is left to send.
@@ -543,6 +545,10 @@ impl Shared {
         self.queue_job(thread, "", SendAction::Sync(Box::new(action)))
     }
 
+    pub(crate) fn queue_e2ee_bump(&self, thread: &str, message: &str) -> Option<u64> {
+        self.queue_job(thread, "", SendAction::Bump(message.into()))
+    }
+
     /// `None` also for a point that is not one: out of range, not a number, or 0, 0.
     pub(crate) fn queue_e2ee_location(&self, thread: &str, latitude: f64, longitude: f64) -> Option<u64> {
         self.queue_job(thread, "", SendAction::Location(Point::new(latitude, longitude)?))
@@ -555,7 +561,7 @@ impl Shared {
             SendAction::Text => valid_text(),
             SendAction::Reply(id) | SendAction::Edit(id) => usable_id(id) && valid_text(),
             SendAction::Unsend(id) => usable_id(id),
-            SendAction::Played(id) => usable_id(id) && text.is_empty(),
+            SendAction::Played(id) | SendAction::Bump(id) => usable_id(id) && text.is_empty(),
             SendAction::Location(_) | SendAction::Sync(_) => text.is_empty(),
             SendAction::Timer(seconds) => text.is_empty() && *seconds <= MAX_LIFETIME_SECS,
             SendAction::Reaction(id) => usable_id(id) && usable_emoji(text),
@@ -1014,6 +1020,9 @@ pub(crate) trait TextSender {
         -> SendReport {
         SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidRecipient) }
     }
+    fn send_bump(&mut self, _peer: &str, _key: &MessageKey, _timer: Option<Disappearing>, _timeout: Duration) -> SendReport {
+        SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidRecipient) }
+    }
     fn send_reaction(&mut self, _peer: &str, _reaction: &Reaction, _timeout: Duration) -> SendReport {
         SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidText) }
     }
@@ -1061,6 +1070,9 @@ impl<T: Transport> TextSender for Client<T> {
     }
     fn send_location(&mut self, peer: &str, point: Point, timer: Option<Disappearing>, timeout: Duration) -> SendReport {
         self.timed(timer, |client| Client::send_location(client, peer, point, timeout))
+    }
+    fn send_bump(&mut self, peer: &str, key: &MessageKey, timer: Option<Disappearing>, timeout: Duration) -> SendReport {
+        self.timed(timer, |client| Client::send_bump(client, peer, key, timeout))
     }
     fn send_reaction(&mut self, peer: &str, reaction: &Reaction, timeout: Duration) -> SendReport { Client::send_reaction(self, peer, reaction, timeout) }
     fn send_edit(&mut self, peer: &str, edit: &Edit, timeout: Duration) -> SendReport { Client::send_edit(self, peer, edit, timeout) }
@@ -1153,7 +1165,7 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
     // Content disappears as the chat is set now. Read here, before anything leaves: without an
     // answer nothing is sent, never a message without the timer its chat may have.
     let stated = if matches!(action, SendAction::Text | SendAction::Reply(_) | SendAction::Mention { .. } | SendAction::File(_)
-        | SendAction::Uploaded(_) | SendAction::Location(_)) {
+        | SendAction::Uploaded(_) | SendAction::Location(_) | SendAction::Bump(_)) {
         match send_setting(store, account, thread_id, &chat) {
             Ok(stated) => stated,
             Err(_) => return finish(E2eeSend::not_sent(INBOX_UNAVAILABLE)),
@@ -1194,6 +1206,15 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
             (sender.send_mention(chat.address(), text, mentions, quote, timer, SEND_TIMEOUT), None)
         }
         SendAction::Text => (sender.send_text(chat.address(), text, timer, SEND_TIMEOUT), None),
+        SendAction::Bump(target) => match reply_author(store, account, &chat, thread_id, target) {
+            Ok(author) => {
+                let mut key = chat.key(account, &author, target);
+                // Messenger names the author here, where other keys name the chat; a group is itself.
+                key.remote_jid = Some(match &chat { Chat::Person(_) => format!("{author}@msgr"), Chat::Group(_) => chat.address().to_owned() });
+                (sender.send_bump(chat.address(), &key, timer, SEND_TIMEOUT), None)
+            }
+            Err(reason) => return finish(E2eeSend::not_sent(reason)),
+        },
         SendAction::Location(point) => (sender.send_location(chat.address(), *point, timer, SEND_TIMEOUT), None),
     };
     let state = E2eeSend::from_outcome(&report.outcome);
@@ -1223,6 +1244,18 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
                 }
                 Err(_) => lock(&shared.status).e2ee.note_detail("storage: sent location unavailable"),
             }
+            return finish(state);
+        }
+        // As a received one is kept: a row of its kind that points at the message.
+        if let SendAction::Bump(target) = action {
+            let link = ReplyLink { thread_id: thread_id.clone(), message_id: message.id.clone(), target_id: target.clone() };
+            let timers: Vec<MessageTimer> = deadline(&message).into_iter().collect();
+            let change = InboxChange::Attachment { message, kind: MessageKind::Bumped };
+            let saved = persist_changes_expiring(store, account, &[change], (&timers, now_ms())).is_ok()
+                && web_connector::save_links(store, account, &[link]).is_ok();
+            let mut status = lock(&shared.status);
+            if saved { status.e2ee.sent += 1; } else { status.e2ee.note_detail("storage: sent bump unavailable"); }
+            drop(status);
             return finish(state);
         }
         if let Some(stub) = media {
@@ -3416,12 +3449,12 @@ mod tests {
     struct Scripted { outcome: SendOutcome, calls: Vec<(String, usize)>, detail: Vec<String>, reactions: Vec<(String, Reaction)>,
         replies: Vec<(String,String,String)>, edits: Vec<(String, Edit)>, unsends: Vec<(String, Revoke)>,
         mentions: Vec<(String, Vec<Mention>, Option<(String,String)>)>, timers: Vec<Option<Disappearing>>,
-        places: Vec<(String, Point)>, timer_changes: Vec<(String, u32)>, syncs: Vec<SyncAction>,
+        places: Vec<(String, Point)>, bumps: Vec<(String, MessageKey)>, timer_changes: Vec<(String, u32)>, syncs: Vec<SyncAction>,
         plays: Vec<(String, MessageKey)> }
 
     impl Scripted {
         fn new(outcome: SendOutcome) -> Self {
-            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new(), places: Vec::new(), timer_changes: Vec::new(), syncs: Vec::new(), plays: Vec::new() }
+            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new(), places: Vec::new(), bumps: Vec::new(), timer_changes: Vec::new(), syncs: Vec::new(), plays: Vec::new() }
         }
     }
 
@@ -3466,6 +3499,11 @@ mod tests {
             self.places.push((peer.to_owned(), point));
             self.timers.push(timer);
             SendReport { message_id: "7000000000000000046".into(), outcome: self.outcome.clone() }
+        }
+        fn send_bump(&mut self, peer: &str, key: &MessageKey, timer: Option<Disappearing>, _timeout: Duration) -> SendReport {
+            self.bumps.push((peer.to_owned(), key.clone()));
+            self.timers.push(timer);
+            SendReport { message_id: "7000000000000000047".into(), outcome: self.outcome.clone() }
         }
         fn send_reaction(&mut self, peer: &str, reaction: &Reaction, _timeout: Duration) -> SendReport {
             self.reactions.push((peer.to_owned(), reaction.clone()));
@@ -5694,6 +5732,41 @@ mod tests {
             &SendJob { action: place(), ..job(3, THREAD, "") });
         assert_eq!(state, E2eeSend::Unconfirmed { reason: "timed_out" });
         assert_eq!(sender.places.len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_bump_names_the_author_and_is_saved_as_a_row_that_points_at_the_message() {
+        use messenger_core::sqlite::inbox::{InboxReader, PageRequest};
+        let dir = scratch("send-bump");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let shared = Shared::new(true);
+        let mut sequence = 100;
+        let mut sender = Scripted::new(SendOutcome::Confirmed(Confirmation {
+            server_time: Some(1_700_000_050), server_id: None, devices_stale: false }));
+        let message = |id: &str, who: &str| InboxMessage { id: id.into(), thread_id: THREAD.into(), sender_id: who.into(),
+            body: "hello".into(), timestamp_ms: 1_700_000_000_000 };
+        web_connector::persist_expiring(&mut store, &account, &[], &[message("theirs", PEER), message("mine", &account)],
+            (&[], 0), &mut sequence, "e2ee").unwrap();
+        let mut bump = |request, target: &str, sender: &mut Scripted, store: &mut InboxStore| execute_send(sender, store, &shared,
+            &account, &mut sequence, &SendJob { action: SendAction::Bump(target.into()), ..job(request, THREAD, "") });
+        assert_eq!(bump(1, "nobody", &mut sender, &mut store), E2eeSend::not_sent(UNKNOWN_MESSAGE));
+        assert!(sender.bumps.is_empty());
+        assert_eq!(bump(2, "mine", &mut sender, &mut store), E2eeSend::Confirmed);
+        assert_eq!(bump(3, "theirs", &mut sender, &mut store), E2eeSend::Confirmed);
+        let key = |author: &str, id: &str, own| MessageKey { remote_jid: Some(format!("{author}@msgr")), from_me: Some(own),
+            id: Some(id.into()), participant: None };
+        assert_eq!(sender.bumps, [(PEER.to_owned(), key(&account, "mine", true)), (PEER.to_owned(), key(PEER, "theirs", false))]);
+        let page = InboxReader::default()
+            .conversation_page(&dir.join("inbox.sqlite"), &account, PageRequest::History(THREAD), None, 10).unwrap();
+        let detail = &page.details["7000000000000000047"];
+        assert_eq!(detail.kind, MessageKind::Bumped);
+        assert!(detail.reply.is_some(), "it points at the message");
+
+        sender.outcome = SendOutcome::Unconfirmed(messenger_e2ee::send::UnconfirmedReason::TimedOut);
+        assert_eq!(bump(4, "theirs", &mut sender, &mut store), E2eeSend::Unconfirmed { reason: "timed_out" });
+        assert_eq!(sender.bumps.len(), 3, "never repeated");
         let _ = std::fs::remove_dir_all(dir);
     }
 

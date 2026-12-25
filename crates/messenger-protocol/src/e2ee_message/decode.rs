@@ -392,6 +392,15 @@ mod tests {
     }
 
     #[test]
+    fn what_we_send_as_a_bump_reads_back_as_the_same_key() {
+        use crate::e2ee_message::{common::MessageKey, encode::{encode_bump_application, encode_transport}};
+        let key = MessageKey { remote_jid: Some("200@msgr".into()), from_me: Some(false), id: Some("m1".into()), participant: None };
+        let transport = encode_transport(&encode_bump_application(&key, &[7; 32], None).unwrap(), 3, None).unwrap();
+        assert_eq!(decode_message(&transport).unwrap().content, Content::Bump(key));
+        assert!(encode_bump_application(&MessageKey::default(), &[7; 32], None).is_err());
+    }
+
+    #[test]
     fn a_share_may_carry_its_content_or_only_what_to_ask_with() {
         let share = |target: i32, field: u32, text: &str| {
             let body = extended(target, |share| { share.string(field, text); });

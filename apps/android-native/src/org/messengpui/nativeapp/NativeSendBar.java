@@ -739,6 +739,13 @@ final class NativeSendBar {
         return canReact(target) && flow.submitReaction(target, messageId, emoji);
     }
 
+    boolean canBump(String target) { return ready() && !recording && flow.canBump(target); }
+
+    /** Brings one message up again as one request. Its outcome shows on the line under the box. */
+    boolean bump(String target, String messageId) {
+        return handedOver(canBump(target) && flow.submitBump(target, messageId));
+    }
+
     /** Whether one of the account's own messages in {@code target} can be edited or unsent now. */
     boolean canModify(String target) { return ready() && !recording && flow.canModify(target); }
 
