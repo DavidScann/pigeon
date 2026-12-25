@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::sqlite::inbox::{
-    AfterMessage, ContactName, InboxBatch, InboxMessage, ParticipantChange, ThreadFolder, ThreadList, ThreadMeta,
+    AfterRow, ContactName, InboxBatch, InboxMessage, ParticipantChange, ThreadFolder, ThreadList, ThreadMeta,
 };
 use std::path::PathBuf;
 
@@ -98,7 +98,7 @@ fn list(dir: &Dir, list: ThreadList) -> Vec<String> {
 /// The chats whose messages would be announced.
 fn announced(dir: &Dir) -> Vec<String> {
     let found = InboxReader::default()
-        .notice_snapshot(&dir.db(), "1", &[], AfterMessage { timestamp_ms: 0, id: "" }, 20, true)
+        .notice_snapshot(&dir.db(), "1", &[], AfterRow::default(), 20, true)
         .unwrap();
     let mut chats: Vec<_> = found.incoming.into_iter().map(|n| n.thread_id).collect();
     chats.sort();

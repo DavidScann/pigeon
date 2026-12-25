@@ -2,7 +2,7 @@
 //! Mention spans in the web inbox store. All data is synthetic.
 
 use messenger_core::sqlite::inbox::{
-    AfterMessage, ContactName, ConversationPage, InboxBatch, InboxMessage, InboxReader, InboxStore,
+    AfterMessage, AfterRow, ContactName, ConversationPage, InboxBatch, InboxMessage, InboxReader, InboxStore,
     MentionSpan, MessageMentions, PageRequest, ParticipantChange, PlainEdit, PlainRemoval, ReplyLink, ThreadMeta,
 };
 use rusqlite::Connection;
@@ -218,7 +218,7 @@ fn a_notification_says_when_the_account_is_named_and_hidden_previews_say_nothing
     save(&mut store, vec![span(0, 3, ME)]);
     assert_eq!(notice(&db), "Mentioned you: @Me look");
     let hidden = InboxReader::default()
-        .notice_snapshot(&db.path(), ME, &[], AfterMessage { timestamp_ms: 0, id: "" }, 5, false)
+        .notice_snapshot(&db.path(), ME, &[], AfterRow::default(), 5, false)
         .unwrap();
     assert_eq!(hidden.incoming[0].body, "");
 }

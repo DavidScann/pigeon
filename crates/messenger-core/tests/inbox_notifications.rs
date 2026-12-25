@@ -1,7 +1,7 @@
 #![cfg(feature = "sqlite")]
 //! Compare checked notification reads on an identical database with and without the optional index.
 //! This measures host SQLite work only. No device, notification manager, sync or network is involved.
-use messenger_core::sqlite::inbox::{AfterMessage, InboxReader, InboxStore};
+use messenger_core::sqlite::inbox::{AfterMessage, AfterRow, InboxReader, InboxStore};
 use rusqlite::Connection;
 use std::{fs, path::PathBuf, time::Instant};
 
@@ -169,10 +169,10 @@ impl Pair {
                 let incoming = reader
                     .incoming_after(&self.indexed, "owner", after, "owner", 20)
                     .unwrap();
-                NoticeSnapshot { active, incoming }
+                NoticeSnapshot { active, incoming, head: 0 }
             } else {
                 reader
-                    .notice_snapshot(&self.indexed, "owner", ids, after, 20, previews)
+                    .notice_snapshot(&self.indexed, "owner", ids, AfterRow { row: 0, since_ms: after_ms }, 20, previews)
                     .unwrap()
             };
             elapsed[n] = start.elapsed().as_nanos();

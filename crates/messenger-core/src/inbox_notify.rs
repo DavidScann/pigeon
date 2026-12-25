@@ -43,6 +43,14 @@ pub struct AfterMessage<'a> {
     pub id: &'a str,
 }
 
+/// What was looked at so far, in the order messages were saved and not by their times: one that comes late
+/// is still new. An old message is saved late too, when a chat's past is read, so its time has a bound.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AfterRow {
+    pub row: u64,
+    pub since_ms: u64,
+}
+
 fn notice_row(r: &rusqlite::Row<'_>, content: Content) -> Result<IncomingNotice, rusqlite::Error> {
     // Bound the Rust copies before collecting the full recheck. SQLite
     // substr(text) stops at NUL, so truncate the validated UTF-8 in Rust.
@@ -154,7 +162,7 @@ fn notice_query(tx: &Transaction<'_>, predicate: &str, content: Content) -> Resu
     let expires = if super::expiry::available(tx)? {
         "(SELECT e.deadline_ms FROM inbox_expiry e WHERE e.message_id=m.id AND e.deadline_ms>=0)"
     } else { "NULL" };
-    Ok(format!("SELECT m.id,m.thread_id,m.sender_id,{body},m.timestamp_ms,{kind},{expires}
+    Ok(format!("SELECT m.id,m.thread_id,m.sender_id,{body},m.timestamp_ms,{kind},{expires},m.rowid
                 FROM inbox_messages m {state} WHERE {predicate} {visible} {unread} {folder} {restricted}"))
 }
 
@@ -164,7 +172,10 @@ pub const MAX_POSTED: usize = 44 * 6;
 
 pub struct NoticeSnapshot {
     pub active: Vec<IncomingNotice>,
+    /// The first of the new arrivals, in the order they were saved.
     pub incoming: Vec<IncomingNotice>,
+    /// Where to go on from. More may be waiting when `incoming` is as long as the limit.
+    pub head: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -182,7 +193,7 @@ impl InboxReader {
         path: &std::path::Path,
         account: &str,
         active: &[String],
-        after: AfterMessage<'_>,
+        after: AfterRow,
         limit: usize,
         previews: bool,
     ) -> Result<NoticeSnapshot, StorageError> {
@@ -192,11 +203,8 @@ impl InboxReader {
         for id in active {
             valid_id(id)?;
         }
-        if !after.id.is_empty() {
-            valid_id(after.id)?;
-        }
-        let timestamp = i64::try_from(after.timestamp_ms)
-            .map_err(|_| error("input_invalid", "Invalid notification cursor"))?;
+        let number = |value: u64| i64::try_from(value).map_err(|_| error("input_invalid", "Invalid notification cursor"));
+        let (row, since) = (number(after.row)?, number(after.since_ms)?);
         let content = if previews {
             Content::Preview
         } else {
@@ -206,7 +214,8 @@ impl InboxReader {
             read_progress(tx, account)?;
             let mut rows = active_rows(tx, account, active, content)?;
             let split = rows.len();
-            rows.extend(new_rows(tx, timestamp, after.id, account, limit, content)?);
+            let (found, head) = arrivals(tx, row, since, account, limit, content)?;
+            rows.extend(found);
             mark_for_viewer(tx, account, &mut rows)?;
             if previews {
                 rows = InboxStore::name_notices(tx, account, rows)?;
@@ -215,6 +224,7 @@ impl InboxReader {
             Ok(NoticeSnapshot {
                 active: rows,
                 incoming,
+                head: u64::try_from(head).unwrap_or(0),
             })
         })
     }
@@ -241,6 +251,23 @@ fn active_rows(
         }
     }
     Ok(rows)
+}
+
+/// Messages of others saved after `row` and stamped from `since`, and the row to go on from.
+fn arrivals(tx: &Transaction<'_>, row: i64, since: i64, exclude: &str, limit: usize, content: Content)
+    -> Result<(Vec<IncomingNotice>, i64), StorageError> {
+    let sql = notice_query(tx, "m.rowid>?1 AND +m.timestamp_ms>=?2 AND m.sender_id<>?3", content)?;
+    let mut statement = tx.prepare(&format!("{sql} ORDER BY m.rowid LIMIT ?4"))?;
+    let found = statement.query_map(params![row, since, exclude, limit as i64], |r| {
+        Ok((notice_row(r, content)?, r.get::<_, i64>(7)?))
+    })?;
+    let (rows, numbers): (Vec<_>, Vec<_>) = found.collect::<Result<Vec<_>, _>>()?.into_iter().unzip();
+    let head = match numbers.last() {
+        Some(last) if numbers.len() == limit => *last,
+        // The newest rows may have been removed; their numbers are not used again.
+        _ => super::removals::last_row(tx)?.max(super::removals::floor(tx)?),
+    };
+    Ok((rows, head))
 }
 
 fn new_rows(
@@ -490,6 +517,32 @@ mod tests {
     }
 
     #[test]
+    fn a_message_that_comes_late_is_new_and_none_is_passed_over() {
+        let (path, mut store) = inbox();
+        let mut reader = InboxReader::default();
+        let mut look = |after: AfterRow, limit: usize| {
+            let found = reader.notice_snapshot(&path, "100", &[], after, limit, true).unwrap();
+            (found.incoming.into_iter().map(|r| r.id).collect::<Vec<_>>(), found.head)
+        };
+        save(&mut store, vec![message("plain", "t1", "200", "hi", 5_500)]);
+        let (found, head) = look(AfterRow { row: 0, since_ms: 1_000 }, 20);
+        assert_eq!((found, head), (vec!["plain".to_owned()], 1));
+        // Encrypted times are whole seconds, and a reconnect brings what is older still.
+        save(&mut store, vec![message("sealed", "t2", "300", "yo", 5_000), message("waited", "t2", "300", "yo", 2_000),
+            message("mine", "t2", "100", "me", 6_000), message("past", "t2", "300", "old", 999)]);
+        let (found, head) = look(AfterRow { row: 1, since_ms: 1_000 }, 20);
+        assert_eq!((found, head), (vec!["sealed".to_owned(), "waited".to_owned()], 5));
+        assert_eq!(look(AfterRow { row: head, since_ms: 1_000 }, 20), (vec![], 5));
+        // More than one look holds: the next goes on where this one ended.
+        save(&mut store, (0..5).map(|n| message(&format!("n{n}"), "t1", "200", "x", 7_000 - n)).collect());
+        let (first, head) = look(AfterRow { row: 5, since_ms: 1_000 }, 3);
+        let (rest, end) = look(AfterRow { row: head, since_ms: 1_000 }, 3);
+        assert_eq!((first.len(), rest.len(), end), (3, 2, 10));
+        drop(store);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn a_group_message_is_for_the_viewer_only_by_what_it_carries() {
         use crate::sqlite::inbox::{InboxChange, MentionSpan, MessageMentions, ReplyLink};
         let (path, mut store) = inbox();
@@ -513,13 +566,13 @@ mod tests {
             link("private", "direct", "mine-direct")]).unwrap();
         let mut reader = InboxReader::default();
         let marked = |reader: &mut InboxReader, previews: bool| -> Vec<String> {
-            let found = reader.notice_snapshot(&path, "100", &[], after(3, ""), 20, previews).unwrap();
+            let found = reader.notice_snapshot(&path, "100", &[], AfterRow { row: 0, since_ms: 3 }, 20, previews).unwrap();
             found.incoming.into_iter().filter(|r| r.for_viewer).map(|r| r.id).collect()
         };
         assert_eq!(marked(&mut reader, true), ["named", "answer", "sealed-named"]);
         assert_eq!(marked(&mut reader, false), ["named", "answer", "sealed-named"], "hidden names change nothing");
         let posted = ["named".to_owned(), "aside".to_owned()];
-        let again = reader.notice_snapshot(&path, "100", &posted, after(100, ""), 1, true).unwrap();
+        let again = reader.notice_snapshot(&path, "100", &posted, AfterRow { row: 0, since_ms: 100 }, 1, true).unwrap();
         assert_eq!(again.active.iter().map(|r| r.for_viewer).collect::<Vec<_>>(), [true, false]);
         assert!(reader.active_incoming(&path, "100", &posted).unwrap()[0].for_viewer);
         assert!(reader.incoming_after(&path, "100", after(10, ""), "100", 5).unwrap()[0].for_viewer);
@@ -616,13 +669,13 @@ mod tests {
         save(&mut store, rows);
         let mut reader = InboxReader::default();
         let snapshot = reader
-            .notice_snapshot(&path, "100", &keys, after(0, ""), 20, true)
+            .notice_snapshot(&path, "100", &keys, AfterRow::default(), 20, true)
             .unwrap();
         assert_eq!(snapshot.active.len(), MAX_POSTED);
         assert_eq!(snapshot.incoming.len(), 20);
         assert_eq!(snapshot.active[0].body, format!("a\0{}…", "🧡".repeat(398)));
         for row in reader
-            .notice_snapshot(&path, "100", &keys, after(0, ""), 20, false)
+            .notice_snapshot(&path, "100", &keys, AfterRow::default(), 20, false)
             .unwrap()
             .active
         {
@@ -640,7 +693,7 @@ mod tests {
                         &path,
                         owner,
                         &ids.into_iter().map(String::from).collect::<Vec<_>>(),
-                        after(0, ""),
+                        AfterRow::default(),
                         limit,
                         true
                     )

@@ -2,7 +2,7 @@
 //! Server folders: which list a chat belongs to, and what a chat outside Chats may not do.
 
 use messenger_core::sqlite::inbox::{
-    AfterMessage, InboxBatch, InboxMessage, InboxReader, InboxStore, PlainRemoval, ThreadFolder,
+    AfterRow, InboxBatch, InboxMessage, InboxReader, InboxStore, PlainRemoval, ThreadFolder,
     ThreadList, ThreadMeta,
 };
 use rusqlite::Connection;
@@ -223,7 +223,7 @@ fn a_store_without_the_table_keeps_every_chat_in_the_inbox() {
     let found = reader.search_chats(&db.path(), OWNER, "request", None, 20).unwrap();
     assert_eq!(found.rows.len(), 2);
     let notices = reader
-        .notice_snapshot(&db.path(), OWNER, &["m-request-a".into()], AfterMessage { timestamp_ms: 0, id: "" }, 20, false)
+        .notice_snapshot(&db.path(), OWNER, &["m-request-a".into()], AfterRow::default(), 20, false)
         .unwrap();
     assert_eq!((notices.active.len(), notices.incoming.len()), (1, 10));
     // Opening for writing adds the table again and files nothing by itself.
@@ -262,7 +262,7 @@ fn requests_spam_and_hidden_chats_never_notify_while_archived_ones_do() {
         .into();
     let snapshot = |reader: &mut InboxReader| {
         let found = reader
-            .notice_snapshot(&db.path(), OWNER, &posted, AfterMessage { timestamp_ms: 0, id: "" }, 20, true)
+            .notice_snapshot(&db.path(), OWNER, &posted, AfterRow::default(), 20, true)
             .unwrap();
         let ids = |rows: Vec<messenger_core::sqlite::inbox::IncomingNotice>| {
             let mut ids: Vec<_> = rows.into_iter().map(|row| row.thread_id).collect();

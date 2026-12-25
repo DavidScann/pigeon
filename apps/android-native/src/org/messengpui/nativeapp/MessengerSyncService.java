@@ -34,7 +34,8 @@ public final class MessengerSyncService extends Service {
     static final String PREFERENCES = "message_notifications";
     private static final long TICK_SENDING_MS = 500, TICK_WATCHED_MS = 1_000, TICK_BACKGROUND_MS = 3_000, SAFETY_POLL_MS = 15_000, WHOLE_TURN_MS = 1_000;
     private static final long RETRY_FIRST_MS = 10_000, RETRY_MAX_MS = 300_000, STOP_GRACE_MS = 3_000;
-    private static final int QUERY_LIMIT = 20;
+    /** New messages are read this many at a time, and so many times in one look; the next look goes on. */
+    private static final int QUERY_LIMIT = 50, QUERY_PAGES = 10;
     /** Failures that waiting can fix. The others (signed out, checkpoint, changed page) need the person. */
     private static final List<String> TRANSIENT = Arrays.asList("http", "connect", "gateway", "clock", "not_connected", "unexpected_page");
 
@@ -231,8 +232,8 @@ public final class MessengerSyncService extends Service {
             planner = new NotificationPlanner(owner, startedAtMs, saved);
             reactions = new ReactionNews(startedAtMs);
             // Even a first session with no incoming messages needs a position to resume from.
-            if (!planner.queryCursor().equals(saved) && !MessengerSyncState.signingOut)
-                saveCursor(owner, planner.queryCursor());
+            if (!planner.cursor().equals(saved) && !MessengerSyncState.signingOut)
+                saveCursor(owner, planner.cursor());
         }
         account = owner;
         if (!MessengerSyncState.signingOut) SyncRestart.want(SyncRestartReceiver.store(preferences()), owner);
@@ -472,14 +473,19 @@ public final class MessengerSyncService extends Service {
         ActiveNotices.Snapshot snapshot = MessageNotifier.snapshot(this);
         String[] ids = snapshot == null ? new String[0] : snapshot.ids().toArray(new String[0]);
         boolean previews = alerts.previews();
-        NotificationPlanner.Cursor after = planner.queryCursor();
-        String json = NativeNotify.snapshotNative(inboxPath, account, ids, after.timestampMs, after.id, QUERY_LIMIT, previews);
-        List<NotificationPlanner.Notice> kept, found;
+        long head = planner.cursor().row, since = planner.sinceMs(System.currentTimeMillis());
+        List<NotificationPlanner.Notice> kept = new ArrayList<>(), found = new ArrayList<>();
         try {
-            JSONObject reply = new JSONObject(json);
-            if (!reply.optBoolean("ok")) return false;
-            kept = parseRows(reply.getJSONArray("active"));
-            found = parseRows(reply.getJSONArray("messages"));
+            for (int page = 0; page < QUERY_PAGES; page++) {
+                JSONObject reply = new JSONObject(NativeNotify.snapshotNative(inboxPath, account,
+                        page == 0 ? ids : new String[0], head, since, QUERY_LIMIT, previews));
+                if (!reply.optBoolean("ok")) return false;
+                if (page == 0) kept = parseRows(reply.getJSONArray("active"));
+                List<NotificationPlanner.Notice> more = parseRows(reply.getJSONArray("messages"));
+                found.addAll(more);
+                head = reply.getLong("head");
+                if (more.size() < QUERY_LIMIT) break;
+            }
         } catch (Exception malformed) { return false; }
         if (stopped || MessengerSyncState.signingOut || previews != alerts.previews()) return false;
         if (snapshot != null) MessageNotifier.refresh(this, account, alerts, snapshot, kept);
@@ -489,7 +495,7 @@ public final class MessengerSyncService extends Service {
                 NotificationReplies.offered(this, account, alerts, tracked));
         // Before posting, so a new chat's notification finds its conversation shortcut.
         ChatShortcuts.refresh(this, account);
-        NotificationPlanner.Plan plan = planner.plan(found);
+        NotificationPlanner.Plan plan = planner.plan(found, head);
         if (!plan.notices.isEmpty() && MessageNotifier.allowed(this)) {
             for (List<NotificationPlanner.Notice> conversation : plan.conversations()) {
                 if (stopped || MessengerSyncState.signingOut) return false;

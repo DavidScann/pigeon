@@ -12,7 +12,7 @@ import java.util.Set;
 /**
  * Decides which stored messages deserve a notification. Pure logic with no Android types.
  *
- * <p>The per-account cursor orders messages by timestamp and ID. A first sync skips history.
+ * <p>The per-account cursor follows the order in which messages are saved. A first sync skips history.
  * A restart can announce recent messages missed while the service was down.
  */
 final class NotificationPlanner {
@@ -24,54 +24,43 @@ final class NotificationPlanner {
         return end == body.length() ? body : body.substring(0, end) + "…";
     }
 
-    /** A position in message order: timestamp, then the opaque ID. */
-    static final class Cursor implements Comparable<Cursor> {
-        final long timestampMs;
-        final String id;
+    /**
+     * What was looked at: the row last saved, and the time before which a message is history. Rows are numbered as
+     * they are saved, so a message that comes late, or behind one with a later time, is still new.
+     */
+    static final class Cursor {
+        final long row, sinceMs;
 
-        Cursor(long timestampMs, String id) {
-            this.timestampMs = timestampMs;
-            this.id = id == null ? "" : id;
-        }
-
-        @Override public int compareTo(Cursor other) {
-            if (timestampMs != other.timestampMs) return timestampMs < other.timestampMs ? -1 : 1;
-            // SQLite BINARY sorts our UTF-8 IDs by scalar, while String.compareTo
-            // would put supplementary characters before some BMP characters.
-            for (int i = 0, j = 0; i < id.length() && j < other.id.length();) {
-                int a = id.codePointAt(i), b = other.id.codePointAt(j);
-                if (a != b) return Integer.compare(a, b);
-                i += Character.charCount(a);
-                j += Character.charCount(b);
-            }
-            return Integer.compare(id.length(), other.id.length());
+        Cursor(long row, long sinceMs) {
+            this.row = row;
+            this.sinceMs = sinceMs;
         }
 
         @Override public boolean equals(Object other) {
-            return other instanceof Cursor && compareTo((Cursor) other) == 0;
+            return other instanceof Cursor && ((Cursor) other).row == row && ((Cursor) other).sinceMs == sinceMs;
         }
 
-        @Override public int hashCode() { return Long.hashCode(timestampMs) * 31 + id.hashCode(); }
+        @Override public int hashCode() { return Long.hashCode(row) * 31 + Long.hashCode(sinceMs); }
 
-        /** {@code timestamp:id}. The ID may itself contain colons. */
-        String encode() { return timestampMs + ":" + id; }
+        String encode() { return "row:" + row + ":" + sinceMs; }
 
-        /** Null for anything that is not a value written by {@link #encode}. */
+        /**
+         * Null for anything that is not a value written by {@link #encode}, or by earlier versions as
+         * {@code timestamp:id}. From one of those all rows are looked at once, for messages after that time.
+         */
         static Cursor parse(String text) {
             if (text == null) return null;
-            int colon = text.indexOf(':');
-            if (colon <= 0) return null;
             try {
-                long at = Long.parseLong(text.substring(0, colon));
-                String id = text.substring(colon + 1);
-                if (at < 0 || id.length() > 512 || id.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 512)
-                    return null;
-                for (int i=0; i<id.length();) {
-                    int c = id.codePointAt(i);
-                    if (Character.isISOControl(c) || c >= 0xd800 && c <= 0xdfff) return null;
-                    i += Character.charCount(c);
+                if (text.startsWith("row:")) {
+                    int colon = text.indexOf(':', 4);
+                    if (colon < 0) return null;
+                    long row = Long.parseLong(text.substring(4, colon)), since = Long.parseLong(text.substring(colon + 1));
+                    return row < 0 || since < 0 ? null : new Cursor(row, since);
                 }
-                return new Cursor(at, id);
+                int colon = text.indexOf(':');
+                if (colon <= 0) return null;
+                long at = Long.parseLong(text.substring(0, colon));
+                return at < 0 || at == Long.MAX_VALUE ? null : new Cursor(0, at + 1);
             } catch (NumberFormatException e) {
                 return null;
             }
@@ -113,8 +102,6 @@ final class NotificationPlanner {
             this.title = title;
             this.senderName = senderName;
         }
-
-        Cursor position() { return new Cursor(timestampMs, id); }
     }
 
     /** What to announce, oldest first, and the cursor to persist once it is announced (null: unchanged). */
@@ -147,7 +134,8 @@ final class NotificationPlanner {
         return found;
     }
 
-    private static final Comparator<Notice> OLDEST_FIRST = (a, b) -> a.position().compareTo(b.position());
+    static final Comparator<Notice> OLDEST_FIRST = 
+            Comparator.<Notice>comparingLong(notice -> notice.timestampMs).thenComparing(notice -> notice.id);
 
     /** How far back a restart looks for messages that came in while the service was down. */
     static final long CATCH_UP_MS = 24L * 60 * 60 * 1000;
@@ -158,8 +146,8 @@ final class NotificationPlanner {
     /**
      * With no persisted cursor (the first run after sign-in) only messages from {@code startedAtMs} on
      * are announced, so the history a first sync brings in stays quiet. With one, the planner picks up
-     * where the last run stopped, at most {@link #CATCH_UP_MS} back: messages that arrived while the
-     * phone was off or the service was dead come in with older timestamps and are still announced.
+     * where the last run stopped: what came in while the phone was off or the service was dead is still
+     * announced, unless it is older than {@link #CATCH_UP_MS}.
      *
      * @param account the signed-in account ID; its own messages are never announced
      * @param startedAtMs when the service started
@@ -167,33 +155,27 @@ final class NotificationPlanner {
      */
     NotificationPlanner(String account, long startedAtMs, Cursor persisted) {
         this.account = account;
-        long floorMs = persisted == null ? startedAtMs : Math.max(0, startedAtMs - CATCH_UP_MS);
-        Cursor floor = new Cursor(floorMs, "");
-        cursor = persisted != null && persisted.compareTo(floor) > 0 ? persisted : floor;
+        cursor = persisted == null ? new Cursor(0, startedAtMs) : persisted;
     }
 
-    /** Where to start the next query: only newer messages can matter. */
-    Cursor queryCursor() { return cursor; }
+    Cursor cursor() { return cursor; }
+
+    /** Messages from before this are history, whenever they are saved. */
+    long sinceMs(long now) { return Math.max(cursor.sinceMs, now - CATCH_UP_MS); }
 
     /**
-     * Filters what a query found and moves the cursor past everything examined, so a message is
+     * Filters what a look found and moves the cursor to {@code head}, the row it reached, so a message is
      * never announced twice, and a skipped one is never looked at again.
      */
-    Plan plan(List<Notice> found) {
+    Plan plan(List<Notice> found, long head) {
         List<Notice> sorted = new ArrayList<>(found);
         Collections.sort(sorted, OLDEST_FIRST);
         List<Notice> announce = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        Cursor newest = cursor;
-        for (Notice notice : sorted) {
-            Cursor at = notice.position();
-            if (at.compareTo(cursor) <= 0) continue;
-            if (at.compareTo(newest) > 0) newest = at;
-            if (account.equals(notice.senderId) || !seen.add(notice.id)) continue;
-            announce.add(notice);
-        }
-        boolean moved = newest.compareTo(cursor) > 0;
-        cursor = newest;
-        return new Plan(announce, moved ? newest : null);
+        for (Notice notice : sorted)
+            if (!account.equals(notice.senderId) && seen.add(notice.id)) announce.add(notice);
+        boolean moved = head != cursor.row;
+        cursor = new Cursor(head, cursor.sinceMs);
+        return new Plan(announce, moved ? cursor : null);
     }
 }

@@ -2,7 +2,7 @@
 //! Link cards and shared posts in the web inbox store. All data is synthetic.
 
 use messenger_core::sqlite::inbox::{
-    AfterMessage, ConversationPage, GalleryTab, InboxBatch, InboxMessage, InboxReader, InboxStore,
+    AfterRow, ConversationPage, GalleryTab, InboxBatch, InboxMessage, InboxReader, InboxStore,
     MediaOutcome, MessageCard, MessageKind, PageRequest, PlainCard, PlainEdit, PlainRemoval, ThreadMeta,
 };
 use rusqlite::Connection;
@@ -107,7 +107,7 @@ fn preview(db: &Database) -> String {
 
 fn notice(db: &Database, previews: bool) -> String {
     InboxReader::default()
-        .notice_snapshot(&db.path(), ME, &[], AfterMessage { timestamp_ms: 0, id: "" }, 5, previews)
+        .notice_snapshot(&db.path(), ME, &[], AfterRow::default(), 5, previews)
         .unwrap()
         .incoming
         .pop()

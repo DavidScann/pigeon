@@ -85,6 +85,7 @@ fn snapshot_json(
         ok: bool,
         active: Vec<Line<'a>>,
         messages: Vec<Line<'a>>,
+        head: u64,
     }
     fn lines(
         rows: &[messenger_core::sqlite::inbox::IncomingNotice],
@@ -113,6 +114,7 @@ fn snapshot_json(
         ok: true,
         active: lines(&snapshot.active, previews),
         messages: lines(&snapshot.incoming, previews),
+        head: snapshot.head,
     })
     .unwrap_or_else(|_| r#"{"ok":false}"#.to_owned())
 }
@@ -172,8 +174,8 @@ mod jni_boundary {
         path: JString<'_>,
         account: JString<'_>,
         ids: JObjectArray<'_>,
-        after_ms: jlong,
-        after_id: JString<'_>,
+        after_row: jlong,
+        since_ms: jlong,
         limit: jint,
         previews: jboolean,
     ) -> jstring {
@@ -181,10 +183,9 @@ mod jni_boundary {
             let path = read_path(&mut env, &path).ok()?;
             let account = identifier(&mut env, &account).ok()?;
             let keys = active_ids(&mut env, &ids, messenger_core::sqlite::inbox::MAX_POSTED)?;
-            let after_id = read_text(&mut env, &after_id, 512).ok()?;
-            let after = super::AfterMessage {
-                timestamp_ms: u64::try_from(after_ms).ok()?,
-                id: &after_id,
+            let after = messenger_core::sqlite::inbox::AfterRow {
+                row: u64::try_from(after_row).ok()?,
+                since_ms: u64::try_from(since_ms).ok()?,
             };
             let limit = usize::try_from(limit).ok()?;
             let previews = previews != 0;
@@ -358,7 +359,7 @@ mod tests {
             body: "text".into(), timestamp_ms: 7, expires_ms: None, title: Some("chat".into()),
             sender_name: Some("name".into()), encrypted: false, kind: MessageKind::Text, for_viewer };
         let hidden: Value = serde_json::from_str(&snapshot_json(
-            NoticeSnapshot { active: vec![row(true)], incoming: vec![row(false)] }, false)).unwrap();
+            NoticeSnapshot { active: vec![row(true)], incoming: vec![row(false)], head: 3 }, false)).unwrap();
         assert_eq!(hidden["active"][0]["for_viewer"], true);
         assert!(hidden["messages"][0]["for_viewer"].is_null());
         assert!(hidden["active"][0]["title"].is_null() && hidden["active"][0]["body"].is_null());

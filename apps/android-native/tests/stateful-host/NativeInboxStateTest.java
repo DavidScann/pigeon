@@ -234,24 +234,24 @@ public final class NativeInboxStateTest {
         check(!new org.json.JSONObject(NativeNotify.activeNative(database,"99",maximum)).getBoolean("ok"),
                 "wrong account cannot refresh a notice");
         String[] ids = new String[]{"m4","p1","m1","m2","missing"};
-        org.json.JSONObject snapshot = new org.json.JSONObject(NativeNotify.snapshotNative(database,account,ids,3000,"m3",20,true));
+        org.json.JSONObject snapshot = new org.json.JSONObject(NativeNotify.snapshotNative(database,account,ids,0,3001,20,true));
         org.json.JSONArray visible = snapshot.getJSONArray("active");
         check(visible.length()==2 && visible.getJSONObject(0).getString("id").equals("m4")
                 && visible.getJSONObject(1).getString("body").equals("synthetic oranges"),"one snapshot rechecks active rows");
         check(snapshot.getJSONArray("messages").length()==2
-                && snapshot.getJSONArray("messages").getJSONObject(0).getString("id").equals("m4"), "new arrivals use the same snapshot");
-        String privateReply = NativeNotify.snapshotNative(database,account,ids,0,"",20,false);
+                && snapshot.getJSONArray("messages").getJSONObject(0).getString("id").equals("m5"), "new arrivals use the same snapshot, in the order they came");
+        String privateReply = NativeNotify.snapshotNative(database,account,ids,0,0,20,false);
         org.json.JSONObject hidden = new org.json.JSONObject(privateReply);
         check(hidden.getJSONArray("active").length()==2 && hidden.getJSONArray("messages").length()==4, "hidden mode preserves identity and order");
         for (String key : new String[]{"body","kind","title","sender_name","Team","Ada","synthetic"})
             check(!privateReply.contains(key), "private mode omits all content and names");
         String[] all = new String[264];
         java.util.Arrays.fill(all,"m5");
-        check(new org.json.JSONObject(NativeNotify.snapshotNative(database,account,all,0,"",20,true))
+        check(new org.json.JSONObject(NativeNotify.snapshotNative(database,account,all,0,0,20,true))
                 .getJSONArray("active").length()==264,"all posted lines with bounded JNI references");
         for (String[] bad : new String[][]{null,new String[265],{""},{null},{"bad\nid"}})
-            check(!new org.json.JSONObject(NativeNotify.snapshotNative(database,account,bad,0,"",1,true)).getBoolean("ok"),"invalid active notice");
-        check(!new org.json.JSONObject(NativeNotify.snapshotNative(database,"99",ids,0,"",1,true)).getBoolean("ok"), "wrong snapshot owner");
+            check(!new org.json.JSONObject(NativeNotify.snapshotNative(database,account,bad,0,0,1,true)).getBoolean("ok"),"invalid active notice");
+        check(!new org.json.JSONObject(NativeNotify.snapshotNative(database,"99",ids,0,0,1,true)).getBoolean("ok"), "wrong snapshot owner");
         check(notices.length()==4 && notices.getJSONObject(0).getString("id").equals("m1")
                 && notices.getJSONObject(1).getString("id").equals("m3"), "skip unsent and own notifications");
         check(notices.getJSONObject(1).getInt("kind")==NativeInbox.KIND_IMAGE

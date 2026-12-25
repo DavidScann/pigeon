@@ -186,7 +186,7 @@ final class ActiveNotices {
             if (thread.equals(n.threadId) && !n.senderId.equals(owner)) seen.put(n.id,n);
         }
         List<Notice> ordered = new ArrayList<>(seen.values());
-        ordered.sort(Comparator.comparing(Notice::position));
+        ordered.sort(NotificationPlanner.OLDEST_FIRST);
         if (ordered.size()>LINES) ordered.subList(0,ordered.size()-LINES).clear();
         List<Notice> result = Collections.unmodifiableList(ordered);
         if (!result.isEmpty()) {
@@ -314,7 +314,7 @@ final class ActiveNotices {
         if (answer != null) result.addAll(answer.sent);
         Map<String,Reaction> held = reactions.get(thread);
         if (held != null) for (Reaction reaction : held.values()) result.add(reaction.notice);
-        result.sort(Comparator.comparing(Notice::position));
+        result.sort(NotificationPlanner.OLDEST_FIRST);
         if (result.size() > LINES) result.subList(0, result.size()-LINES).clear();
         return result;
     }

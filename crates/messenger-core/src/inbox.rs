@@ -173,7 +173,7 @@ pub use themes::{MAX_THEME_ROWS, MAX_THEME_UPDATES, ThemeUpdate};
 
 #[path = "inbox_notify.rs"]
 mod notify;
-pub use notify::{AfterMessage, IncomingNotice, MAX_INCOMING, MAX_POSTED, NoticeSnapshot};
+pub use notify::{AfterMessage, AfterRow, IncomingNotice, MAX_INCOMING, MAX_POSTED, NoticeSnapshot};
 
 const APPLICATION_ID: i64 = 0x4d47494e;
 const VERSION: i64 = 1;
