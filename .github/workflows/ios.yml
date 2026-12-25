@@ -1,0 +1,47 @@
+# Builds an unsigned IPA. Mac minutes are limited in a private repository, so only on a tag:
+#   git tag ios-1 && git push origin ios-1
+name: iOS
+on:
+  push:
+    tags: ["ios-*"]
+permissions:
+  contents: read
+concurrency:
+  group: ios
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      BUILD_NUMBER: ${{ github.run_number }}
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target/aarch64-apple-ios*/release/build
+            target/aarch64-apple-ios*/release/deps
+            target/aarch64-apple-ios*/release/.fingerprint
+            target/release
+          key: ios-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: ios-${{ hashFiles('Cargo.lock') }}-
+      - name: Tools
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-ios --target aarch64-apple-ios-sim
+          rustup default stable
+          xcodebuild -version
+          command -v xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+      - name: App for iPhone
+        run: apps/ios/build.sh device
+      - uses: actions/upload-artifact@v4
+        with: { name: Pigeon-ipa, path: apps/ios/Generated/Pigeon.ipa, if-no-files-found: error }
+      - name: App for the simulator
+        run: apps/ios/build.sh simulator
+      - name: Pictures
+        run: apps/ios/pictures.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: pictures, path: apps/ios/Generated/pictures, if-no-files-found: ignore }

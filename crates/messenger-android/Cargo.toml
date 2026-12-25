@@ -27,6 +27,10 @@ flate2 = "1.1"
 # Optional host JNI exposes the same boundary to the real Java/JVM regression harness.
 [features]
 host-jni = ["dep:jni"]
+# The same client for an app without Java: JSON questions and answers, used by messenger-ios.
+app-bridge = []
+# A made-up inbox for screenshots. Off in every app for people.
+demo-inbox = ["app-bridge"]
 # Write the shape of server answers to the app's files. Off in every shipped build.
 shape-recorder = ["messenger-protocol/shape-recorder"]
 

@@ -3399,6 +3399,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "messenger-ios"
+version = "0.1.0"
+dependencies = [
+ "messenger-android",
+ "zeroize",
+]
+
+[[package]]
 name = "messenger-protocol"
 version = "0.1.0"
 dependencies = [

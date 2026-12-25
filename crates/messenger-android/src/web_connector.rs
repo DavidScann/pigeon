@@ -1134,6 +1134,15 @@ pub(crate) fn stop(handle: u64) {
     }
 }
 
+/// The exact newest message of a chat is on screen: saves it as read here. Touches no network.
+#[cfg_attr(not(any(target_os = "android", feature = "host-jni", feature = "app-bridge", test)), allow(dead_code))]
+pub(crate) fn view_locally(inbox: &std::path::Path, account: &str, thread: &str, id: &str) -> bool {
+    let _writer = inbox_write_lock();
+    InboxStore::open_existing(inbox, account)
+        .and_then(|mut store| store.view_head(account, thread, id))
+        .is_ok_and(|head| head.is_some_and(|view| view.changed))
+}
+
 /// Which send path a thread can use: nothing (read-only), a plain LightSpeed text, or the encrypted client.
 /// The last four name what forbids sending, so the composer can say why.
 pub(crate) const SEND_READ_ONLY: i32 = 0;
@@ -1951,10 +1960,7 @@ mod jni_boundary {
             let (Ok(path), Ok(account), Ok(thread), Ok(id)) = (read_path(&mut env, &inbox),
                 identifier(&mut env, &account), identifier(&mut env, &thread), identifier(&mut env, &id))
                 else { return false };
-            let _writer = super::inbox_write_lock();
-            super::InboxStore::open_existing(std::path::Path::new(&path), &account)
-                .and_then(|mut store| store.view_head(&account, &thread, &id))
-                .is_ok_and(|head| head.is_some_and(|view| view.changed))
+            super::view_locally(std::path::Path::new(&path), &account, &thread, &id)
         })).unwrap_or(false) as jboolean
     }
 

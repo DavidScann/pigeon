@@ -213,7 +213,7 @@ impl Shared {
         }
     }
 
-    pub(super) fn viewed(&self, thread: String, id: String) -> bool {
+    pub(crate) fn viewed(&self, thread: String, id: String) -> bool {
         if self.stop.load(Ordering::Acquire) || !usable(&thread) || !usable(&id) {
             return false;
         }

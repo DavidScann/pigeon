@@ -1,0 +1,17 @@
+[package]
+name = "messenger-ios"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.89"
+
+[lib]
+name = "pigeon"
+crate-type = ["staticlib", "rlib"]
+
+[features]
+demo-inbox = ["messenger-android/demo-inbox"]
+
+[dependencies]
+messenger-android = { path = "../messenger-android", features = ["app-bridge"] }
+zeroize = "=1.9.2"

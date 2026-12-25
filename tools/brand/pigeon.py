@@ -221,6 +221,26 @@ final class PigeonView extends View {{
     }}
 }}
 ''')
+    # The same bird for the iOS login screen, in two layers so that the wing can move.
+    catalog = ROOT / "apps/ios/Pigeon/Assets.xcassets"
+    catalog.mkdir(parents=True, exist_ok=True)
+    about = {"info": {"author": "xcode", "version": 1}}
+    (catalog / "Contents.json").write_text(json.dumps(about, indent=2) + "\n")
+    eye = "".join(f'<circle cx="{x - 32.5:.2f}" cy="{y - 30.5:.2f}" r="{EYE[2] * SCALE:.2f}" fill="{GROUND}"/>' for x, y in [place(EYE[:2])])
+    for title, names in {"Bird": [n for n in COLORS if n not in LAYERS["wing"]], "Wing": LAYERS["wing"]}.items():
+        folder = catalog / f"{title}.imageset"
+        folder.mkdir(exist_ok=True)
+        for shade in ("light", "dark"):
+            tint = lambda c: ON_WHITE.get(c, c) if shade == "light" else c
+            shapes = "".join('<polygon points="%s" fill="%s" stroke="%s" stroke-width="0.15"/>' % (
+                " ".join(f"{x - 32.5:.2f},{y - 30.5:.2f}" for x, y in map(place, corners(one))), tint(COLORS[n]), tint(COLORS[n]))
+                for n in names for one in CUT[n])
+            (folder / f"{shade}.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="46" height="46" viewBox="0 0 46 46">'
+                                                + shapes + (eye if title == "Bird" else "") + "</svg>\n")
+        (folder / "Contents.json").write_text(json.dumps({"images": [
+            {"filename": "light.svg", "idiom": "universal"},
+            {"appearances": [{"appearance": "luminosity", "value": "dark"}], "filename": "dark.svg", "idiom": "universal"},
+        ], **about, "properties": {"preserves-vector-representation": True}}, indent=2) + "\n")
     brand = ROOT / "assets/brand"
     if brand.exists():
         shutil.rmtree(brand)
