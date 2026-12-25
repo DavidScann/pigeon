@@ -9,6 +9,9 @@ package org.messengpui.nativeapp;
 final class ComposerPanelState {
     enum Tab { EMOJI, STICKERS, GIFS }
 
+    /** Where the panel comes to rest when its handle is let go. */
+    enum Rest { CLOSED, LOW, TALL }
+
     /** What the host should now ask of the keyboard. */
     enum Keys { NONE, HIDE, SHOW }
 
@@ -18,7 +21,7 @@ final class ComposerPanelState {
     static final long RETURN_MS = 600;
 
     private Tab tab = Tab.EMOJI;
-    private boolean open, returning;
+    private boolean open, returning, tall;
     /** The keyboard's height at the last look. */
     private int keyboard;
 
@@ -26,6 +29,9 @@ final class ComposerPanelState {
     /** True while the keyboard has been asked back and the panel still holds its space. */
     boolean returning() { return returning; }
     Tab tab() { return tab; }
+    /** True while the panel was pulled up over most of the chat. */
+    boolean tall() { return tall; }
+    void tall(boolean value) { tall = open && value; }
 
     /** A press of the composer's emoji key, which reads as a keyboard key while the panel is open. */
     Keys key(boolean hardware) {
@@ -48,6 +54,8 @@ final class ComposerPanelState {
         if (!open) return Keys.NONE;
         if (hardware) close();
         else returning = true;
+        // The keyboard takes no more than its own room.
+        tall = false;
         return Keys.SHOW;
     }
 
@@ -68,8 +76,19 @@ final class ComposerPanelState {
     /** Back, leaving the chat, or anything that covers the composer. Returns whether there was a panel. */
     boolean close() {
         boolean was = open;
-        open = returning = false;
+        open = returning = tall = false;
         return was;
+    }
+
+    /** The height of a panel pulled up: the head of the chat and a little of it stay in view. */
+    static int most(int screen, int low, boolean landscape) { return landscape ? low : Math.max(low, screen * 7 / 10); }
+
+    /** Where a panel let go at {@code px} goes: on in the way it was moved once that was a quarter of the way. */
+    static Rest rest(int px, int low, int most, boolean wasTall) {
+        if (px < low * 3 / 4) return Rest.CLOSED;
+        int way = most - low;
+        if (way <= 0) return Rest.LOW;
+        return px - low > (wasTall ? way * 3 / 4 : way / 4) ? Rest.TALL : Rest.LOW;
     }
 
     /** The panel's height while the keyboard is {@code px} high. */

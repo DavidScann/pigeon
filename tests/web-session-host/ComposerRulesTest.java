@@ -67,6 +67,14 @@ public final class ComposerRulesTest {
         check(ComposerPanelState.target(200, 2400, false, d) == 660, "never too small to use");
         check(ComposerPanelState.target(2000, 2400, false, d) == 1440, "never more than three fifths");
         check(ComposerPanelState.target(500, 700, true, d) == 420, "a very short screen keeps some chat in view");
+        check(ComposerPanelState.most(2000, 900, false) == 1400 && ComposerPanelState.most(1000, 500, true) == 500,
+                "pulled up it leaves the head of the chat, and on its side it does not move");
+        check(ComposerPanelState.rest(1000, 900, 1400, false) == ComposerPanelState.Rest.LOW
+                && ComposerPanelState.rest(1100, 900, 1400, false) == ComposerPanelState.Rest.TALL, "a quarter of the way up");
+        check(ComposerPanelState.rest(1300, 900, 1400, true) == ComposerPanelState.Rest.TALL
+                && ComposerPanelState.rest(1200, 900, 1400, true) == ComposerPanelState.Rest.LOW, "and a quarter down again");
+        check(ComposerPanelState.rest(600, 900, 1400, false) == ComposerPanelState.Rest.CLOSED
+                && ComposerPanelState.rest(700, 900, 1400, false) == ComposerPanelState.Rest.LOW, "pushed down it closes");
     }
 
     private static void fold() {

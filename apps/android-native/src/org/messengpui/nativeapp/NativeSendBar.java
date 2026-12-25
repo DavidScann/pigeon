@@ -747,6 +747,7 @@ final class NativeSendBar {
 
     /** The first thing sent takes the quote with it; text still in the box stays. */
     private boolean answered(boolean accepted) {
+        if (accepted && panel != null) panel.lower();
         if (accepted && quote != null) {
             quote = null;
             changedDraft();

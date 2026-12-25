@@ -22,6 +22,7 @@ public final class ComposerTest {
 
     public static void main(String[] args) {
         panelAndKeyboard();
+        theHandle();
         emojiPage();
         stickerPage();
         gifKey();
@@ -228,7 +229,7 @@ public final class ComposerTest {
         boolean panelShows() { return panel().getVisibility() == View.VISIBLE; }
         /** 0 the search, 1 to 3 the tabs, 4 the delete key. */
         PanelKey key(int at) {
-            LinearLayout top = (LinearLayout) panel().getChildAt(0);
+            LinearLayout top = (LinearLayout) ((LinearLayout) panel().getChildAt(0)).getChildAt(1);
             return (PanelKey) (at == 0 ? top.getChildAt(0) : at < 4 ? ((LinearLayout) top.getChildAt(2)).getChildAt(at - 1)
                     : emojiPage().keys.getChildAt(emojiPage().keys.getChildCount() - 1));
         }
@@ -308,6 +309,36 @@ public final class ComposerTest {
         c.screen.landscape = true;
         c.emojis.performClick();
         check(c.panel().heightForTest() == 320 && c.screen.sizes[1] == 0, "landscape guess is bounded by the screen");
+    }
+
+    private static void theHandle() {
+        Composer c = new Composer();
+        c.emojis.performClick();
+        android.view.View handle = ((LinearLayout) c.panel().getChildAt(0)).getChildAt(0);
+        java.util.function.BiConsumer<Integer, Float> touch = (action, y) -> handle.dispatchTouchEvent(
+                new android.view.MotionEvent(action, 10, y, 0, 1));
+        int down = android.view.MotionEvent.ACTION_DOWN, move = android.view.MotionEvent.ACTION_MOVE, up = android.view.MotionEvent.ACTION_UP;
+        touch.accept(down, 1000f);
+        touch.accept(move, 900f);
+        check(c.panel().heightForTest() == 420, "the panel follows the finger, got " + c.panel().heightForTest());
+        touch.accept(move, 600f);
+        touch.accept(up, 600f);
+        check(c.panel().heightForTest() == 720, "let go where it is");
+        android.animation.ValueAnimator.lastForTest.advanceForTest(1);
+        check(c.panel().heightForTest() == 1400, "and goes on up, got " + c.panel().heightForTest());
+        check(c.bar.sendFile("100", c.bar.generation(), new NativeSendFlow.File("a.jpg", "image/jpeg", new byte[1], false, 1, 1, new byte[0])), "sent");
+        android.animation.ValueAnimator.lastForTest.advanceForTest(1);
+        check(c.panelShows() && c.panel().heightForTest() == 320, "what was sent is seen: the panel is low again");
+        handle.performClick();
+        android.animation.ValueAnimator.lastForTest.advanceForTest(1);
+        check(c.panel().heightForTest() == 1400, "a tap pulls it up too");
+        c.panel().close();
+        c.emojis.performClick();
+        check(c.panel().heightForTest() == 320, "opened again it is low");
+        touch.accept(down, 1000f);
+        touch.accept(move, 1200f);
+        touch.accept(up, 1200f);
+        check(!c.panelShows(), "pushed down it closes");
     }
 
     private static void emojiPage() {

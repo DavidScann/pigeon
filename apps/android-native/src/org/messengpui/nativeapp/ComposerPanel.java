@@ -1,9 +1,11 @@
 package org.messengpui.nativeapp;
 
 import android.content.Context;
+import android.animation.ValueAnimator;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -58,6 +60,10 @@ final class ComposerPanel extends LinearLayout {
     private final Keys keys;
     private final Palette palette;
     private final float density;
+    /** How far the panel is from where it rests, in px, while its handle is moved. */
+    private int pull;
+    private float grabbed;
+    private ValueAnimator glide;
     private PanelKey emojiTab, stickerTab, gifTab;
     private EmojiGrid emojiPage;
     /** The stickers or the GIFs. */
@@ -148,8 +154,58 @@ final class ComposerPanel extends LinearLayout {
         // Read in the measure pass that follows the window's new size, so the composer never drops and returns.
         if (state.open() && look()) post(this::sync);
         boolean landscape = host.landscape();
-        int target = ComposerPanelState.target(host.remembered(landscape), host.screenHeight(), landscape, density);
+        int low = low(), most = ComposerPanelState.most(host.screenHeight(), low, landscape);
+        int target = Math.max(0, Math.min(most, (state.tall() ? most : low) + pull));
         super.onMeasure(width, MeasureSpec.makeMeasureSpec(state.height(target, host.keyboard(this)), MeasureSpec.EXACTLY));
+    }
+
+    private int low() {
+        return ComposerPanelState.target(host.remembered(host.landscape()), host.screenHeight(), host.landscape(), density);
+    }
+
+    /** Follows a finger on the handle, and goes on to where the panel rests when it is let go. */
+    private boolean drag(View handle, MotionEvent event) {
+        int low = low(), most = ComposerPanelState.most(host.screenHeight(), low, host.landscape());
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (glide != null) glide.cancel();
+            pull = 0;
+            grabbed = event.getRawY();
+        } else if (action == MotionEvent.ACTION_MOVE) {
+            pull = Math.round(grabbed - event.getRawY());
+            requestLayout();
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            int px = Math.min(most, (state.tall() ? most : low) + pull);
+            if (action == MotionEvent.ACTION_UP && Math.abs(pull) < dp(8)) {
+                pull = 0;
+                handle.performClick();
+            } else rest(action == MotionEvent.ACTION_CANCEL ? state.tall() ? ComposerPanelState.Rest.TALL
+                    : ComposerPanelState.Rest.LOW : ComposerPanelState.rest(px, low, most, state.tall()), px);
+        }
+        return true;
+    }
+
+    private void rest(ComposerPanelState.Rest rest, int px) {
+        if (rest == ComposerPanelState.Rest.CLOSED) {
+            close();
+            return;
+        }
+        int low = low(), most = ComposerPanelState.most(host.screenHeight(), low, host.landscape());
+        state.tall(rest == ComposerPanelState.Rest.TALL);
+        pull = px - (state.tall() ? most : low);
+        glide = ValueAnimator.ofFloat(pull, 0);
+        glide.setDuration(180);
+        glide.addUpdateListener(step -> {
+            pull = Math.round((Float) step.getAnimatedValue());
+            requestLayout();
+        });
+        glide.start();
+        requestLayout();
+    }
+
+    /** What was picked went to the chat, which has to be seen again. */
+    void lower() {
+        if (state.tall()) rest(ComposerPanelState.Rest.LOW, ComposerPanelState.most(host.screenHeight(), low(), host.landscape()));
     }
 
     /** Draws the state: what is on show, what is let go, and what the composer is told. */
@@ -166,6 +222,8 @@ final class ComposerPanel extends LinearLayout {
             setVisibility(View.VISIBLE);
             requestLayout();
         } else {
+            if (glide != null) glide.cancel();
+            pull = 0;
             releaseMedia();
             setVisibility(View.GONE);
         }
@@ -205,7 +263,7 @@ final class ComposerPanel extends LinearLayout {
         Context context = getContext();
         LinearLayout top = new LinearLayout(context);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(4), dp(4), dp(4), dp(4));
+        top.setPadding(dp(4), 0, dp(4), dp(4));
         PanelKey search = EmojiGrid.key(context, PanelKey.Icon.SEARCH, "Search", palette, density);
         search.setOnClickListener(v -> keys.search());
         host.press(search);
@@ -225,7 +283,26 @@ final class ComposerPanel extends LinearLayout {
         top.addView(new View(context), new LayoutParams(0, 1, 1));
         // As wide as the search key, so that the tabs stand in the middle.
         top.addView(new View(context), new LayoutParams(dp(48), 1));
-        addView(top, new LayoutParams(-1, -2));
+        LinearLayout head = new LinearLayout(context);
+        head.setOrientation(VERTICAL);
+        View handle = new View(context) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+        };
+        GradientDrawable grip = new GradientDrawable();
+        grip.setColor(palette.divider);
+        grip.setCornerRadius(dp(2));
+        handle.setBackground(new InsetDrawable(grip, dp(8), dp(8), dp(8), dp(8)));
+        handle.setContentDescription("Drag handle");
+        handle.setOnClickListener(v -> rest(state.tall() ? ComposerPanelState.Rest.LOW : ComposerPanelState.Rest.TALL,
+                state.tall() ? ComposerPanelState.most(host.screenHeight(), low(), host.landscape()) : low()));
+        LayoutParams middle = new LayoutParams(dp(48), dp(20));
+        middle.gravity = Gravity.CENTER_HORIZONTAL;
+        head.addView(handle, middle);
+        head.addView(top, new LayoutParams(-1, -2));
+        // The whole strip is the handle, apart from the keys on it.
+        head.setOnTouchListener((view, event) -> drag(handle, event));
+        handle.setOnTouchListener((view, event) -> drag(handle, event));
+        addView(head, new LayoutParams(-1, -2));
 
         emojiPage = new EmojiGrid(context, palette, density, new EmojiGrid.Listener() {
             @Override public void chosen(String emoji) { choose(emoji); }
