@@ -29,7 +29,10 @@ import SwiftUI
 
     init() {
         #if DEMO
-        if ProcessInfo.processInfo.arguments.contains("-demo") { return startDemo() }
+        if ProcessInfo.processInfo.arguments.contains("-demo") {
+            startDemo()
+            return
+        }
         #endif
         guard let cookies = Vault.read(.session) else { return }
         Task { await open(cookies) }
