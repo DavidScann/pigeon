@@ -129,6 +129,8 @@ final class NativeE2eeText {
             case "not_one_to_one": case "thread_held": return "you cannot write in this chat";
             case "thread_blocked": return "you blocked this person";
             case "thread_changed": return "sending was turned off or the chat changed";
+            case "never_left": return "the connection ended before it was sent";
+            case "mention_changed": return "someone it mentions has left the chat";
             case "unknown_thread": return "this conversation is not known";
             case "unknown_message": return "that message is not saved in this chat";
             case "not_your_message": return "that is not your message to change";

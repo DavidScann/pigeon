@@ -3316,6 +3316,7 @@ final class NativeInboxView {
         // A page not read yet cannot say which of them it already holds.
         if (!here || !state.history.loaded) return Collections.emptyList();
         List<NativeInbox.Message> page = state.history.rows;
+        sendBar.arrived(page, adapter::mine);
         return sendBar.waiting(id -> {
             for (NativeInbox.Message message : page) if (message.id.equals(id)) return true;
             return false;

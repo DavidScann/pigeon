@@ -1067,6 +1067,14 @@ final class NativeSendBar {
         return rows;
     }
 
+    void arrived(List<NativeInbox.Message> page, java.util.function.Predicate<NativeInbox.Message> mine) {
+        flow.arrived((words, since) -> {
+            for (NativeInbox.Message message : page)
+                if (message.timestampMs >= since && words.equals(message.body) && mine.test(message)) return true;
+            return false;
+        });
+    }
+
     boolean canRetry(NativeSendFlow.Waiting row) { return ready() && !recording && flow.canRetry(row); }
     void retry(NativeSendFlow.Waiting row) { if (canRetry(row)) handedOver(flow.retry(row)); }
     void discard(NativeSendFlow.Waiting row) { flow.discard(row); }

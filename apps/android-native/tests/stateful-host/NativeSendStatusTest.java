@@ -63,6 +63,9 @@ public final class NativeSendStatusTest {
         expect(plain("failed", "upload_failed"), 7, "not_sent");
         expect(plain("failed", "thread_changed"), 7, "not_sent");
         expect(plain("failed", "unconfirmed"), 7, "unconfirmed");
+        expect(plain("failed", "mention_changed"), 7, "not_sent");
+        expect(plain("failed", "never_left"), 7, "not_sent");
+        expect(plain("failed", "session_ended"), 7, "unconfirmed");
         check(!NativeE2eeText.sendNotSent("unconfirmed"), "a failed write never returns the text");
         check(NativeSendStatus.find(plain("queued", null), 8) == null, "another request is not listed");
         check(NativeSendStatus.find(plain("queued", null).replace("\"sends\":[{", "\"sends\":[{\"x\":1},{"), 7) != null, "odd entries are skipped");

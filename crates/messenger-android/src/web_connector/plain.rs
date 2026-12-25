@@ -386,7 +386,8 @@ impl Shared {
         self.stop_uploads(&mut status, Some(false), ("session_ended", 0));
         for state in status.sends.values_mut() {
             if state.pending() {
-                *state = SendState::Failed("session_ended");
+                // One still waiting was never written, so its text can go back.
+                *state = SendState::Failed(if *state == SendState::Queued { "never_left" } else { "session_ended" });
             }
         }
     }
@@ -1666,7 +1667,7 @@ mod tests {
             let ended = shared.queue_remove("12", "mine").unwrap();
             shared.finish_plain();
             outbox.dispatch(&mut gateway, store, OWNER, shared, now);
-            assert_eq!(state(shared, ended), SendState::Failed("session_ended"));
+            assert_eq!(state(shared, ended), SendState::Failed("never_left"));
             assert_eq!(gateway.removals.len(), 5);
         });
     }

@@ -395,7 +395,8 @@ final class NativeInboxAdapter extends BaseAdapter {
     private Consumer<NativeSendFlow.Waiting> unsent = row -> { };
 
     /** Messenger’s words. */
-    static final String UNSENT = "Send failed. Tap to retry or delete.";
+    static final String UNSENT = "Send failed. Tap to retry or delete.",
+            UNSURE = "Not confirmed. Tap to retry or delete.";
 
     /** Runs a change to the height of a row, so that the list can keep a reader at its end there. */
     void onResize(Consumer<Runnable> around) { resizing = around; }
@@ -551,7 +552,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         return found;
     }
 
-    private boolean mine(NativeInbox.Message message) {
+    boolean mine(NativeInbox.Message message) {
         return fromOwner != null && fromOwner.test(message);
     }
 
@@ -1788,11 +1789,12 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setTextSize(big ? 16 * EmojiText.bigScale(row.heldSize) : 16);
             body.setTextColor(big ? onGround(palette.ink) : look == null ? inkOnAccent() : look.own.ink);
             body.setText(said);
-            body.setContentDescription("You. " + said + (row.unsent() ? ". " + UNSENT
+            body.setContentDescription("You. " + said + (row.unsure() ? ". " + UNSURE : row.unsent() ? ". " + UNSENT
                     : row.confirmed() ? ". Sent" : ". Sending"));
             showMark(mark, row.confirmed() ? StateMark.SENT : StateMark.SENDING);
             // One line for a run on its way: it stands under the last.
             mark.setVisibility(row.unsent() || !last(row) ? View.GONE : View.VISIBLE);
+            failed.setText(row.unsure() ? UNSURE : UNSENT);
             failed.setVisibility(row.unsent() ? View.VISIBLE : View.GONE);
             View.OnClickListener choose = row.unsent() ? view -> unsent.accept(row) : null;
             for (View part : new View[] {body, failed}) {

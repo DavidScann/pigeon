@@ -195,7 +195,13 @@ public final class NativeSendFlowTest {
         check(flow.waiting(NOTHING).size() == 1 && !flow.waiting(NOTHING).get(0).unsent(), "on its way now");
         fake.outcomes.put(5L, out("unconfirmed", "timed_out", 0));
         flow.refresh();
-        check(flow.waiting(NOTHING).isEmpty() && flow.unknown(), "an unknown one is not offered again");
+        check(flow.waiting(NOTHING).size() == 1 && flow.waiting(NOTHING).get(0).unsure() && flow.unknown()
+                && flow.takeRestore() == null && fake.sent.size() == 5, "an unknown one keeps its words, and only a tap sends them");
+        long pressed = System.currentTimeMillis();
+        flow.arrived((words, since) -> words.equals("other") || pressed - 600_000 >= since);
+        check(flow.waiting(NOTHING).size() == 1, "not for other words, nor for an older message");
+        flow.arrived((words, since) -> words.equals("b") && pressed >= since);
+        check(flow.waiting(NOTHING).isEmpty(), "it arrived after all: the chat has it");
 
         // Text that comes back to a box with other text in it stays in the chat; so does one whose chat was left.
         check(flow.submit("x"), "pressed");
@@ -228,8 +234,8 @@ public final class NativeSendFlowTest {
         check(flow.canSend(), "room again after one answer");
         full.live = false;
         flow.refresh();
-        check(!flow.sending() && flow.unknown() && flow.waiting(NOTHING).stream().noneMatch(NativeSendFlow.Waiting::unsent),
-                "an ended session leaves none waiting and offers none again");
+        check(!flow.sending() && flow.unknown() && flow.waiting(NOTHING).stream().allMatch(row -> row.unsure() || row.confirmed()),
+                "an ended session leaves none waiting, and keeps the words of those it says nothing of");
     }
 
     /** One row from the press until its saved message is on screen, and every other way it ends. */
@@ -302,17 +308,20 @@ public final class NativeSendFlowTest {
             check(flow.submit(state), "pressed");
             fake.outcomes.put(request++, out(state, "not_connected", 0));
             flow.refresh();
-            check(flow.waiting(NOTHING).isEmpty() && !flow.line().isEmpty() && !flow.line().equals("Sent")
+            boolean unsure = state.equals("unconfirmed");
+            check(flow.waiting(NOTHING).size() == (unsure ? 1 : 0) && !flow.line().isEmpty() && !flow.line().equals("Sent")
                     && flow.progress().isEmpty() && !flow.hear(), state + " ends the row and is written");
-            flow.takeRestore();
+            check(unsure ? flow.takeRestore() == null : state.equals(flow.takeRestore()), state + ": the words are not lost");
+            if (unsure) flow.discard(flow.waiting(NOTHING).get(0));
         }
 
         // The session goes away under a request.
         check(flow.submit("gone"), "pressed");
         fake.live = false;
         flow.refresh();
-        check(flow.waiting(NOTHING).isEmpty() && flow.line().equals("Not confirmed \u2014 check your phone"),
+        check(flow.waiting(NOTHING).get(0).unsure() && flow.line().equals("Not confirmed \u2014 check your phone"),
                 "session gone: the row ends as unconfirmed");
+        flow.discard(flow.waiting(NOTHING).get(0));
         fake.live = true;
 
         // Leaving the chat and coming back, and a new screen on the same account.
@@ -402,7 +411,8 @@ public final class NativeSendFlowTest {
             kinds.outcomes.put(next++, out("unconfirmed", null, 0));
             flow.refresh();
             check(flow.submitFile("100", (NativeSendFlow.File) wanted[0]), "file");
-            NativeSendFlow.Waiting row = flow.waiting(NOTHING).get(0);
+            List<NativeSendFlow.Waiting> all = flow.waiting(NOTHING);
+            NativeSendFlow.Waiting row = all.get(all.size() - 1);
             check(row.thing == wanted[1] && row.words.equals(wanted[2]) && flow.line().isEmpty(),
                     "a file's row: " + row.thing);
         }
@@ -412,7 +422,7 @@ public final class NativeSendFlowTest {
         flow.open("100");
         kinds.answerCheck();
         check(flow.submitSticker("100", "100", "s", 5)
-                && flow.waiting(NOTHING).get(0).thing == NativeSendFlow.Thing.STICKER, "a sticker from the tray");
+                && flow.waiting(NOTHING).stream().anyMatch(row -> row.thing == NativeSendFlow.Thing.STICKER), "a sticker from the tray");
 
         // Rows of chats left before their saved message was read do not pile up.
         Fake many = new Fake();
@@ -587,13 +597,13 @@ public final class NativeSendFlowTest {
         for (int i = 0; i < 5; i++) flow.refresh();
         check(fake.sent.size() == 1, "refreshing never sends");
 
-        // Rejected: the server answered no. The text is not given back.
+        // Rejected: the server answered no, so nobody got it and the text is given back.
         fake = new Fake();
         flow = ready(fake, redraws);
         flow.submit("a");
         fake.outcomes.put(1L, out("rejected", null, 479));
         flow.refresh();
-        check(flow.line().equals("Not delivered (Messenger refused it, code 479)") && flow.takeRestore() == null && !flow.unknown(), "rejected");
+        check(flow.line().equals("Not delivered (Messenger refused it, code 479)") && "a".equals(flow.takeRestore()) && !flow.unknown(), "rejected");
 
         // Unconfirmed: nobody knows. The line says so, no text comes back, nothing is resent.
         fake = new Fake();

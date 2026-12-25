@@ -78,6 +78,13 @@ final class NativeSendFlow {
 
         /** Never left this phone. It stays until it is sent again or deleted by hand. */
         boolean unsent() { return unsent != null; }
+
+        /**
+         * It may have left after all: nothing said how it ended. Only the person sends it again, and it goes
+         * when the chat turns out to hold it.
+         */
+        boolean unsure() { return unsure; }
+        private boolean unsure;
     }
 
     /** One request that has not ended. */
@@ -413,6 +420,18 @@ final class NativeSendFlow {
         }
         return found;
     }
+
+    /** Lets go of messages nothing was known of, where the open chat holds them after all. */
+    void arrived(Held held) {
+        // The two times are of different clocks.
+        tracked.waiting.removeIf(row -> row.unsure && row.thread.equals(threadId)
+                && held.own(row.words, row.sentAtMs - CLOCKS_APART_MS));
+    }
+
+    /** Whether the open chat shows a message of the account with these words, from this time on. */
+    interface Held { boolean own(String words, long sinceMs); }
+
+    private static final long CLOCKS_APART_MS = 120_000;
 
     /** Learns which saved message each row will be, before a page is compared with them. */
     private void name() {
@@ -871,7 +890,7 @@ final class NativeSendFlow {
         if (NativeE2eeText.sendIsFinal(outcome.state)) {
             // Recreation may race the terminal result. Wait for the new route
             // check before returning any definitely unsent text.
-            if (NativeE2eeText.sendNotSent(outcome.state) && job.thread.equals(threadId) && checking
+            if ((NativeE2eeText.sendNotSent(outcome.state) || "rejected".equals(outcome.state)) && job.thread.equals(threadId) && checking
                     && sender.live()) return;
             finish(job, outcome.state, outcome.reason, outcome.code);
         } else if (job.request == tracked.newest && !tracked.trouble) {
@@ -890,7 +909,15 @@ final class NativeSendFlow {
             tracked.waiting.set(at, row);
         } else if (!confirmed) {
             if (at >= 0) tracked.waiting.remove(at);
-            if (NativeE2eeText.sendNotSent(state) && job.text != null && job.row != null) giveBack(job, at);
+            // Refused is as good as never sent: nobody got it.
+            if (job.text == null || job.row == null || job.row.saved) { }
+            else if (NativeE2eeText.sendNotSent(state) || "rejected".equals(state)) giveBack(job, at);
+            else {
+                Waiting kept = job.row.unsent(job);
+                kept.unsure = true;
+                kept.savedAs = job.row.savedAs;
+                tracked.waiting.add(at < 0 ? tracked.waiting.size() : at, kept);
+            }
         }
         if (!confirmed) {
             // Written for its own chat, whichever send is the newest.

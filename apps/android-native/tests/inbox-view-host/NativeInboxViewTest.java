@@ -2146,8 +2146,8 @@ public final class NativeInboxViewTest {
             session.outcomes.put(1L, new NativeSendFlow.Outcome("unconfirmed", "timed_out", 0));
             h.view.refreshSend();
             check(line.getText().toString().equals("Not confirmed — check your phone") && send.isEnabled(), "unknown outcome shown");
-            check(h.adapter.getCount() == waiting && h.adapter.waiting().isEmpty(),
-                    "an unconfirmed send leaves no message and no check behind");
+            check(h.adapter.getCount() == waiting + 1 && h.adapter.waiting().get(0).unsure(),
+                    "an unconfirmed send keeps its words in the chat");
             for (int i = 0; i < 4; i++) h.view.refreshSend();
             check(session.sent.size() == 1, "the unconfirmed text is never sent again by the view");
             // The like is one ordinary text request, once, through the same path.
@@ -2158,7 +2158,7 @@ public final class NativeInboxViewTest {
             try { Thread.sleep(520); } catch (InterruptedException never) { throw new AssertionError(never); }
             check(send.performClick() && session.sent.size() == 2 && session.sent.get(1).equals(SECOND.threadId + "|" + NativeSendBar.LIKE),
                     "the like goes as one text");
-            check(h.adapter.waiting().get(0).words.equals(NativeSendBar.LIKE), "the like waits too");
+            check(h.adapter.waiting().get(1).words.equals(NativeSendBar.LIKE), "the like waits too");
             // Back out of the chat: the bar goes away.
             h.view.back();
             h.drain();
@@ -5059,8 +5059,9 @@ public final class NativeInboxViewTest {
                 next.bar.refresh();
                 next.bar.refresh();
                 check(next.sender.sent.size()==1 && next.send.isEnabled(), "the replacement screen never repeats the request");
-                String expected = outcome.equals("not_sent") ? "first body" : outcome.equals("newer") ? "second body" : "";
-                check(expected.contentEquals(next.input.getText()) && (next.mode.getVisibility()==View.VISIBLE)==outcome.equals("not_sent"),
+                boolean back = outcome.equals("not_sent") || outcome.equals("rejected");
+                String expected = back ? "first body" : outcome.equals("newer") ? "second body" : "";
+                check(expected.contentEquals(next.input.getText()) && (next.mode.getVisibility()==View.VISIBLE)==back,
                         "restore text and quote only on the same verified route with an empty input and positive refusal");
                 if (outcome.equals("unconfirmed")) {
                     check(next.status.getText().toString().contains("Not confirmed"), "a lost confirmation stays visible");

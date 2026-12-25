@@ -10,7 +10,8 @@ import org.json.JSONObject;
  * for encrypted chats, top-level {@code sends} for plain ones. Plain states are mapped onto the words
  * {@link NativeE2eeText} already knows: {@code queued}; {@code sent} (on the wire, waiting for Messenger's
  * answer) is shown as {@code sending}; {@code confirmed}; {@code failed/rejected} is {@code rejected}
- * (Messenger refused it). {@code failed/not_sent} means the write to the socket failed, which cannot prove
+ * (Messenger refused it). {@code never_left} was still waiting when the session ended.
+ * {@code failed/not_sent} means the write to the socket failed, which cannot prove
  * that nothing left the phone, so it is {@code unconfirmed} and the text is never offered back.
  */
 final class NativeSendStatus {
@@ -45,7 +46,8 @@ final class NativeSendStatus {
             case "sent": return new NativeSendFlow.Outcome("sending", null, 0);
             case "confirmed": return new NativeSendFlow.Outcome("confirmed", null, 0);
             case "failed":
-                if ("thread_changed".equals(reason) || "not_your_message".equals(reason) || "unknown_message".equals(reason) || "upload_failed".equals(reason))
+                if ("thread_changed".equals(reason) || "not_your_message".equals(reason) || "unknown_message".equals(reason) || "upload_failed".equals(reason)
+                        || "mention_changed".equals(reason) || "never_left".equals(reason))
                     return new NativeSendFlow.Outcome("not_sent", reason, 0);
                 return "rejected".equals(reason) ? new NativeSendFlow.Outcome("rejected", null, 0)
                         : new NativeSendFlow.Outcome("unconfirmed", "transmit_failed", 0);

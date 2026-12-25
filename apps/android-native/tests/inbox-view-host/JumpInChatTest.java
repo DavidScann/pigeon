@@ -34,7 +34,7 @@ public final class JumpInChatTest {
         oneBubbleFromTapToSaved();
         aReaderFurtherUpIsNotMovedByTheHandOver();
         aConfirmedMessageThatNeverComesLeavesWords();
-        aRefusedOrUnknownSendLeavesNoRow();
+        aRefusedOrUnknownSendKeepsItsWords();
         arrowButtonCountsWhatArrived();
         arrowButtonTouches();
         notificationEndsAtTheNewest();
@@ -538,7 +538,7 @@ public final class JumpInChatTest {
         }
     }
 
-    private static void aRefusedOrUnknownSendLeavesNoRow() {
+    private static void aRefusedOrUnknownSendKeepsItsWords() {
         for (String state : new String[]{"rejected", "not_sent", "unconfirmed"}) {
             try (Chat chat = new Chat(run(30, null))) {
                 int saved = chat.h.adapter.getCount();
@@ -547,8 +547,9 @@ public final class JumpInChatTest {
                 chat.h.view.refreshSend();
                 chat.settle();
                 TextView line = lineOf(chat);
-                check(chat.h.adapter.getCount() == saved && chat.h.adapter.waiting().isEmpty() && atEnd(chat),
-                        state + ": no row is left");
+                int left = state.equals("unconfirmed") ? 1 : 0;
+                check(chat.h.adapter.getCount() == saved + left && chat.h.adapter.waiting().size() == left && atEnd(chat),
+                        state + ": in the chat when nobody knows, else back in the box");
                 check(line.getVisibility() == View.VISIBLE && !"Sent".contentEquals(line.getText())
                         && line.getAccessibilityLiveRegion() == View.ACCESSIBILITY_LIVE_REGION_POLITE,
                         state + ": words, and they are read out");
