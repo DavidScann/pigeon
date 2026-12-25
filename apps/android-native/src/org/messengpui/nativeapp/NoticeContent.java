@@ -43,7 +43,7 @@ final class NoticeContent {
 
     /** What stays on a bubble's notification once its lines have been read or taken back: no message. */
     static NoticeContent seen(String title, long now) {
-        String chat = first(title, "Messenger");
+        String chat = first(title, "Messenger-rs");
         return new NoticeContent(chat, SEEN, false,
                 new ArrayList<>(Collections.singletonList(new Line(chat, SEEN, now))), now);
     }
@@ -66,7 +66,7 @@ final class NoticeContent {
         long atMs = reply != null ? reply.atMs : notices.isEmpty() ? 0 : notices.get(notices.size()-1).timestampMs;
         String status = reply == null ? null : status(reply.result);
         List<Line> lines = new ArrayList<>();
-        if (!previews) return new NoticeContent("Messenger", status == null ? "New message" : status, true, lines, atMs);
+        if (!previews) return new NoticeContent("Messenger-rs", status == null ? "New message" : status, true, lines, atMs);
         Notice received = null;
         for (Notice notice : notices) {
             boolean own = notice.senderId.equals(owner);
@@ -79,8 +79,8 @@ final class NoticeContent {
             while (lines.size() >= ActiveNotices.LINES) lines.remove(0);
             lines.add(new Line(null, reply.text == null ? status : status + "\n" + reply.text, reply.atMs));
         }
-        String title = received != null ? first(received.title, received.senderName, "Messenger")
-                : first(reply == null ? null : reply.title, "Messenger");
+        String title = received != null ? first(received.title, received.senderName, "Messenger-rs")
+                : first(reply == null ? null : reply.title, "Messenger-rs");
         String text = title;
         if (!lines.isEmpty()) {
             Line last = lines.get(lines.size()-1);

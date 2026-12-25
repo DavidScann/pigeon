@@ -31,7 +31,7 @@
         <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
         <intent><action android:name="android.media.action.VIDEO_CAPTURE" /></intent>
     </queries>
-    <application android:label="Messenger" android:icon="@mipmap/ic_launcher" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true">
+    <application android:label="Messenger-rs" android:icon="@mipmap/ic_launcher" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true">
         <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize|stateAlwaysHidden">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
@@ -102,10 +102,10 @@
         <service android:name=".MessengerSyncService" android:exported="false" android:foregroundServiceType="remoteMessaging" />
         <!-- One app-private cache file for camera capture. Not exported; the write grant comes from the
              capture intent's URI-permission flag, the same pattern FileProvider uses. -->
-        <provider android:name=".CaptureProvider" android:authorities="org.messengpui.nativeapp.capture"
+        <provider android:name=".CaptureProvider" android:authorities="moe.saltcute.messenger.rs.capture"
             android:exported="false" android:grantUriPermissions="true" />
         <!-- The one attachment being shared to another app. Not exported; only the share's read grant opens it. -->
-        <provider android:name=".SharedFileProvider" android:authorities="org.messengpui.nativeapp.share"
+        <provider android:name=".SharedFileProvider" android:authorities="moe.saltcute.messenger.rs.share"
             android:exported="false" android:grantUriPermissions="true" />
         <receiver android:name=".MessageDismissReceiver" android:exported="false" />
         <receiver android:name=".MessageActionReceiver" android:exported="false" />

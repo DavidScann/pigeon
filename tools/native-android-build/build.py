@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import zipfile
 
+# What a phone knows the app as. The Java package keeps its old name: Rust's JNI names are made from it.
+PACKAGE = "moe.saltcute.messenger.rs"
 ROOT = Path(__file__).resolve().parents[2]
 ABIS = {
     "x86_64": ("x86_64-linux-android", "x86_64-linux-android"),
@@ -83,7 +85,12 @@ def main():
             env[f"CARGO_TARGET_{target.upper().replace('-', '_')}_LINKER"] = str(compiler)
             env[f"CC_{target.replace('-', '_')}"] = str(compiler)
             env[f"AR_{target.replace('-', '_')}"] = str(tool(compiler_dir / "llvm-ar"))
-            env["RUSTFLAGS"] = "-C link-arg=-Wl,-z,max-page-size=16384"
+            # Panic messages carry source paths. The build machine's own folders stay out of the APK.
+            flags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+            for place, name in ((Path.home(), "/home"), (Path(env.get("CARGO_HOME", Path.home() / ".cargo")), "/cargo"), (ROOT, "/messenger-rs")):
+                flags.append(f"--remap-path-prefix={place}={name}")
+            env.pop("RUSTFLAGS", None)
+            env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
             features = ["--features", "shape-recorder"] if args.shape_recorder else []
             run("cargo", "build", "--profile", PROFILE, "--locked", "--offline", "-p", "messenger-android", *features, "--target", target, "--target-dir", output / "cargo", env=env)
             library.parent.mkdir(parents=True, exist_ok=True)
@@ -120,7 +127,7 @@ def main():
         head = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], cwd=ROOT, text=True).strip()
         edited = subprocess.check_output(["git", "status", "--porcelain", "-uno"], cwd=ROOT, text=True).strip()
         version = "0.1-" + head + ("-edited" if edited else "")
-        run(aapt2, "link", "-I", android_jar, "--manifest", tool(app / "AndroidManifest.xml"), "--min-sdk-version", "26", "--target-sdk-version", "35", "--version-code", "1", "--version-name", version, "--replace-version", "--java", build / "generated", "-o", base, *resource_args)
+        run(aapt2, "link", "-I", android_jar, "--manifest", tool(app / "AndroidManifest.xml"), "--min-sdk-version", "26", "--target-sdk-version", "35", "--version-code", "1", "--version-name", version, "--replace-version", "--rename-manifest-package", PACKAGE, "--rename-resources-package", PACKAGE, "--java", build / "generated", "-o", base, *resource_args)
         sources = sorted((app / "src").rglob("*.java")) + sorted((build / "generated").rglob("*.java"))
         if not sources:
             raise SystemExit("No Android Java sources found")
@@ -150,7 +157,7 @@ def main():
         run(zipalign, "-c", "-P", "16", "4", apk)
     records, source_sha = source_identity()
     metadata = {
-        "schema_version": 1, "package": "org.messengpui.nativeapp", "contract_version": 1,
+        "schema_version": 1, "package": PACKAGE, "contract_version": 1,
         "source_sha256": source_sha, "source_files": records,
         "git_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         "sdk": str(sdk), "ndk": str(ndk), "build_tools": args.build_tools, "platform": args.platform,

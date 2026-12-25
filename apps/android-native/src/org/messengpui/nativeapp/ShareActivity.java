@@ -86,7 +86,7 @@ public final class ShareActivity extends Activity {
         if (MessengerSyncState.get().phase == MessengerSyncState.Phase.RUNNING) { waiting = true; poll(); return; }
         // An exported activity must respect Disconnect, even when a session is still saved.
         if (!SyncRestartReceiver.wanted(this)) {
-            line.setText("Open Messenger and connect, then share again.");
+            line.setText("Open Messenger-rs and connect, then share again.");
             return;
         }
         line.setText("Connecting to Messenger…");
@@ -103,21 +103,21 @@ public final class ShareActivity extends Activity {
         if (MessengerSyncState.signingOut) { finish(); return; }
         switch (now.phase) {
             case NO_SESSION: case BROKEN:
-                line.setText("Open Messenger and sign in, then share again.");
+                line.setText("Open Messenger-rs and sign in, then share again.");
                 return;
             case RUNNING:
                 if (now.account != null && now.handle != 0) { open(now.account); return; }
                 break;
             case IDLE:
                 if (SystemClock.elapsedRealtime() - started >= START_GRACE_MS) {
-                    line.setText("Messenger could not connect. Try again.");
+                    line.setText("Messenger-rs could not connect. Try again.");
                     return;
                 }
                 break;
             default: break;
         }
         if (SystemClock.elapsedRealtime() - started >= START_TIMEOUT_MS) {
-            line.setText("Messenger could not connect. Try again.");
+            line.setText("Messenger-rs could not connect. Try again.");
             return;
         }
         main.postDelayed(poll, POLL_MS);
@@ -196,7 +196,7 @@ public final class ShareActivity extends Activity {
         NativeSendSetting.Store settings = NativeSendSetting.of(
                 getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE));
         if (!NativeSendSetting.allowed(settings, account)) {
-            line.setText("Sending is off. Open Messenger, tap Settings, turn on Allow sending, then share again.");
+            line.setText("Sending is off. Open Messenger-rs, tap Settings, turn on Allow sending, then share again.");
             return;
         }
         File inbox = new File(getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite");

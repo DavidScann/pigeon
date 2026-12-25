@@ -176,8 +176,8 @@ final class LockGate {
 
     private void describe() {
         boolean secure = screenLock(activity);
-        line.setText(secure ? "Messenger is locked."
-                : "This phone has no screen lock, so Messenger can’t check it’s you. Set one to open your chats.");
+        line.setText(secure ? "Messenger-rs is locked."
+                : "This phone has no screen lock, so Messenger-rs can’t check it’s you. Set one to open your chats.");
         unlock.setText(secure ? "Unlock" : "Security settings");
     }
 
@@ -189,8 +189,8 @@ final class LockGate {
     private boolean ask() {
         if (prompt != null) prompt.cancel();
         prompt = new CancellationSignal();
-        if (Build.VERSION.SDK_INT < 30) return keyguard(activity, "Unlock Messenger", UNLOCK_REQUEST);
-        Prompt.show(activity, "Unlock Messenger", prompt, flow::passed);
+        if (Build.VERSION.SDK_INT < 30) return keyguard(activity, "Unlock Messenger-rs", UNLOCK_REQUEST);
+        Prompt.show(activity, "Unlock Messenger-rs", prompt, flow::passed);
         return false;
     }
 

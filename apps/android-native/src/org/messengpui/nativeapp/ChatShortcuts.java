@@ -106,8 +106,8 @@ final class ChatShortcuts {
                     if (!info.isPinned()) continue;
                     // A pinned icon stays on the home screen: take its name and picture, then disable it.
                     pinned.add(info.getId());
-                    blank.add(new ShortcutInfo.Builder(context, info.getId()).setShortLabel("Messenger")
-                            .setLongLabel("Messenger")
+                    blank.add(new ShortcutInfo.Builder(context, info.getId()).setShortLabel("Messenger-rs")
+                            .setLongLabel("Messenger-rs")
                             .setIcon(Icon.createWithResource(context, android.R.drawable.stat_notify_chat))
                             .setExtras(new PersistableBundle()).build());
                 }

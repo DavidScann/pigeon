@@ -44,7 +44,7 @@ public final class WatchedChatsTest {
         check(emptied.lines.size() == 1 && emptied.text.equals(NoticeContent.SEEN) && emptied.expiresMs == 0
                         && emptied.lines.get(0).text.equals(NoticeContent.SEEN) && !emptied.hidden,
                 "a bubble's emptied notice holds no message");
-        check(NoticeContent.seen(null, 7).title.equals("Messenger"), "a title that is gone");
+        check(NoticeContent.seen(null, 7).title.equals("Messenger-rs"), "a title that is gone");
         System.out.println("WatchedChatsTest passed " + checks + " checks");
     }
 }

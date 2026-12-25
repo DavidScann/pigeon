@@ -51,7 +51,7 @@ final class MessageNotifier {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) return;
         NotificationChannel sync = new NotificationChannel(CHANNEL_SYNC, "Connection", NotificationManager.IMPORTANCE_LOW);
-        sync.setDescription("Shown while Messenger stays connected to receive messages");
+        sync.setDescription("Shown while Messenger-rs stays connected to receive messages");
         sync.setShowBadge(false);
         NotificationChannel messages = new NotificationChannel(CHANNEL_MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH);
         messages.setDescription("New messages");
@@ -206,7 +206,7 @@ final class MessageNotifier {
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Builder(context, CHANNEL_SYNC)
                 .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
-                .setContentTitle("Messenger")
+                .setContentTitle("Messenger-rs")
                 .setContentText(text)
                 .setOngoing(true)
                 .setShowWhen(false)
@@ -556,7 +556,7 @@ final class MessageNotifier {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return new Notification.Builder(context, CHANNEL_MESSAGES)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
-                .setContentTitle("Messenger").setContentText("New messages")
+                .setContentTitle("Messenger-rs").setContentText("New messages")
                 .setCategory(Notification.CATEGORY_MESSAGE)
                 .setGroup(GROUP).setGroupSummary(true)
                 .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
@@ -579,7 +579,7 @@ final class MessageNotifier {
         PendingIntent tap = PendingIntent.getActivity(context, 2, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         // The lock screen shows no names or text; the full notification needs an unlocked phone.
         Notification hidden = new Notification.Builder(context, CHANNEL_MESSAGES)
-                .setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle("Messenger").setContentText("New message").build();
+                .setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle("Messenger-rs").setContentText("New message").build();
         Notification.Builder builder = new Notification.Builder(context, CHANNEL_MESSAGES)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setOnlyAlertOnce(quiet)

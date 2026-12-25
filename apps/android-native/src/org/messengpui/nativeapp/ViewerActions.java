@@ -16,7 +16,7 @@ import java.io.OutputStream;
 
 /** Save to the gallery and Share, for the open attachment and for message text. Nothing is sent to a server. */
 final class ViewerActions {
-    private static final String FOLDER = "Messenger";
+    private static final String FOLDER = "Messenger-rs";
 
     private ViewerActions() {}
 

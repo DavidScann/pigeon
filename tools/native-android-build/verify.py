@@ -103,7 +103,7 @@ def verify(directory, abi, head, sources, digest):
     require(len(certs) == 1, "Expected a single signer")
     run(tools / "zipalign", "-c", "-P", "16", "4", apk)
     badging = run(tools / "aapt2", "dump", "badging", apk).splitlines()
-    require(badging[0].startswith("package: name='org.messengpui.nativeapp' ") and "compileSdkVersion='35'" in badging[0],
+    require(badging[0].startswith("package: name='moe.saltcute.messenger.rs' ") and "compileSdkVersion='35'" in badging[0],
             "Unexpected application or compile SDK")
     manifest = run(tools / "aapt2", "dump", "xmltree", "--file", "AndroidManifest.xml", apk)
     require(exported_components(manifest) == EXPORTED, "Unexpected exported component")

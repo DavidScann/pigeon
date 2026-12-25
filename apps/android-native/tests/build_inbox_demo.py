@@ -38,6 +38,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[3]
 TESTS = ROOT / "apps/android-native/tests"
 JAVA = "org.messengpui.nativeapp"
+PRODUCTION = "moe.saltcute.messenger.rs"
 ART = "assets/registration-illustration.png"
 ABIS = ("arm64-v8a", "x86_64")
 
@@ -145,7 +146,7 @@ def build(production, work, packets=False, updates=False, chat=False):
     abis = tuple(metadata["libraries"]) if chat else ABIS
     require(abis and set(abis).issubset({*ABIS, "armeabi-v7a"}), "Unknown production ABI")
     original = source("messenger-native.apk")
-    require(metadata["package"] == JAVA and sha(original.read_bytes()) == metadata["apk"]["sha256"],
+    require(metadata["package"] == PRODUCTION and sha(original.read_bytes()) == metadata["apk"]["sha256"],
             "Production APK does not match the build manifest")
     run(signer, "verify", original)
     classes = inputs("build/classes", "*.class")
