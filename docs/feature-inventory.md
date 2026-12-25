@@ -72,7 +72,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Feature | State here | Proof | Needs |
 | --- | --- | --- | --- |
 | History with own and others' bubbles, sender pictures and names | **yes** | `NativeInboxAdapter.java:201` | — |
-| Older history from the server | **partly**: plain chats page; encrypted chats page from the secure storage once restored with the PIN, not yet seen live | `NativeInboxView.java:465`, `web_connector/restore.rs` | owner, live |
+| Older history from the server | **partly**: plain chats page; encrypted chats page from the secure storage once restored with the PIN, seen live | `NativeInboxView.java:465`, `web_connector/restore.rs` | owner, live |
 | Time stamps between messages and on tap | **yes** | `NativeInboxAdapter.java:43` | — |
 | Jump to latest button | **yes** | `LatestButton.java:20` | — |
 | Swipe a message to reply | **yes** | `NativeInboxAdapter.java:201` | live |
@@ -243,7 +243,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Restrict or ignore a person | **yes**: restrict and unrestrict from details, the long press menu and Settings; restrictions made elsewhere are not seen | `inbox_restrictions.rs`, `ChatManageFlow.java` | live |
 | Report a person or chat, report a problem | **no** | ref “Report a problem” | facts |
 | Who can message you (delivery settings) † | **partly**: a row that opens Facebook's settings, as the web client does | `SettingsRows.java` | outside |
-| Secure storage and chat restore | **partly**: restore with the PIN is built and not yet run on a real account; this app does not turn storage on, change the PIN or use a 40-character code | `RestoreScreen.java`, `web_connector/restore.rs` | owner, live |
+| Secure storage and chat restore | **partly**: restore with the PIN works; some old stickers do not open and a few messages are missing; this app does not turn storage on, change the PIN or use a 40-character code | `RestoreScreen.java`, `web_connector/restore.rs` | owner, live |
 | App lock | **yes** | `AppLock.java`, `LockGate.java` | — |
 | Data saver | **yes**: on metered networks pictures load on a tap | `DataSaver.java` | live |
 | Language choice | **partly**: English text only; logged-out language sheet | `MainActivity.java:87` | owner |

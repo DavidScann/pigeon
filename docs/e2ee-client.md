@@ -387,9 +387,9 @@ The web-session thread starts the client on its own thread once the bootstrap pa
 ## Restored history (`messenger-history`)
 
 Reads the owner's own encrypted history from the account's secure storage.
-**Unverified live:** only the first lookup (a backup exists, with a PIN) was
-seen on a real account. The rest was tested against a made-up server and a
-sealer of our own.
+Seen working on a real account on 2026-12-25: PIN, joining and older pages.
+About one message in 35 could not be read and is left out, and many old
+stickers do not download; neither cause is known yet.
 
 **Settings → Restore chat history** (`RestoreScreen.java`, `RestoreView.java`,
 `RestoreHistory.java`; `web_connector/restore.rs`) goes through these steps:
@@ -410,7 +410,7 @@ sealer of our own.
    here keeps what it has, and one whose disappearing time has passed is skipped.
 
 It never resets a PIN, deletes a code, turns secure storage off or uploads a backup.
-Whether old attachments still download is unknown. "Echo" records, an older text form,
+Old photos and some stickers download; other stickers do not. "Echo" records, an older text form,
 are counted in the status detail and not shown.
 
 It reads version 2 recovery codes, the virtual device's sealed secrets, the
