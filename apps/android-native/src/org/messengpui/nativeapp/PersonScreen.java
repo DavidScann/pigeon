@@ -54,7 +54,7 @@ final class PersonScreen {
         TextView heading = ScreenParts.text(context, title, 22, palette.ink);
         heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         ScreenParts.heading(heading);
-        ScreenParts.centered(content, heading, 12);
+        ScreenParts.centered(content, heading, 16);
 
         for (String action : person.actions(id, chat != null)) {
             Runnable run;
@@ -84,11 +84,11 @@ final class PersonScreen {
         row.setOnClickListener(view -> { if (!MessengerSyncState.signingOut) run.run(); });
         ScreenParts.touchable(row);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(52));
-        row.setPadding(dp(16), dp(10), dp(16), dp(10));
+        row.setMinimumHeight(dp(note.isEmpty() ? 56 : 72));
+        row.setPadding(dp(16), dp(8), dp(16), dp(8));
         row.addView(ScreenParts.text(context, label, 16, palette.ink), new ViewGroup.LayoutParams(-1, -2));
         if (!note.isEmpty())
-            row.addView(ScreenParts.text(context, note, 13, palette.muted), new ViewGroup.LayoutParams(-1, -2));
+            row.addView(ScreenParts.text(context, note, 14, palette.muted), new ViewGroup.LayoutParams(-1, -2));
         content.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
 

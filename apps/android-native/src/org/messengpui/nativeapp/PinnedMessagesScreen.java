@@ -61,12 +61,12 @@ final class PinnedMessagesScreen {
         dialog = FullScreen.dialog(activity, palette);
         TextView back = ScreenParts.backButton(activity, this::dismiss);
         back.setTextColor(palette.link);
-        TextView title = ScreenParts.text(activity, TITLE, 21, palette.ink);
+        TextView title = ScreenParts.text(activity, TITLE, 22, palette.ink);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         ScreenParts.heading(title);
         content = FullScreen.column(activity, dialog, palette, back, title);
         ChatHeaderIcon.apply(back, ChatHeaderIcon.Icon.BACK, ScreenParts.dp(activity, 48));
-        ScreenParts.centered(content, ScreenParts.text(activity, "Loading…", 15, palette.muted), 32);
+        ScreenParts.centered(content, ScreenParts.text(activity, "Loading…", 14, palette.muted), 32);
         dialog.setOnDismissListener(d -> finished());
         FullScreen.show(dialog);
         changes = NativeInbox.Changes.observe(path, account, changed);
@@ -117,7 +117,7 @@ final class PinnedMessagesScreen {
             // A list already on screen stays.
             if (drawn != null) return;
             content.removeAllViews();
-            TextView failed = ScreenParts.text(activity, FAILED, 15, palette.muted);
+            TextView failed = ScreenParts.text(activity, FAILED, 14, palette.muted);
             failed.setFocusable(true);
             failed.setOnClickListener(v -> load());
             ScreenParts.centered(content, failed, 32);

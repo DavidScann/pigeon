@@ -90,7 +90,7 @@ final class PhotoEditor {
         header.setGravity(Gravity.CENTER_VERTICAL);
         TextView close = button("✕", "Cancel editing", this::leave);
         header.addView(close);
-        TextView title = ScreenParts.text(context, "Edit photo", 18, palette.ink);
+        TextView title = ScreenParts.text(context, "Edit photo", 22, palette.ink);
         ScreenParts.heading(title);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         undo = button("Undo", null, () -> {
@@ -126,7 +126,7 @@ final class PhotoEditor {
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
         status = ScreenParts.text(context, "", 14, palette.muted);
-        status.setPadding(dp(16), dp(6), dp(16), dp(2));
+        status.setPadding(dp(16), dp(8), dp(16), dp(2));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         column.addView(status, new LinearLayout.LayoutParams(-1, -2));
         options = new LinearLayout(context);
@@ -227,7 +227,7 @@ final class PhotoEditor {
             @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
         };
         view.setText(label);
-        view.setTextSize(15);
+        view.setTextSize(14);
         view.setTextColor(palette.link);
         view.setGravity(Gravity.CENTER);
         view.setPadding(dp(12), dp(8), dp(12), dp(8));
@@ -476,7 +476,7 @@ final class PhotoEditor {
             }
         });
         FrameLayout around = new FrameLayout(activity);
-        around.setPadding(dp(20), 0, dp(20), 0);
+        around.setPadding(dp(16), 0, dp(16), 0);
         around.addView(input);
         AlertDialog words = new ChatQuestion(activity).setTitle("Text on photo").setView(around)
                 .setNegativeButton("Cancel", (d, which) -> {

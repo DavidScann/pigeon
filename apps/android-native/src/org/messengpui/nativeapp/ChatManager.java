@@ -10,7 +10,6 @@ import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.graphics.Outline;
 import android.graphics.Typeface;
-import android.graphics.drawable.ColorDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -347,7 +346,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             column.setPadding(dp(24), dp(8), dp(24), 0);
             ImageView code = InviteLink.code(activity, link, "QR code of your link");
             if (code != null) column.addView(code, new LinearLayout.LayoutParams(-1, -2));
-            TextView shown = text(link, 15, palette.ink);
+            TextView shown = text(link, 14, palette.ink);
             shown.setTextIsSelectable(true);
             ScreenParts.inCenter(shown);
             shown.setPadding(0, dp(12), 0, dp(4));
@@ -727,7 +726,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
         };
         view.setText(label);
-        view.setTextSize(15);
+        view.setTextSize(14);
         view.setTextColor(color);
         view.setGravity(Gravity.CENTER);
         view.setMinWidth(dp(48));
@@ -761,7 +760,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.addView(action("✕", "Close members", palette.link, screen::dismiss),
                 new LinearLayout.LayoutParams(dp(56), dp(56)));
-        TextView title = text("Members", 21, palette.ink);
+        TextView title = text("Members", 22, palette.ink);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         header.addView(action("Add people", "Add people to this group", palette.link, () -> addPeople(thread)));
@@ -778,8 +777,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             }
         };
         ListView list = new ListView(activity);
-        list.setDivider(new ColorDrawable(palette.divider));
-        list.setDividerHeight(1);
+        list.setDivider(null);
         list.setAdapter(memberAdapter);
         column.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
         screen.setContentView(column);
@@ -798,7 +796,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(16), dp(4), dp(8), dp(4));
             row.setMinimumHeight(dp(56));
-            TextView circle = text("", 15, palette.ink);
+            TextView circle = text("", 14, palette.ink);
             circle.setGravity(Gravity.CENTER);
             circle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             circle.setOutlineProvider(new ViewOutlineProvider() {
@@ -810,8 +808,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             row.addView(circle, new LinearLayout.LayoutParams(dp(40), dp(40)));
             LinearLayout names = new LinearLayout(activity);
             names.setOrientation(LinearLayout.VERTICAL);
-            names.setPaddingRelative(dp(12), 0, 0, 0);
-            for (int size : new int[]{ 16, 13 }) {
+            names.setPaddingRelative(dp(16), 0, 0, 0);
+            for (int size : new int[]{ 16, 14 }) {
                 TextView line = text("", size, size == 16 ? palette.ink : palette.muted);
                 line.setSingleLine(true);
                 line.setEllipsize(TextUtils.TruncateAt.END);

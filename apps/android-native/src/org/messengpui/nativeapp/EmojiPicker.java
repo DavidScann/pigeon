@@ -76,15 +76,12 @@ final class EmojiPicker {
         query.setSingleLine(true);
         query.setHint("Search emoji");
         query.setContentDescription("Search emoji by name or symbol");
-        query.setTextColor(palette.ink);
-        query.setHintTextColor(palette.muted);
-        query.setPadding(dp(16), dp(12), dp(16), dp(12));
         query.setSaveEnabled(false);
         query.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         query.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         query.setImeOptions(EditorInfo.IME_ACTION_DONE);
         query.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(64) });
-        column.addView(query, new LinearLayout.LayoutParams(-1,-2));
+        ScreenParts.searchBox(column, query, palette, 16);
 
         HorizontalScrollView scroller = new HorizontalScrollView(activity);
         scroller.setHorizontalScrollBarEnabled(false);
@@ -94,7 +91,7 @@ final class EmojiPicker {
         grid = new GridView(activity);
         grid.setColumnWidth(dp(48));
         grid.setNumColumns(GridView.AUTO_FIT);
-        grid.setPadding(dp(10), dp(8), dp(10), dp(8));
+        grid.setPadding(dp(8), dp(8), dp(8), dp(8));
         grid.setAdapter(new BaseAdapter() {
             @Override public int getCount() { return shown.length; }
             @Override public Object getItem(int i) { return shown[i]; }

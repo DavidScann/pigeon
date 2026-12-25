@@ -87,14 +87,14 @@ final class RecentPanel extends ScrollView {
         row.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout open = new LinearLayout(getContext());
         open.setGravity(Gravity.CENTER_VERTICAL);
-        open.setPadding(dp(16), dp(6), dp(4), dp(6));
+        open.setPadding(dp(16), dp(8), dp(4), dp(8));
         open.setFocusable(true);
         TextView picture = new TextView(getContext());
         picture.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         InitialDrawable.fill(picture, thread, "");
         android.graphics.drawable.Drawable empty = picture.getBackground();
         open.addView(picture, new LinearLayout.LayoutParams(dp(40), dp(40)));
-        TextView name = text("Chat", 17, palette.ink);
+        TextView name = text("Chat", 16, palette.ink);
         name.setMaxLines(1);
         name.setEllipsize(TextUtils.TruncateAt.END);
         name.setPaddingRelative(dp(12), 0, 0, 0);

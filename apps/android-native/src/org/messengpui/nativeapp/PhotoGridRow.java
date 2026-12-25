@@ -136,7 +136,7 @@ final class PhotoGridRow {
                 pinned.setBackground(ground);
                 pinned.setTextSize(11);
                 pinned.setTextColor(host.palette().muted);
-                pinned.setPadding(dp(5), dp(1), dp(5), dp(1));
+                pinned.setPadding(dp(4), dp(1), dp(4), dp(1));
                 pinned.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
                 FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
                 corner.topMargin = dp(4);
@@ -255,7 +255,7 @@ final class PhotoGridRow {
                 reactions.setTextSize(12);
                 reactions.setTextColor(host.palette().ink);
                 reactions.setMaxLines(1);
-                reactions.setPadding(dp(6), dp(2), dp(6), dp(2));
+                reactions.setPadding(dp(8), dp(2), dp(8), dp(2));
                 FrameLayout.LayoutParams low = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
                 low.bottomMargin = dp(4);
                 low.setMarginStart(dp(4));
@@ -369,8 +369,8 @@ final class PhotoGridRow {
         date.setTextSize(12);
         container.addView(date, new LinearLayout.LayoutParams(-1, -2));
         identity = new TextView(context);
-        identity.setTextSize(13);
-        identity.setPadding(dp(12), dp(6), dp(12), dp(3));
+        identity.setTextSize(12);
+        identity.setPadding(dp(12), dp(4), dp(12), dp(4));
         identity.setMaxLines(2);
         container.addView(identity, new LinearLayout.LayoutParams(-1, -2));
         strip = new Strip();
@@ -419,8 +419,8 @@ final class PhotoGridRow {
         if (moreReaders != null) moreReaders.setTextColor(host.words(host.palette().muted));
         container.setGravity(own ? Gravity.END : Gravity.START);
         boolean start = info.start && line.top;
-        container.setPaddingRelative(info.side, dp(start ? 5 : 0), info.end, dp(2));
-        date.setPaddingRelative(Math.max(0, info.end - info.side), dp(10), Math.max(0, info.side - info.end), dp(7));
+        container.setPaddingRelative(info.side, dp(start ? 6 : 0), info.end, dp(2));
+        date.setPaddingRelative(Math.max(0, info.end - info.side), dp(8), Math.max(0, info.side - info.end), dp(8));
         date.setVisibility(info.date == null ? View.GONE : View.VISIBLE);
         date.setText(info.date == null ? "" : info.date);
         identity.setVisibility(info.name == null ? View.GONE : View.VISIBLE);
@@ -505,7 +505,7 @@ final class PhotoGridRow {
             moreReaders.setTextDirection(View.TEXT_DIRECTION_LTR);
             moreReaders.setTextSize(11);
             moreReaders.setTextColor(host.words(host.palette().muted));
-            moreReaders.setPaddingRelative(dp(3), 0, 0, 0);
+            moreReaders.setPaddingRelative(dp(4), 0, 0, 0);
             moreReaders.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             readers.addView(moreReaders, new LinearLayout.LayoutParams(-2, -2));
             LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(-2, -2);

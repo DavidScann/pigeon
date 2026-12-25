@@ -376,14 +376,14 @@ final class RecentMedia {
         };
         row.setOrientation(LinearLayout.VERTICAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(px(56));
+        row.setMinimumHeight(px(72));
         // In line with the words of the rows below, which have a picture before them.
-        row.setPaddingRelative(px(76), px(8), px(20), px(8));
+        row.setPaddingRelative(px(72), px(8), px(16), px(8));
         row.setFocusable(true);
         row.setContentDescription(label + ". " + note);
         row.setOnClickListener(tapped);
         row.addView(words(label, 16, palette.ink));
-        row.addView(words(note, 13, palette.muted));
+        row.addView(words(note, 14, palette.muted));
         return row;
     }
 

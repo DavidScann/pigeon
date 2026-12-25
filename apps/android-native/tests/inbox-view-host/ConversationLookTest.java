@@ -143,7 +143,7 @@ public final class ConversationLookTest {
             check((face(row).getVisibility() == View.VISIBLE) == expected, "picture ends a run, row " + position);
             boolean own = position == 3;
             // Our own rows keep room at the end for the state mark.
-            check(row.getPaddingStart() == (own ? 14 : 44) && row.getPaddingEnd() == (own ? 24 : 14),
+            check(row.getPaddingStart() == (own ? 16 : 52) && row.getPaddingEnd() == (own ? 28 : 16),
                     "received rows keep the picture's room, row " + position);
         }
         TextView face = face(chat.row(1));
@@ -155,7 +155,7 @@ public final class ConversationLookTest {
                 && place(face).getMarginStart() == -36, "it sits in the start padding and adds no height");
         check("c:ada".equals(chat.look.waiting.get(face)), "asked by the sender's ID");
         LinearLayout stamped = chat.row(0);
-        check(((TextView) stamped.getChildAt(0)).getPaddingEnd() == 30, "the time stays centred beside the gutter");
+        check(((TextView) stamped.getChildAt(0)).getPaddingEnd() == 36, "the time stays centred beside the gutter");
 
         // A one-to-one chat shows the other person's picture too, the header's one where the ID is the chat's.
         NativeInbox.Message direct = new NativeInbox.Message("d", "mai", "mai", "hi", 0, null, null, null, false,
@@ -226,7 +226,7 @@ public final class ConversationLookTest {
             check(quote(row).performLongClick() && identity(row).performLongClick() && chat.opened.size() == 2
                     && chat.held.size() == 2 && "r".equals(chat.held.get(0).id), "a long press is about the reply");
             check(shape(quote(row)).fillForTest() == Palette.LIGHT.quote && quote(row).getCurrentTextColor() == Palette.LIGHT.muted
-                    && quote(row).getMaxLines() == 3 && place(quote(row)).bottomMargin == -10, "muted, behind the reply");
+                    && quote(row).getMaxLines() == 3 && place(quote(row)).bottomMargin == -8, "muted, behind the reply");
             check(shape(body(row)).strokeWidthForTest() == 2
                     && shape(body(row)).strokeColorForTest() == Palette.LIGHT.background, "the reply stands off the quote");
         }
@@ -349,7 +349,7 @@ public final class ConversationLookTest {
         LinearLayout row = chat.row(0);
         row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         // The row is padded and the picture placed by start and end, which Android mirrors.
-        check(row.getPaddingStart() == 44 && place(face(row)).getMarginStart() == -36, "mirrored by the framework");
+        check(row.getPaddingStart() == 52 && place(face(row)).getMarginStart() == -36, "mirrored by the framework");
         check(identity(row).getTextAlignment() == View.TEXT_ALIGNMENT_VIEW_START, "a name keeps to its picture's side");
         body(row).setTop(0);
         touch(row, MotionEvent.ACTION_DOWN, 100, 0);
@@ -560,7 +560,7 @@ public final class ConversationLookTest {
         chat.adapter.accent = 0xff112233;
         StateMark mark = mark(chat.row(0));
         check(place(mark).width == 14 && place(mark).height == 14 && place(mark).topMargin == -14
-                && place(mark).getMarginEnd() == -19, "in the end padding, adding no height");
+                && place(mark).getMarginEnd() == -20, "in the end padding, adding no height");
         check(mark.getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 && mark.getContentDescription() == null && !mark.isClickable(), "the picture says nothing by itself");
         mark.layout(0, 0, 14, 14);
@@ -644,7 +644,7 @@ public final class ConversationLookTest {
             check(place(face).width == 14 && place(face).height == 14 && face.getContentDescription() == null
                     && face.getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO, "small and silent");
         }
-        check(place(readers(row)).getMarginEnd() == -19, "in the mark's column");
+        check(place(readers(row)).getMarginEnd() == -20, "in the mark's column");
 
         // A recycled row lets go of the pictures it no longer shows.
         chat.row(1, row);
@@ -676,7 +676,7 @@ public final class ConversationLookTest {
         TextView body = (TextView) row.getChildAt(3);
         check("on its way".contentEquals(body.getText())
                 && "You. on its way. Sending".contentEquals(body.getContentDescription())
-                && mark(row).state() == StateMark.SENDING && row.getPaddingEnd() == 24, "an empty ring beside it");
+                && mark(row).state() == StateMark.SENDING && row.getPaddingEnd() == 28, "an empty ring beside it");
         check(marked(chat, 0) == StateMark.DELIVERED, "the saved message keeps its mark");
         // A new page of rows keeps it last, and it goes when the send ends.
         chat.adapter.submit(NativeInboxController.Screen.HISTORY,

@@ -85,6 +85,11 @@ final class ThemeLook {
         quoteInk = better(new int[]{ over(under, behind, 0x99) });
     }
 
+    /** Times and names keep their usual quieter color where it is readable on the whole background. */
+    int onGround(int usual) {
+        return picture.isEmpty() && background.length > 0 && lowest(usual, background) >= READABLE ? usual : groundInk;
+    }
+
     /** A theme's color for a part as it looks on what is under it, or {@code usual} where it has none. */
     private static int part(int color, int under, int usual) {
         return color == 0 ? usual : over(color | BLACK, under, color >>> 24);

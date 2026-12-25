@@ -5,7 +5,6 @@ import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Typeface;
-import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -158,8 +157,8 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         close.setContentDescription(pick == null ? "Close new message" : "Close " + pick.title);
         close.setFocusable(true);
         close.setOnClickListener(v -> dialog.dismiss());
-        header.addView(close, new LinearLayout.LayoutParams(dp(56), dp(56)));
-        TextView title = text(pick == null ? "New message" : pick.title, 21, palette.ink);
+        header.addView(close, new LinearLayout.LayoutParams(dp(56), dp(64)));
+        TextView title = text(pick == null ? "New message" : pick.title, 22, palette.ink);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         column.addView(header);
@@ -168,9 +167,6 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         query.setSingleLine(true);
         query.setHint("Name");
         query.setContentDescription("Search people by name");
-        query.setTextColor(palette.ink);
-        query.setHintTextColor(palette.muted);
-        query.setPadding(dp(16), dp(12), dp(16), dp(12));
         query.setSaveEnabled(false);
         query.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         query.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -181,7 +177,7 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
             public void onTextChanged(CharSequence s, int start, int before, int count) {}
             public void afterTextChanged(Editable value) { flow.query(value.toString()); }
         });
-        column.addView(query, new LinearLayout.LayoutParams(-1, -2));
+        ScreenParts.searchBox(column, query, palette, 16);
 
         if (newGroup != null) {
             TextView group = new TextView(activity) {
@@ -220,8 +216,7 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
             }
         };
         ListView list = new ListView(activity);
-        list.setDivider(new ColorDrawable(palette.divider));
-        list.setDividerHeight(1);
+        list.setDivider(null);
         list.setAdapter(adapter);
         list.setOnItemClickListener((parent, view, index, id) -> {
             // A row recycled since it was drawn must not pick someone else.
@@ -266,9 +261,9 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
             ((TextView) recycled).setText(label);
             return recycled;
         }
-        TextView heading = text(label, 13, palette.muted);
+        TextView heading = text(label, 14, palette.muted);
         heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        heading.setPadding(dp(16), dp(16), dp(16), dp(6));
+        heading.setPadding(dp(16), dp(16), dp(16), dp(8));
         if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         return heading;
     }
@@ -278,23 +273,23 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         if (row == null) {
             row = new LinearLayout(activity);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(16), dp(10), dp(16), dp(10));
+            row.setPadding(dp(16), dp(8), dp(16), dp(8));
             row.setMinimumHeight(dp(56));
-            TextView circle = text("", 15, palette.ink);
+            TextView circle = text("", 14, palette.ink);
             circle.setGravity(Gravity.CENTER);
             circle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             row.addView(circle, new LinearLayout.LayoutParams(dp(40), dp(40)));
             LinearLayout words = new LinearLayout(activity);
             words.setOrientation(LinearLayout.VERTICAL);
-            words.setPaddingRelative(dp(12), 0, 0, 0);
-            for (int size : new int[]{ 16, 13 }) {
+            words.setPaddingRelative(dp(16), 0, 0, 0);
+            for (int size : new int[]{ 16, 14 }) {
                 TextView line = text("", size, size == 16 ? palette.ink : palette.muted);
                 line.setSingleLine(true);
                 line.setEllipsize(TextUtils.TruncateAt.END);
                 words.addView(line);
             }
             row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-            TextView mark = text("✓", 18, palette.link);
+            TextView mark = text("✓", 16, palette.link);
             mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             row.addView(mark);
         }

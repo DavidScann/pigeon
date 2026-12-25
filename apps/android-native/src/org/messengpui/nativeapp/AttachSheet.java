@@ -27,16 +27,16 @@ final class AttachSheet {
         sheet.setOrientation(LinearLayout.VERTICAL);
         sheet.setPadding(0, px(8, density), 0, px(12, density));
         TextView title = text(context, heading, 14, palette.muted);
-        title.setPadding(px(20, density), px(8, density), px(20, density), px(8, density));
+        title.setPadding(px(16, density), px(8, density), px(16, density), px(8, density));
         sheet.addView(title, new LinearLayout.LayoutParams(-1, -2));
         for (AttachChoices.Choice choice : choices) {
             LinearLayout row = new LinearLayout(context) {
                 @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
             };
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setMinimumHeight(px(56, density));
-            row.setPadding(px(20, density), px(8, density), px(20, density), px(8, density));
-            row.setContentDescription(choice.label + ". " + choice.note);
+            row.setMinimumHeight(px(choice.note.isEmpty() ? 56 : 72, density));
+            row.setPadding(px(16, density), px(8, density), px(16, density), px(8, density));
+            row.setContentDescription(choice.note.isEmpty() ? choice.label : choice.label + ". " + choice.note);
             row.setFocusable(true);
             row.setOnClickListener(v -> chosen.accept(choice.kind));
             View picture = new View(context);
@@ -45,7 +45,7 @@ final class AttachSheet {
             LinearLayout words = new LinearLayout(context);
             words.setOrientation(LinearLayout.VERTICAL);
             words.addView(text(context, choice.label, 16, palette.ink));
-            words.addView(text(context, choice.note, 13, palette.muted));
+            if (!choice.note.isEmpty()) words.addView(text(context, choice.note, 14, palette.muted));
             LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(0, -2, 1);
             beside.setMarginStart(px(16, density));
             row.addView(words, beside);
@@ -63,7 +63,7 @@ final class AttachSheet {
         dialog.setContentView(scroll);
         GradientDrawable background = new GradientDrawable();
         background.setColor(palette.background);
-        float corner = 16 * density;
+        float corner = 28 * density;
         background.setCornerRadii(new float[]{corner, corner, corner, corner, 0, 0, 0, 0});
         Window window = dialog.getWindow();
         window.setBackgroundDrawable(background);

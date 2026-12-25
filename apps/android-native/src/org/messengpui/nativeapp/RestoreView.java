@@ -38,7 +38,7 @@ final class RestoreView {
         this.palette = palette;
         Context context = content.getContext();
         int side = ScreenParts.dp(context, 16);
-        TextView explain = ScreenParts.text(context, RestoreHistory.EXPLAIN, 15, palette.muted);
+        TextView explain = ScreenParts.text(context, RestoreHistory.EXPLAIN, 14, palette.muted);
         explain.setPadding(side, side, side, 0);
         content.addView(explain, new LinearLayout.LayoutParams(-1, -2));
         line = ScreenParts.text(context, "", 16, palette.ink);

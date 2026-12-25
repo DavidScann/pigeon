@@ -86,7 +86,7 @@ final class StickerShelf {
         TextView line = new TextView(activity);
         line.setTextColor(palette.muted);
         line.setGravity(Gravity.CENTER);
-        line.setPadding(dp(18), dp(6), dp(18), dp(6));
+        line.setPadding(dp(16), dp(8), dp(16), dp(8));
         line.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         return line;
     }
@@ -309,7 +309,7 @@ final class StickerShelf {
         field.setInputType(InputType.TYPE_CLASS_TEXT);
         field.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         field.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(100) });
-        column.addView(field);
+        ScreenParts.searchBox(column, field, palette, 0);
         TextView status = line();
         status.setVisibility(View.GONE);
         column.addView(status);

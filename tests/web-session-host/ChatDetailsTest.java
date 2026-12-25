@@ -205,7 +205,7 @@ public final class ChatDetailsTest {
             for (ChatDetails.Section section : details.sections)
                 for (ChatDetails.Item row : section.rows) {
                     if (row.id != ChatDetails.Id.THEME && row.id != ChatDetails.Id.QUICK_REACTION) continue;
-                    check(row.note.endsWith(row.action == null ? ChatDetails.EITHER : ChatDetails.THIS_DEVICE),
+                    check(row.note.endsWith(ChatDetails.THIS_DEVICE) == (row.action != null),
                             "the row says whom it affects " + shape);
                 }
 
@@ -358,7 +358,7 @@ public final class ChatDetailsTest {
                 "Chat color on this device only", "Theme for everyone in the chat")), "theme choices");
         check(labels(row(open, ChatDetails.Id.QUICK_REACTION).choices).equals(Arrays.asList(
                 "Quick reaction on this device only", "Quick reaction for everyone in the chat")), "emoji choices");
-        check((THUMB + " · " + ChatDetails.EITHER).equals(row(open, ChatDetails.Id.QUICK_REACTION).note),
+        check(THUMB.equals(row(open, ChatDetails.Id.QUICK_REACTION).note),
                 "the current emoji is shown");
         check(labels(row(open, ChatDetails.Id.MUTE).choices).equals(Arrays.asList(
                 "Mute messages on this device only", "Mute on your account (all devices)")), "mute choices");

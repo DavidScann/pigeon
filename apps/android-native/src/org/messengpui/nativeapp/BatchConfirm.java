@@ -101,7 +101,7 @@ final class BatchConfirm {
             words.setPaddingRelative(gap + gap / 2, 0, gap, 0);
             TextView name = new TextView(activity);
             name.setText(item.name);
-            name.setTextSize(15);
+            name.setTextSize(16);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             words.addView(name);
@@ -112,12 +112,12 @@ final class BatchConfirm {
                     + (item.size < 0 ? item.note : android.text.format.Formatter.formatFileSize(activity, item.size)
                     + (item.note == null ? "" : " \u00b7 " + item.note))
                     + (converted ? " \u00b7 Sent as a short video" : ""));
-            size.setTextSize(13);
+            size.setTextSize(14);
             words.addView(size);
             if (!item.clean && !converted) {
                 TextView warning = new TextView(activity);
                 warning.setText("May include location or other metadata");
-                warning.setTextSize(13);
+                warning.setTextSize(14);
                 warning.setTextColor(palette.danger);
                 words.addView(warning);
             }
@@ -141,7 +141,7 @@ final class BatchConfirm {
             TextView left = new TextView(activity);
             left.setText("Skipped " + skipped + " (unreadable, animated over 8 MB, or over "
                     + limit / 1_000_000 + " MB).");
-            left.setTextSize(13);
+            left.setTextSize(14);
             left.setPadding(0, gap, 0, 0);
             column.addView(left);
         }

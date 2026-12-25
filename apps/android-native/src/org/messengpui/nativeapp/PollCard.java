@@ -45,7 +45,7 @@ final class PollCard extends LinearLayout {
         this.palette = palette;
         this.voters = voters;
         setOrientation(VERTICAL);
-        setPadding(dp(14), dp(12), dp(14), dp(12));
+        setPadding(dp(16), dp(12), dp(16), dp(12));
         setBackground(rounded(palette.incoming));
         render();
     }
@@ -62,7 +62,7 @@ final class PollCard extends LinearLayout {
     private GradientDrawable rounded(int color) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(color);
-        shape.setCornerRadius(dp(19));
+        shape.setCornerRadius(dp(18));
         return shape;
     }
 
@@ -87,7 +87,7 @@ final class PollCard extends LinearLayout {
             CheckBox box = new CheckBox(getContext());
             box.setTextAlignment(TEXT_ALIGNMENT_VIEW_START);
             box.setText(choice.mine ? choice.text + "  ✓ your vote" : choice.text);
-            box.setTextSize(15);
+            box.setTextSize(14);
             box.setTextColor(palette.ink);
             box.setMinHeight(dp(48));
             box.setButtonTintList(ColorStateList.valueOf(palette.linkStrong));
@@ -101,7 +101,7 @@ final class PollCard extends LinearLayout {
             bar.setProgressTintList(ColorStateList.valueOf(palette.linkStrong));
             addView(bar, new LayoutParams(-1, dp(6)));
             TextView count = text(Polls.count(choice.votes), 12, palette.secondary);
-            count.setPadding(0, dp(2), 0, dp(6));
+            count.setPadding(0, dp(2), 0, dp(8));
             if (!choice.voters.isEmpty()) {
                 count.setText(Polls.count(choice.votes) + " · who voted");
                 count.setMinHeight(dp(48));

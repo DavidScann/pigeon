@@ -56,7 +56,7 @@ final class SettingsScreen implements SettingsList.Host {
         dialog = FullScreen.dialog(activity, palette);
         TextView back = ScreenParts.backButton(activity, this::dismiss);
         back.setTextColor(palette.link);
-        TextView title = ScreenParts.text(activity, "Settings", 21, palette.ink);
+        TextView title = ScreenParts.text(activity, "Settings", 22, palette.ink);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         ScreenParts.heading(title);
         // The views take the activity's theme, which colors the switches as the rest of the app.

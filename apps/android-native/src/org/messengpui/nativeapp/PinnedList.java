@@ -25,11 +25,11 @@ final class PinnedList {
             LongFunction<String> time, Consumer<NativeInbox.Message> open, Consumer<String> unpin) {
         Context context = content.getContext();
         if (pins.length == 0) {
-            TextView title = ScreenParts.text(context, EMPTY_TITLE, 18, palette.ink);
+            TextView title = ScreenParts.text(context, EMPTY_TITLE, 16, palette.ink);
             title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
             ScreenParts.heading(title);
             ScreenParts.centered(content, title, 48);
-            ScreenParts.centered(content, ScreenParts.text(context, EMPTY, 15, palette.muted), 8);
+            ScreenParts.centered(content, ScreenParts.text(context, EMPTY, 14, palette.muted), 8);
             return;
         }
         for (NativeInbox.Message pin : pins) {
@@ -52,21 +52,21 @@ final class PinnedList {
                 String who = pin.senderId.equals(owner) ? "You" : pin.sender();
                 String said = pin.display();
                 String when = time.apply(pin.timestampMs);
-                TextView name = line(context, who, 15, palette.ink);
+                TextView name = line(context, who, 16, palette.ink);
                 name.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
                 words.addView(name);
-                TextView excerpt = line(context, said, 15, palette.ink);
+                TextView excerpt = line(context, said, 14, palette.ink);
                 excerpt.setMaxLines(3);
                 excerpt.setEllipsize(TextUtils.TruncateAt.END);
                 words.addView(excerpt);
-                words.addView(line(context, when, 13, palette.muted));
+                words.addView(line(context, when, 12, palette.muted));
                 words.setContentDescription(who + ". " + said + ". " + when + ". Show in chat");
                 words.setOnClickListener(v -> open.accept(pin));
                 ScreenParts.touchable(words);
                 spoken = "Unpin message from " + who + ": " + said;
             } else {
                 // Read as the plain text it is: a description on its holder would say it twice.
-                words.addView(ScreenParts.text(context, UNAVAILABLE, 15, palette.muted));
+                words.addView(ScreenParts.text(context, UNAVAILABLE, 14, palette.muted));
                 spoken = "Unpin unavailable message";
             }
             row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
@@ -74,7 +74,7 @@ final class PinnedList {
                 @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
             };
             button.setText("Unpin");
-            button.setTextSize(15);
+            button.setTextSize(14);
             button.setTextColor(palette.linkStrong);
             button.setGravity(Gravity.CENTER);
             button.setMinWidth(ScreenParts.dp(context, 64));

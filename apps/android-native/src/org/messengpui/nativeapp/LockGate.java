@@ -143,7 +143,7 @@ final class LockGate {
         root.setGravity(Gravity.CENTER);
         root.setBackgroundColor(palette.background);
         root.setFitsSystemWindows(true);
-        line = ScreenParts.text(activity, "", 17, palette.ink);
+        line = ScreenParts.text(activity, "", 16, palette.ink);
         line.setGravity(Gravity.CENTER);
         line.setPadding(pad, pad, pad, pad);
         root.addView(line);

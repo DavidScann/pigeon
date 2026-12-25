@@ -1085,9 +1085,9 @@ final class ChatMedia {
 
     private void paintTitle(TextView title, Bitmap image) {
         BitmapDrawable drawable = new BitmapDrawable(activity.getResources(), image);
-        int edge = dp(32);
+        int edge = dp(NativeInboxView.FACE_DP);
         drawable.setBounds(0, 0, edge, edge);
-        title.setCompoundDrawablePadding(dp(10));
+        title.setCompoundDrawablePadding(dp(8));
         title.setCompoundDrawablesRelative(drawable, null, null, null);
     }
 

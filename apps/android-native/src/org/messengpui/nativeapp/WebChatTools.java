@@ -1765,7 +1765,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 params.height = size;
                 send.setLayoutParams(params);
             }
-            send.setPadding(editing ? dp(10) : 0,0,editing ? dp(10) : 0,0);
+            send.setPadding(editing ? dp(8) : 0,0,editing ? dp(8) : 0,0);
         }
     }
 
@@ -2077,8 +2077,8 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public void styleTools(TextView camera, TextView gallery) {
-        ChatHeaderIcon.apply(camera, ChatHeaderIcon.Icon.CAMERA, dp(44));
-        ChatHeaderIcon.apply(gallery, ChatHeaderIcon.Icon.PHOTOS, dp(44));
+        ChatHeaderIcon.apply(camera, ChatHeaderIcon.Icon.CAMERA, dp(48));
+        ChatHeaderIcon.apply(gallery, ChatHeaderIcon.Icon.PHOTOS, dp(48));
     }
 
     /** A sheet for one chat and composer generation. A choice made after either changed does nothing. */

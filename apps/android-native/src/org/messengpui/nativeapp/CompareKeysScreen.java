@@ -39,7 +39,7 @@ final class CompareKeysScreen {
         context = dialog.getContext();
         TextView back = ScreenParts.backButton(context, this::dismiss);
         back.setTextColor(palette.link);
-        TextView title = ScreenParts.text(context, CompareKeys.ENTRY_NOTE, 21, palette.ink);
+        TextView title = ScreenParts.text(context, CompareKeys.ENTRY_NOTE, 22, palette.ink);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         ScreenParts.heading(title);
         content = FullScreen.column(context, dialog, palette, back, title);
@@ -90,7 +90,7 @@ final class CompareKeysScreen {
     }
 
     private TextView line(String value) {
-        TextView view = ScreenParts.text(context, value, 15, palette.muted);
+        TextView view = ScreenParts.text(context, value, 14, palette.muted);
         view.setPadding(ScreenParts.dp(context, 16), ScreenParts.dp(context, 16), ScreenParts.dp(context, 16), 0);
         content.addView(view, new LinearLayout.LayoutParams(-1, -2));
         return view;

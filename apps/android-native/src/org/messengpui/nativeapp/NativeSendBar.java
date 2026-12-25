@@ -155,7 +155,7 @@ final class NativeSendBar {
         line.setPadding(dp(16), dp(4), dp(16), 0);
         contextRow = new LinearLayout(context);
         contextRow.setGravity(Gravity.CENTER_VERTICAL);
-        contextRow.setPadding(dp(16), 0, dp(4), 0);
+        contextRow.setPadding(dp(16), dp(4), dp(4), dp(4));
         contextRow.setBackgroundColor(palette.surface);
         contextText = new TextView(context);
         contextText.setTextSize(14);
@@ -189,7 +189,7 @@ final class NativeSendBar {
         root.addView(status);
         LinearLayout bar = new LinearLayout(context);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(14), dp(5), dp(4), dp(7));
+        bar.setPadding(dp(4), dp(8), dp(4), dp(8));
         input = new EditText(context) {
             @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(info);
@@ -225,7 +225,7 @@ final class NativeSendBar {
         input.setTextColor(palette.ink);
         input.setHintTextColor(palette.muted);
         field.setColor(palette.surface);
-        field.setCornerRadius(dp(23));
+        field.setCornerRadius(dp(24));
         input.setBackground(field);
         input.setPadding(dp(16), dp(12), dp(16), dp(12));
         input.addTextChangedListener(new TextWatcher() {
@@ -253,27 +253,29 @@ final class NativeSendBar {
         if (features != null) {
             attach = tool("＋", ATTACH);
             attach.setOnClickListener(v -> attachPressed());
-            bar.addView(attach, touch(attach, 44));
+            bar.addView(attach, touch(attach, 48));
             camera = tool("", "Open camera");
             camera.setOnClickListener(v -> take(false));
-            bar.addView(camera, touch(camera, 44));
+            bar.addView(camera, touch(camera, 48));
             gallery = tool("", "Open photo gallery");
             gallery.setOnClickListener(v -> take(true));
-            bar.addView(gallery, touch(gallery, 44));
+            bar.addView(gallery, touch(gallery, 48));
             // The mic and its discard control stand before the box. They show only for an
             // enabled chat, and only while the box is empty or a recording is in flight.
             micCancel = tool(DISCARD, "Discard the voice note");
             micCancel.setTextSize(22);
             micCancel.setVisibility(View.GONE);
             micCancel.setOnClickListener(v -> { if (features != null) features.voiceDiscard(); });
-            bar.addView(micCancel, touch(micCancel, 36));
+            bar.addView(micCancel, touch(micCancel, 48));
             mic = tool(RECORD, "Record voice message");
             mic.setVisibility(View.GONE);
             mic.setOnClickListener(v -> { if (features != null && ready() && flow.canSend()) features.voice(thread, NativeSendBar.this); });
             holdable(mic);
-            bar.addView(mic, touch(mic, 44));
+            bar.addView(mic, touch(mic, 48));
         }
-        bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(0, -2, 1);
+        box.setMarginStart(dp(12));
+        bar.addView(input, box);
         if (features != null) {
             // The emoji key lies over the end of the box, whose text stops before it.
             emojis = tool("☺", "Insert emoji");
@@ -290,7 +292,9 @@ final class NativeSendBar {
         send.setTextSize(16);
         send.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         send.setGravity(Gravity.CENTER);
-        send.setPadding(dp(14), dp(15), dp(14), dp(15));
+        send.setPadding(dp(12), dp(12), dp(12), dp(12));
+        send.setMinWidth(dp(48));
+        send.setMinHeight(dp(48));
         send.setFocusable(true);
         send.setOnClickListener(view -> press());
         sizable(send);
@@ -570,6 +574,14 @@ final class NativeSendBar {
         attach.setEnabled(enabled);
         attach.setTextColor(enabled ? accent : quiet());
         emojis.setContentDescription(panelOpen() ? "Show keyboard" : "Insert emoji");
+        // With no key before it the box keeps the screen's side margin itself.
+        boolean first = true;
+        for (TextView key : new TextView[]{attach, camera, gallery, micCancel, mic}) first &= key.getVisibility() == View.GONE;
+        LinearLayout.LayoutParams box = (LinearLayout.LayoutParams) input.getLayoutParams();
+        int start = first ? dp(12) : 0;
+        if (box.getMarginStart() == start) return;
+        box.setMarginStart(start);
+        input.setLayoutParams(box);
     }
 
     /** Keeps the sticker tab on the chat and composer generation that is open now. */
@@ -671,7 +683,7 @@ final class NativeSendBar {
         micCancel.setVisibility(isRecording ? View.VISIBLE : View.GONE);
         if (isRecording) {
             mic.setText(elapsed == null ? "0:00" : elapsed);
-            mic.setTextSize(15);
+            mic.setTextSize(14);
             mic.setContentDescription("Stop the voice note and review it");
         } else {
             mic.setText(RECORD);
@@ -804,7 +816,16 @@ final class NativeSendBar {
     /** Writes the line over the box again, as once the open messages are read and can name someone. */
     void nameReply() {
         String line = editing() ? "Editing message" : quote == null ? "" : replying() + "\n" + quote.excerpt;
-        if (!line.contentEquals(contextText.getText())) contextText.setText(line);
+        if (line.contentEquals(contextText.getText())) return;
+        int end = line.indexOf('\n');
+        if (end < 0) {
+            contextText.setText(line);
+            return;
+        }
+        // Who is answered stands out from what they said.
+        android.text.SpannableString shown = new android.text.SpannableString(line);
+        shown.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), 0, end, 0);
+        contextText.setText(shown);
     }
 
     private String replying() {
@@ -1061,7 +1082,7 @@ final class NativeSendBar {
             held.setTextSize(14);
             held.setTextColor(palette.muted);
             held.setGravity(Gravity.CENTER);
-            held.setPadding(dp(16), dp(14), dp(16), dp(16));
+            held.setPadding(dp(16), dp(16), dp(16), dp(16));
             held.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             parent.addView(held, new LinearLayout.LayoutParams(-1, -2));
         }

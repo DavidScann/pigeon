@@ -64,11 +64,31 @@ final class ScreenParts {
             view.setBackgroundResource(touch.resourceId);
     }
 
+    /** A search box drawn as the chat list's: a filled capsule, in from the edges by {@code side} dp. */
+    static void searchBox(LinearLayout column, android.widget.EditText box, Palette palette, int side) {
+        Context context = column.getContext();
+        GradientDrawable capsule = new GradientDrawable();
+        capsule.setColor(palette.surface);
+        capsule.setCornerRadius(dp(context, 24));
+        box.setBackground(capsule);
+        box.setTextSize(16);
+        box.setTextColor(palette.ink);
+        box.setHintTextColor(palette.muted);
+        box.setMinHeight(dp(context, 48));
+        box.setPadding(dp(context, 16), dp(context, 12), dp(context, 16), dp(context, 12));
+        LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(-1, -2);
+        place.setMarginStart(dp(context, side));
+        place.setMarginEnd(dp(context, side));
+        place.topMargin = dp(context, 4);
+        place.bottomMargin = dp(context, 8);
+        column.addView(box, place);
+    }
+
     /** The bold line over a group of rows. */
     static TextView sectionHeading(Context context, String value, int color) {
         TextView view = text(context, value, 14, color);
         view.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        view.setPadding(dp(context, 16), dp(context, 20), dp(context, 16), dp(context, 4));
+        view.setPadding(dp(context, 16), dp(context, 24), dp(context, 16), dp(context, 8));
         heading(view);
         return view;
     }
@@ -77,7 +97,7 @@ final class ScreenParts {
     static void centered(LinearLayout content, TextView view, int top) {
         Context context = content.getContext();
         inCenter(view);
-        view.setPadding(dp(context, 24), dp(context, top), dp(context, 24), 0);
+        view.setPadding(dp(context, 16), dp(context, top), dp(context, 16), 0);
         content.addView(view, new LinearLayout.LayoutParams(-1, -2));
     }
 
@@ -99,6 +119,7 @@ final class ScreenParts {
         picture.setClipToOutline(true);
         LinearLayout.LayoutParams round = new LinearLayout.LayoutParams(dp(context, 96), dp(context, 96));
         round.gravity = Gravity.CENTER_HORIZONTAL;
+        round.topMargin = dp(context, 16);
         content.addView(picture, round);
         return picture;
     }

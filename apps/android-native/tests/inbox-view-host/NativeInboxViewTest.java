@@ -117,7 +117,7 @@ public final class NativeInboxViewTest {
         final NativeInboxController controller = new NativeInboxController(
                 "/fixture/inbox.sqlite", "local-owner", this, worker::add, ui::add, 2, null);
         final NativeInboxView view;
-        final TextView back, messages, latest, find, submit, title, banner, status, retry, newer, match, more, searchMessages;
+        final TextView back, face, messages, latest, find, submit, title, banner, status, retry, newer, match, more, searchMessages;
         final EditText search;
         final ListView rows;
         final LatestButton down;
@@ -160,10 +160,11 @@ public final class NativeInboxViewTest {
             bar = (LinearLayout) root.getChildAt(0);
             LinearLayout header = (LinearLayout) bar.getChildAt(0);
             back = (TextView) header.getChildAt(0);
-            messages = (TextView) header.getChildAt(2);
-            latest = (TextView) header.getChildAt(3);
-            find = (TextView) header.getChildAt(4);
-            LinearLayout titles = (LinearLayout) header.getChildAt(1);
+            face = (TextView) header.getChildAt(1);
+            messages = (TextView) header.getChildAt(3);
+            latest = (TextView) header.getChildAt(4);
+            find = (TextView) header.getChildAt(5);
+            LinearLayout titles = (LinearLayout) header.getChildAt(2);
             title = (TextView) titles.getChildAt(0);
             banner = (TextView) (titles.getChildCount() > 1 ? titles : bar).getChildAt(1);
             LinearLayout searching = (LinearLayout) root.getChildAt(1);
@@ -4573,16 +4574,16 @@ public final class NativeInboxViewTest {
                     NativeInbox.Message team = new NativeInbox.Message("team", "team", "local-owner", "Dinner?",
                             1000, null, null, "Team", encrypted, 0, null, true);
                     h.complete(null, null, page(null, team));
-                    check(h.title.getCompoundDrawablesRelative()[0] == null, "the list's title has no picture");
+                    check(h.face.getCompoundDrawablesRelative()[0] == null, "the list's title has no picture");
                     h.row(0, null).performClick();
                     h.drain();
                     h.complete("team", null, page(null, team));
                     session.checks.remove(0).accept(encrypted ? Kind.ENCRYPTED : Kind.PLAIN);
-                    Object drawn = h.title.getCompoundDrawablesRelative()[0];
+                    Object drawn = h.face.getCompoundDrawablesRelative()[0];
                     check(drawn instanceof InitialDrawable, "a chat without a picture shows its initial");
                     InitialDrawable initial = (InitialDrawable) drawn;
                     check("T".equals(initial.letter) && initial.color == NativeInboxAdapter.avatarColor("team")
-                            && initial.getBounds().width() == 32, "the list's initial and color");
+                            && initial.getBounds().width() == NativeInboxView.FACE_DP, "the list's initial and color");
                     android.graphics.Canvas canvas = new android.graphics.Canvas();
                     initial.draw(canvas);
                     check(canvas.drawn.toString().contains("circle " + Integer.toHexString(initial.color))
@@ -4600,15 +4601,17 @@ public final class NativeInboxViewTest {
                     // A picture replaces the initial, and a removed one gives way to it again.
                     look.picture = new android.graphics.drawable.Drawable();
                     h.view.refreshAppearance();
-                    check(h.title.getCompoundDrawablesRelative()[0] == look.picture, "the chat's picture");
+                    check(h.face.getCompoundDrawablesRelative()[0] == look.picture, "the chat's picture");
+                    check(h.face.isClickable() && h.rows.getPaddingBottom() == 8,
+                            "it opens the details too, and the newest message keeps clear of the box");
                     look.picture = null;
                     h.view.refreshAppearance();
-                    check(h.title.getCompoundDrawablesRelative()[0] instanceof InitialDrawable,
+                    check(h.face.getCompoundDrawablesRelative()[0] instanceof InitialDrawable,
                             "a removed picture leaves the initial");
 
                     h.view.back();
                     h.drain();
-                    check(h.title.getCompoundDrawablesRelative()[0] == null
+                    check(h.face.getCompoundDrawablesRelative()[0] == null
                             && look.asked.get(look.asked.size() - 1) == null, "the list lets go of the chat's picture");
                 } finally {
                     senderForNext = null;

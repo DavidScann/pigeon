@@ -29,7 +29,7 @@ final class ReadableCard extends LinearLayout {
         setOrientation(VERTICAL);
         box.setCornerRadius(16 * density);
         setBackground(box);
-        setPadding(dp(14), dp(10), dp(14), dp(10));
+        setPadding(dp(16), dp(12), dp(16), dp(12));
     }
 
     private int dp(int n) { return Math.round(density * n); }
@@ -47,7 +47,7 @@ final class ReadableCard extends LinearLayout {
     }
 
     private TextView title(String value, Palette palette, String said) {
-        TextView title = line(value, 15, palette.ink);
+        TextView title = line(value, 14, palette.ink);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         // A screen reader hears whose card this is before what is on it.
         title.setContentDescription(said + value);
@@ -61,8 +61,10 @@ final class ReadableCard extends LinearLayout {
         box.setColor(background);
         title(place.title(), palette, said + (place.live ? "Live location. " : "Location. "));
         if (!place.detail().isEmpty()) line(place.detail(), 14, palette.ink);
-        if (place.live) line(place.liveLine(received), 13, palette.secondary);
+        if (place.live) line(place.liveLine(received), 14, palette.secondary);
         open = button(ReadableContent.OPEN_MAPS, palette, tapped);
+        // The button brings its own room below its word.
+        setPadding(dp(16), dp(12), dp(16), tapped == null ? dp(12) : 0);
     }
 
     private TextView button(String value, Palette palette, Runnable tapped) {
@@ -70,7 +72,7 @@ final class ReadableCard extends LinearLayout {
             @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
         };
         button.setText(value);
-        button.setTextSize(15);
+        button.setTextSize(14);
         button.setTextColor(palette.linkStrong);
         button.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         button.setGravity(Gravity.CENTER_VERTICAL);
@@ -101,14 +103,14 @@ final class ReadableCard extends LinearLayout {
         words.setOrientation(VERTICAL);
         row.addView(words, new LayoutParams(-2, -2));
         addView(row, new LayoutParams(-2, -2));
-        TextView title = line(words, called, 15, palette.ink);
+        TextView title = line(words, called, 14, palette.ink);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         title.setMaxWidth(dp(WIDTH_DP - 80));
         title.setMaxLines(2);
         // The end of a name says what the file is.
         title.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         title.setContentDescription(said + "File. " + called + (large.isEmpty() ? then : ""));
-        if (!large.isEmpty()) line(words, large, 13, palette.secondary).setContentDescription(large + then);
+        if (!large.isEmpty()) line(words, large, 14, palette.secondary).setContentDescription(large + then);
     }
 
     /** A sheet with a folded corner on a disc. */

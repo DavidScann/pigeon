@@ -128,7 +128,7 @@ final class PeopleScreen {
                     @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
                 };
                 quiet.setText(SavedPeople.BLOCKED_FAILED);
-                quiet.setTextSize(15);
+                quiet.setTextSize(14);
                 quiet.setTextColor(palette.link);
                 quiet.setGravity(Gravity.CENTER_VERTICAL);
                 quiet.setMinHeight(dp(48));
@@ -153,10 +153,7 @@ final class PeopleScreen {
                     draw();
                 }
             });
-            LinearLayout.LayoutParams field = new LinearLayout.LayoutParams(-1, -2);
-            field.setMarginStart(dp(12));
-            field.setMarginEnd(dp(12));
-            content.addView(search, field);
+            ScreenParts.searchBox(content, search, palette, 16);
         }
         empty = ScreenParts.text(context,
                 kind == Kind.BLOCKED ? NONE_SEEN : kind == Kind.RESTRICTED ? NONE_RESTRICTED : NOBODY, 16, palette.muted);
@@ -220,13 +217,13 @@ final class PeopleScreen {
             super(context);
             setGravity(Gravity.CENTER_VERTICAL);
             setMinimumHeight(dp(56));
-            setPadding(dp(16), dp(6), dp(8), dp(6));
-            circle = ScreenParts.text(context, "", 15, palette.ink);
+            setPadding(dp(16), dp(8), dp(8), dp(8));
+            circle = ScreenParts.text(context, "", 14, palette.ink);
             ScreenParts.inCenter(circle);
             circle.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             addView(circle, new LayoutParams(dp(40), dp(40)));
             name = ScreenParts.text(context, "", 16, palette.ink);
-            name.setPaddingRelative(dp(12), 0, dp(8), 0);
+            name.setPaddingRelative(dp(16), 0, dp(8), 0);
             addView(name, new LayoutParams(0, -2, 1));
             if (kind == Kind.RESTRICTED) {
                 // The row opens the chat, which is in no list; its button is its own press.
@@ -247,7 +244,7 @@ final class PeopleScreen {
                 @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
             };
             button.setText(buttonLabel());
-            button.setTextSize(15);
+            button.setTextSize(14);
             button.setTextColor(palette.link);
             button.setGravity(Gravity.CENTER);
             button.setMinWidth(dp(48));

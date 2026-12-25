@@ -205,12 +205,12 @@ public final class PresenceViewTest {
             ((ViewGroup) s.people().getChildAt(0)).getChildAt(0).performClick();
             s.h.drain();
             s.h.complete(TWO.threadId, null, new NativeInbox.Page(new NativeInbox.Message[] {TWO}, null, null, 0));
-            check(s.h.title.getForeground() instanceof PresenceDot, "a tap opens that chat");
+            check(s.h.face.getForeground() instanceof PresenceDot, "a tap opens that chat");
             s.seen.active.clear();
             s.h.view.back();
             s.h.drain();
             s.h.view.refreshSend();
-            check(s.people().getVisibility() == View.GONE && s.h.title.getForeground() == null,
+            check(s.people().getVisibility() == View.GONE && s.h.face.getForeground() == null,
                     "gone once they are not active");
         }
     }
@@ -220,18 +220,18 @@ public final class PresenceViewTest {
             s.open(ONE);
             s.h.view.refreshSend();
             check(s.seen.asked.equals(Collections.singletonList(ONE.threadId)), "the open chat is asked about");
-            check(s.h.title.getForeground() == null, "no dot yet");
+            check(s.h.face.getForeground() == null, "no dot yet");
 
             s.seen.active.add(ONE.threadId);
             s.seen.line = "Active now";
             s.h.view.refreshSend();
-            check(s.h.title.getForeground() instanceof PresenceDot, "a dot on the header's picture");
+            check(s.h.face.getForeground() instanceof PresenceDot, "a dot on the header's picture");
             check(s.h.banner.getText().toString().startsWith("Active now"), "the line: " + s.h.banner.getText());
 
             s.seen.active.clear();
             s.seen.line = "Active 5 minutes ago";
             s.h.view.refreshSend();
-            check(s.h.title.getForeground() == null, "the dot goes");
+            check(s.h.face.getForeground() == null, "the dot goes");
             check(s.h.banner.getText().toString().startsWith("Active 5 minutes ago"),
                     "the line follows: " + s.h.banner.getText());
 

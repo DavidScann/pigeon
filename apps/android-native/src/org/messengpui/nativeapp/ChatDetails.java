@@ -43,7 +43,6 @@ final class ChatDetails {
     static final String MARK_READ = "Mark as read", MARK_UNREAD = "Mark as unread on this device only";
     /** The same press where it can also reach the account: with sending on, and nobody restricted. */
     static final String MARK_UNREAD_ACCOUNT = "Mark as unread";
-    static final String EITHER = "This device only, or everyone in the chat";
 
     static final String PIN = "Pin", UNPIN = "Unpin", PINNED = "Pinned";
 
@@ -422,7 +421,7 @@ final class ChatDetails {
         List<Item> found = new ArrayList<>();
         found.add(device);
         if (everyone != null) found.add(everyone);
-        String note = id == Id.MUTE ? "" : value + (everyone == null ? THIS_DEVICE : EITHER);
+        String note = id == Id.MUTE ? "" : everyone == null ? value + THIS_DEVICE : value.replace(" · ", "");
         return Item.setting(id, label, note, found);
     }
 

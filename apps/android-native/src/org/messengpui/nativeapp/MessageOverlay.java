@@ -128,7 +128,7 @@ final class MessageOverlay extends ViewGroup {
         panel.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable ground = new GradientDrawable();
         ground.setColor(raised());
-        float corner = dp(16);
+        float corner = dp(28);
         ground.setCornerRadii(new float[] {corner, corner, corner, corner, 0, 0, 0, 0});
         panel.setBackground(ground);
         panel.setElevation(dp(8));
@@ -173,12 +173,12 @@ final class MessageOverlay extends ViewGroup {
         scroll = null;
         LinearLayout question = new LinearLayout(context);
         question.setOrientation(LinearLayout.VERTICAL);
-        TextView title = text(UNSEND_TITLE, 17, palette.ink);
+        TextView title = text(UNSEND_TITLE, 16, palette.ink);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        title.setPadding(dp(20), dp(16), dp(20), dp(4));
+        title.setPadding(dp(16), dp(16), dp(16), dp(4));
         question.addView(title, new LinearLayout.LayoutParams(-1, -2));
         TextView note = text(UNSEND_NOTE, 14, palette.secondary);
-        note.setPadding(dp(20), 0, dp(20), dp(12));
+        note.setPadding(dp(16), 0, dp(16), dp(12));
         question.addView(note, new LinearLayout.LayoutParams(-1, -2));
         TextView unsend = button(UNSEND, palette.danger, listener::unsendConfirmed);
         unsend.setContentDescription("Tap again to unsend this message for everyone");
@@ -232,8 +232,8 @@ final class MessageOverlay extends ViewGroup {
                 int color = removal(action) ? palette.danger : palette.ink;
                 TextView row = button(action.label, color, () -> listener.action(action));
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(20), dp(14), dp(20), dp(14));
-                row.setMinHeight(dp(52));
+                row.setPadding(dp(16), dp(16), dp(16), dp(16));
+                row.setMinHeight(dp(56));
                 row.setCompoundDrawablePadding(dp(16));
                 row.setCompoundDrawablesRelative(icon(action, color), null, null, null);
                 sheet.addView(row, new LinearLayout.LayoutParams(-1, -2));
@@ -267,7 +267,7 @@ final class MessageOverlay extends ViewGroup {
     private TextView addToBar(String label, MessageActions.Action action, Runnable press) {
         TextView button = button(label, palette.ink, press);
         button.setTextSize(12);
-        button.setPadding(dp(2), dp(10), dp(2), dp(10));
+        button.setPadding(dp(2), dp(8), dp(2), dp(8));
         button.setMinHeight(dp(64));
         button.setCompoundDrawablePadding(dp(4));
         button.setCompoundDrawablesRelative(null, icon(action, palette.ink), null, null);
@@ -296,7 +296,7 @@ final class MessageOverlay extends ViewGroup {
         button.setTextSize(16);
         button.setTextColor(color);
         button.setGravity(Gravity.CENTER);
-        button.setPadding(dp(14), dp(14), dp(14), dp(14));
+        button.setPadding(dp(16), dp(16), dp(16), dp(16));
         button.setFocusable(true);
         button.setOnClickListener(view -> press.run());
         return button;

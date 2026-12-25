@@ -58,9 +58,13 @@ final class FullScreen {
 
         LinearLayout header = new LinearLayout(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(ScreenParts.dp(context, 4), ScreenParts.dp(context, 4), ScreenParts.dp(context, 4), 0);
+        header.setPadding(ScreenParts.dp(context, 4), ScreenParts.dp(context, 8), ScreenParts.dp(context, 4), ScreenParts.dp(context, 8));
         header.addView(back, new LinearLayout.LayoutParams(ScreenParts.dp(context, 48), ScreenParts.dp(context, 48)));
-        if (title != null) header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        if (title != null) {
+            LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(0, -2, 1);
+            beside.setMarginStart(ScreenParts.dp(context, 4));
+            header.addView(title, beside);
+        }
         column.addView(header);
         dialog.setContentView(column);
         Window window = dialog.getWindow();

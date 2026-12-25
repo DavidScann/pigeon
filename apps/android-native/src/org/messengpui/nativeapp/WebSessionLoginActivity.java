@@ -67,7 +67,7 @@ public final class WebSessionLoginActivity extends Activity {
         TextView title = new TextView(this);
         title.setText("Log in with Facebook");
         title.setTextColor(0xff050505);
-        title.setTextSize(17);
+        title.setTextSize(16);
         bar.addView(cancel);
         bar.addView(title);
         root.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));

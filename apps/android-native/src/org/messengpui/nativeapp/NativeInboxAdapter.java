@@ -52,7 +52,7 @@ final class NativeInboxAdapter extends BaseAdapter {
     /** A sender's picture beside their run of messages, and the room kept for it beside the others. */
     private static final int PICTURE_DP = 28, GUTTER_DP = 36;
     /** The room at the end of our own rows for the state mark, and what is left between it and the edge. */
-    private static final int STATE_GUTTER_DP = 24, STATE_EDGE_DP = 5;
+    private static final int STATE_GUTTER_DP = 28, STATE_EDGE_DP = 8;
     /** A reader's picture under the last message of ours they read. */
     private static final int READER_DP = 14, FORWARD_DP = 44;
     /** Past the states a mark is drawn for: a read message carries pictures instead. */
@@ -124,7 +124,7 @@ final class NativeInboxAdapter extends BaseAdapter {
     private int cleared(int ground) { return backdrop && ground == palette.background ? 0 : ground; }
 
     /** The color of words straight on the chat's ground: over a theme's background, its own. */
-    private int onGround(int usual) { return backdrop && look != null ? look.groundInk : usual; }
+    private int onGround(int usual) { return backdrop && look != null ? look.onGround(usual) : usual; }
 
     /** The quoted message behind a reply. */
     private void dressQuote(TextView quote) {
@@ -134,7 +134,7 @@ final class NativeInboxAdapter extends BaseAdapter {
 
     /** The ring of how far a message got, seen on the chat's ground. */
     private void showMark(StateMark mark, int state) {
-        int ink = onGround(accent);
+        int ink = backdrop && look != null ? look.groundInk : accent;
         mark.show(state, ink, backdrop && look != null ? ThemeLook.veilOf(ink) : palette.background);
     }
 
@@ -316,8 +316,8 @@ final class NativeInboxAdapter extends BaseAdapter {
         info.own = mine(first);
         info.start = startsRun(first, previous);
         boolean theirs = !info.own;
-        info.side = theirs ? dp(8) + dp(GUTTER_DP) : dp(14);
-        info.end = info.own ? dp(STATE_GUTTER_DP) : dp(14);
+        info.side = theirs ? dp(16) + dp(GUTTER_DP) : dp(16);
+        info.end = info.own ? dp(STATE_GUTTER_DP) : dp(16);
         info.date = previous == null || first.timestampMs - previous.timestampMs >= TIME_GAP_MS
                 ? headingTime(first.timestampMs) : null;
         if (first.id.equals(firstUnread)) info.date = unreadLine(info.date);
@@ -961,10 +961,10 @@ final class NativeInboxAdapter extends BaseAdapter {
             date.setGravity(Gravity.CENTER);
             date.setTextColor(palette.subtle);
             date.setTextSize(12);
-            date.setPadding(0, dp(10), 0, dp(7));
+            date.setPadding(0, dp(8), 0, dp(8));
             container.addView(date, new LinearLayout.LayoutParams(-1, -2));
-            identity.setTextSize(13);
-            identity.setPadding(dp(12), dp(6), dp(12), dp(3));
+            identity.setTextSize(12);
+            identity.setPadding(dp(12), dp(4), dp(12), dp(4));
             identity.setMaxLines(2);
             identity.setEllipsize(TextUtils.TruncateAt.END);
             container.addView(identity, new LinearLayout.LayoutParams(-1, -2));
@@ -978,21 +978,21 @@ final class NativeInboxAdapter extends BaseAdapter {
             quote.setMaxWidth(dp(300));
             quote.setMaxLines(3);
             quote.setEllipsize(TextUtils.TruncateAt.END);
-            quote.setPadding(dp(14), dp(8), dp(14), dp(16));
+            quote.setPadding(dp(12), dp(8), dp(12), dp(16));
             quote.setVisibility(View.GONE);
             LinearLayout.LayoutParams behind = new LinearLayout.LayoutParams(-2, -2);
-            behind.bottomMargin = -dp(10);
+            behind.bottomMargin = -dp(8);
             container.addView(quote, behind);
             preview.setVisibility(View.GONE);
             container.addView(preview, new LinearLayout.LayoutParams(-2, -2));
-            bubble.setCornerRadius(dp(19));
+            bubble.setCornerRadius(dp(18));
             body.setBackground(bubble);
-            body.setPadding(dp(14), dp(9), dp(14), dp(9));
+            body.setPadding(dp(12), dp(8), dp(12), dp(8));
             body.setTextSize(16);
             body.setTextColor(palette.ink);
             // The signed-in chat opens its actions on a long press, and they hold Copy.
             body.setTextIsSelectable(fromOwner == null);
-            body.setMaxWidth(dp(340));
+            body.setMaxWidth(dp(304));
             container.addView(body, new LinearLayout.LayoutParams(-2, -2));
             circle.setCornerRadius(dp(PICTURE_DP / 2));
             avatar.setGravity(Gravity.CENTER);
@@ -1014,26 +1014,26 @@ final class NativeInboxAdapter extends BaseAdapter {
             // A small pill over the bubble's lower edge. The insets leave more to tap than is drawn.
             pill.setCornerRadius(dp(12));
             reactions.setBackground(new InsetDrawable(pill, 0, dp(2), 0, dp(10)));
-            reactions.setTextSize(13);
+            reactions.setTextSize(14);
             reactions.setTextColor(palette.ink);
-            reactions.setPadding(dp(8), dp(5), dp(8), dp(13));
+            reactions.setPadding(dp(8), dp(4), dp(8), dp(12));
             LinearLayout.LayoutParams over = new LinearLayout.LayoutParams(-2, -2);
             over.topMargin = -dp(8);
             over.setMarginStart(dp(8));
             over.setMarginEnd(dp(8));
             container.addView(reactions, over);
-            reaction.setTextSize(17);
+            reaction.setTextSize(16);
             reaction.setTextColor(palette.linkStrong);
-            reaction.setPadding(dp(12), dp(10), dp(12), dp(10));
+            reaction.setPadding(dp(12), dp(8), dp(12), dp(8));
             reaction.setFocusable(true);
             container.addView(reaction, new LinearLayout.LayoutParams(-2, -2));
             edited.setTextSize(12);
             edited.setTextColor(palette.subtle);
-            edited.setPadding(dp(14), dp(2), dp(14), 0);
+            edited.setPadding(dp(12), dp(2), dp(16), 0);
             container.addView(edited, new LinearLayout.LayoutParams(-2, -2));
             seen.setTextSize(12);
             seen.setTextColor(palette.muted);
-            seen.setPadding(dp(14), dp(2), dp(14), 0);
+            seen.setPadding(dp(12), dp(2), dp(16), 0);
             container.addView(seen, new LinearLayout.LayoutParams(-2, -2));
             container.setTag(this);
         }
@@ -1058,7 +1058,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                 more.setTextDirection(View.TEXT_DIRECTION_LTR);
                 more.setTextSize(11);
                 more.setTextColor(palette.muted);
-                more.setPaddingRelative(dp(3), 0, 0, 0);
+                more.setPaddingRelative(dp(4), 0, 0, 0);
                 more.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
                 readers.addView(more, new LinearLayout.LayoutParams(-2, -2));
                 LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(-2, -2);
@@ -1140,11 +1140,11 @@ final class NativeInboxAdapter extends BaseAdapter {
             bindQuote(message, reference, (found.isEmpty() ? "" : found + ". ") + answered);
             // Received messages of the signed-in chat keep room for the sender's picture.
             boolean theirs = fromOwner != null && !own;
-            int side = theirs ? dp(8) + dp(GUTTER_DP) : dp(14);
-            int end = own ? dp(STATE_GUTTER_DP) : dp(14);
-            container.setPaddingRelative(side, dp(start ? 5 : 1), end, dp(2));
+            int side = theirs ? dp(16) + dp(GUTTER_DP) : dp(16);
+            int end = own ? dp(STATE_GUTTER_DP) : dp(16);
+            container.setPaddingRelative(side, dp(start ? 6 : 0), end, dp(2));
             // The time stays in the middle of the screen.
-            date.setPaddingRelative(Math.max(0, end - side), dp(10), Math.max(0, side - end), dp(7));
+            date.setPaddingRelative(Math.max(0, end - side), dp(8), Math.max(0, side - end), dp(8));
             bindPicture(message, theirs && (next == null || next.event() || startsRun(next, message)));
             // A bump is the message it brings up, once more, as in Messenger. One that is not among the rows here
             // is told by its words.
@@ -1579,14 +1579,14 @@ final class NativeInboxAdapter extends BaseAdapter {
         EventRow() {
             container.setOrientation(LinearLayout.VERTICAL);
             container.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
-            container.setPadding(dp(24), dp(6), dp(24), dp(6));
+            container.setPadding(dp(24), dp(8), dp(24), dp(8));
             for (TextView text : new TextView[]{ date, line }) {
                 text.setTextSize(12);
                 text.setTextColor(palette.muted);
                 text.setGravity(Gravity.CENTER);
                 container.addView(text, new LinearLayout.LayoutParams(-1, -2));
             }
-            date.setPadding(0, dp(6), 0, dp(6));
+            date.setPadding(0, dp(8), 0, dp(8));
             container.setTag(this);
         }
 
@@ -1603,7 +1603,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             // A wide screen leaves the card narrower than the row.
             container.setGravity(Gravity.CENTER_HORIZONTAL);
             if (card != null) container.addView(card, new LinearLayout.LayoutParams(-1, -2));
-            line.setPadding(0, 0, 0, card == null ? 0 : dp(6));
+            line.setPadding(0, 0, 0, card == null ? 0 : dp(8));
         }
     }
 
@@ -1618,7 +1618,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         TypingRow() {
             container.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
             container.setGravity(Gravity.BOTTOM);
-            container.setPaddingRelative(dp(8), dp(5), dp(14), dp(2));
+            container.setPaddingRelative(dp(16), dp(6), dp(16), dp(2));
             circle.setCornerRadius(dp(PICTURE_DP / 2));
             avatar.setGravity(Gravity.CENTER);
             avatar.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
@@ -1628,7 +1628,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             LinearLayout.LayoutParams gutter = new LinearLayout.LayoutParams(dp(PICTURE_DP), dp(PICTURE_DP));
             gutter.setMarginEnd(dp(GUTTER_DP - PICTURE_DP));
             container.addView(avatar, gutter);
-            bubble.setCornerRadius(dp(19));
+            bubble.setCornerRadius(dp(18));
             bubble.setColor(palette.incoming);
             dots.setBackground(bubble);
             dots.color(palette.muted);
@@ -1703,10 +1703,10 @@ final class NativeInboxAdapter extends BaseAdapter {
             date.setTextColor(palette.subtle);
             date.setTextSize(12);
             // The time stays in the middle of the screen.
-            date.setPaddingRelative(dp(STATE_GUTTER_DP - 14), dp(10), 0, dp(7));
+            date.setPaddingRelative(dp(STATE_GUTTER_DP - 16), dp(8), 0, dp(8));
             container.addView(date, new LinearLayout.LayoutParams(-1, -2));
-            identity.setTextSize(13);
-            identity.setPadding(dp(12), dp(6), dp(12), dp(3));
+            identity.setTextSize(12);
+            identity.setPadding(dp(12), dp(4), dp(12), dp(4));
             identity.setTextColor(palette.muted);
             identity.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_END);
             container.addView(identity, new LinearLayout.LayoutParams(-1, -2));
@@ -1719,14 +1719,14 @@ final class NativeInboxAdapter extends BaseAdapter {
             quote.setMaxWidth(dp(300));
             quote.setMaxLines(3);
             quote.setEllipsize(TextUtils.TruncateAt.END);
-            quote.setPadding(dp(14), dp(8), dp(14), dp(16));
+            quote.setPadding(dp(12), dp(8), dp(12), dp(16));
             LinearLayout.LayoutParams behind = new LinearLayout.LayoutParams(-2, -2);
-            behind.bottomMargin = -dp(10);
+            behind.bottomMargin = -dp(8);
             container.addView(quote, behind);
-            bubble.setCornerRadius(dp(19));
+            bubble.setCornerRadius(dp(18));
             body.setBackground(bubble);
-            body.setPadding(dp(14), dp(9), dp(14), dp(9));
-            body.setMaxWidth(dp(340));
+            body.setPadding(dp(12), dp(8), dp(12), dp(8));
+            body.setMaxWidth(dp(304));
             container.addView(body, new LinearLayout.LayoutParams(-2, -2));
             LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(dp(StateMark.SIZE_DP),
                     dp(StateMark.SIZE_DP));
@@ -1734,9 +1734,9 @@ final class NativeInboxAdapter extends BaseAdapter {
             beside.setMarginEnd(-dp(STATE_GUTTER_DP - STATE_EDGE_DP));
             container.addView(mark, beside);
             failed.setText(UNSENT);
-            failed.setTextSize(13);
+            failed.setTextSize(14);
             failed.setTextColor(palette.danger);
-            failed.setPadding(0, dp(3), dp(4), dp(5));
+            failed.setPadding(0, dp(4), dp(4), dp(4));
             container.addView(failed, new LinearLayout.LayoutParams(-2, -2));
             container.setTag(this);
         }
@@ -1752,7 +1752,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean stamp = gap >= TIME_GAP_MS;
             date.setVisibility(stamp ? View.VISIBLE : View.GONE);
             date.setText(stamp ? headingTime(row.sentAtMs) : "");
-            container.setPaddingRelative(dp(14), dp(start ? 5 : 1), dp(STATE_GUTTER_DP), dp(2));
+            container.setPaddingRelative(dp(16), dp(start ? 6 : 0), dp(STATE_GUTTER_DP), dp(2));
             NativeInbox.Message answered = null;
             for (NativeInbox.Message message : messages) {
                 if (message.id.equals(row.reply)) answered = message;
@@ -1801,7 +1801,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
             container.setOrientation(LinearLayout.VERTICAL);
             container.setGravity(Gravity.END);
-            container.setPadding(dp(48), dp(6), dp(14), 0);
+            container.setPadding(dp(48), dp(8), dp(16), 0);
             GradientDrawable reference = new GradientDrawable();
             reference.setColor(palette.incoming);
             reference.setCornerRadius(dp(16));
@@ -1811,23 +1811,23 @@ final class NativeInboxAdapter extends BaseAdapter {
             quote.setMaxWidth(dp(310));
             quote.setMaxLines(3);
             quote.setEllipsize(TextUtils.TruncateAt.END);
-            quote.setPadding(dp(14), dp(8), dp(14), dp(8));
+            quote.setPadding(dp(12), dp(8), dp(12), dp(8));
             container.addView(quote, new LinearLayout.LayoutParams(-2, -2));
             GradientDrawable bubble = new GradientDrawable();
             bubble.setColor(palette.outgoing);
-            bubble.setCornerRadius(dp(19));
+            bubble.setCornerRadius(dp(18));
             body.setBackground(bubble);
             body.setTextColor(palette.inkOn(palette.outgoing));
             body.setTextSize(16);
-            body.setMaxWidth(dp(340));
-            body.setPadding(dp(14), dp(9), dp(14), dp(9));
+            body.setMaxWidth(dp(304));
+            body.setPadding(dp(12), dp(8), dp(12), dp(8));
             body.setTextIsSelectable(true);
             container.addView(body, new LinearLayout.LayoutParams(-2, -2));
             LinearLayout detail = new LinearLayout(context);
             detail.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
             TextView label = new TextView(context);
             label.setText("Unsent · On this device");
-            label.setTextSize(13);
+            label.setTextSize(14);
             label.setTextColor(palette.muted);
             label.setGravity(Gravity.END);
             detail.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
@@ -1835,7 +1835,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             discard.setTextColor(palette.linkStrong);
             discard.setTextSize(14);
             discard.setFocusable(true);
-            discard.setPadding(dp(12), dp(15), dp(4), dp(15));
+            discard.setPadding(dp(12), dp(16), dp(4), dp(16));
             detail.addView(discard);
             container.addView(detail, new LinearLayout.LayoutParams(-1, -2));
             container.setTag(this);
@@ -1991,8 +1991,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.addView(avatar, new LinearLayout.LayoutParams(dp(56), dp(56)));
             LinearLayout lines = new LinearLayout(context);
             lines.setOrientation(LinearLayout.VERTICAL);
-            lines.setPaddingRelative(dp(12), 0, dp(4), 0);
-            identity.setTextSize(17);
+            lines.setPaddingRelative(dp(16), 0, 0, 0);
+            identity.setTextSize(16);
             ScreenParts.fromStart(identity);
             ScreenParts.fromStart(excerpt);
             identity.setTextColor(palette.ink);
@@ -2005,21 +2005,21 @@ final class NativeInboxAdapter extends BaseAdapter {
             // The row says "Messages muted" itself.
             muteSign.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             LinearLayout.LayoutParams mutePlace = new LinearLayout.LayoutParams(dp(16), dp(16));
-            mutePlace.setMarginStart(dp(6));
+            mutePlace.setMarginStart(dp(4));
             heading.addView(muteSign, mutePlace);
             lines.addView(heading, new LinearLayout.LayoutParams(-1, -2));
             LinearLayout detail = new LinearLayout(context);
             detail.setGravity(Gravity.CENTER_VERTICAL);
-            excerpt.setTextSize(15);
+            excerpt.setTextSize(14);
             excerpt.setMaxLines(1);
             excerpt.setEllipsize(TextUtils.TruncateAt.END);
             detail.addView(excerpt, new LinearLayout.LayoutParams(0, -2, 1));
-            stamp.setTextSize(13);
+            stamp.setTextSize(12);
             stamp.setTextColor(palette.subtle);
-            stamp.setPaddingRelative(dp(6), 0, 0, 0);
+            stamp.setPaddingRelative(dp(8), 0, 0, 0);
             heading.addView(stamp, new LinearLayout.LayoutParams(-2, -2));
             LinearLayout.LayoutParams reachPlace = new LinearLayout.LayoutParams(-2, -2);
-            reachPlace.setMarginStart(dp(6));
+            reachPlace.setMarginStart(dp(8));
             detail.addView(reach, reachPlace);
             lines.addView(detail, new LinearLayout.LayoutParams(-1, -2));
             container.addView(lines, new LinearLayout.LayoutParams(0, -2, 1));
@@ -2030,9 +2030,11 @@ final class NativeInboxAdapter extends BaseAdapter {
             dot.setColor(palette.dot);
             dot.setCornerRadius(dp(6));
             unread.setBackground(dot);
-            container.addView(unread, new LinearLayout.LayoutParams(dp(12), dp(12)));
+            LinearLayout.LayoutParams dotPlace = new LinearLayout.LayoutParams(dp(12), dp(12));
+            dotPlace.setMarginStart(dp(8));
+            container.addView(unread, dotPlace);
             LinearLayout.LayoutParams pinPlace = new LinearLayout.LayoutParams(dp(18), dp(18));
-            pinPlace.setMarginStart(dp(6));
+            pinPlace.setMarginStart(dp(8));
             container.addView(pinSign, pinPlace);
             container.setTag(this);
         }
@@ -2164,13 +2166,13 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.setPadding(horizontal, vertical, horizontal, vertical);
             container.setFocusable(true);
             identity.setTextColor(palette.ink);
-            identity.setTextSize(15);
+            identity.setTextSize(14);
             ScreenParts.fromStart(identity);
             ScreenParts.fromStart(body);
             identity.setTypeface(bold);
             identity.setMaxLines(2);
             identity.setEllipsize(TextUtils.TruncateAt.END);
-            body.setTextSize(15);
+            body.setTextSize(14);
             body.setMaxLines(3);
             body.setEllipsize(TextUtils.TruncateAt.END);
             container.addView(identity, new LinearLayout.LayoutParams(-1, -2));

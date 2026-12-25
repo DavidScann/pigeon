@@ -34,7 +34,7 @@ final class RestoreScreen {
         dialog = FullScreen.dialog(activity, palette);
         TextView back = ScreenParts.backButton(activity, this::dismiss);
         back.setTextColor(palette.link);
-        TextView title = ScreenParts.text(activity, RestoreHistory.TITLE, 21, palette.ink);
+        TextView title = ScreenParts.text(activity, RestoreHistory.TITLE, 22, palette.ink);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         ScreenParts.heading(title);
         LinearLayout content = FullScreen.column(activity, dialog, palette, back, title);

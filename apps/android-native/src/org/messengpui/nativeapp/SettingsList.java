@@ -76,7 +76,10 @@ final class SettingsList {
             TextView shown = ScreenParts.text(context, name, 22, palette.ink);
             shown.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
             ScreenParts.heading(shown);
-            ScreenParts.centered(content, shown, 12);
+            ScreenParts.centered(content, shown, 16);
+            // A heading brings its own room; rows without one need it here.
+            if (sections.get(0).heading.isEmpty()) shown.setPadding(shown.getPaddingLeft(), shown.getPaddingTop(),
+                    shown.getPaddingRight(), ScreenParts.dp(context, 16));
         }
         for (SettingsRows.Section section : sections) {
             if (!section.heading.isEmpty())
@@ -115,14 +118,14 @@ final class SettingsList {
         made.icon = new View(context);
         made.icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         view.addView(made.icon,
-                new LinearLayout.LayoutParams(ScreenParts.dp(context, 36), ScreenParts.dp(context, 36)));
+                new LinearLayout.LayoutParams(ScreenParts.dp(context, 40), ScreenParts.dp(context, 40)));
 
         LinearLayout words = new LinearLayout(context);
         words.setOrientation(LinearLayout.VERTICAL);
-        words.setPaddingRelative(ScreenParts.dp(context, 14), 0, ScreenParts.dp(context, 8), 0);
+        words.setPaddingRelative(ScreenParts.dp(context, 16), 0, ScreenParts.dp(context, 8), 0);
         made.title = ScreenParts.text(context, row.title, 16, palette.ink);
         words.addView(made.title, new LinearLayout.LayoutParams(-1, -2));
-        made.note = ScreenParts.text(context, "", 13, palette.muted);
+        made.note = ScreenParts.text(context, "", 14, palette.muted);
         words.addView(made.note, new LinearLayout.LayoutParams(-1, -2));
         view.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
 
@@ -154,6 +157,7 @@ final class SettingsList {
         shown.icon.setBackground(host.icon(row));
         shown.title.setTextColor(!row.enabled ? palette.subtle : row.danger ? palette.danger : palette.ink);
         if (!row.note.contentEquals(shown.note.getText())) shown.note.setText(row.note);
+        shown.view.setMinimumHeight(ScreenParts.dp(content.getContext(), row.note.isEmpty() ? 56 : 72));
         shown.note.setVisibility(row.note.isEmpty() ? View.GONE : View.VISIBLE);
         if (shown.toggle == null) return;
         // Noted first, so that showing a value is not taken for the person choosing it.

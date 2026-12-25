@@ -162,8 +162,8 @@ final class ForwardSheet {
         close.setContentDescription("Close " + title);
         close.setFocusable(true);
         close.setOnClickListener(v -> dismiss());
-        header.addView(close, new LinearLayout.LayoutParams(dp(56), dp(56)));
-        TextView heading = text(title, 21, palette.ink);
+        header.addView(close, new LinearLayout.LayoutParams(dp(56), dp(64)));
+        TextView heading = text(title, 22, palette.ink);
         heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         column.addView(header);
@@ -180,7 +180,7 @@ final class ForwardSheet {
             square.setMarginEnd(dp(12));
             content.addView(image, square);
         }
-        TextView what = text(label, 15, palette.secondary);
+        TextView what = text(label, 14, palette.secondary);
         what.setMaxLines(2);
         what.setEllipsize(TextUtils.TruncateAt.END);
         content.addView(what, new LinearLayout.LayoutParams(0, -2, 1));
@@ -199,9 +199,6 @@ final class ForwardSheet {
         query.setSingleLine(true);
         query.setHint("Search");
         query.setContentDescription("Search chats");
-        query.setTextColor(palette.ink);
-        query.setHintTextColor(palette.muted);
-        query.setPadding(dp(16), dp(12), dp(16), dp(12));
         query.setSaveEnabled(false);
         query.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         query.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -215,7 +212,7 @@ final class ForwardSheet {
                 main.postDelayed(look, TYPING_MS);
             }
         });
-        column.addView(query, new LinearLayout.LayoutParams(-1, -2));
+        ScreenParts.searchBox(column, query, palette, 16);
 
         status = text("", 14, palette.muted);
         status.setPadding(dp(16), dp(8), dp(16), dp(8));
@@ -256,9 +253,9 @@ final class ForwardSheet {
         if (row == null) {
             row = new LinearLayout(activity);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(16), dp(6), dp(12), dp(6));
-            row.setMinimumHeight(dp(60));
-            TextView circle = text("", 15, palette.ink);
+            row.setPadding(dp(16), dp(8), dp(12), dp(8));
+            row.setMinimumHeight(dp(56));
+            TextView circle = text("", 14, palette.ink);
             circle.setGravity(Gravity.CENTER);
             circle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             circle.setOutlineProvider(new ViewOutlineProvider() {
@@ -270,12 +267,12 @@ final class ForwardSheet {
             row.addView(circle, new LinearLayout.LayoutParams(dp(40), dp(40)));
             LinearLayout words = new LinearLayout(activity);
             words.setOrientation(LinearLayout.VERTICAL);
-            words.setPaddingRelative(dp(12), 0, dp(8), 0);
+            words.setPaddingRelative(dp(16), 0, dp(8), 0);
             TextView name = text("", 16, palette.ink);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
             words.addView(name);
-            words.addView(text("", 13, palette.muted));
+            words.addView(text("", 14, palette.muted));
             row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
             Button send = new Button(activity, null, android.R.attr.borderlessButtonStyle);
             send.setAllCaps(false);

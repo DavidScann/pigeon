@@ -185,7 +185,7 @@ final class ChatDetailsScreen {
         TextView heading = text(title, 22, palette.ink);
         heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         ScreenParts.heading(heading);
-        ScreenParts.centered(content, heading, 12);
+        ScreenParts.centered(content, heading, 16);
         if (!details.line.isEmpty()) ScreenParts.centered(content, text(details.line, 14, palette.muted), 4);
         if (!details.muted.isEmpty()) ScreenParts.centered(content, text(details.muted, 14, palette.muted), 4);
         for (String notice : details.notices) {
@@ -196,7 +196,7 @@ final class ChatDetailsScreen {
 
         LinearLayout buttons = new LinearLayout(context);
         buttons.setBaselineAligned(false);
-        buttons.setPadding(dp(8), dp(16), dp(8), dp(4));
+        buttons.setPadding(dp(16), dp(16), dp(16), dp(0));
         for (ChatDetails.Item item : details.buttons)
             buttons.addView(button(item, details, accent), new LinearLayout.LayoutParams(0, -2, 1));
         content.addView(buttons, new LinearLayout.LayoutParams(-1, -2));
@@ -211,7 +211,7 @@ final class ChatDetailsScreen {
     private View button(ChatDetails.Item item, ChatDetails details, int accent) {
         LinearLayout button = tap(() -> host.run(item, chat));
         button.setGravity(Gravity.CENTER_HORIZONTAL);
-        button.setPadding(dp(4), dp(4), dp(4), dp(8));
+        button.setPadding(dp(4), dp(4), dp(4), dp(4));
         View icon = new View(context);
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         icon.setDuplicateParentStateEnabled(true);
@@ -221,7 +221,7 @@ final class ChatDetailsScreen {
         Drawable mark = ChatHeaderIcon.drawable(icon(item), accent);
         icon.setBackground(new LayerDrawable(new Drawable[] {circle, mark}));
         button.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        TextView label = text(item.label, 13, palette.ink);
+        TextView label = text(item.label, 12, palette.ink);
         ScreenParts.inCenter(label);
         label.setPadding(0, dp(4), 0, 0);
         button.addView(label, new LinearLayout.LayoutParams(-1, -2));
@@ -244,11 +244,11 @@ final class ChatDetailsScreen {
         if (item.checked != null) return toggle(item);
         LinearLayout row = tap(() -> host.run(item, chat));
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(52));
-        row.setPadding(dp(16), dp(10), dp(16), dp(10));
+        row.setMinimumHeight(dp(item.note.isEmpty() ? 56 : 72));
+        row.setPadding(dp(16), dp(8), dp(16), dp(8));
         row.addView(text(item.label, 16, item.danger ? palette.danger : palette.ink),
                 new ViewGroup.LayoutParams(-1, -2));
-        if (!item.note.isEmpty()) row.addView(text(item.note, 13, palette.muted), new ViewGroup.LayoutParams(-1, -2));
+        if (!item.note.isEmpty()) row.addView(text(item.note, 14, palette.muted), new ViewGroup.LayoutParams(-1, -2));
         return row;
     }
 
@@ -264,12 +264,12 @@ final class ChatDetailsScreen {
             }
         };
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(52));
-        row.setPadding(dp(16), dp(10), dp(16), dp(10));
+        row.setMinimumHeight(dp(item.note.isEmpty() ? 56 : 72));
+        row.setPadding(dp(16), dp(8), dp(16), dp(8));
         LinearLayout words = new LinearLayout(context);
         words.setOrientation(LinearLayout.VERTICAL);
         words.addView(text(item.label, 16, palette.ink), new ViewGroup.LayoutParams(-1, -2));
-        if (!item.note.isEmpty()) words.addView(text(item.note, 13, palette.muted), new ViewGroup.LayoutParams(-1, -2));
+        if (!item.note.isEmpty()) words.addView(text(item.note, 14, palette.muted), new ViewGroup.LayoutParams(-1, -2));
         row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
         Switch mark = new Switch(context);
         mark.setChecked(checked);

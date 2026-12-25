@@ -42,7 +42,7 @@ final class ActiveRow {
         view = new HorizontalScrollView(context);
         view.setHorizontalScrollBarEnabled(false);
         people = new LinearLayout(context);
-        people.setPadding(dp(10), dp(4), dp(10), dp(4));
+        people.setPadding(dp(8), dp(4), dp(8), dp(4));
         view.addView(people);
         view.setVisibility(View.GONE);
     }

@@ -432,6 +432,9 @@ final class NativeInboxView {
     private RecentPanel recents;
     /** The people active now, above the signed-in chat list. */
     private ActiveRow activeRow;
+    /** The size of the chat's picture in the header. */
+    static final int FACE_DP = 40;
+    private TextView face;
     private PresenceDot headerDot;
     /** Whether the person is in the search box: it was tapped, and still has the focus. */
     private boolean searchInUse;
@@ -477,6 +480,8 @@ final class NativeInboxView {
 
         header = new LinearLayout(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setMinimumHeight(dp(64));
+        header.setPadding(dp(4), 0, dp(4), 0);
         // A completed page can be waiting for its render without changing where Back goes.
         back = action(readOnly ? "‹ Status" : "‹ Chats", () -> { if (sameRoute(controller.state())) back(); });
         header.addView(back, new LinearLayout.LayoutParams(-2, -2));
@@ -491,16 +496,22 @@ final class NativeInboxView {
         };
         heading.setText(readOnly ? "Chats" : "Local inbox");
         heading.setTextColor(palette.ink);
-        heading.setTextSize(21);
+        heading.setTextSize(22);
         ScreenParts.fromStart(heading);
         heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         heading.setMaxLines(2);
         heading.setEllipsize(TextUtils.TruncateAt.END);
-        heading.setPadding(0, dp(4), 0, dp(4));
+        heading.setPadding(0, 0, 0, 0);
         heading.setGravity(Gravity.CENTER_VERTICAL);
         titles = new LinearLayout(context);
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+        // The chat's picture stands beside both lines. Its name is what a screen reader hears.
+        face = new TextView(context);
+        face.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        face.setVisibility(View.GONE);
+        face.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(face, new LinearLayout.LayoutParams(-2, dp(48)));
         header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
         messages = action("Messages", () -> {
             if (!sameRoute(controller.state()) || displayed.screen != Screen.THREADS) return;
@@ -558,13 +569,13 @@ final class NativeInboxView {
         bar.setOrientation(LinearLayout.VERTICAL);
         bar.addView(header, new LinearLayout.LayoutParams(-1, -2));
         page.addView(bar, new LinearLayout.LayoutParams(-1, -2));
-        banner = label("", 13, palette.banner, false);
+        banner = label("", 12, palette.banner, false);
         ScreenParts.fromStart(banner);
         banner.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         // Under the name, where the buttons leave room to read it. With large text or a narrow screen the
         // line takes the bar's whole width instead: it says whether the chat is encrypted, so it is never cut.
         if (statusBesideName(context)) {
-            banner.setPadding(0, 0, 0, dp(4));
+            banner.setPadding(0, dp(2), 0, 0);
             titles.addView(banner, new LinearLayout.LayoutParams(-1, -2));
         } else {
             banner.setPadding(dp(16), 0, dp(16), dp(8));
@@ -573,7 +584,7 @@ final class NativeInboxView {
 
         editor = new LinearLayout(context);
         editor.setGravity(Gravity.CENTER_VERTICAL);
-        editor.setPadding(dp(14), dp(4), dp(14), dp(6));
+        editor.setPadding(dp(16), dp(4), dp(16), dp(8));
         search = new EditText(context);
         search.setSingleLine(true);
         search.setSaveEnabled(false);
@@ -629,7 +640,7 @@ final class NativeInboxView {
         searchMessages.setGravity(Gravity.CENTER_VERTICAL);
         searchMessages.setMaxLines(2);
         searchMessages.setEllipsize(TextUtils.TruncateAt.END);
-        searchMessages.setPadding(dp(18), dp(12), dp(18), dp(12));
+        searchMessages.setPadding(dp(16), dp(12), dp(16), dp(12));
         searchMessages.setVisibility(View.GONE);
         searching.addView(searchMessages, new LinearLayout.LayoutParams(-1, -2));
         if (readOnly && features != null) {
@@ -653,6 +664,9 @@ final class NativeInboxView {
         rows = new InboxList(context);
         rows.setDivider(null);
         rows.setItemsCanFocus(true);
+        // The newest message keeps clear of the message box, and the last chat of the tabs.
+        rows.setPadding(0, 0, 0, dp(8));
+        rows.setClipToPadding(false);
         adapter = new NativeInboxAdapter(context, density, message -> {
             if (!current() || displayed.screen == Screen.HISTORY) return;
             hideKeyboard();
@@ -710,7 +724,7 @@ final class NativeInboxView {
         match = action("Return to match", this::returnToMatch);
         more = action("Load older", this::loadMore);
         for (TextView button : new TextView[]{more, match, newer}) {
-            button.setPadding(dp(4), dp(15), dp(4), dp(15));
+            button.setPadding(dp(4), dp(16), dp(4), dp(16));
             footer.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
         }
         page.addView(footer, new LinearLayout.LayoutParams(-1, -2));
@@ -974,7 +988,7 @@ final class NativeInboxView {
         long generation = ++optionGeneration;
         LinearLayout top = new LinearLayout(context);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(14), 0, 0, 0);
+        top.setPadding(dp(16), 0, 0, 0);
         top.addView(label("Not on this phone", 14, palette.ink, true), new LinearLayout.LayoutParams(0, -2, 1));
         top.addView(action("Close", () -> {
             if (generation == optionGeneration && current()) dismissOptions();
@@ -987,7 +1001,7 @@ final class NativeInboxView {
                 "This message is not saved on this phone, so the chat can’t open at it."};
         for (int i = 0; i < lines.length; i++) {
             TextView line = label(lines[i], i == 1 ? 16 : 13, i == 1 ? palette.ink : palette.muted, false);
-            line.setPadding(dp(14), dp(4), dp(14), dp(4));
+            line.setPadding(dp(16), dp(4), dp(16), dp(4));
             options.addView(line);
         }
         options.setVisibility(View.VISIBLE);
@@ -1104,7 +1118,8 @@ final class NativeInboxView {
                     });
                 }
             }
-            heading.setTextSize(history || scoped ? 18 : 21);
+            heading.setTextSize(history || scoped ? 16 : 22);
+            heading.setMaxLines(history && features != null ? 1 : 2);
             NativeInbox.Message thread = readOnly && (history || scoped) ? threadRow(state) : null;
             String chatTitle = thread != null ? NativeWebInbox.title(thread)
                     : scoped ? state.searchThreadId : state.selectedThreadId;
@@ -1121,10 +1136,12 @@ final class NativeInboxView {
             if (compose != null) showAction(compose, chats);
             boolean root = tabbed && chats;
             back.setVisibility(root ? View.GONE : View.VISIBLE);
-            titles.setPadding(root ? dp(16) : 0, 0, dp(10), 0);
+            titles.setPaddingRelative(dp(root ? 12 : 4), 0, dp(8), 0);
             boolean opens = features != null && history && !scoped;
             heading.setOnClickListener(opens ? view -> showChatDetails() : null);
             heading.setClickable(opens);
+            face.setOnClickListener(opens ? view -> showChatDetails() : null);
+            face.setClickable(opens);
             heading.setFocusable(opens);
             showAction(latest, !readOnly && state.selectedMessageId != null && !state.viewingReply);
             match.setText(state.viewingReply ? "Show original" : "Return to match");
@@ -1578,8 +1595,10 @@ final class NativeInboxView {
     private void buildMenu() {
         menuPage = new LinearLayout(context);
         menuPage.setOrientation(LinearLayout.VERTICAL);
-        TextView title = label(TabRules.Tab.MENU.title, 21, palette.ink, true);
-        title.setPadding(dp(16), dp(12), dp(16), dp(8));
+        TextView title = label(TabRules.Tab.MENU.title, 22, palette.ink, true);
+        title.setMinHeight(dp(64));
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        title.setPadding(dp(16), 0, dp(16), 0);
         ScreenParts.heading(title);
         menuPage.addView(title, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout content = new LinearLayout(context);
@@ -1998,7 +2017,7 @@ final class NativeInboxView {
         boolean history = displayed.screen == Screen.HISTORY;
         LinearLayout top = new LinearLayout(context);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(14), 0, 0, 0);
+        top.setPadding(dp(16), 0, 0, 0);
         TextView target = label(history ? message.display() : message.threadId, 14, palette.ink, true);
         target.setMaxLines(1);
         target.setEllipsize(TextUtils.TruncateAt.END);
@@ -2354,13 +2373,13 @@ final class NativeInboxView {
             composition.addView(notice);
             composition.addView(choices);
             quote.setVisibility(View.GONE);
-            quote.setPadding(dp(18), 0, dp(4), 0);
+            quote.setPadding(dp(16), 0, dp(4), 0);
             quote.setGravity(Gravity.CENTER_VERTICAL);
             composition.addView(quote);
 
             LinearLayout bar = new LinearLayout(context);
             bar.setGravity(Gravity.CENTER_VERTICAL);
-            bar.setPadding(dp(14), dp(5), dp(4), dp(7));
+            bar.setPadding(dp(16), dp(8), dp(4), dp(8));
             input.setHint("Write a message");
             input.setSaveEnabled(false);
             input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
@@ -2375,7 +2394,7 @@ final class NativeInboxView {
             input.setHintTextColor(palette.muted);
             GradientDrawable background = new GradientDrawable();
             background.setColor(palette.surface);
-            background.setCornerRadius(dp(23));
+            background.setCornerRadius(dp(24));
             input.setBackground(background);
             input.setPadding(dp(16), dp(12), dp(16), dp(12));
             input.addTextChangedListener(NativeInputCallbacks.watcher(this::changed, null));
@@ -2460,7 +2479,7 @@ final class NativeInboxView {
                     detail.setTextSize(14);
                     detail.setTextColor(palette.muted);
                     detail.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-                    detail.setPadding(0, dp(6), dp(4), dp(6));
+                    detail.setPadding(0, dp(8), dp(4), dp(8));
                     detail.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
                     detail.setContentDescription("Open original message. " + detail.getText());
                     detail.setMaxLines(2);
@@ -3116,11 +3135,12 @@ final class NativeInboxView {
         Drawable initial = null;
         if (thread != null && !title.isEmpty()) {
             initial = new InitialDrawable(NativeInboxAdapter.avatarColor(thread), NativeInboxAdapter.initial(title));
-            initial.setBounds(0, 0, dp(32), dp(32));
+            initial.setBounds(0, 0, dp(FACE_DP), dp(FACE_DP));
         }
-        heading.setCompoundDrawablePadding(initial == null ? 0 : dp(10));
-        heading.setCompoundDrawablesRelative(initial, null, null, null);
-        features.headerAvatar(heading, thread);
+        face.setVisibility(initial == null ? View.GONE : View.VISIBLE);
+        face.setCompoundDrawablePadding(dp(8));
+        face.setCompoundDrawablesRelative(initial, null, null, null);
+        features.headerAvatar(face, thread);
     }
 
     /** Whether the header's title column is wide enough for the status line, with the four chat buttons shown. */
@@ -3142,9 +3162,9 @@ final class NativeInboxView {
         adapter.presence(rows);
         boolean inChat = sendThread != null && displayed.screen == Screen.HISTORY && features.activeNow(sendThread);
         if (inChat && headerDot == null) headerDot = new PresenceDot(barGround, density,
-                heading.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL, dp(32));
+                face.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL, dp(FACE_DP));
         Drawable dot = inChat ? headerDot : null;
-        if (heading.getForeground() != dot) heading.setForeground(dot);
+        if (face.getForeground() != dot) face.setForeground(dot);
         if (activeRow == null) return;
         List<NativeInbox.Message> active = new ArrayList<>();
         if (displayed.screen == Screen.THREADS && displayed.list == ThreadList.CHATS
@@ -3337,7 +3357,9 @@ final class NativeInboxView {
         action.setTextColor(palette.link);
         action.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         action.setGravity(Gravity.CENTER);
-        action.setPadding(dp(14), dp(15), dp(14), dp(15));
+        action.setPadding(dp(12), dp(12), dp(12), dp(12));
+        action.setMinWidth(dp(48));
+        action.setMinHeight(dp(48));
         action.setFocusable(true);
         action.setOnClickListener(view -> click.run());
         return action;

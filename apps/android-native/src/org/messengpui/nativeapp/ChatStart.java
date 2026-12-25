@@ -38,7 +38,7 @@ final class ChatStart {
         view.addView(picture, new LinearLayout.LayoutParams(edge, edge));
         name = line(context, 22, palette.ink, Typeface.BOLD);
         view.addView(name, below(12, density));
-        profile = line(context, 15, palette.ink, Typeface.BOLD);
+        profile = line(context, 14, palette.ink, Typeface.BOLD);
         profile.setText(PROFILE);
         profile.setPadding(Math.round(16 * density), 0, Math.round(16 * density), 0);
         profile.setMinHeight(Math.round(48 * density));
@@ -48,7 +48,7 @@ final class ChatStart {
         profile.setBackground(ground);
         profile.setVisibility(View.GONE);
         view.addView(profile, below(12, density));
-        note = line(context, 13, palette.subtle, Typeface.NORMAL);
+        note = line(context, 14, palette.subtle, Typeface.NORMAL);
         note.setText(ENCRYPTED);
         note.setVisibility(View.GONE);
         view.addView(note, below(12, density));

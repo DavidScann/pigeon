@@ -137,8 +137,8 @@ final class SharedMediaScreen {
         TextView back = button("✕", 20, palette.link);
         back.setContentDescription("Close media, files and links");
         back.setOnClickListener(v -> dismiss());
-        header.addView(back, new LinearLayout.LayoutParams(dp(56), dp(56)));
-        TextView heading = text("Media, files and links", 19, palette.ink);
+        header.addView(back, new LinearLayout.LayoutParams(dp(56), dp(64)));
+        TextView heading = text("Media, files and links", 22, palette.ink);
         heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         column.addView(header);
@@ -152,7 +152,7 @@ final class SharedMediaScreen {
         }
         column.addView(strip);
 
-        status = text("", 15, palette.muted);
+        status = text("", 14, palette.muted);
         ScreenParts.inCenter(status);
         status.setPadding(dp(16), dp(24), dp(16), dp(24));
         status.setOnClickListener(v -> {
@@ -484,13 +484,13 @@ final class SharedMediaScreen {
             if (line == null) {
                 line = new LinearLayout(activity);
                 line.setOrientation(LinearLayout.VERTICAL);
-                line.setPadding(dp(16), dp(10), dp(16), dp(10));
+                line.setPadding(dp(16), dp(8), dp(16), dp(8));
                 line.setMinimumHeight(dp(64));
                 TextView title = text("", 16, palette.ink);
                 title.setMaxLines(2);
                 title.setEllipsize(TextUtils.TruncateAt.END);
                 line.addView(title);
-                line.addView(text("", 13, palette.muted));
+                line.addView(text("", 14, palette.muted));
             }
             SharedMedia.Entry entry = shown.get(position);
             TextView title = (TextView) line.getChildAt(0);

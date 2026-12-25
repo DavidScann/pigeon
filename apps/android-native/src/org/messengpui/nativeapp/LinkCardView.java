@@ -24,16 +24,16 @@ final class LinkCardView extends LinearLayout {
         box.setCornerRadius(16 * density);
         setBackground(box);
         setClipToOutline(true);
-        int side = Math.round(14 * density), edge = Math.round(8 * density), width = Math.round(260 * density);
+        int side = Math.round(12 * density), edge = Math.round(8 * density), width = Math.round(260 * density);
         setPadding(0, 0, 0, edge);
         picture = new ImageView(context);
         picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
         picture.setVisibility(View.GONE);
         addView(picture, new LayoutParams(width, Math.round(136 * density)));
-        title = line(context, 15, 2, side, width);
+        title = line(context, 14, 2, side, width);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         title.setPadding(side, edge, side, 0);
-        subtitle = line(context, 13, 2, side, width);
+        subtitle = line(context, 14, 2, side, width);
         host = line(context, 12, 1, side, width);
         // The end of a long host name is the part that says whose it is.
         host.setEllipsize(TextUtils.TruncateAt.START);

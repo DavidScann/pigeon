@@ -101,44 +101,25 @@ public final class ComposerRulesTest {
                 "no camera row without a camera app");
         check(AttachChoices.pickerType(AttachChoices.Kind.LOCATION) == null
                 && !AttachChoices.multiple(AttachChoices.Kind.LOCATION), "a place opens no file picker");
-        check(find(plain, AttachChoices.Kind.CONTACT).note.equals("A person saved on this phone")
+        check(find(plain, AttachChoices.Kind.CONTACT).note.isEmpty()
                 && AttachChoices.pickerType(AttachChoices.Kind.CONTACT) == null, "the card opens no file picker");
         check(AttachChoices.of(true, true, false).size() == 6 && AttachChoices.of(true, false, true).size() == 6,
                 "either camera is enough");
         check(labels(AttachChoices.camera(true, true, true)).equals("Take photo, Record video"), "the camera's two uses");
         check(labels(AttachChoices.camera(true, false, true)).equals("Record video"), "only what there is");
 
-        check(find(AttachChoices.camera(false, true, true), AttachChoices.Kind.RECORD_VIDEO).note.equals("MP4. Videos over 25 MB are made smaller")
-                && find(AttachChoices.camera(false, true, true), AttachChoices.Kind.TAKE_PHOTO).note.equals("Photos up to 25 MB; photos over 8 MB are made smaller"),
-                "a recorded video and a taken photo may be as large as a picked one");
-        check(find(AttachChoices.camera(true, true, false), AttachChoices.Kind.TAKE_PHOTO).note.contains("up to 100 MB")
-                && find(AttachChoices.of(true, true, true), AttachChoices.Kind.CAMERA).note
-                        .startsWith("Photos and videos up to 100 MB; ")
-                && find(AttachChoices.of(false, true, false), AttachChoices.Kind.CAMERA).note.startsWith("Photos up to 25 MB; ")
-                && find(AttachChoices.of(false, false, true), AttachChoices.Kind.CAMERA).note.equals("Videos over 25 MB are made smaller"),
-                "the camera says the chat's limit");
-
         check(AttachChoices.heading(true).equals("Attach to encrypted chat")
                 && AttachChoices.heading(false).equals("Attach without end-to-end encryption"), "each chat says which it is");
-        check(find(plain, AttachChoices.Kind.STICKERS).note.contains("without end-to-end encryption")
-                && !find(secret, AttachChoices.Kind.STICKERS).note.contains("encryption"),
-                "a plain chat says where its stickers come from");
         for (AttachChoices.Choice choice : secret) {
             check(!choice.label.contains("MP4") && !choice.label.contains("WebP"), "no format names in " + choice.label);
-            if (choice.kind != AttachChoices.Kind.STICKERS && choice.kind != AttachChoices.Kind.LOCATION)
-                check(choice.note.contains("MB"), choice.label + " says its limit");
+            check(choice.note.length() <= 32, choice.label + " needs no more than a few words");
         }
         for (AttachChoices.Kind kind : new AttachChoices.Kind[] {AttachChoices.Kind.PHOTOS, AttachChoices.Kind.FILES})
             check(find(secret, kind).note.contains("10 at once, 100 MB each")
-                    && find(plain, kind).note.contains("10 at once, 25 MB each")
-                    && find(plain, kind).note.contains("Photos over 8 MB and larger videos are made smaller"),
+                    && find(plain, kind).note.contains("10 at once, 25 MB each"),
                     kind + " says what each may be");
-        check(find(secret, AttachChoices.Kind.STICKER_FILE).note.equals("WebP images only. Up to 8 MB"),
+        check(find(secret, AttachChoices.Kind.STICKER_FILE).note.equals("WebP, up to 8 MB"),
                 "a sticker file stays small");
-        check(find(secret, AttachChoices.Kind.PHOTOS).note.contains("MP4")
-                && find(secret, AttachChoices.Kind.STICKER_FILE).note.contains("WebP"), "the types are said where they apply");
-        check(find(secret, AttachChoices.Kind.PHOTOS).note.contains("GIF")
-                && !find(plain, AttachChoices.Kind.PHOTOS).note.contains("GIF"), "only an encrypted chat turns a GIF into video");
 
         check("*/*".equals(AttachChoices.pickerType(AttachChoices.Kind.PHOTOS))
                 && String.join(" ", AttachChoices.pickerTypes(AttachChoices.Kind.PHOTOS)).equals("image/* video/*"),

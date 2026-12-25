@@ -70,15 +70,15 @@ final class ReactionSheet {
         this.refused = refused;
         view = column();
         view.setPadding(0, dp(8), 0, dp(8));
-        TextView title = ScreenParts.text(context, "Reactions", 19, palette.ink);
+        TextView title = ScreenParts.text(context, "Reactions", 16, palette.ink);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        title.setPadding(dp(20), dp(8), dp(20), dp(8));
+        title.setPadding(dp(16), dp(8), dp(16), dp(8));
         ScreenParts.heading(title);
         view.addView(title, new LinearLayout.LayoutParams(-1, -2));
         HorizontalScrollView across = new HorizontalScrollView(context);
         across.setHorizontalScrollBarEnabled(false);
         filters = new LinearLayout(context);
-        filters.setPadding(dp(14), 0, dp(14), 0);
+        filters.setPadding(dp(16), 0, dp(16), 0);
         across.addView(filters);
         view.addView(across, new LinearLayout.LayoutParams(-1, -2));
         people = column();
@@ -140,7 +140,7 @@ final class ReactionSheet {
     private void filter(String emoji, String label) {
         TextView chip = button(label, 15, palette.ink);
         chip.setTag(emoji);
-        chip.setPadding(dp(14), 0, dp(14), 0);
+        chip.setPadding(dp(16), 0, dp(16), 0);
         chip.setOnClickListener(v -> {
             if (emoji == null ? chosen == null : emoji.equals(chosen)) return;
             chosen = emoji;
@@ -148,7 +148,7 @@ final class ReactionSheet {
             open();
         });
         LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(-2, -2);
-        beside.setMarginStart(dp(6));
+        beside.setMarginStart(dp(8));
         filters.addView(chip, beside);
     }
 
@@ -177,7 +177,7 @@ final class ReactionSheet {
         };
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(dp(56));
-        row.setPadding(dp(20), dp(6), dp(20), dp(6));
+        row.setPadding(dp(16), dp(8), dp(16), dp(8));
         row.setFocusable(true);
         TextView circle = new TextView(context);
         circle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -187,10 +187,10 @@ final class ReactionSheet {
         LinearLayout words = column();
         String who = reaction.who(owner);
         words.addView(line(who, 16, palette.ink));
-        if (removes) words.addView(line(TAKE_BACK, 13, palette.muted));
+        if (removes) words.addView(line(TAKE_BACK, 14, palette.muted));
         LinearLayout.LayoutParams between = new LinearLayout.LayoutParams(0, -2, 1);
-        between.setMarginStart(dp(14));
-        between.setMarginEnd(dp(14));
+        between.setMarginStart(dp(16));
+        between.setMarginEnd(dp(16));
         row.addView(words, between);
         row.addView(line(reaction.emoji, 22, palette.ink), new LinearLayout.LayoutParams(-2, -2));
         row.setContentDescription(who + ", " + reaction.emoji + (removes ? ". " + TAKE_BACK : ""));
@@ -230,7 +230,7 @@ final class ReactionSheet {
     /** One line in place of the people. */
     private void note(String value) {
         people.removeAllViews();
-        TextView text = ScreenParts.text(context, value, 15, palette.muted);
+        TextView text = ScreenParts.text(context, value, 14, palette.muted);
         ScreenParts.centered(people, text, 24);
     }
 
