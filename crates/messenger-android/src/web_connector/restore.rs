@@ -28,7 +28,7 @@ const PAGE: u32 = 50;
 const MAX_PAGES: usize = 6;
 /// Raise this when more kinds of messages can be read than before: the pages already read of
 /// each chat are then read once more, for what was left out of them.
-const COMPARED: u32 = 2;
+const COMPARED: u32 = 3;
 /// Most pages read again of one chat.
 const MAX_COMPARED: usize = 60;
 /// How soon a failed page can be asked for again.
@@ -489,6 +489,10 @@ impl Shared {
                 }
                 if !changed {
                     files.extend(crate::e2ee_connector::files_of(&message));
+                    // Only the kind, so that what is left out can be known.
+                    if let Content::Unsupported(kind) = &message.content {
+                        lock(&self.status).e2ee.note_detail(&format!("restore: not shown: {kind}"));
+                    }
                 }
                 absorb(&mut unread, messenger_e2ee::events::ClientEvent::Message(Box::new(message)), now, &mut incoming);
             }

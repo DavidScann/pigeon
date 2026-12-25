@@ -392,6 +392,22 @@ mod tests {
     }
 
     #[test]
+    fn a_share_may_carry_its_content_or_only_what_to_ask_with() {
+        let share = |target: i32, field: u32, text: &str| {
+            let body = extended(target, |share| { share.string(field, text); });
+            let Content::Share(share) = content(&body) else { panic!() };
+            share
+        };
+        let named = share(2006, 23, r#"{"fetch_params":{"id":"SECRET"}}"#);
+        assert_eq!(named.card(), None);
+        assert_eq!(named.reference.as_deref(), Some(r#"{"fetch_params":{"id":"SECRET"}}"#));
+        assert!(!format!("{named:?}").contains("SECRET"));
+        assert_eq!(share(1000, 23, "x").reference, None, "only one kind is asked for");
+        assert_eq!(share(2006, 23, &"x".repeat(20_000)).reference, None);
+        assert_eq!(share(4000, 22, r#"{"title":"A reel"}"#).card().unwrap().title, "A reel");
+    }
+
+    #[test]
     fn camera_media_is_named_by_whether_it_stays() {
         let raven = |member: u32, ephemeral: i32, media: u32| {
             let mut picture = Writer::new();

@@ -15,6 +15,10 @@ pub const MAX_URL_BYTES: usize = 4_096;
 const MAX_RAW_URL_BYTES: usize = 8_192;
 pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_SUBTITLE_CHARS: usize = 300;
+/// Longest card content read.
+pub const MAX_CONTENT_BYTES: usize = 256 * 1024;
+/// Most parts of a card content looked at.
+const MAX_PARTS: usize = 2_000;
 /// How many redirectors are peeled off one inside another.
 const MAX_REDIRECTS: usize = 3;
 
@@ -163,6 +167,63 @@ pub fn card(shared: bool, titles: &[Option<&str>], subtitles: &[Option<&str>], u
     Some(Card { shared, title, subtitle, url, host })
 }
 
+/// Reads the JSON that says what a card shows: its text, the address it opens and the address of
+/// its picture, which is empty when there is none. The names are those the web client reads when
+/// it exports a chat. Parts nearer the top are taken first. `None` when nothing can be shown.
+pub fn content(raw: &str) -> Option<(Card, String)> {
+    use serde_json::Value;
+    if raw.len() > MAX_CONTENT_BYTES {
+        return None;
+    }
+    let root: Value = serde_json::from_str(raw).ok()?;
+    let mut parts = std::collections::VecDeque::from([&root]);
+    let mut found: [Vec<&str>; 6] = Default::default();
+    let (mut urls, mut picture, mut seen) = (Vec::new(), "", 0);
+    while let Some(part) = parts.pop_front() {
+        seen += 1;
+        if seen > MAX_PARTS {
+            break;
+        }
+        match part {
+            Value::Array(items) => parts.extend(items),
+            Value::Object(fields) => {
+                let text = |name: &str| fields.get(name).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty());
+                let names = ["title", "subtitle", "caption_body_text", "source_text", "footer_title", "preheader_text"];
+                for (list, name) in found.iter_mut().zip(names) {
+                    list.extend(text(name));
+                }
+                urls.extend(text("action_url"));
+                let image = text("mime_type").is_none_or(|kind| kind.starts_with("image/"));
+                if picture.is_empty() && image {
+                    picture = text("url").or_else(|| text("url_fallback")).unwrap_or_default();
+                }
+                // The sharing site's own mark is not the card's picture.
+                parts.extend(fields.iter().filter(|(name, _)| *name != "favicon").map(|(_, value)| value));
+            }
+            _ => {}
+        }
+    }
+    let [titles, under @ ..] = found;
+    let titles: Vec<_> = titles.into_iter().map(Some).collect();
+    let under: Vec<_> = under.into_iter().flatten().map(Some).collect();
+    let urls: Vec<_> = urls.into_iter().map(Some).collect();
+    let picture = if picture.starts_with("https://") && picture.len() <= MAX_URL_BYTES { picture } else { "" };
+    match card(true, &titles, &under, &urls) {
+        Some(card) => Some((card, picture.to_owned())),
+        None => (!picture.is_empty()).then(|| (Card { shared: true, ..Card::default() }, picture.to_owned())),
+    }
+}
+
+/// What the server is asked with for a shared post's content: the parameters inside the
+/// reference, or all of it when it names none, exactly as they were written.
+pub fn asked_with(reference: &str) -> Option<String> {
+    use serde_json::value::RawValue;
+    let whole: &RawValue = serde_json::from_str(reference).ok()?;
+    let fields: std::collections::HashMap<String, &RawValue> = serde_json::from_str(reference).unwrap_or_default();
+    let inner = fields.get("fetch_params").copied().filter(|value| value.get() != "null");
+    Some(inner.unwrap_or(whole).get().to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,5 +317,35 @@ mod tests {
         let only_address = card(false, &[], &[], &[Some("fb://x"), Some("https://example.org/")]).unwrap();
         assert_eq!(only_address.host, "example.org");
         assert!(!format!("{:?}", card(false, &[Some("private")], &[], &[])).contains("private"));
+    }
+
+    #[test]
+    fn a_cards_content_gives_its_words_address_and_picture() {
+        let raw = r#"{"templates":[{"header":{"title":"Synthetic Page","image":{"url":"https://scontent.xx.fbcdn.net/small.jpg"}},
+            "favicon":{"url":"https://example.org/mark.png","mime_type":"image/png"},"title":"  A\nreel ",
+            "media":[{"url":"https://scontent.xx.fbcdn.net/v.mp4","mime_type":"video/mp4"},{"url":"https://scontent.xx.fbcdn.net/p.jpg","mime_type":"image/jpeg"}],
+            "caption_body_text":"Words","default_cta":{"action_url":"https://www.facebook.com/reel/1/"},
+            "ctas":[{"action_url":"https://example.org/later"}]}]}"#;
+        let (card, picture) = content(raw).unwrap();
+        assert!(card.shared);
+        assert_eq!((card.title.as_str(), card.subtitle.as_str(), card.url.as_str()), ("A reel", "Words", "https://www.facebook.com/reel/1/"));
+        assert!(picture.ends_with(".jpg"));
+        let (card, picture) = content(r#"{"image":{"url":"http://example.org/p.jpg"},"title":"Only"}"#).unwrap();
+        assert_eq!((card.title.as_str(), picture.as_str()), ("Only", ""));
+        let (card, picture) = content(r#"{"url":"https://scontent.xx.fbcdn.net/p.jpg"}"#).unwrap();
+        assert_eq!((card, picture.is_empty()), (Card { shared: true, ..Card::default() }, false));
+        for nothing in ["", "no", "{}", "[]", r#"{"title":" ","action_url":"javascript:x"}"#, r#"{"favicon":{"title":"x"}}"#] {
+            assert_eq!(content(nothing), None, "{nothing}");
+        }
+        assert_eq!(content(&format!("\"{}\"", "x".repeat(MAX_CONTENT_BYTES))), None);
+    }
+
+    #[test]
+    fn the_server_is_asked_with_the_parameters_as_written() {
+        let asked = |raw| asked_with(raw);
+        assert_eq!(asked(r#"{"v":1,"fetch_params":{"b":12345678901234567890123,"a":"x"}}"#).as_deref(), Some(r#"{"b":12345678901234567890123,"a":"x"}"#));
+        assert_eq!(asked(r#"{"b":1,"a":2}"#).as_deref(), Some(r#"{"b":1,"a":2}"#));
+        assert_eq!(asked(r#"{"fetch_params":null,"a":2}"#).as_deref(), Some(r#"{"fetch_params":null,"a":2}"#));
+        assert_eq!(asked("not json"), None);
     }
 }

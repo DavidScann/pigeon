@@ -67,7 +67,8 @@ impl MessageCard {
             && self.picture.len() <= MAX_PICTURE_BYTES
             && (self.url.is_empty() && self.host.is_empty() || web && !self.host.is_empty())
             && (self.picture.is_empty() || self.picture.starts_with("https://"))
-            && !(self.title.is_empty() && self.subtitle.is_empty() && self.url.is_empty())
+            // A shared post may have nothing to show yet, and is still a message.
+            && (self.shared || !(self.title.is_empty() && self.subtitle.is_empty() && self.url.is_empty()))
     }
 }
 

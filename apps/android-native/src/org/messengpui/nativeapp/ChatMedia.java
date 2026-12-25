@@ -659,8 +659,9 @@ final class ChatMedia {
         long handle = source.session();
         String key = "card\n" + row.threadId + "\n" + row.id + "\n" + row.card.url;
         Sized cached = previews.get(key);
-        // While the network is spared a card goes without its picture: a tap still opens the link.
-        if (cached == null && (handle == 0 || saver.sparing()
+        // While the network is spared a card goes without its picture: a tap still opens the link. One
+        // without a link may get its words with the picture, so it is asked for all the same.
+        if (cached == null && (handle == 0 || saver.sparing() && row.card.openable()
                 || !retryAllowed(failedAt.get(key), System.currentTimeMillis()))) {
             release(view);
             return;

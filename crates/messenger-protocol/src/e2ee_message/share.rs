@@ -4,7 +4,8 @@
 //! Mirrors `WAArmadilloApplication.proto` and `WAArmadilloXMA.proto` (whatsmeow). Only what a
 //! card shows is read: `targetType = 2`, `ctas = 7` (`actionURL = 3`, `nativeURL = 4`),
 //! `previews = 8`, `titleText = 9`, `subtitleText = 10`, `headerTitle = 15`,
-//! `messageText = 20` and `headerSubtitle = 21`. Unverified against a live account.
+//! `messageText = 20`, `headerSubtitle = 21`, `xmaDataclass = 22` and `contentRef = 23`.
+//! Unverified against a live account.
 //!
 //! `Debug` hides every string and the preview.
 
@@ -24,6 +25,10 @@ const EXTERNAL_LINK: i32 = 2000;
 const LOCATION: i32 = 2003;
 /// `ExtendedContentType.MSG_CONTACT`.
 const CONTACT: i32 = 2010;
+/// `ExtendedContentType.MSG_RECEIVER_FETCH`: each reader asks the server what the card shows.
+const ASKED_FOR: i32 = 2006;
+/// Longest reference kept.
+pub const MAX_REFERENCE_BYTES: usize = 16 * 1024;
 /// Call invitations and records. They are not shares (implementation choice).
 const CALLS: core::ops::RangeInclusive<i32> = 3000..=3099;
 const MAX_ACTIONS: usize = 8;
@@ -43,6 +48,10 @@ pub struct Share {
     pub actions: Vec<(Option<String>, Option<String>)>,
     /// The first preview's encrypted-media descriptor.
     pub preview: Option<Vec<u8>>,
+    /// The card's content as the sender's app wrote it.
+    pub content: Option<String>,
+    /// What to ask the server for the content with, when the message does not carry it.
+    pub reference: Option<String>,
 }
 
 impl Share {
@@ -83,12 +92,14 @@ impl Share {
         let urls: Vec<Option<&str>> = self.actions.iter()
             .flat_map(|(native, action)| [native.as_deref(), action.as_deref()])
             .collect();
-        link_card::card(
+        let written = link_card::card(
             self.target_type != EXTERNAL_LINK,
             &[self.title.as_deref(), self.header_title.as_deref()],
             &[self.subtitle.as_deref(), self.header_subtitle.as_deref()],
             &urls,
-        )
+        );
+        // The picture it may name is not taken: the sender chose where it is.
+        written.or_else(|| link_card::content(self.content.as_deref()?).map(|(card, _)| card))
     }
 }
 
@@ -98,6 +109,7 @@ impl fmt::Debug for Share {
             .field("target_type", &self.target_type)
             .field("actions", &self.actions.len())
             .field("preview_len", &self.preview.as_ref().map(Vec::len))
+            .field("reference", &self.reference.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -333,8 +345,13 @@ fn decode_share(r: &mut Reader<'_>) -> Result<Share, WireError> {
             15 => out.header_title = Some(f.owned_string()?),
             20 => out.message_text = Some(f.owned_string()?),
             21 => out.header_subtitle = Some(f.owned_string()?),
+            22 => out.content = Some(f.owned_string()?).filter(|text| text.len() <= link_card::MAX_CONTENT_BYTES),
+            23 => out.reference = Some(f.owned_string()?).filter(|text| (1..=MAX_REFERENCE_BYTES).contains(&text.len())),
             _ => {}
         }
+    }
+    if out.target_type != ASKED_FOR {
+        out.reference = None;
     }
     Ok(out)
 }

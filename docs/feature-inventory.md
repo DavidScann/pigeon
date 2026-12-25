@@ -86,7 +86,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Select part of a message's text | **yes** | `NativeInboxAdapter.java:590` | — |
 | Link preview cards received | **yes** | `LinkCardView.java:16` | live |
 | Link preview on links we send | **partly**: plain chats ask the server for one; the web client sends none in encrypted chats (R70) | `gateway/task.rs` `SEND_LINK_PREVIEWS` | live |
-| Shared posts and reels as cards | **partly**: card opens a browser; no in-app playback | `LinkCard.java:10` | live |
+| Shared posts and reels as cards | **partly**: card opens a browser; no in-app playback; an encrypted one that only names its post is filled in from the server without saying who asks, not yet seen live | `LinkCard.java:10`, `web_connector/cards.rs`, `web_connector/stickers.rs` | live |
 | Group event lines (renamed, added, theme) | **partly**: in encrypted groups people, names and admins, not theme, picture or nicknames; the server sends this session nothing for a theme or quick reaction in an encrypted chat | `NativeInboxAdapter.java:953`, `e2ee_group_lines.rs` | live, facts |
 | Photo, video and sticker previews inline | **yes**: encrypted videos with their length | `ChatMedia.java`, `MediaFacts.java` | live |
 | GIFs animate inline | **yes**: only while on screen | `ChatMotion.java`, `ChatClips.java` | live |

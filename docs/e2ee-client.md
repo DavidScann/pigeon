@@ -400,6 +400,11 @@ of oblivious HTTP: the header is bound beside the message, not in the label as i
 December 25. **What was left out comes back:** after an update that reads more (`COMPARED` in
 `restore.rs`), each chat reads its restored pages once more.
 
+**Shared posts of target type 2006** likewise only name their content (`contentRef`, field 23). The same
+code asks for it with tokens of its own when the row is drawn. The answer is JSON; `link_card::content` takes
+a title, a line, a web link and one picture from it. The reference is kept where a preview descriptor would be,
+behind a mark. Unverified against a live message.
+
 **Settings → Restore chat history** (`RestoreScreen.java`, `RestoreView.java`,
 `RestoreHistory.java`; `web_connector/restore.rs`) goes through these steps:
 

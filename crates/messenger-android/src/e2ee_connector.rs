@@ -2374,7 +2374,7 @@ fn descriptor_of(message: &IncomingMessage) -> Option<Zeroizing<Vec<u8>>> {
 /// What is kept beside a message's row to fetch its file or its card's picture.
 pub(crate) fn files_of(message: &IncomingMessage) -> Option<(String, Zeroizing<Vec<u8>>)> {
     let file = descriptor_of(message).or_else(|| match web_connector::cards::sealed(&message.content) {
-        Some((_, Some(preview))) if usable_id(&message.message_id) => Some(Zeroizing::new(preview.to_vec())),
+        Some((_, Some(preview))) if usable_id(&message.message_id) => Some(Zeroizing::new(preview.into_owned())),
         _ => None,
     })?;
     Some((message.message_id.clone(), file))
@@ -2510,7 +2510,7 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                                 descriptors.insert(msg.message_id.clone(), descriptor);
                             }
                             if usable_id(&msg.message_id) && let Some((_, Some(preview))) = web_connector::cards::sealed(&msg.content) {
-                                descriptors.insert(msg.message_id.clone(), Zeroizing::new(preview.to_vec()));
+                                descriptors.insert(msg.message_id.clone(), Zeroizing::new(preview.into_owned()));
                             }
                         }
                         absorb(&mut status.e2ee, other, now_ms(), &mut incoming);
@@ -2706,7 +2706,9 @@ mod tests {
     fn a_card_or_a_share_is_saved_with_or_without_text() {
         for (content, body) in [(preview("look"), Some("look")), (preview(""), Some("")),
             (share(Some("see this"), Some("A post")), Some("see this")), (share(None, Some("A post")), Some("")),
-            (share(Some("only words"), None), Some("only words")), (share(None, None), None),
+            (share(Some("only words"), None), Some("only words")),
+            // A share that says nothing is still a message.
+            (share(None, None), Some("")),
             // A link alone, without a title or a picture, has no card.
             (Content::ExtendedText(ExtendedText { canonical_url: Some("https://example.org/".into()), ..Default::default() }), None)] {
             match (map_message(&incoming(Some("200"), content), 0), body) {
@@ -2751,6 +2753,37 @@ mod tests {
         assert!(store.message_card(&owner, "200", "3EB0SYNTHETIC").unwrap().is_none());
         assert!(resolve_media(&shared, &store, "200", "3EB0SYNTHETIC").is_none());
         assert!(shared.card_picture("200", "3EB0SYNTHETIC", |_| None, || Some(Zeroizing::new(vec![5]))).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_share_that_only_names_its_content_is_a_row_at_once_and_filled_in_later() {
+        let dir = scratch("named-card");
+        let owner = ACCOUNT.to_string();
+        let shared = Shared::new(true);
+        *lock(&shared.e2ee.store) = Some(EncryptedFileStore::new(&dir, &owner, &[7; 32]).unwrap());
+        let path = dir.join("inbox.sqlite");
+        shared.inbox.set((path.clone(), owner.clone())).unwrap();
+        let mut store = InboxStore::open(&path, &owner).unwrap();
+        let sealed = messenger_core::sqlite::inbox::ThreadMeta { thread_id: "200".into(), name: None, kind: 15, encrypted: true,
+            last_activity_ms: 1, unread_count: None, has_messages: false };
+        store.upsert_threads(&owner, &[sealed]).unwrap();
+        let content = Content::Share(messenger_protocol::e2ee_message::Share { target_type: 2006,
+            reference: Some(r#"{"fetch_params":{"id":"SECRETPOST"}}"#.into()), ..Default::default() });
+        let message = incoming(Some("200"), content);
+        let (id, file) = files_of(&message).unwrap();
+        assert!(media::thumbnail(&file).is_none() && !media::has_file(&file), "it is no file");
+        let mut batch = Incoming::default();
+        absorb(&mut E2eeStatus::new(), ClientEvent::Message(Box::new(message)), 0, &mut batch);
+        assert_eq!(save_incoming(&mut store, &owner, &mut 0, batch).unwrap().pictured, [id.clone()]);
+        let card = store.message_card(&owner, "200", &id).unwrap().unwrap();
+        assert_eq!((card.label(), card.sealed), ("Shared post", true));
+        shared.save_descriptor(&store, &id, &file).unwrap();
+
+        // Without tokens nothing is asked for, and the session never says which post it is about.
+        let (asked, note) = web_connector::stickers::named_card_requests(&shared, "200", &id);
+        assert!(!asked.is_empty() && asked.iter().all(|request| !request.contains("SECRETPOST")));
+        assert_eq!(note.as_deref(), Some("shared post: no token terms"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -2,7 +2,7 @@
 //!
 //! A sticker from Messenger's own packs is no file in an encrypted chat: the message only names
 //! it, and each reader asks for its picture. Asked for with the session, that would tell the
-//! server who was sent what. So it goes the way the web client sends it: the request carries a
+//! server who was sent what. The same goes for a shared post that only names its content. So it goes the way the web client sends it: the request carries a
 //! token bought beforehand, blinded so that the server cannot tell it from any other, and is
 //! sealed to the server's key and handed in by a relay that cannot read it.
 //!
@@ -26,12 +26,30 @@ use zeroize::Zeroizing;
 
 /// The relay the web client uses for these.
 pub(crate) const RELAY: &str = "https://meta-ohttp-relay-prod.fastly-edge.com/";
-const PROJECT: &str = "LS_MediaReceiverFetch";
 const KEY_QUERY: (&str, &str) = ("26996952523264441", "OhaiWebPublicKeyConfigQuery");
 const TERMS_QUERY: (&str, &str) = ("34400859499527881", "MessagingWebACSGraphQLServerProviderConfigQuery");
 const TOKEN_QUERY: (&str, &str) = ("26193605830337898", "MessagingWebACSGraphQLServerProviderTokenIssuanceQuery");
-const STICKER_DOC: &str = "27636200009321630";
-const STICKER_NAME: &str = "MSGRMediaReceiverFetchDeidentifiedQuery";
+
+/// One kind of thing asked for this way. Tokens bought for one are refused for another.
+struct Errand {
+    project: &'static str,
+    doc: &'static str,
+    name: &'static str,
+    variables: fn(&str) -> Value,
+}
+
+static STICKERS: Errand = Errand {
+    project: "LS_MediaReceiverFetch",
+    doc: "27636200009321630",
+    name: "MSGRMediaReceiverFetchDeidentifiedQuery",
+    variables: |name| json!({ "receiverFetchId": name }),
+};
+static CARDS: Errand = Errand {
+    project: "LS_MsgrXmaReceiverFetch",
+    doc: "28682534378114191",
+    name: "fetchGraphQLXMAReceiverFetchData_fetchXMADataclassQuery",
+    variables: |params| json!({ "input": { "fetch_params": params } }),
+};
 /// Neither a key nor a token is used this close to its end.
 const SPARE_SECS: u64 = 60;
 /// Most tokens bought at a time, whatever the server offers.
@@ -51,8 +69,10 @@ pub enum Trouble {
     Sealed,
     /// The server answered this inside the sealed answer.
     Answered(u16),
-    /// The server has no such sticker.
+    /// The server has no such thing.
     Nothing,
+    /// The post was taken down, or is not for this reader.
+    Gone,
 }
 
 impl std::fmt::Display for Trouble {
@@ -63,6 +83,7 @@ impl std::fmt::Display for Trouble {
             Self::Sealed => f.write_str("sealed answer"),
             Self::Answered(status) => write!(f, "answered {status}"),
             Self::Nothing => f.write_str("not found"),
+            Self::Gone => f.write_str("no longer there"),
         }
     }
 }
@@ -97,19 +118,26 @@ struct Token {
 }
 
 /// Tokens, the key and the addresses already found. In memory only.
-#[derive(Default)]
 pub struct Stock {
+    errand: &'static Errand,
     key: Option<Key>,
     terms: Option<Terms>,
     tokens: VecDeque<Token>,
     known: HashMap<String, (String, u64)>,
 }
 
-/// Where a sticker's picture is.
+impl Default for Stock {
+    /// For stickers.
+    fn default() -> Self {
+        Self::of(&STICKERS)
+    }
+}
+
+/// Where a picture is, and until when.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub address: String,
-    ends: u64,
+    pub ends: u64,
 }
 
 /// A request ready for the relay.
@@ -136,6 +164,15 @@ pub fn sticker_name(payload: &[u8]) -> Option<&str> {
 }
 
 impl Stock {
+    /// For the content of shared posts.
+    pub fn for_cards() -> Self {
+        Self::of(&CARDS)
+    }
+
+    fn of(errand: &'static Errand) -> Self {
+        Self { errand, key: None, terms: None, tokens: VecDeque::new(), known: HashMap::new() }
+    }
+
     /// The address found earlier, while it still works.
     pub fn known(&self, name: &str, now: u64) -> Option<String> {
         self.known.get(name).filter(|(_, ends)| now + SPARE_SECS < *ends).map(|(address, _)| address.clone())
@@ -150,7 +187,7 @@ impl Stock {
         }
     }
 
-    /// The request for one sticker's picture, using one token. `post` is only used when the key
+    /// The request for one thing by its name, using one token. `post` is only used when the key
     /// or the tokens have run out.
     pub fn request<R: RngCore + CryptoRng>(&mut self, post: &mut Post<'_>, name: &str, now: u64, rng: &mut R) -> Result<Sealed, Trouble> {
         self.tokens.retain(|token| now + SPARE_SECS < token.ends);
@@ -161,16 +198,16 @@ impl Stock {
             self.key = Some(read_key(post, now).ok_or(Trouble::Asking("relay key"))?);
         }
         let (Some(key), Some(mut token)) = (&self.key, self.tokens.pop_front()) else { return Err(Trouble::Asking("token")) };
-        let form = form(name).ok_or(Trouble::Nothing)?;
+        let form = form(self.errand, name).ok_or(Trouble::Nothing)?;
         let headers = [
             ("content-type", "application/x-www-form-urlencoded"),
             ("host", "www.facebook.com"),
             ("x-acs-attribute-identifier", ""),
             ("x-acs-config-id", &token.terms),
             ("x-acs-credential", &URL_SAFE_NO_PAD.encode(token.nonce)),
-            ("x-acs-project-name", PROJECT),
+            ("x-acs-project-name", self.errand.project),
             ("x-acs-tag", &URL_SAFE_NO_PAD.encode(&token.tag[..])),
-            ("x-fb-friendly-name", STICKER_NAME),
+            ("x-fb-friendly-name", self.errand.name),
         ];
         let request = binary_request("www.facebook.com", "/api/graphql", &headers, form.as_bytes());
         let mut secret = Zeroizing::new([0; 32]);
@@ -194,14 +231,14 @@ impl Stock {
         let current = |terms: &Terms| now + SPARE_SECS < terms.ends;
         let terms = match self.terms.clone().filter(current) {
             Some(terms) => terms,
-            None => read_terms(post).filter(current).ok_or(Trouble::Asking("token terms"))?,
+            None => read_terms(post, self.errand.project).filter(current).ok_or(Trouble::Asking("token terms"))?,
         };
         // Asked for anew next time when this fails: the server may have changed them.
         self.terms = None;
         let blinds: Vec<Blind> = (0..terms.count).map(|_| Blind::new(rng)).collect();
         let elements: Vec<Value> = blinds.iter().map(|blind| json!({ "issue_data": URL_SAFE_NO_PAD.encode(blind.blinded()) })).collect();
         let data = post(TOKEN_QUERY.0, TOKEN_QUERY.1, &json!({
-            "projectName": PROJECT,
+            "projectName": self.errand.project,
             "message": { "issue_element": elements, "request_proof": false },
             "configId": terms.id,
             "useTypedResult": true,
@@ -221,26 +258,43 @@ impl Stock {
 }
 
 impl Sealed {
-    /// The address in the relay's answer.
-    pub fn open(self, answer: &[u8]) -> Result<Found, Trouble> {
+    fn data(self, answer: &[u8]) -> Result<Value, Trouble> {
         let plain = self.opener.open(answer).ok_or(Trouble::Sealed)?;
         let (status, body) = binary_response(&plain).ok_or(Trouble::Sealed)?;
         if status != 200 {
             return Err(Trouble::Answered(status));
         }
-        let data = messenger_protocol::web_session::catalog::answer_data(body).ok_or(Trouble::Nothing)?;
+        messenger_protocol::web_session::catalog::answer_data(body).ok_or(Trouble::Nothing)
+    }
+
+    /// The content of a shared post in the relay's answer.
+    pub fn open_card(self, answer: &[u8]) -> Result<String, Trouble> {
+        let data = self.data(answer)?;
+        let found = &data["msgr_xma_receiver_fetch_deidentified"];
+        if let Some(content) = found["xma_dataclass"].as_str().filter(|content| !content.is_empty()) {
+            return Ok(content.to_owned());
+        }
+        Err(match found["error_code"].as_str() {
+            Some("ACCESS_DENIED" | "MESSAGE_UNAVAILABLE") => Trouble::Gone,
+            _ => Trouble::Nothing,
+        })
+    }
+
+    /// The address of a sticker's picture in the relay's answer.
+    pub fn open(self, answer: &[u8]) -> Result<Found, Trouble> {
+        let data = self.data(answer)?;
         let found = &data["media_receiver_fetch_deidentified"];
         let address = found["cdn_url"].as_str().filter(|address| !address.is_empty()).ok_or(Trouble::Nothing)?;
         Ok(Found { address: address.to_owned(), ends: number(&found["expiration_timestamp_ms"]).unwrap_or(0) / 1000 })
     }
 }
 
-fn form(name: &str) -> Option<String> {
-    let variables = json!({ "receiverFetchId": name }).to_string();
+fn form(errand: &Errand, name: &str) -> Option<String> {
+    let variables = (errand.variables)(name).to_string();
     let pairs = [
-        ("doc_id", STICKER_DOC),
+        ("doc_id", errand.doc),
         ("fb_api_caller_class", "MpsReceiverFetchCache"),
-        ("fb_api_req_friendly_name", STICKER_NAME),
+        ("fb_api_req_friendly_name", errand.name),
         ("variables", &variables),
     ];
     let url = reqwest::Url::parse_with_params("https://localhost/", pairs).ok()?;
@@ -270,8 +324,8 @@ fn read_key(post: &mut Post<'_>, now: u64) -> Option<Key> {
     }).filter(|key| now + SPARE_SECS < key.ends).max_by_key(|key| key.ends)
 }
 
-fn read_terms(post: &mut Post<'_>) -> Option<Terms> {
-    let data = post(TERMS_QUERY.0, TERMS_QUERY.1, &json!({ "project_name": PROJECT }))?;
+fn read_terms(post: &mut Post<'_>, project: &str) -> Option<Terms> {
+    let data = post(TERMS_QUERY.0, TERMS_QUERY.1, &json!({ "project_name": project }))?;
     let terms = &data["acs_config"];
     // Suite 1 is ristretto255 with HMAC-SHA512.
     if number(&terms["cipher_suite"]) != Some(1) {
@@ -585,7 +639,7 @@ mod tests {
 
     #[test]
     fn an_answer_gives_the_address_or_why_there_is_none() {
-        let sealed = |answer: &str, status: &str| {
+        let answered = |answer: &str, status: &str| {
             let (enc, secret) = ([3; 32], Zeroizing::new([4; 16]));
             let mut plain = hex(status);
             plain.push(0);
@@ -596,8 +650,17 @@ mod tests {
             keys.expand(b"key", &mut key).unwrap();
             keys.expand(b"nonce", &mut iv).unwrap();
             let body = Aes128Gcm::new_from_slice(&key).unwrap().encrypt(Nonce::from_slice(&iv), &plain[..]).unwrap();
-            Sealed { bytes: Vec::new(), opener: Opener { enc, secret } }.open(&[&nonce[..], &body].concat())
+            (Sealed { bytes: Vec::new(), opener: Opener { enc, secret } }, [&nonce[..], &body].concat())
         };
+        let sealed = |answer: &str, status: &str| { let (sealed, answer) = answered(answer, status); sealed.open(&answer) };
+        let card = |answer: &str| {
+            let (sealed, answer) = answered(&format!(r#"{{"data":{{"msgr_xma_receiver_fetch_deidentified":{answer}}}}}"#), "0140c8");
+            sealed.open_card(&answer)
+        };
+        assert_eq!(card(r#"{"xma_dataclass":"{}","error_code":null}"#).as_deref(), Ok("{}"));
+        assert_eq!(card(r#"{"xma_dataclass":"","error_code":"ACCESS_DENIED"}"#), Err(Trouble::Gone));
+        assert_eq!(card(r#"{"xma_dataclass":null,"error_code":"FALLBACK"}"#), Err(Trouble::Nothing));
+        assert_eq!(card("null"), Err(Trouble::Nothing));
         let found = sealed(r#"for (;;);{"data":{"media_receiver_fetch_deidentified":{"cdn_url":"https://scontent.xx.fbcdn.net/s.png","expiration_timestamp_ms":"2000000"}}}"#, "0140c8").unwrap();
         assert_eq!(found, Found { address: "https://scontent.xx.fbcdn.net/s.png".into(), ends: 2000 });
         assert_eq!(sealed(r#"{"data":{"media_receiver_fetch_deidentified":null}}"#, "0140c8"), Err(Trouble::Nothing));
@@ -607,6 +670,18 @@ mod tests {
         stock.learn("STICKER", &found, 1000);
         assert_eq!(stock.known("STICKER", 1900).as_deref(), Some("https://scontent.xx.fbcdn.net/s.png"));
         assert_eq!(stock.known("STICKER", 1950), None);
+    }
+
+    #[test]
+    fn each_kind_is_asked_for_with_its_own_tokens_and_words() {
+        let form = |errand, name| form(errand, name).unwrap();
+        assert!(form(&STICKERS, "one").ends_with("variables=%7B%22receiverFetchId%22%3A%22one%22%7D"));
+        let card = form(&CARDS, "{\"a\":1}");
+        assert!(card.starts_with("doc_id=28682534378114191&"));
+        assert!(card.ends_with("variables=%7B%22input%22%3A%7B%22fetch_params%22%3A%22%7B%5C%22a%5C%22%3A1%7D%22%7D%7D"), "{card}");
+        let mut projects = Vec::new();
+        let _ = Stock::for_cards().request(&mut |_, _, variables| { projects.push(variables["project_name"].clone()); None }, "x", 0, &mut OsRng);
+        assert_eq!(projects, ["LS_MsgrXmaReceiverFetch"]);
     }
 
     #[test]
