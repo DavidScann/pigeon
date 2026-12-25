@@ -114,10 +114,9 @@ final class WebChatTools implements NativeInboxView.Features {
     private MediaTransfer opening;
     private final StickerRecents favorites;
     private StickerTray tray;
-    /** The packs in the panel, and the search in its own window with a shelf of its own. */
-    private StickerShelf shelf, searchShelf;
-    private Dialog stickerSearch, gifSearch;
-    private GifShelf gifShelf;
+    /** The packs in the panel. */
+    private StickerShelf shelf;
+    private Dialog mediaSearch;
     private final DataSaver stickerSaver;
     private final ChatPresence presence;
     /** "Location" in an encrypted chat: nothing of a position is read before that choice. */
@@ -333,8 +332,7 @@ final class WebChatTools implements NativeInboxView.Features {
         if (statusFade != null) statusFade.cancel();
         polls.dispose();
         closeStickers();
-        closeStickerSearch();
-        closeGifSearch();
+        closeMediaSearch();
         discardVoiceNote();
         MessageExpiry.offRemoved(voiceRemoved);
         sounding.close();
@@ -1812,7 +1810,10 @@ final class WebChatTools implements NativeInboxView.Features {
         ChatHeaderIcon.apply(menu, ChatHeaderIcon.Icon.MORE, size);
     }
 
-    @Override public void pickEmoji(java.util.function.Consumer<String> done) { pickEmoji(done, false); }
+    @Override public void pickEmoji(java.util.function.Consumer<String> done) {
+        show(EmojiPicker.build(activity, activity.getSharedPreferences(EmojiPicker.storeName(account), Context.MODE_PRIVATE),
+                emoji -> { if (!disposed) done.accept(emoji); }));
+    }
 
     @Override public Runnable leave(View screen, int from) {
         return PageMotion.leave(screen, palette.background, from);
@@ -1875,13 +1876,6 @@ final class WebChatTools implements NativeInboxView.Features {
         if (root == null) return;
         if (on) root.setBackgroundColor(palette.background);
         else root.setBackground(null);
-    }
-
-    @Override public void searchEmoji(java.util.function.Consumer<String> done) { pickEmoji(done, true); }
-
-    private void pickEmoji(java.util.function.Consumer<String> done, boolean typing) {
-        show(EmojiPicker.build(activity, activity.getSharedPreferences(EmojiPicker.storeName(account), Context.MODE_PRIVATE),
-                typing, emoji -> { if (!disposed) done.accept(emoji); }));
     }
 
     @Override public void showReactions(NativeInbox.Message row) {
@@ -2446,11 +2440,35 @@ final class WebChatTools implements NativeInboxView.Features {
         shelf = null;
     }
 
-    private void closeStickerSearch() {
-        if (stickerSearch != null) stickerSearch.dismiss();
-        stickerSearch = null;
-        if (searchShelf != null) searchShelf.close();
-        searchShelf = null;
+    private void closeMediaSearch() {
+        if (mediaSearch != null) mediaSearch.dismiss();
+        mediaSearch = null;
+    }
+
+    /**
+     * The panel's search key: emoji, and where they can be sent also stickers and GIFs. Looking needs no
+     * permission to send.
+     */
+    @Override public void search(String thread, NativeSendBar bar, long generation, Consumer<String> done) {
+        if (disposed) return;
+        closeMediaSearch();
+        boolean media = bar.offersStickers(thread, generation);
+        StickerShelf stickers = new StickerShelf(activity, palette, shelfHost(thread, bar, generation));
+        GifShelf gifs = new GifShelf(activity, palette, gifHost(thread, bar, generation));
+        SharedPreferences used = activity.getSharedPreferences(EmojiPicker.storeName(account), Context.MODE_PRIVATE);
+        Dialog window = MediaSearch.build(activity, palette, EmojiGlyphs.only(EmojiText.recents(used.getString(EmojiPicker.KEY, ""))),
+                media ? stickers::row : null, media ? gifs::row : null, emoji -> {
+                    if (disposed || MessengerSyncState.signingOut) return;
+                    used.edit().putString(EmojiPicker.KEY,
+                            EmojiText.pushRecent(used.getString(EmojiPicker.KEY, ""), emoji)).apply();
+                    closeMediaSearch();
+                    done.accept(emoji);
+                }, () -> {
+                    stickers.close();
+                    gifs.close();
+                });
+        mediaSearch = window;
+        FullScreen.show(window);
     }
 
     /** What the pack and search shelves send into: the chat that was open when they were opened. */
@@ -2480,7 +2498,7 @@ final class WebChatTools implements NativeInboxView.Features {
         image.setImageDrawable(preview);
         show(new ChatQuestion(activity).setTitle("Send sticker without end-to-end encryption?").setView(image)
                 .setNegativeButton("Cancel",null).setPositiveButton("Send", (d,w) -> {
-                    if (bar.sendListedSticker(thread, opened, sticker)) closeStickerSearch();
+                    if (bar.sendListedSticker(thread, opened, sticker)) closeMediaSearch();
                     else note("Sticker was not queued");
                 }).create());
     }
@@ -2503,13 +2521,6 @@ final class WebChatTools implements NativeInboxView.Features {
                 });
             });
         } catch (RejectedExecutionException busy) { note("Try again in a moment"); }
-    }
-
-    private void closeGifSearch() {
-        if (gifSearch != null) gifSearch.dismiss();
-        gifSearch = null;
-        if (gifShelf != null) gifShelf.close();
-        gifShelf = null;
     }
 
     /** Fills the panel's GIF tab. Returns what stops the loading and drops the previews. */
@@ -2577,7 +2588,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     // The composer checks the chat and the session again where the file is handed over.
                     GifPicker.Outcome outcome = GifPicker.submit(made, file -> !disposed && bar.sendFile(thread, opened, file));
                     android.util.Log.i(GifPicker.LOG_TAG, GifPicker.sendLine(encrypted, outcome));
-                    if (outcome == GifPicker.Outcome.QUEUED) closeGifSearch();
+                    if (outcome == GifPicker.Outcome.QUEUED) closeMediaSearch();
                     else if (!disposed) note("GIF was not sent");
                 });
             });
@@ -2749,7 +2760,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     boolean accepted = catalog != null ? bar.sendSticker(thread, opened, entry.thread, entry.id, catalog)
                             : bar.sendFile(thread, opened, file);
                     if (!accepted) note("Sticker was not queued");
-                    else closeStickerSearch();
+                    else closeMediaSearch();
                 }).create();
         playback = choice;
         choice.setOnDismissListener(d -> {

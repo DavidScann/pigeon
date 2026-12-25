@@ -38,16 +38,7 @@ public final class GifPickerTest {
         check(GifPicker.shape("10x900\t") == 2 && GifPicker.shape("900x10\t") == .5f, "within bounds");
         for (String odd : new String[]{null, "", "Cat", "0x0\tCat", "axb\tCat", "x\t", "tax\tCat x"})
             check(GifPicker.shape(odd) == 1, "square when no size is named: " + odd);
-        check("Search GIPHY".equals(GifPicker.HINT) && "Powered by GIPHY".equals(GifPicker.ATTRIBUTION)
-                && "No GIFs found".equals(GifPicker.NO_RESULTS), "the words");
-
-        check(GifPicker.status(false, false, true, false).equals("No GIFs found"), "words with no match");
-        check(GifPicker.status(false, true, true, false).equals(GifPicker.FAILED), "words that failed say so quietly");
-        check(GifPicker.status(true, false, false, false).equals(GifPicker.BUSY), "words on their way");
-        check(GifPicker.status(false, false, false, false).isEmpty(), "a list needs no line");
-        // The trending list is nothing the person asked for: if it cannot be read, nothing is said.
-        check(GifPicker.status(false, true, true, true).isEmpty() && GifPicker.status(true, false, false, true).isEmpty()
-                && GifPicker.status(false, false, true, true).isEmpty(), "no line for the trending list");
+        check("Search GIPHY".equals(GifPicker.HINT), "Messenger's hint");
 
         check(GifPicker.trending("") && GifPicker.trending("  ") && GifPicker.trending(null) && !GifPicker.trending("cat"),
                 "blank words are the trending list");

@@ -1,10 +1,6 @@
 package org.messengpui.nativeapp;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.Dialog;
-import android.content.Context;
-import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
@@ -13,20 +9,13 @@ import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.Editable;
-import android.text.InputFilter;
-import android.text.InputType;
-import android.text.TextWatcher;
 import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowManager;
-import android.view.inputmethod.EditorInfo;
 import android.widget.AbsListView;
 import android.widget.BaseAdapter;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.GridView;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -57,7 +46,6 @@ final class StickerShelf {
 
     private static final int EDGE_DP = 76;
     private static final int CACHE_BYTES = 4 * 1024 * 1024;
-    private static final String NOTICE = "What you type here is sent to Messenger to search its stickers.";
 
     private final Activity activity;
     private final Palette palette;
@@ -142,7 +130,7 @@ final class StickerShelf {
                     cell.setScaleType(ImageView.ScaleType.FIT_CENTER);
                     cell.setPadding(dp(4), dp(4), dp(4), dp(4));
                 }
-                bind(cell, list.items.get(i));
+                bind(cell, list.items.get(i), this::notifyDataSetChanged);
                 return cell;
             }
         };
@@ -155,67 +143,59 @@ final class StickerShelf {
             view.setVerticalScrollBarEnabled(false);
             view.setAdapter(adapter);
             view.setOnItemClickListener((parent, cell, index, id) -> {
-                if (closed || index < 0 || index >= list.items.size()) return;
-                long sticker = list.items.get(index).id;
-                Bitmap held = cache.get(sticker);
-                if (held != null) host.chosen(sticker, new BitmapDrawable(activity.getResources(), held));
-                else {
-                    // Held back, or failed: a tap fetches it. Sending takes a second tap, on the picture.
-                    tapped.add(sticker);
-                    broken.remove(sticker);
-                    adapter.notifyDataSetChanged();
-                }
+                if (index >= 0 && index < list.items.size()) tap(list.items.get(index).id, adapter::notifyDataSetChanged);
             });
         }
+    }
 
-        private void bind(ImageView cell, StickerList.Item item) {
-            long sticker = item.id;
-            String name = item.name.isEmpty() ? "Sticker" : "Sticker: " + item.name;
-            Bitmap held = cache.get(sticker);
-            if (held != null) {
-                cell.setImageBitmap(held);
-                cell.setContentDescription(name);
-                return;
-            }
-            if (broken.contains(sticker)) {
-                cell.setImageResource(android.R.drawable.ic_menu_report_image);
-                cell.setContentDescription(name + ". Unavailable");
-                return;
-            }
-            if (StickerList.waits(saver.sparing(), false, tapped.contains(sticker))) {
-                cell.setImageDrawable(new LoadMark(palette.muted, dp(12)));
-                cell.setContentDescription(name + ". " + LoadMark.WORDS);
-                return;
-            }
-            cell.setImageDrawable(null);
-            cell.setContentDescription(name + ". Loading");
-            fetch(sticker);
+    /** Shows a sticker; {@code came} runs once its picture is there, or could not be had. */
+    private void bind(ImageView cell, StickerList.Item item, Runnable came) {
+        long sticker = item.id;
+        String name = item.name.isEmpty() ? "Sticker" : "Sticker: " + item.name;
+        Bitmap held = cache.get(sticker);
+        if (held != null) {
+            cell.setImageBitmap(held);
+            cell.setContentDescription(name);
+            return;
         }
+        if (broken.contains(sticker)) {
+            cell.setImageResource(android.R.drawable.ic_menu_report_image);
+            cell.setContentDescription(name + ". Unavailable");
+            return;
+        }
+        if (StickerList.waits(saver.sparing(), false, tapped.contains(sticker))) {
+            cell.setImageDrawable(new LoadMark(palette.muted, dp(12)));
+            cell.setContentDescription(name + ". " + LoadMark.WORDS);
+            return;
+        }
+        cell.setImageDrawable(null);
+        cell.setContentDescription(name + ". Loading");
+        fetch(sticker, came);
+    }
 
-        private void fetch(long sticker) {
-            long session = host.handle();
-            if (closed || session == 0 || !loading.add(sticker)) return;
-            int edge = StickerTray.gridEdge(dp(EDGE_DP));
-            try {
-                pictures.execute(() -> {
-                    Bitmap decoded = null;
-                    try {
-                        byte[] data = NativeCatalog.stickerPictureNative(session, sticker);
-                        if (data != null) decoded = WebChatTools.sample(data, edge);
-                    } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) { decoded = null; }
-                    Bitmap made = decoded;
-                    main.post(() -> {
-                        loading.remove(sticker);
-                        if (closed) return;
-                        if (made != null) cache.put(sticker, made);
-                        else broken.add(sticker);
-                        adapter.notifyDataSetChanged();
-                    });
+    private void fetch(long sticker, Runnable came) {
+        long session = host.handle();
+        if (closed || session == 0 || !loading.add(sticker)) return;
+        int edge = StickerTray.gridEdge(dp(EDGE_DP));
+        try {
+            pictures.execute(() -> {
+                Bitmap decoded = null;
+                try {
+                    byte[] data = NativeCatalog.stickerPictureNative(session, sticker);
+                    if (data != null) decoded = WebChatTools.sample(data, edge);
+                } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) { decoded = null; }
+                Bitmap made = decoded;
+                main.post(() -> {
+                    loading.remove(sticker);
+                    if (closed) return;
+                    if (made != null) cache.put(sticker, made);
+                    else broken.add(sticker);
+                    came.run();
                 });
-            } catch (RejectedExecutionException full) {
-                // Bound again, and asked for again, when it next comes into view.
-                loading.remove(sticker);
-            }
+            });
+        } catch (RejectedExecutionException full) {
+            // Bound again, and asked for again, when it next comes into view.
+            loading.remove(sticker);
         }
     }
 
@@ -352,71 +332,65 @@ final class StickerShelf {
         show.run();
     }
 
-    /** The search, in a window of its own: a field inside the panel would close it under the keyboard. */
-    Dialog search(Runnable dismissed) {
-        LinearLayout column = new LinearLayout(activity);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(dp(16), dp(12), dp(16), 0);
-        SharedPreferences told = activity.getSharedPreferences("sticker-search", Context.MODE_PRIVATE);
-        if (!told.getBoolean("told", false)) {
-            TextView notice = line();
-            notice.setText(NOTICE);
-            column.addView(notice);
-            told.edit().putBoolean("told", true).apply();
+    private void tap(long sticker, Runnable again) {
+        if (closed) return;
+        Bitmap held = cache.get(sticker);
+        if (held != null) host.chosen(sticker, new BitmapDrawable(activity.getResources(), held));
+        else {
+            // Held back, or failed: a tap fetches it. Sending takes a second tap, on the picture.
+            tapped.add(sticker);
+            broken.remove(sticker);
+            again.run();
         }
-        EditText field = new EditText(activity);
-        field.setHint("Search stickers");
-        field.setSingleLine(true);
-        field.setInputType(InputType.TYPE_CLASS_TEXT);
-        field.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
-        field.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(100) });
-        ScreenParts.searchBox(column, field, palette, 0);
-        TextView status = line();
-        status.setVisibility(View.GONE);
-        column.addView(status);
-        Grid grid = new Grid();
-        column.addView(grid.view, new LinearLayout.LayoutParams(-1,
-                activity.getResources().getDisplayMetrics().heightPixels / 3));
-        SearchPause[] pause = new SearchPause[1];
-        pause[0] = new SearchPause(new SearchPause.Clock() {
-            @Override public void later(Runnable task, long delay) { main.postDelayed(task, delay); }
-            @Override public void cancel(Runnable task) { main.removeCallbacks(task); }
-        }, words -> {
-            // Newer words replace a search still out, and its answer is then dropped.
-            grid.list.reset();
-            int ticket = grid.list.ask(false);
-            grid.adapter.notifyDataSetChanged();
-            status.setText("Searching\u2026");
-            status.setVisibility(View.VISIBLE);
-            read(session -> NativeCatalog.searchStickersNative(session, words), lines -> {
-                if (!grid.list.answer(ticket, lines, false)) return;
-                if (grid.list.failed()) pause[0].failed(words);
-                status.setText(grid.list.failed() ? "Couldn\u2019t search stickers"
-                        : grid.list.items.isEmpty() ? "No stickers found" : "");
-                status.setVisibility(status.getText().length() == 0 ? View.GONE : View.VISIBLE);
-                grid.adapter.notifyDataSetChanged();
-            });
-        });
-        field.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
-                pause[0].typed(text.toString());
+    }
+
+    /** A row of the search: the stickers for its words, and for none those of the tray's first pack. */
+    MediaSearch.Row row(Runnable changed) {
+        HorizontalScrollView scroll = new HorizontalScrollView(activity);
+        scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout line = new LinearLayout(activity);
+        line.setPadding(dp(12), 0, dp(12), 0);
+        scroll.addView(line);
+        StickerList list = new StickerList();
+        LazyCells[] cells = new LazyCells[1];
+        cells[0] = new LazyCells(scroll, false, (cell, item) -> bind(cell, item, () -> cells[0].look(true)));
+        return new MediaSearch.Row() {
+            @Override public View view() { return scroll; }
+            @Override public boolean busy() { return list.busy(); }
+            @Override public boolean failed() { return list.failed(); }
+            @Override public boolean empty() { return list.items.isEmpty(); }
+            @Override public void ask(String words) {
+                list.reset();
+                cells[0].clear();
+                line.removeAllViews();
+                scroll.scrollTo(0, 0);
+                int ticket = list.ask(false);
+                changed.run();
+                read(session -> words.isEmpty() ? firstPack(session) : NativeCatalog.searchStickersNative(session, words), lines -> {
+                    if (!list.answer(ticket, lines, false)) return;
+                    for (StickerList.Item item : list.items) {
+                        ImageView cell = new ImageView(activity) {
+                            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+                        };
+                        cell.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                        cell.setPadding(dp(4), dp(4), dp(4), dp(4));
+                        cell.setOnClickListener(view -> tap(item.id, () -> cells[0].look(true)));
+                        cells[0].add(cell, item);
+                        line.addView(cell, new LinearLayout.LayoutParams(dp(EDGE_DP + 8), dp(EDGE_DP + 8)));
+                    }
+                    changed.run();
+                    cells[0].later();
+                });
             }
-            @Override public void afterTextChanged(Editable text) {}
-        });
-        field.setOnEditorActionListener((view, action, event) -> {
-            pause[0].submitted(field.getText().toString());
-            return true;
-        });
-        AlertDialog window = new ChatQuestion(activity).setView(column).setNegativeButton("Close", null).create();
-        window.setOnDismissListener(d -> {
-            pause[0].close();
-            dismissed.run();
-        });
-        window.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
-                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        field.requestFocus();
-        return window;
+        };
+    }
+
+    /** Worker only. The stickers the tray's first pack starts with. */
+    private static String[] firstPack(long session) {
+        String[] packs = NativeCatalog.stickerTrayNative(session, false);
+        if (packs == null || packs.length < 2) return null;
+        String[] page = NativeCatalog.stickerPackNative(session, Long.parseLong(packs[1].substring(0, packs[1].indexOf('\t'))), false);
+        return page == null || page.length == 0 ? null : java.util.Arrays.copyOfRange(page, 1, page.length);
     }
 
     /** Drops the pictures and whatever is still on its way. */

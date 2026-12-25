@@ -281,8 +281,8 @@ final class NativeInboxView {
         default void pickEmoji(java.util.function.Consumer<String> done) { }
         /** The chat is dimmed under a held message, or bright again: the space around it goes along. */
         default void dim(boolean on) {}
-        /** The same picker, ready for a name to be typed. */
-        default void searchEmoji(java.util.function.Consumer<String> done) { pickEmoji(done); }
+        /** The panel's search: hands back a chosen emoji. A sticker or GIF goes to the chat by itself. */
+        default void search(String thread, NativeSendBar bar, long generation, java.util.function.Consumer<String> done) { pickEmoji(done); }
         default String quickEmoji(String thread) { return null; }
         int accent(String thread);
         /** The chat's theme in the screen's light or dark, or null for the usual look. Cheap: asked often. */

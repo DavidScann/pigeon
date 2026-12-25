@@ -206,7 +206,7 @@ final class ComposerPanel extends LinearLayout {
         LinearLayout top = new LinearLayout(context);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(dp(4), dp(4), dp(4), dp(4));
-        PanelKey search = EmojiGrid.key(context, PanelKey.Icon.SEARCH, "Search emoji", palette, density);
+        PanelKey search = EmojiGrid.key(context, PanelKey.Icon.SEARCH, "Search", palette, density);
         search.setOnClickListener(v -> keys.search());
         host.press(search);
         top.addView(search, new LayoutParams(dp(48), dp(48)));

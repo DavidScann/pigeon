@@ -10,7 +10,6 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
@@ -50,12 +49,11 @@ final class EmojiPicker {
         this.palette = Palette.forUiMode(activity.getResources().getConfiguration().uiMode);
     }
 
-    /** With {@code typing} the search box has the cursor and the keyboard from the start. */
-    static AlertDialog build(Activity activity, SharedPreferences store, boolean typing, Listener listener) {
-        return new EmojiPicker(activity, store, listener).create(typing);
+    static AlertDialog build(Activity activity, SharedPreferences store, Listener listener) {
+        return new EmojiPicker(activity, store, listener).create();
     }
 
-    private AlertDialog create(boolean typing) {
+    private AlertDialog create() {
         LinearLayout column = new LinearLayout(activity);
         column.setOrientation(LinearLayout.VERTICAL);
         column.setBackgroundColor(palette.background);
@@ -139,11 +137,6 @@ final class EmojiPicker {
             offer(view, choices);
             return true;
         });
-        if (typing) {
-            query.requestFocus();
-            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
-                    | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        }
         return dialog;
     }
 

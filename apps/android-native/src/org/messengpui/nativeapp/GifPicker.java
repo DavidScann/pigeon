@@ -17,11 +17,6 @@ import java.util.Arrays;
 final class GifPicker {
     static final String LOG_TAG = "MessengerGifs";
     static final String HINT = "Search GIPHY";
-    static final String ATTRIBUTION = "Powered by GIPHY";
-    static final String NO_RESULTS = "No GIFs found";
-    static final String FAILED = "Couldn\u2019t search GIPHY";
-    static final String BUSY = "Searching\u2026";
-    static final String NOTICE = "What you type here is sent to Messenger to search GIPHY for GIFs.";
     /** What a GIF is called when it has no title, to a screen reader and in a sent file's name. */
     static final String UNTITLED = "GIF";
 
@@ -44,18 +39,6 @@ final class GifPicker {
             int width = Integer.parseInt(listed.substring(0, cross)), height = Integer.parseInt(listed.substring(cross + 1, end));
             return width <= 0 || height <= 0 ? 1 : Math.max(.5f, Math.min(2, (float) height / width));
         } catch (NumberFormatException none) { return 1; }
-    }
-
-    /**
-     * The line under the search field. The trending list is not something the person asked for, so when it
-     * cannot be read nothing is said until they type.
-     *
-     * @param trending the list is for no words
-     */
-    static String status(boolean busy, boolean failed, boolean empty, boolean trending) {
-        if (busy) return trending ? "" : BUSY;
-        if (failed) return trending ? "" : FAILED;
-        return empty && !trending ? NO_RESULTS : "";
     }
 
     /** Whether the search sends a request for these words: any words, and the trending list for none. */

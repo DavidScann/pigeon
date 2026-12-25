@@ -67,6 +67,18 @@ final class ScreenParts {
     /** A search box drawn as the chat list's: a filled capsule, in from the edges by {@code side} dp. */
     static void searchBox(LinearLayout column, android.widget.EditText box, Palette palette, int side) {
         Context context = column.getContext();
+        capsule(box, palette);
+        LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(-1, -2);
+        place.setMarginStart(dp(context, side));
+        place.setMarginEnd(dp(context, side));
+        place.topMargin = dp(context, 4);
+        place.bottomMargin = dp(context, 8);
+        column.addView(box, place);
+    }
+
+    /** The filled capsule of a search box. */
+    static void capsule(android.widget.EditText box, Palette palette) {
+        Context context = box.getContext();
         GradientDrawable capsule = new GradientDrawable();
         capsule.setColor(palette.surface);
         capsule.setCornerRadius(dp(context, 24));
@@ -76,12 +88,6 @@ final class ScreenParts {
         box.setHintTextColor(palette.muted);
         box.setMinHeight(dp(context, 48));
         box.setPadding(dp(context, 16), dp(context, 12), dp(context, 16), dp(context, 12));
-        LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(-1, -2);
-        place.setMarginStart(dp(context, side));
-        place.setMarginEnd(dp(context, side));
-        place.topMargin = dp(context, 4);
-        place.bottomMargin = dp(context, 8);
-        column.addView(box, place);
     }
 
     /** The bold line over a group of rows. */

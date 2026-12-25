@@ -593,7 +593,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private void quickEmoji(String thread) {
         if (!flow.offer()) return;
         ask(EmojiPicker.build(activity,
-                activity.getSharedPreferences(EmojiPicker.storeName(account), Context.MODE_PRIVATE), false, symbol -> {
+                activity.getSharedPreferences(EmojiPicker.storeName(account), Context.MODE_PRIVATE), symbol -> {
                     if (usable() && EmojiText.shortcut(symbol))
                         flow.start(ChatManageFlow.Command.quickEmoji(thread, symbol), null);
                 }));

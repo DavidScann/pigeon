@@ -15,6 +15,7 @@ import android.util.Log;
 import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -32,7 +33,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
- * GIPHY's GIFs in the panel: a wall of moving previews and the moods to choose from. Looking only reads, and
+ * GIPHY's GIFs in the panel, a wall of moving previews and the moods to choose from, and those of a search. Looking only reads, and
  * each request is made by opening the page or a mood. Previews are held in memory only; with the network spared
  * they wait for a tap and then show a still frame, as stickers do. Choosing a GIF hands it to the host.
  */
@@ -199,6 +200,37 @@ final class GifShelf {
         into.addView(moods, new LinearLayout.LayoutParams(-1, dp(48)));
         status.setOnClickListener(view -> { if (listing.list.failed()) listing.ask(shownWords[0]); });
         listing.ask("");
+    }
+
+    /** A row of the search: the GIFs for its words, or the trending ones for none. */
+    MediaSearch.Row row(Runnable changed) {
+        HorizontalScrollView scroll = new HorizontalScrollView(activity);
+        scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout line = new LinearLayout(activity);
+        line.setPadding(dp(12), 0, dp(12), 0);
+        scroll.addView(line);
+        Listing listing = new Listing(new LazyCells(scroll, false, this::bind)) {
+            @Override void place(ImageView cell, StickerList.Item item) {
+                LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(Math.round(dp(120) / GifPicker.shape(item.name)), dp(120));
+                place.setMarginStart(dp(4));
+                place.setMarginEnd(dp(4));
+                line.addView(cell, place);
+            }
+            @Override void changed(boolean trending) {
+                if (list.items.isEmpty()) {
+                    line.removeAllViews();
+                    scroll.scrollTo(0, 0);
+                }
+                changed.run();
+            }
+        };
+        return new MediaSearch.Row() {
+            @Override public View view() { return scroll; }
+            @Override public void ask(String words) { listing.ask(words); }
+            @Override public boolean busy() { return listing.list.busy(); }
+            @Override public boolean failed() { return listing.list.failed(); }
+            @Override public boolean empty() { return listing.list.items.isEmpty(); }
+        };
     }
 
     /** One list of GIFs on screen: asked for, laid out, and given its previews as they come into view. */

@@ -545,7 +545,7 @@ final class NativeSendBar {
             if (!ready() || opened != generation() || !Objects.equals(editing, editTarget)) return;
             put(emoji);
         };
-        if (typing) features.searchEmoji(chosen);
+        if (typing) features.search(thread, this, opened, chosen);
         else features.pickEmoji(chosen);
     }
 

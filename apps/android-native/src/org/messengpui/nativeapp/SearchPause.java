@@ -3,14 +3,14 @@ package org.messengpui.nativeapp;
 import java.util.function.Consumer;
 
 /**
- * When the words in the sticker search are sent: on submit, or once the person stops typing. Nothing else
+ * When the words of the sticker and GIF search are sent: on submit, or once the person stops typing. Nothing else
  * sends them, the same words are not sent twice in a row, and nothing goes after {@link #close}. No Android
  * here: the screen hands in its clock.
  *
  * <p>Implementation choice: the length of the pause and the two letters it needs.
  */
 final class SearchPause {
-    static final long PAUSE_MS = 800;
+    static final long PAUSE_MS = 400;
     static final int FEWEST = 2;
 
     interface Clock {
@@ -47,6 +47,9 @@ final class SearchPause {
     void failed(String words) {
         if (words.equals(sent)) sent = null;
     }
+
+    /** The field was emptied: any words may be sent again. */
+    void forget() { sent = null; }
 
     void close() {
         closed = true;
