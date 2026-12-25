@@ -3223,9 +3223,16 @@ final class NativeInboxView {
         // One row or the other: that of stories has the active people in it too.
         activeRow.show(stories == null ? active : Collections.<NativeInbox.Message>emptyList());
         java.util.Map<String, String> names = new java.util.LinkedHashMap<>();
-        if (stories != null) for (NativeInbox.Message row : active) names.put(row.threadId, NativeWebInbox.title(row));
-        storyPeople = stories == null ? Collections.<Stories.Person>emptyList() : Stories.row(stories, names);
-        storyRow.show(storyPeople, names.keySet());
+        java.util.Map<String, Integer> minutes = new java.util.HashMap<>();
+        if (stories != null) for (NativeInbox.Message row : displayed.threads.rows) {
+            int since = features.activePerson(row.threadId) ? 0 : features.activeMinutes(row.threadId);
+            if (since < 0 || since == 0 && !features.activePerson(row.threadId)) continue;
+            names.put(row.threadId, NativeWebInbox.title(row));
+            minutes.put(row.threadId, since);
+        }
+        storyPeople = stories == null ? Collections.<Stories.Person>emptyList()
+                : Stories.row(stories, names, minutes, System.currentTimeMillis() / 1_000);
+        storyRow.show(storyPeople);
     }
 
     private void showBanner() {

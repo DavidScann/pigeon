@@ -49,6 +49,8 @@ final class StoryScreen {
         /** Whether "Allow sending" is on. */
         boolean sending();
         void note(String text);
+        /** This note was answered. */
+        void answered(Stories.Card note);
         /** One of the own ones was deleted, or may have been. */
         void removed();
     }
@@ -299,6 +301,7 @@ final class StoryScreen {
                         small == null ? 0 : small.shown.getWidth(), small == null ? 0 : small.shown.getHeight());
             });
             main.post(() -> {
+                if (done != NativeStories.NOT_DONE && what.note()) host.answered(what);
                 host.note(done == NativeStories.DONE ? "Reply sent" : done == NativeStories.NOT_DONE ? "Couldn’t send your reply"
                         : "Couldn’t confirm that your reply was sent");
                 if (done == NativeStories.NOT_DONE && !closed && mine == turn && box.length() == 0) box.setText(text);

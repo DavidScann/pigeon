@@ -262,11 +262,11 @@ public final class PresenceViewTest {
             LinearLayout all = (LinearLayout) row.getChildAt(0);
             List<String> said = new ArrayList<>();
             for (int i = 0; i < all.getChildCount(); i++) said.add(all.getChildAt(i).getContentDescription().toString());
-            check(row.getVisibility() == View.VISIBLE && said.equals(Arrays.asList(NativeWebInbox.title(TWO) + ", active now",
-                    "An, note: \u266a Song \u00b7 Band", "Cy, story")), "who is active, then who has something up: " + said);
-            View kept = all.getChildAt(1);
+            check(row.getVisibility() == View.VISIBLE && said.equals(Arrays.asList("An, note: \u266a Song \u00b7 Band", "Cy, story",
+                    NativeWebInbox.title(TWO) + ", active now")), "the closest first, and who is active: " + said);
+            View kept = all.getChildAt(0);
             s.h.view.presenceChanged();
-            check(all.getChildAt(1) == kept, "not built again each poll");
+            check(all.getChildAt(0) == kept, "not built again each poll");
             kept.performClick();
             check(s.seen.opened.equals(Collections.singletonList("71 of 3")), "a tap opens it: " + s.seen.opened);
             s.seen.stories = null;

@@ -12,7 +12,6 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
@@ -44,22 +43,21 @@ final class StoryRow {
 
     private int dp(int n) { return Math.round(density * n); }
 
-    /** @param active IDs of who is active */
-    void show(List<Stories.Person> row, Set<String> active) {
+    void show(List<Stories.Person> row) {
         List<Object> now = new ArrayList<>();
         boolean notes = false;
         for (Stories.Person person : row) {
-            now.add(Stories.look(person, person.in(active)));
+            now.add(Stories.look(person));
             notes |= person.own || !person.note().isEmpty();
         }
         view.setVisibility(row.isEmpty() ? View.GONE : View.VISIBLE);
         if (now.equals(shown)) return;
         shown = now;
         people.removeAllViews();
-        for (Stories.Person person : row) people.addView(one(person, person.in(active), notes), new LinearLayout.LayoutParams(dp(88), -2));
+        for (Stories.Person person : row) people.addView(one(person, notes), new LinearLayout.LayoutParams(dp(88), -2));
     }
 
-    private View one(Stories.Person person, boolean active, boolean notes) {
+    private View one(Stories.Person person, boolean notes) {
         String name = person.own ? "Your note" : person.name;
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
@@ -88,8 +86,9 @@ final class StoryRow {
         avatar.setTextColor(Color.WHITE);
         avatar.setText(NativeInboxAdapter.initial(person.name));
         avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        if (active) avatar.setForeground(new PresenceDot(palette.background, density,
-                column.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL));
+        boolean rtl = column.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+        if (person.minutes == 0) avatar.setForeground(new PresenceDot(palette.background, density, rtl));
+        else if (person.minutes > 0) avatar.setForeground(new AgoBadge(person.minutes, palette.background, density, rtl));
         picture.accept(avatar, person.face());
         FrameLayout.LayoutParams middle = new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         middle.bottomMargin = dp(4);
@@ -119,7 +118,7 @@ final class StoryRow {
         label.setEllipsize(TextUtils.TruncateAt.END);
         label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         column.addView(label, new LinearLayout.LayoutParams(-1, -2));
-        column.setContentDescription(person.own ? none ? "Share a note…" : name + ": " + note : name + (active ? Presence.SPOKEN : "")
+        column.setContentDescription(person.own ? none ? "Share a note…" : name + ": " + note : name + Presence.spoken(person.minutes)
                 + (note.isEmpty() ? "" : ", note: " + note)
                 + (person.hasStory() ? person.seen() ? ", story" : ", unread story" : ""));
         column.setOnClickListener(tapped -> open.accept(person));

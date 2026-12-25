@@ -24,7 +24,7 @@ import java.util.function.Consumer;
 final class StoryFeed {
     /** Implementation choice: how old the row may grow, and how soon a failure is tried again. */
     static final long FRESH_MS = 10 * 60_000, SPARING_MS = 30 * 60_000, RETRY_MS = 70_000;
-    private static final String KEY = "shown";
+    private static final String KEY = "shown", ANSWERED = "answered";
 
     interface Host {
         /** The session, or 0. */
@@ -74,6 +74,21 @@ final class StoryFeed {
 
     private static SharedPreferences preferences(Context context) {
         return context.getSharedPreferences("stories", Context.MODE_PRIVATE);
+    }
+
+    /** The notes answered from here, by card. The server's list does not say. */
+    private Set<String> answered() { return preferences(activity).getStringSet(ANSWERED, Collections.<String>emptySet()); }
+
+    /** Forgets the answered notes that are gone. */
+    private void forget(List<Stories.Person> all) {
+        Set<String> kept = new HashSet<>();
+        for (Stories.Person person : all) {
+            Stories.Card note = person.noteCard();
+            if (note != null && note.answered) kept.add(note.id);
+            // Not read this time: nothing is known of it.
+            if (person.up && person.cards == null) return;
+        }
+        if (!kept.equals(answered())) preferences(activity).edit().putStringSet(ANSWERED, kept).apply();
     }
 
     /** Everyone the server named for the row, or null while this is off. Asks again when it is time. */
@@ -166,7 +181,11 @@ final class StoryFeed {
 
     /** One group after another, each shown as it comes. */
     private void cards(long handle, List<Stories.Person> of, List<List<Stories.Person>> groups, int at) {
-        if (at == groups.size() || !current(handle) || of != people) return;
+        if (!current(handle) || of != people) return;
+        if (at == groups.size()) {
+            forget(of);
+            return;
+        }
         read(handle, groups.get(at), () -> {
             if (of != people) return;
             host.changed();
@@ -185,6 +204,11 @@ final class StoryFeed {
             activity.runOnUiThread(() -> {
                 if (!current(handle)) return;
                 Stories.fill(group, got, opened);
+                Set<String> answered = answered();
+                for (Stories.Person person : group) {
+                    Stories.Card note = person.noteCard();
+                    if (note != null) note.answered = answered.contains(note.id);
+                }
                 then.run();
             });
         });
@@ -241,6 +265,13 @@ final class StoryFeed {
             @Override public boolean sending() { return host.sending(); }
             @Override public void note(String text) { host.note(text); }
             @Override public void removed() { again(); }
+            @Override public void answered(Stories.Card note) {
+                note.answered = true;
+                Set<String> all = new HashSet<>(StoryFeed.this.answered());
+                all.add(note.id);
+                preferences(activity).edit().putStringSet(ANSWERED, all).apply();
+                if (!disposed) host.changed();
+            }
             @Override public long handle() { return host.handle(); }
             @Override public void face(TextView view, String id) { host.face(view, id); }
             @Override public void message(Stories.Person to) { StoryFeed.this.message(to, message); }

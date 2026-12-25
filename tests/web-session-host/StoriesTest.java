@@ -2,6 +2,7 @@ package org.messengpui.nativeapp;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,6 +20,36 @@ public final class StoriesTest {
     private static String place(int width, int height) {
         float[] at = StoryPhoto.place(width, height);
         return Math.round(at[0]) + " " + Math.round(at[1]) + " " + Math.round(at[2]) + " " + Math.round(at[3]);
+    }
+
+    private static String order(List<Stories.Person> all, Map<String, Integer> minutes, long now) {
+        StringBuilder names = new StringBuilder();
+        for (Stories.Person person : Stories.row(all, new HashMap<>(), minutes, now)) names.append(person.name);
+        return names.toString();
+    }
+
+    /** What moves someone in the row. */
+    private static void order() {
+        List<Stories.Person> all = Stories.people(new String[] {"1\tA\t1\t1", "2\tB\t1\t1", "3\tC\t1\t1", "4\tD\t0\t1"});
+        Stories.fill(all.subList(0, 3), new String[] {"1\ta\t0\t1\t0\tphoto\t\t\t", "2\tb\t0\t1\t0\tphoto\t\t\t",
+                "3\tc\t0\t0\t1\tnote\t\t\thi"}, Collections.emptySet());
+        Map<String, Integer> minutes = new HashMap<>();
+        long day = 86_400;
+        check(order(all, minutes, 0).equals("CAB"), "a new note goes first");
+        check(order(all, minutes, day).equals("ABC"), "one about to end adds nothing");
+        minutes.put("2", 0);
+        check(order(all, minutes, day).equals("BAC"), "who is active goes first");
+        minutes.put("2", 59);
+        check(order(all, minutes, day).equals("ABC"), "and less so the longer ago it was");
+        minutes.clear();
+        all.get(1).cards.get(0).seen = false;
+        check(order(all, minutes, day).equals("BAC"), "a story not seen yet lifts");
+        all.get(1).cards.get(0).seen = true;
+        check(order(all, minutes, day).equals("ABC"), "and no longer once it is");
+        all.get(2).cards.get(0).answered = true;
+        check(order(all, minutes, 0).equals("ABC"), "a note answered goes last");
+        minutes.put("4", 0);
+        check(order(all, minutes, 0).equals("DABC"), "someone with nothing up is there while active");
     }
 
     public static void main(String[] args) {
@@ -43,17 +74,22 @@ public final class StoriesTest {
         Map<String, String> active = new LinkedHashMap<>();
         active.put("7", "Ed");
         active.put("2", "Nickname");
-        List<Stories.Person> row = Stories.row(all, active);
+        Map<String, Integer> minutes = new HashMap<>();
+        minutes.put("7", 0);
+        minutes.put("2", 0);
+        List<Stories.Person> row = Stories.row(all, active, minutes, 100);
         StringBuilder names = new StringBuilder();
         for (Stories.Person person : row) names.append(person.name).append(' ');
-        check(names.toString().equals("Bo Ed An Cy "), "who is active first, in the server's order: " + names);
+        check(names.toString().equals("An Bo Cy Ed "), "close and active, or close with a new note and story: " + names);
         check(Stories.viewable(row).equals(Arrays.asList(an, cy)), "the viewer goes through those with cards");
+
+        order();
 
         String[] many = new String[100];
         for (int i = 0; i < many.length; i++) many[i] = i + "\tP\t1\t0";
         groups = Stories.groups(Stories.people(many));
         check(groups.size() == 8 && groups.get(7).size() == 5, "no more than fit in the row");
-        check(Stories.row(Stories.people(many), active).size() == Stories.MOST, "nor in the row itself");
+        check(Stories.row(Stories.people(many), active, minutes, 100).size() == Stories.MOST, "nor in the row itself");
 
         check(Stories.ago(100, 130).equals("Just now") && Stories.ago(0, 300).equals("5m") && Stories.ago(0, 7_300).equals("2h")
                 && Stories.ago(500, 100).equals("Just now"), "how long ago");
@@ -61,13 +97,15 @@ public final class StoriesTest {
         an.thread = "e2ee";
         active.clear();
         active.put("e2ee", "An's nickname");
-        row = Stories.row(all, active);
-        check(row.size() == 2 && row.get(0) == an && an.in(active.keySet()) && an.face().equals("e2ee"), "the same person");
+        minutes.clear();
+        minutes.put("e2ee", 5);
+        row = Stories.row(all, active, minutes, 100);
+        check(row.size() == 2 && row.get(0) == an && an.minutes == 5 && cy.minutes == -1 && an.face().equals("e2ee"), "the same person");
         // The account itself is first, with nothing up too, and the viewer never comes to it from another.
         Stories.Person me = Stories.people(new String[] {"8\tMe\t0\t1"}).get(0);
         me.own = true;
         all.add(2, me);
-        row = Stories.row(all, active);
+        row = Stories.row(all, active, minutes, 100);
         check(row.size() == 3 && row.get(0) == me && row.get(1) == an, "the own one first");
         me.cards = an.cards;
         check(Stories.viewable(row).equals(Arrays.asList(an, cy)), "and by itself");

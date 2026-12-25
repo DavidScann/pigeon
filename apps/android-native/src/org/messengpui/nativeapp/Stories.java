@@ -2,7 +2,9 @@ package org.messengpui.nativeapp;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +28,8 @@ final class Stories {
         final String id, kind, title, artist, text;
         final long at;
         boolean seen;
+        /** A note answered from here. */
+        boolean answered;
         /** Whether its owner takes an answer. */
         final boolean answer;
 
@@ -60,6 +64,8 @@ final class Stories {
         List<Card> cards;
         /** The account itself, which is always in the row and first. */
         boolean own;
+        /** Since they were active, 0 for now, -1 for longer than an hour or not known. */
+        int minutes = -1;
 
         Person(String id, String name, boolean up, boolean seen) {
             this.id = id;
@@ -68,16 +74,24 @@ final class Stories {
             seenFirst = seen;
         }
 
-        /** Whether they are among these chats. */
-        boolean in(Set<String> chats) { return chats.contains(id) || thread != null && chats.contains(thread); }
-
         /** What their picture goes by. */
         String face() { return thread == null ? id : thread; }
 
         /** The words over the picture, empty without a note. */
         String note() {
-            if (cards != null) for (Card card : cards) if (card.note()) return card.words();
-            return "";
+            Card card = noteCard();
+            return card == null ? "" : card.words();
+        }
+
+        Card noteCard() {
+            if (cards != null) for (Card card : cards) if (card.note()) return card;
+            return null;
+        }
+
+        boolean unseenStory() {
+            if (cards == null) return up && !seenFirst;
+            for (Card card : cards) if (!card.note() && !card.seen) return true;
+            return false;
         }
 
         boolean hasStory() {
@@ -147,31 +161,58 @@ final class Stories {
     }
 
     /**
-     * The row: who is active, in the server's order and then the ones it did not name, before those who only have
-     * something up, as Messenger has it.
+     * The row, in the order Messenger's own formula gives: closeness, being active, a fresh note and a story not seen
+     * yet lift someone; a note answered already puts them last. The account itself is first.
      *
-     * @param active ID and name of each chat whose other person is active
+     * @param people as the server lists them, the closest first
+     * @param names of each one-to-one chat whose person is active or was within the hour
+     * @param minutes since when, by chat, 0 for active now
+     * @param now Unix seconds
      */
-    static List<Person> row(List<Person> people, Map<String, String> active) {
-        List<Person> row = new ArrayList<>();
+    static List<Person> row(List<Person> people, Map<String, String> names, Map<String, Integer> minutes, long now) {
+        List<Person> row = new ArrayList<>(), others = new ArrayList<>();
         Set<String> named = new HashSet<>();
+        Map<Person, Double> scores = new IdentityHashMap<>();
         for (Person person : people) if (person.own && named.add(person.id)) row.add(person);
-        for (Person person : people)
-            if (person.in(active.keySet()) && named.add(person.id)) {
-                row.add(person);
-                if (person.thread != null) named.add(person.thread);
-            }
-        for (Map.Entry<String, String> one : active.entrySet()) {
+        int place = 0;
+        for (Person person : people) {
+            if (person.own) continue;
+            int at = place++;
+            Integer since = minutes.get(person.id);
+            if (since == null && person.thread != null) since = minutes.get(person.thread);
+            person.minutes = since == null ? -1 : since;
+            boolean shown = person.up && (person.cards == null || !person.cards.isEmpty());
+            if (!shown && since == null || !named.add(person.id)) continue;
+            if (person.thread != null) named.add(person.thread);
+            scores.put(person, score(person, at, now));
+            others.add(person);
+        }
+        for (Map.Entry<String, String> one : names.entrySet()) {
             if (!named.add(one.getKey())) continue;
             Person chat = new Person(one.getKey(), one.getValue(), false, false);
             chat.thread = one.getKey();
-            row.add(chat);
+            Integer since = minutes.get(one.getKey());
+            chat.minutes = since == null ? -1 : since;
+            scores.put(chat, score(chat, Integer.MAX_VALUE, now));
+            others.add(chat);
         }
-        for (Person person : people) {
-            boolean shown = person.up && (person.cards == null || !person.cards.isEmpty());
-            if (shown && named.add(person.id)) row.add(person);
-        }
+        Collections.sort(others, (a, b) -> Double.compare(scores.get(b), scores.get(a)));
+        row.addAll(others);
         return row.size() > MOST ? new ArrayList<>(row.subList(0, MOST)) : row;
+    }
+
+    /**
+     * The order of the row. The web
+     * list gives the order of closeness but not its number, so that is a curve through the numbers the phone app had
+     * for the same people (0.03 off on average). The number a story has there is not known here: a usual one.
+     */
+    static double score(Person person, int place, long now) {
+        double score = .034 + .589 * Math.exp(-place / 22d);
+        if (person.minutes >= 0) score += .416 * (1 - person.minutes / 60d);
+        Card note = person.noteCard();
+        if (note != null) score += note.answered ? -500 : .4 * Math.max(0, Math.min(1, 1 - (now - note.at) / 86_400d));
+        if (person.unseenStory()) score += .2 * .7;
+        return score;
     }
 
     /** Those of the row the viewer goes through, which has the own ones by themselves. */
@@ -182,8 +223,8 @@ final class Stories {
     }
 
     /** What makes a row look different, to draw it again only then. */
-    static List<Object> look(Person person, boolean active) {
-        return Arrays.asList(person.id, person.name, person.note(), person.ring(), person.seen(), active, person.own);
+    static List<Object> look(Person person) {
+        return Arrays.asList(person.id, person.name, person.note(), person.ring(), person.seen(), person.minutes, person.own);
     }
 
     /** An audience of a note as Messenger names it. */
