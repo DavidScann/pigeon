@@ -4,21 +4,49 @@
 //! five people's cards at a time. No address crosses into Java; a picture is named by the story or
 //! person it belongs to. Seeing a story is told to its owner by one request, only for one a person
 //! opened, and only while sending and "Share activity" are both on, as read receipts are.
+//!
+//! Posting, answering and deleting need "Allow sending". Each is one request that is never repeated,
+//! and says whether it was done, was not, or cannot be known ([`DONE`], [`NOT_DONE`], [`UNKNOWN`]).
 
 use super::*;
-use messenger_protocol::web_session::stories::{self, Card, Person};
+use crate::e2ee_connector::{E2eeSend, Linked, NoteReply};
+use messenger_e2ee::media::Upload;
+use messenger_protocol::{e2ee_message::Share, web_session::{catalog::Query, stories::{self, Answer, Audience, Card, Person}}};
+use zeroize::Zeroizing;
 use std::{collections::HashMap, time::{Duration, Instant}};
 
 /// How soon the tray may be asked for again; until then the last one is given.
 const TRAY_EVERY: Duration = Duration::from_secs(60);
 /// Most stories remembered; a long session starts over.
 const MAX_FILES: usize = 2_000;
+/// How long an answer in an encrypted chat may take to settle: its picture and its one send.
+const SETTLED_WITHIN: Duration = Duration::from_secs(60);
+
+pub(super) const DONE: i32 = 0;
+pub(super) const NOT_DONE: i32 = 1;
+pub(super) const UNKNOWN: i32 = 2;
+
+pub(super) type Uploader = dyn Fn(Zeroizing<Vec<u8>>) -> Option<String> + Send + Sync;
+
+/// What is remembered of a listed card.
+struct Kept {
+    owner: String,
+    bucket: String,
+    file: Option<String>,
+    /// The still of a video.
+    still: Option<String>,
+    answer: Option<Answer>,
+    /// The number of a note, empty when it was not stated. `None` for a story.
+    note: Option<String>,
+}
 
 #[derive(Default)]
 pub(super) struct Memory {
     tray: Option<(Instant, Option<Vec<Person>>)>,
-    /// By story ID: the bucket it is in, its file, and the still of a video.
-    files: HashMap<String, (String, Option<String>, Option<String>)>,
+    /// The account itself, with its own bucket.
+    own: Option<Person>,
+    /// By story ID.
+    files: HashMap<String, Kept>,
 }
 
 impl Shared {
@@ -35,13 +63,22 @@ impl Shared {
         lines
     }
 
-    /// The cards of up to five people of the tray, a card a line: person, story, seconds, seen, kind,
-    /// then the title and artist of a note's song, then its text.
+    /// The account itself, as a line of the tray. One request.
+    pub(super) fn story_own(&self) -> Option<String> {
+        let (_, account) = self.inbox.get()?;
+        let own = stories::parse_own(&self.ask(&stories::own(account))?, account)?;
+        let line = people(std::slice::from_ref(&own)).pop();
+        lock(&self.stories).own = Some(own);
+        line
+    }
+
+    /// The cards of up to five people of the tray, or of the account itself, a card a line: person,
+    /// story, seconds, seen, whether it takes an answer, kind, then the title and artist of a note's song, then its text.
     pub(super) fn story_cards(&self, asked: &[&str]) -> Option<Vec<String>> {
         let owners: HashMap<String, String> = {
             let memory = lock(&self.stories);
-            let (_, tray) = memory.tray.as_ref()?;
-            tray.as_ref()?.iter().filter(|p| p.up && asked.contains(&p.id.as_str()))
+            let tray = memory.tray.as_ref().and_then(|(_, tray)| tray.as_deref()).unwrap_or_default();
+            tray.iter().chain(&memory.own).filter(|p| p.up && asked.contains(&p.id.as_str()))
                 .map(|p| (p.bucket.clone(), p.id.clone())).collect()
         };
         let query = stories::buckets(&owners.keys().cloned().collect::<Vec<_>>())?;
@@ -53,17 +90,23 @@ impl Shared {
         for (bucket, cards) in found {
             let Some(owner) = owners.get(&bucket) else { continue };
             for story in cards {
-                let (kind, title, artist, text, file, still) = match story.card {
-                    Card::Note { text, song } => {
+                let mut kept = Kept { owner: owner.clone(), bucket: bucket.clone(), file: None, still: None, answer: story.answer, note: None };
+                let (kind, title, artist, text) = match story.card {
+                    Card::Note { text, song, number } => {
                         let (title, artist) = song.unwrap_or_default();
-                        ("note", title, artist, text, None, None)
+                        kept.note = Some(number);
+                        ("note", title, artist, text)
                     }
-                    Card::Photo { address } => ("photo", String::new(), String::new(), String::new(), Some(address), None),
-                    Card::Video { address, still } =>
-                        ("video", String::new(), String::new(), String::new(), Some(address), Some(still).filter(|s| !s.is_empty())),
+                    Card::Photo { address } => { kept.file = Some(address); ("photo", String::new(), String::new(), String::new()) }
+                    Card::Video { address, still } => {
+                        kept.file = Some(address);
+                        kept.still = Some(still).filter(|s| !s.is_empty());
+                        ("video", String::new(), String::new(), String::new())
+                    }
                 };
-                lines.push(format!("{owner}\t{}\t{}\t{}\t{kind}\t{title}\t{artist}\t{text}", story.id, story.at, u8::from(story.seen)));
-                memory.files.insert(story.id, (bucket.clone(), file, still));
+                lines.push(format!("{owner}\t{}\t{}\t{}\t{}\t{kind}\t{title}\t{artist}\t{text}", story.id, story.at,
+                    u8::from(story.seen), u8::from(kept.answer.is_some())));
+                memory.files.insert(story.id, kept);
             }
         }
         Some(lines)
@@ -73,27 +116,147 @@ impl Shared {
     fn story_file(&self, story: &str, still: bool) -> Option<Vec<u8>> {
         let address = {
             let memory = lock(&self.stories);
-            let (_, file, small) = memory.files.get(story)?;
-            if still { small.clone() } else { file.clone() }?
+            let kept = memory.files.get(story)?;
+            if still { kept.still.clone() } else { kept.file.clone() }?
         };
         messenger_e2ee::media::story_file(&address)
     }
 
     /// The picture of a person in the tray. One download.
     fn story_face(&self, person: &str) -> Option<Vec<u8>> {
-        let address = lock(&self.stories).tray.as_ref()?.1.as_ref()?.iter().find(|p| p.id == person)?.picture.clone();
+        let address = {
+            let memory = lock(&self.stories);
+            let tray = memory.tray.as_ref().and_then(|(_, tray)| tray.as_deref()).unwrap_or_default();
+            tray.iter().chain(&memory.own).find(|p| p.id == person)?.picture.clone()
+        };
         messenger_e2ee::media::avatar(&address)
     }
 
     /// One request. False when nothing was told.
     pub(super) fn story_seen(&self, story: &str) -> bool {
         if !self.sending_allowed() || !self.share_activity.load(Ordering::Acquire) || !self.live() { return false; }
-        let Some(bucket) = lock(&self.stories).files.get(story).map(|(bucket, ..)| bucket.clone()) else { return false };
+        let Some((bucket, owner)) = lock(&self.stories).files.get(story).map(|kept| (kept.bucket.clone(), kept.owner.clone())) else { return false };
+        // Nobody is told about their own.
+        if self.inbox.get().is_none_or(|(_, account)| *account == owner) { return false; }
         let told = stories::seen(&bucket, story).and_then(|query| self.ask(&query)).is_some_and(|body| stories::parse_seen(&body));
         // The next look at the row asks again, as its ring changed.
         if told { lock(&self.stories).tray_is_old(); }
         told
     }
+
+    /// One change, never repeated.
+    fn change(&self, query: impl FnOnce(&str) -> Option<Query>) -> i32 {
+        let Some((_, account)) = self.inbox.get() else { return NOT_DONE };
+        if !self.sending_allowed() || !self.live() { return NOT_DONE; }
+        let Some(query) = query(account) else { return NOT_DONE };
+        match self.ask_why(&query) {
+            Ok(body) => match stories::parse_changed(&body) {
+                Some(true) => DONE,
+                // Refused, or errors and nothing else.
+                Some(false) | None => NOT_DONE,
+            },
+            // It never left, or was turned away at the door.
+            Err("no session" | "request" | "redirected" | "status 3xx" | "status 4xx") => NOT_DONE,
+            Err(_) => UNKNOWN,
+        }
+    }
+
+    /// Reacts to a story, not a note.
+    pub(super) fn story_react(&self, story: &str, emoji: &str) -> i32 {
+        let card = lock(&self.stories).files.get(story).filter(|kept| kept.note.is_none())
+            .and_then(|kept| Some(kept.answer.as_ref()?.card.clone()));
+        let Some(card) = card else { return NOT_DONE };
+        self.change(|account| stories::react(account, &card, emoji))
+    }
+
+    /// Answers a card in `thread`, the chat with its owner and with nobody else. In a plain chat the
+    /// server writes the message; in an encrypted one it is sent as any other, `picture` with it.
+    /// Waits until that is settled.
+    pub(super) fn story_reply(&self, story: &str, thread: &str, text: &str, picture: Option<Upload>) -> i32 {
+        let Some((inbox, account)) = self.inbox.get() else { return NOT_DONE };
+        let (owner, answer, note) = {
+            let memory = lock(&self.stories);
+            let Some(kept) = memory.files.get(story) else { return NOT_DONE };
+            let Some(answer) = kept.answer.clone() else { return NOT_DONE };
+            (kept.owner.clone(), answer, kept.note.is_some())
+        };
+        if owner == *account || text.trim().is_empty() || !with(inbox, account, thread, &owner) { return NOT_DONE; }
+        let request = match send_kind(inbox, account, thread) {
+            SEND_PLAIN => return self.change(|account| stories::answer(account, &answer.card, text)),
+            SEND_ENCRYPTED if note => {
+                let ends_ms = u64::try_from(answer.expires).unwrap_or_default().saturating_mul(1_000);
+                self.queue_e2ee_note_reply(thread, text, NoteReply { quoted: answer.quoted, ends_ms })
+            }
+            SEND_ENCRYPTED => {
+                let actions = Some(answer.link).filter(|link| !link.is_empty()).map(|link| (Some(link), None));
+                let card = Share { target_type: messenger_protocol::e2ee_message::share::STORY_REPLY, message_text: Some(text.to_owned()),
+                    actions: actions.into_iter().collect(), story: Some((answer.card, answer.expires)), ..Share::default() };
+                self.queue_e2ee_linked(thread, text, Linked { card, picture, reply: None })
+            }
+            _ => None,
+        };
+        request.map_or(NOT_DONE, |request| self.settled(request, SETTLED_WITHIN))
+    }
+
+    fn settled(&self, request: u64, within: Duration) -> i32 {
+        let until = Instant::now() + within;
+        loop {
+            match lock(&self.status).e2ee.send_state(request) {
+                Some(E2eeSend::Confirmed) => return DONE,
+                Some(E2eeSend::Rejected { .. } | E2eeSend::NotSent { .. }) => return NOT_DONE,
+                Some(E2eeSend::Unconfirmed { .. }) | None => return UNKNOWN,
+                Some(E2eeSend::Queued | E2eeSend::Sending) => {}
+            }
+            if Instant::now() >= until { return UNKNOWN; }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Whom a new note goes to unless something else is chosen. One request.
+    pub(super) fn story_note_audience(&self) -> Option<&'static str> {
+        Some(stories::parse_note_audience(&self.ask(&stories::note_audience())?)?.code())
+    }
+
+    /// Whom the account's stories go to: a name and what it means. One request.
+    pub(super) fn story_audience(&self) -> Option<(String, String)> {
+        stories::parse_story_audience(&self.ask(&stories::story_audience())?)
+    }
+
+    pub(super) fn story_new_note(&self, text: &str, audience: &str) -> i32 {
+        let Some(audience) = Audience::from_code(audience) else { return NOT_DONE };
+        self.change(|account| stories::new_note(account, text, audience, &uuid()))
+    }
+
+    /// Uploads a photo and puts it in the account's story. An upload alone is seen by nobody.
+    pub(super) fn story_new_photo(&self, jpeg: Zeroizing<Vec<u8>>) -> i32 {
+        if !self.sending_allowed() || !self.live() { return NOT_DONE; }
+        let Some(photo) = self.story_photos.get().and_then(|upload| upload(jpeg)) else { return NOT_DONE };
+        self.change(|account| stories::new_story(account, &photo, &uuid()))
+    }
+
+    /// Deletes a note or story of the account's own.
+    pub(super) fn story_delete(&self, story: &str) -> i32 {
+        let Some((_, account)) = self.inbox.get() else { return NOT_DONE };
+        let Some(note) = lock(&self.stories).files.get(story).filter(|kept| kept.owner == *account).map(|kept| kept.note.clone())
+            else { return NOT_DONE };
+        self.change(|account| match &note {
+            Some(number) => stories::delete_note(account, number),
+            None => stories::delete_story(account, story),
+        })
+    }
+}
+
+fn uuid() -> String { messenger_protocol::gateway::ids::new_uuid_v4(&mut rand::thread_rng()) }
+
+/// Whether `thread` is the one-to-one chat with `person`.
+fn with(inbox: &std::path::Path, account: &str, thread: &str, person: &str) -> bool {
+    use messenger_core::sqlite::inbox::{InboxReader, ThreadPeer};
+    InboxReader::default().thread_route(inbox, account, thread).is_ok_and(|route| match route.peer {
+        ThreadPeer::Peer(peer) => peer == person,
+        // A plain one-to-one goes by its person's number.
+        ThreadPeer::NotEncrypted => thread == person,
+        _ => false,
+    })
 }
 
 impl Memory {
@@ -109,7 +272,8 @@ fn people(tray: &[Person]) -> Vec<String> {
 
 #[cfg(any(target_os = "android", feature = "host-jni"))]
 mod jni_boundary {
-    use jni::{JNIEnv, objects::{JClass, JObject, JString}, sys::{JNI_FALSE, JNI_TRUE, jboolean, jbyteArray, jlong, jobjectArray}};
+    use super::{NOT_DONE, UNKNOWN, Upload, Zeroizing};
+    use jni::{JNIEnv, objects::{JByteArray, JClass, JObject, JString}, sys::{JNI_FALSE, JNI_TRUE, jboolean, jbyteArray, jint, jlong, jobjectArray, jstring}};
     use std::{panic::{AssertUnwindSafe, catch_unwind}, ptr, time::Instant};
 
     fn guarded<T>(work: impl FnOnce() -> Option<T>) -> Option<T> { catch_unwind(AssertUnwindSafe(work)).ok().flatten() }
@@ -170,6 +334,84 @@ mod jni_boundary {
         let told = guarded(|| { let story = text(&mut env, &story)?; Some(super::super::session(handle as u64)?.story_seen(&story)) });
         if told == Some(true) { JNI_TRUE } else { JNI_FALSE }
     }
+
+    /// Longest text taken from Java, in bytes.
+    const MAX_ANSWER: usize = 8 * 1024;
+    const MAX_PREVIEW: usize = 1024 * 1024;
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeStories_ownNative(mut env: JNIEnv<'_>, _: JClass<'_>, handle: jlong) -> jobjectArray {
+        guarded(|| { let line = super::super::session(handle as u64)?.story_own()?; strings(&mut env, &[line]) }).unwrap_or(ptr::null_mut())
+    }
+
+    /// Nothing left when this gives up before its request; a panic after it is not known.
+    fn changed(work: impl FnOnce() -> Option<i32>) -> jint {
+        catch_unwind(AssertUnwindSafe(work)).map_or(UNKNOWN, |done| done.unwrap_or(NOT_DONE))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeStories_reactNative(mut env: JNIEnv<'_>, _: JClass<'_>, handle: jlong,
+        story: JString<'_>, emoji: JString<'_>) -> jint {
+        changed(|| {
+            let (story, emoji) = (text(&mut env, &story)?, text(&mut env, &emoji)?);
+            Some(super::super::session(handle as u64)?.story_react(&story, &emoji))
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeStories_replyNative(mut env: JNIEnv<'_>, _: JClass<'_>, handle: jlong,
+        story: JString<'_>, thread: JString<'_>, answer: JString<'_>, jpeg: JByteArray<'_>, width: jint, height: jint) -> jint {
+        changed(|| {
+            let (story, thread) = (text(&mut env, &story)?, text(&mut env, &thread)?);
+            if answer.is_null() { return None; }
+            let answer = String::from(env.get_string(&answer).ok()?);
+            if answer.len() > MAX_ANSWER { return None; }
+            let picture = if jpeg.is_null() { None } else {
+                let bytes = Zeroizing::new(env.convert_byte_array(&jpeg).ok()?);
+                (!bytes.is_empty() && bytes.len() <= MAX_PREVIEW && width > 0 && height > 0).then(|| Upload {
+                    kind: messenger_protocol::e2ee_message::MediaKind::Image, mime: "image/jpeg".into(), name: String::new(), bytes,
+                    width: width as u32, height: height as u32, thumbnail: Zeroizing::default(),
+                    gif: false, voice_note: false, seconds: 0, view_once: false,
+                })
+            };
+            Some(super::super::session(handle as u64)?.story_reply(&story, &thread, &answer, picture))
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeStories_noteAudienceNative(env: JNIEnv<'_>, _: JClass<'_>, handle: jlong) -> jstring {
+        guarded(|| Some(env.new_string(super::super::session(handle as u64)?.story_note_audience()?).ok()?.into_raw())).unwrap_or(ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeStories_audienceNative(mut env: JNIEnv<'_>, _: JClass<'_>, handle: jlong) -> jobjectArray {
+        guarded(|| { let (name, about) = super::super::session(handle as u64)?.story_audience()?; strings(&mut env, &[name, about]) }).unwrap_or(ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeStories_newNoteNative(mut env: JNIEnv<'_>, _: JClass<'_>, handle: jlong,
+        note: JString<'_>, audience: JString<'_>) -> jint {
+        changed(|| {
+            let (note, audience) = (text(&mut env, &note)?, text(&mut env, &audience)?);
+            Some(super::super::session(handle as u64)?.story_new_note(&note, &audience))
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeStories_newPhotoNative(env: JNIEnv<'_>, _: JClass<'_>, handle: jlong,
+        jpeg: JByteArray<'_>) -> jint {
+        changed(|| {
+            if jpeg.is_null() { return None; }
+            let jpeg = Zeroizing::new(env.convert_byte_array(&jpeg).ok()?);
+            Some(super::super::session(handle as u64)?.story_new_photo(jpeg))
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeStories_deleteNative(mut env: JNIEnv<'_>, _: JClass<'_>, handle: jlong,
+        story: JString<'_>) -> jint {
+        changed(|| { let story = text(&mut env, &story)?; Some(super::super::session(handle as u64)?.story_delete(&story)) })
+    }
 }
 
 #[cfg(test)]
@@ -199,12 +441,98 @@ mod tests {
                 {"node": {"id": "YQ==", "creation_time": 7, "story_overlays": [{"msgr_user_rich_status": {"description": "hi", "note_type": "TEXT_NOTE"}}]}},
                 {"node": {"id": "Yg==", "creation_time": 8, "story_overlays": [], "attachments": [{"media": {"__typename": "Photo", "image": {"uri": "https://example.invalid/x"}}}]}}]}},
                 {"id": "77", "unified_stories_with_notes": {"edges": []}}]}));
-            assert_eq!(shared.story_cards(&["1", "2"]).unwrap(), ["1\tYQ==\t7\t0\tnote\t\t\thi", "1\tYg==\t8\t0\tphoto\t\t\t"]);
+            assert_eq!(shared.story_cards(&["1", "2"]).unwrap(), ["1\tYQ==\t7\t0\t0\tnote\t\t\thi", "1\tYg==\t8\t0\t0\tphoto\t\t\t"]);
             assert!(shared.story_file("YQ==", false).is_none() && shared.story_file("Yg==", false).is_none(), "no picture, and no strange host");
             // Not live, not shared: its owner is told nothing.
             assert!(!shared.story_seen("Yg=="));
             assert_eq!(server.asked().len(), 2);
             assert!(shared.story_tray(start + Duration::from_secs(61)).is_none(), "a failure is not the old list");
+        });
+    }
+
+    /// The account's own bucket with a note and a photo, and one of somebody else with a photo.
+    fn listed(shared: &Shared, server: &crate::web_connector::catalog::tests::Server) {
+        let account = shared.inbox.get().unwrap().1.clone();
+        server.answer(json!({"node": {"unified_stories_buckets": {"edges": [{"node": {"id": "90", "story_bucket_owner": {"id": account, "name": "Me"},
+            "unified_stories_with_notes": {"edges": [{}]}}}]}}}));
+        assert_eq!(shared.story_own().unwrap(), format!("{account}\tMe\t1\t1"));
+        server.answer(tray(&[("1", true)]));
+        shared.story_tray(Instant::now()).unwrap();
+        let info = json!({"can_viewer_text_reply": true, "story_card_id": "55", "reply_thread_expiration_time": 900});
+        let photo = json!([{"media": {"__typename": "Photo", "image": {"uri": "https://example.invalid/x"}}}]);
+        server.answer(json!({"nodes": [
+            {"id": "90", "unified_stories_with_notes": {"edges": [
+                {"node": {"id": "bm90ZQ==", "story_overlays": [{"msgr_user_rich_status": {"id": "77", "description": "mine", "note_type": "TEXT_NOTE"}}]}},
+                {"node": {"id": "cGhvdG8=", "attachments": photo}}]}},
+            {"id": "91", "unified_stories_with_notes": {"edges": [{"node": {"id": "dGhlaXJz", "story_card_info": info, "attachments": photo}}]}}]}));
+        assert_eq!(shared.story_cards(&["1", &account]).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn posting_answering_and_deleting_ask_once_and_only_while_sending_is_allowed() {
+        fixture(|shared, server, _| {
+            listed(shared, server);
+            let before = server.asked().len();
+            assert_eq!(shared.story_react("dGhlaXJz", stories::REACTIONS[0]), NOT_DONE, "not live");
+            shared.set_phase(Phase::Live);
+            shared.allow_send.store(false, Ordering::Release);
+            assert_eq!(shared.story_new_note("x", "FRIENDS"), NOT_DONE);
+            assert_eq!((shared.story_delete("bm90ZQ=="), shared.story_new_photo(Zeroizing::new(vec![1]))), (NOT_DONE, NOT_DONE));
+            shared.allow_send.store(true, Ordering::Release);
+            assert_eq!(shared.story_delete("dGhlaXJz"), NOT_DONE, "somebody else's");
+            assert_eq!(shared.story_react("cGhvdG8=", stories::REACTIONS[0]), NOT_DONE, "takes no answer");
+            assert_eq!(shared.story_new_photo(Zeroizing::new(vec![1])), NOT_DONE, "no upload, no story");
+            assert!(!shared.story_seen("cGhvdG8="), "nobody is told of their own");
+            assert_eq!(server.asked().len(), before, "nothing left");
+
+            server.answer(json!({"direct_message_reply": {"story": null}}));
+            assert_eq!(shared.story_react("dGhlaXJz", stories::REACTIONS[0]), DONE);
+            server.answer(json!({"xfb_rich_status_create": {"status": null}}));
+            assert_eq!(shared.story_new_note("x", "FRIENDS"), NOT_DONE);
+            assert_eq!(shared.story_new_note("x", "FRIENDS"), UNKNOWN, "no answer at all");
+            server.answer(json!({"xfb_rich_status_delete": {"deleted_status_id": "77"}}));
+            assert_eq!(shared.story_delete("bm90ZQ=="), DONE);
+            server.answer(json!({"stories_delete": {"deleted_story_thread_ids": []}}));
+            assert_eq!(shared.story_delete("cGhvdG8="), DONE);
+            let _ = shared.story_photos.set(Box::new(|jpeg| (jpeg.len() == 1).then(|| "9".to_owned())));
+            server.answer(json!({"story_create": {"story_id": "x"}}));
+            assert_eq!(shared.story_new_photo(Zeroizing::new(vec![1])), DONE);
+            assert_eq!(server.asked().len(), before + 6, "each once");
+        });
+    }
+
+    #[test]
+    fn an_answer_goes_to_the_owner_only_by_the_way_their_chat_takes() {
+        use messenger_core::sqlite::inbox::{InboxStore, ParticipantChange, ThreadMeta};
+        fixture(|shared, server, path| {
+            let account = shared.inbox.get().unwrap().1.clone();
+            let mut store = InboxStore::open(path, &account).unwrap();
+            let thread = |id: &str, kind, encrypted| ThreadMeta { thread_id: id.into(), name: None, kind, encrypted, last_activity_ms: 1,
+                unread_count: None, has_messages: false };
+            store.upsert_threads(&account, &[thread("1", 1, false), thread("2", 1, false), thread("70", 15, true), thread("71", 15, true)]).unwrap();
+            let add = |thread: &str, who: &str| ParticipantChange::Add { thread_id: thread.into(), contact_id: who.into() };
+            store.apply_participants(&account, &[add("70", &account), add("70", "1"), add("71", &account), add("71", "2")]).unwrap();
+            listed(shared, server);
+            shared.set_phase(Phase::Live);
+            lock(&shared.status).e2ee.phase = crate::e2ee_connector::E2eePhase::Online;
+            let before = server.asked().len();
+            for (story, thread, text) in [("dGhlaXJz", "2", "hi"), ("dGhlaXJz", "71", "hi"), ("dGhlaXJz", "1", " "), ("cGhvdG8=", "1", "hi"), ("none", "1", "hi")] {
+                assert_eq!(shared.story_reply(story, thread, text, None), NOT_DONE, "{story} {thread}");
+            }
+            assert_eq!((server.asked().len(), shared.take_commands()), (before, 0), "nothing left");
+            server.answer(json!({"direct_message_reply": {"story": null}}));
+            assert_eq!(shared.story_reply("dGhlaXJz", "1", "hi", None), DONE);
+            assert_eq!((server.asked().len(), shared.take_commands()), (before + 1, 0));
+            // In the encrypted chat it is queued as a message, and nothing is asked of the page.
+            let done = std::thread::scope(|scope| {
+                let waiting = scope.spawn(|| shared.story_reply("dGhlaXJz", "70", "hi", None));
+                while shared.take_commands() == 0 { std::thread::sleep(Duration::from_millis(5)); }
+                let request = shared.next_request.load(Ordering::Relaxed) - 1;
+                lock(&shared.status).e2ee.track_send(request, E2eeSend::Confirmed);
+                waiting.join().unwrap()
+            });
+            assert_eq!((done, server.asked().len()), (DONE, before + 1));
+            assert_eq!(shared.settled(99_999, Duration::ZERO), UNKNOWN);
         });
     }
 }

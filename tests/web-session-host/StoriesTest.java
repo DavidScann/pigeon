@@ -16,6 +16,11 @@ public final class StoriesTest {
         if (!condition) throw new AssertionError(message);
     }
 
+    private static String place(int width, int height) {
+        float[] at = StoryPhoto.place(width, height);
+        return Math.round(at[0]) + " " + Math.round(at[1]) + " " + Math.round(at[2]) + " " + Math.round(at[3]);
+    }
+
     public static void main(String[] args) {
         check(Stories.people(null) == null, "no answer is not an empty one");
         List<Stories.Person> all = Stories.people(new String[] {"1\tAn\t1\t0", "bad", "2\tBo\t0\t0", "3\tCy\t1\t1", "4\tDi\t1\t0"});
@@ -24,10 +29,11 @@ public final class StoriesTest {
         List<List<Stories.Person>> groups = Stories.groups(all);
         check(groups.size() == 1 && groups.get(0).size() == 3, "only those with something up are asked about");
         Stories.fill(groups.get(0), new String[] {
-                "1\ta\t10\t1\tnote\tSong\tBand\t", "1\tb\t11\t0\tphoto\t\t\t", "1\tc\tnever\t0\tphoto\t\t\t",
-                "3\td\t12\t0\tnote\tSong\t\thello\tthere", "9\te\t13\t0\tnote\t\t\tnobody"}, new HashSet<>(Collections.singleton("d")));
+                "1\ta\t10\t1\t0\tnote\tSong\tBand\t", "1\tb\t11\t0\t1\tphoto\t\t\t", "1\tc\tnever\t0\t0\tphoto\t\t\t",
+                "3\td\t12\t0\t0\tnote\tSong\t\thello\tthere", "9\te\t13\t0\t0\tnote\t\t\tnobody"}, new HashSet<>(Collections.singleton("d")));
         Stories.Person an = all.get(0), cy = all.get(2), di = all.get(3);
         check(an.cards.size() == 2 && an.note().equals("♪ Song · Band") && an.hasStory() && an.ring() && !an.seen(), "a song and a photo");
+        check(!an.cards.get(0).answer && an.cards.get(1).answer, "what takes an answer");
         check(an.start() == 1, "it starts at the first not seen");
         check(cy.note().equals("hello\tthere") && cy.seen() && !cy.ring() && cy.start() == 0, "a note opened here has no ring");
         check(di.cards.isEmpty(), "asked about, with nothing left");
@@ -57,6 +63,19 @@ public final class StoriesTest {
         active.put("e2ee", "An's nickname");
         row = Stories.row(all, active);
         check(row.size() == 2 && row.get(0) == an && an.in(active.keySet()) && an.face().equals("e2ee"), "the same person");
+        // The account itself is first, with nothing up too, and the viewer never comes to it from another.
+        Stories.Person me = Stories.people(new String[] {"8\tMe\t0\t1"}).get(0);
+        me.own = true;
+        all.add(2, me);
+        row = Stories.row(all, active);
+        check(row.size() == 3 && row.get(0) == me && row.get(1) == an, "the own one first");
+        me.cards = an.cards;
+        check(Stories.viewable(row).equals(Arrays.asList(an, cy)), "and by itself");
+        check(Stories.audience("CONTACTS").equals("Friends and connections") && Stories.audience("CUSTOM").equals("Custom"), "audiences");
+
+        check(place(1_080, 1_920).equals("0 0 1080 1920"), "a page as it is");
+        check(place(200, 100).equals("0 690 1080 1230"), "a wide one in the middle");
+        check(place(100, 400).equals("300 0 780 1920"), "a tall one in the middle");
         System.out.println("PASS " + checks + " stories assertions.");
     }
 }

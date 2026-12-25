@@ -32,7 +32,7 @@ import java.util.function.Consumer;
 
 /** Account-scoped UI for one inbox. No storage permission or persistent plaintext media cache. */
 final class WebChatTools implements NativeInboxView.Features {
-    private static final int PICK = 71, EXPORT = 72, CAPTURE = 73;
+    private static final int PICK = 71, EXPORT = 72, CAPTURE = 73, PICK_STORY = 79;
     /** The runtime-permission request code for the voice-note microphone. The activity forwards its result here. */
     public static final int VOICE_REQUEST = 74;
     private static final int[] COLORS = {0xff0060df, 0xff7436c9, 0xffb62061, 0xff006c58, 0xffb3410a, 0xff343a48};
@@ -224,7 +224,7 @@ final class WebChatTools implements NativeInboxView.Features {
         videos = new VideoSends(activity, this);
         stickerSaver = new DataSaver(activity);
         presence = new ChatPresence(activity);
-        stories = new StoryFeed(activity, new StoryFeed.Host() {
+        stories = new StoryFeed(activity, palette, new StoryFeed.Host() {
             @Override public long handle() { return WebChatTools.this.handle(); }
             @Override public boolean ready() {
                 return screen != null && MessengerSyncState.watching(screen) && MessengerSyncState.get().live();
@@ -238,6 +238,8 @@ final class WebChatTools implements NativeInboxView.Features {
             @Override public void find(String name, java.util.function.Consumer<String> open) { compose(name, open); }
             @Override public void changed() { if (!disposed) storiesChanged.run(); }
             @Override public void note(String text) { WebChatTools.this.note(text); }
+            @Override public boolean sending() { return manager.sendingAllowed(); }
+            @Override public void pick() { pickStory(); }
         });
         media.strangers(stories::face);
         location = new LocationPrompt(activity, this::chatHeading, this::note);
@@ -2202,6 +2204,19 @@ final class WebChatTools implements NativeInboxView.Features {
         }
     }
 
+    /** One photo for the own story, from Android's photo picker or else its file picker. */
+    private void pickStory() {
+        int extension = Build.VERSION.SDK_INT >= 30
+                ? android.os.ext.SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) : 0;
+        try {
+            activity.startActivityForResult(AttachChoices.photoPicker(Build.VERSION.SDK_INT, extension)
+                    ? new Intent(android.provider.MediaStore.ACTION_PICK_IMAGES).setType("image/*")
+                    : new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), PICK_STORY);
+        } catch (RuntimeException unavailable) {
+            note("No file picker available");
+        }
+    }
+
     /** Opens Android's photo picker where there is one. False leaves the choice to the file picker. */
     private boolean photoPicker() {
         int extension = Build.VERSION.SDK_INT >= 30
@@ -2850,6 +2865,15 @@ final class WebChatTools implements NativeInboxView.Features {
         }
         if (request == ChatManager.PICK_PHOTO) {
             manager.photoPicked(code, intent);
+            return true;
+        }
+        if (request == PICK_STORY) {
+            List<Uri> chosen = code == Activity.RESULT_OK && intent != null ? picked(intent) : new ArrayList<>();
+            if (chosen.size() == 1) stories.picked(() -> {
+                try (InputStream in = activity.getContentResolver().openInputStream(chosen.get(0))) {
+                    return in == null ? null : AttachmentInput.read(in, -1);
+                }
+            });
             return true;
         }
         if (request == PICK) {

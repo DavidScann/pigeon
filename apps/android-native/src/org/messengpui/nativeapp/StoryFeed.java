@@ -39,6 +39,10 @@ final class StoryFeed {
         void find(String name, Consumer<String> open);
         void changed();
         void note(String text);
+        /** Whether "Allow sending" is on. */
+        boolean sending();
+        /** Lets the person pick a photo for their story, which comes back to {@link #picked}. */
+        void pick();
     }
 
     private final Activity activity;
@@ -52,10 +56,16 @@ final class StoryFeed {
     private long session, dueAt;
     private boolean loading, disposed;
     private StoryScreen showing;
+    private final StoryCompose compose;
 
-    StoryFeed(Activity activity, Host host) {
+    StoryFeed(Activity activity, Palette palette, Host host) {
         this.activity = activity;
         this.host = host;
+        compose = new StoryCompose(activity, palette, this::run, new StoryCompose.Host() {
+            @Override public long handle() { return host.handle(); }
+            @Override public void note(String text) { host.note(text); }
+            @Override public void changed() { again(); }
+        });
     }
 
     static boolean chosen(Context context) { return preferences(context).getBoolean(KEY, false); }
@@ -90,8 +100,43 @@ final class StoryFeed {
             try { lines = NativeStories.trayNative(handle); }
             catch (RuntimeException | LinkageError failed) { /* Tried again later. */ }
             List<Stories.Person> found = Stories.people(lines);
+            if (found != null) {
+                Stories.Person own = own(handle);
+                if (own != null) found.add(0, own);
+            }
             if (found != null) for (Stories.Person person : found) person.thread = host.chat(person.id);
             activity.runOnUiThread(() -> arrived(handle, found));
+        });
+    }
+
+    /** The account itself, or null. On a worker. */
+    private static Stories.Person own(long handle) {
+        List<Stories.Person> found = null;
+        try { found = Stories.people(NativeStories.ownNative(handle)); }
+        catch (RuntimeException | LinkageError failed) { /* The row goes without. */ }
+        if (found == null || found.isEmpty()) return null;
+        found.get(0).own = true;
+        return found.get(0);
+    }
+
+    /** Reads what the account has up again, after a change to it. */
+    private void again() {
+        long handle = host.handle();
+        if (!current(handle)) return;
+        run(() -> {
+            Stories.Person own = own(handle);
+            if (own == null) return;
+            activity.runOnUiThread(() -> {
+                if (!current(handle)) return;
+                Runnable swap = () -> {
+                    // The row may have been read anew meanwhile.
+                    for (int i = 0; i < people.size(); i++) if (people.get(i).own) people.remove(i--);
+                    people.add(0, own);
+                    host.changed();
+                };
+                if (own.up) read(handle, Collections.singletonList(own), swap);
+                else swap.run();
+            });
         });
     }
 
@@ -147,7 +192,11 @@ final class StoryFeed {
 
     /** Opens what this person has up, going on to the others of the row, or else their chat. */
     void open(Stories.Person person, List<Stories.Person> row, Consumer<String> message) {
-        if (disposed || showing != null) return;
+        if (disposed || showing != null || compose.showing()) return;
+        if (person.own) {
+            own(person);
+            return;
+        }
         if (person.up && person.cards == null) {
             long handle = host.handle();
             read(handle, Collections.singletonList(person), () -> {
@@ -162,7 +211,36 @@ final class StoryFeed {
             message(person, message);
             return;
         }
+        view(viewable, person, message);
+    }
+
+    /** The account's own: see it, or put something up. */
+    private void own(Stories.Person person) {
+        boolean some = person.cards != null && !person.cards.isEmpty();
+        if (!host.sending()) {
+            if (some) view(Collections.singletonList(person), person, null);
+            else host.note("Turn on Allow sending in Settings first.");
+            return;
+        }
+        compose.choose(some ? () -> view(Collections.singletonList(person), person, null) : null, host::pick);
+    }
+
+    /** A photo the person picked for their story, its bytes read on a worker. */
+    void picked(java.util.concurrent.Callable<byte[]> source) {
+        run(() -> {
+            byte[] raw = null;
+            try { raw = source.call(); }
+            catch (Exception | OutOfMemoryError unreadable) { /* Said by the next step. */ }
+            byte[] read = raw;
+            activity.runOnUiThread(() -> { if (!disposed && chosen(activity)) compose.photo(read); });
+        });
+    }
+
+    private void view(List<Stories.Person> viewable, Stories.Person person, Consumer<String> message) {
         showing = StoryScreen.show(activity, viewable, person, this::run, new StoryScreen.Host() {
+            @Override public boolean sending() { return host.sending(); }
+            @Override public void note(String text) { host.note(text); }
+            @Override public void removed() { again(); }
             @Override public long handle() { return host.handle(); }
             @Override public void face(TextView view, String id) { host.face(view, id); }
             @Override public void message(Stories.Person to) { StoryFeed.this.message(to, message); }
@@ -192,6 +270,7 @@ final class StoryFeed {
     void dispose() {
         disposed = true;
         pause();
+        compose.dismiss();
         workers.shutdown();
     }
 }

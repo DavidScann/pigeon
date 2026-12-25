@@ -367,7 +367,7 @@ impl Shared {
     }
 
     /// As [`Self::ask`], with the kind of failure, for a log line.
-    fn ask_why(&self, query: &Query) -> Result<Zeroizing<Vec<u8>>, &'static str> {
+    pub(super) fn ask_why(&self, query: &Query) -> Result<Zeroizing<Vec<u8>>, &'static str> {
         if self.stop.load(Ordering::Acquire) {
             return Err("stopped");
         }

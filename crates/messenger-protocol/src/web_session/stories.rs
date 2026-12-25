@@ -7,6 +7,9 @@
 //!
 //! Loading a bucket marks nothing as seen. [`seen`] does, and is a request of its own.
 //! The server rotates document IDs. This module builds the requests and reads the answers.
+//!
+//! What a person posts, answers or deletes themselves is one request each, in the page's own form
+//! (read from its scripts the same day). None is ever repeated here.
 
 use serde_json::{Map, Value, json};
 
@@ -15,6 +18,12 @@ use super::catalog::{Query, data};
 pub const TRAY_DOC_ID: &str = "28451034771148738";
 pub const BUCKETS_DOC_ID: &str = "30162604263427231";
 pub const SEEN_DOC_ID: &str = "24835622692771197";
+/// Longest note, in UTF-16 units, as the page counts it.
+pub const MAX_NOTE_UNITS: usize = 60;
+/// How long a note stays, in seconds.
+const NOTE_LASTS: u32 = 86_400;
+/// Longest answer to a story.
+pub const MAX_ANSWER_BYTES: usize = 8 * 1024;
 /// People asked for in the tray.
 const TRAY_PEOPLE: u32 = 200;
 /// Most buckets in one request.
@@ -39,7 +48,7 @@ pub struct Person {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Card {
     /// `song` is a title and an artist.
-    Note { text: String, song: Option<(String, String)> },
+    Note { text: String, song: Option<(String, String)>, number: String },
     Photo { address: String },
     Video { address: String, still: String },
 }
@@ -51,6 +60,34 @@ pub struct Story {
     pub at: i64,
     pub seen: bool,
     pub card: Card,
+    pub answer: Option<Answer>,
+}
+
+/// What answering a card takes. `None` on the card when its owner takes no answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    /// The card's number, which is not its ID.
+    pub card: String,
+    /// Seconds, until when the owner can still see what was answered.
+    pub expires: i64,
+    /// Where the story opens, empty for none.
+    pub link: String,
+    /// The note as an encrypted answer quotes it, empty for a story.
+    pub quoted: String,
+}
+
+/// Who gets to see a note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Audience { Contacts, Friends, Public, Custom }
+
+impl Audience {
+    pub fn code(self) -> &'static str {
+        match self { Self::Contacts => "CONTACTS", Self::Friends => "FRIENDS", Self::Public => "PUBLIC", Self::Custom => "CUSTOM" }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        [Self::Contacts, Self::Friends, Self::Public, Self::Custom].into_iter().find(|one| one.code() == code)
+    }
 }
 
 pub fn tray() -> Query {
@@ -107,6 +144,131 @@ pub fn seen(bucket: &str, story: &str) -> Option<Query> {
     })
 }
 
+/// The account's own bucket, which the tray leaves out. It is there with nothing in it, too.
+pub fn own(account: &str) -> Query {
+    Query::new("26819715681063277", "useStoriesViewerBucketsPaginationQuery", json!({"bucketsCount": 1, "cursor": null,
+        "hideSelfBucket": false, "id": account, "isFbNotesIncluded": true, "pinnedIDs": [], "scale": 1,
+        "showNavPane": true, "storiesTrayType": "TOP_OF_FEED_TRAY"}))
+}
+
+/// `None` when the answer does not hold the bucket of `account`.
+pub fn parse_own(body: &[u8], account: &str) -> Option<Person> {
+    let data = data(body)?;
+    let edges = data.0.pointer("/node/unified_stories_buckets/edges")?.as_array()?;
+    let bucket = edges.iter().filter_map(|edge| edge.get("node"))
+        .find(|node| node.pointer("/story_bucket_owner/id").and_then(Value::as_str) == Some(account))?;
+    Some(Person {
+        id: account.to_owned(),
+        name: line(bucket.pointer("/story_bucket_owner/name")?.as_str()?)?,
+        picture: bucket.pointer("/owner/profile_picture/uri").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        bucket: id_of(bucket)?,
+        up: bucket.pointer("/unified_stories_with_notes/edges").and_then(Value::as_array).is_some_and(|cards| !cards.is_empty()),
+        seen: true,
+    })
+}
+
+/// Whom a new note goes to unless something else is chosen.
+pub fn note_audience() -> Query {
+    Query::new("29962165820144122", "MWInboxTrayNoteCreationDialogQuery",
+        json!({"scale": 2, "__relay_internal__pv__CometStatusEnabledrelayprovider": false}))
+}
+
+pub fn parse_note_audience(body: &[u8]) -> Option<Audience> {
+    let data = data(body)?;
+    // Only an answer about somebody signed in counts.
+    data.0.pointer("/viewer/actor/id")?.as_str()?;
+    Audience::from_code(data.0.get("xfb_fetch_default_note_audience_setting")?.as_str()?)
+}
+
+/// Whom the account's stories go to.
+pub fn story_audience() -> Query {
+    Query::new("29417498471184768", "StoriesCometPrivacySelectorDialogQuery", json!({"storyCardID": ""}))
+}
+
+/// Its name and what it means, in the server's words.
+pub fn parse_story_audience(body: &[u8]) -> Option<(String, String)> {
+    let data = data(body)?;
+    let mode = data.0.pointer("/viewer/unified_stories_setting/audience_mode")?.as_str()?;
+    let one = data.0.pointer("/viewer/stories_data/audience_mode_list")?.as_array()?.iter()
+        .find(|one| one.get("unified_stories_audience_mode").and_then(Value::as_str) == Some(mode))?;
+    let part = |name: &str| one.get(name)?.as_str().and_then(line);
+    Some((part("header")?, part("description").unwrap_or_default()))
+}
+
+/// Every change names who makes it, as the page's own do.
+fn change(doc_id: &'static str, name: &'static str, account: &str, mut input: Value) -> Query {
+    if let Some(fields) = input.as_object_mut() {
+        fields.insert("actor_id".into(), account.into());
+        fields.insert("client_mutation_id".into(), "1".into());
+    }
+    Query::new(doc_id, name, json!({"input": input}))
+}
+
+/// A new note, which takes the place of an earlier one. `session` is a random UUID.
+pub fn new_note(account: &str, text: &str, audience: Audience, session: &str) -> Option<Query> {
+    let text = text.trim();
+    if text.is_empty() || text.encode_utf16().count() > MAX_NOTE_UNITS || text.chars().any(|c| c.is_control() && c != '\n') { return None; }
+    let list = matches!(audience, Audience::Contacts | Audience::Friends).then_some("BLOCKLIST");
+    Some(change("25742693715382390", "useMWInboxTrayCreateNoteMutation", account, json!({
+        "audience_list_type": list, "description": text, "duration": NOTE_LASTS, "note_type": "TEXT_NOTE",
+        "privacy": audience.code(), "session_id": session})))
+}
+
+pub fn delete_note(account: &str, note: &str) -> Option<Query> {
+    number(note).then(|| change("9532619970198958", "useMWInboxTrayDeleteNoteMutation", account, json!({"rich_status_id": note})))
+}
+
+/// Answers a card in the owner's plain chat. The server writes the message.
+pub fn answer(account: &str, card: &str, text: &str) -> Option<Query> {
+    let text = text.trim();
+    (number(card) && !text.is_empty() && text.len() <= MAX_ANSWER_BYTES).then(|| {
+        change("27836479672650087", "useStoriesSendReplyMutation", account,
+            json!({"message": text, "story_id": card, "story_reply_type": "TEXT"}))
+    })
+}
+
+/// The emoji the page offers for a story.
+pub const REACTIONS: [&str; 7] = ["\u{1f44d}", "\u{2764}\u{fe0f}", "\u{1f606}", "\u{1f62e}", "\u{1f622}", "\u{1f621}", "\u{1f917}"];
+
+/// Reacts to a story, whichever kind of chat its owner is in.
+pub fn react(account: &str, card: &str, emoji: &str) -> Option<Query> {
+    (number(card) && REACTIONS.contains(&emoji)).then(|| {
+        change("27836479672650087", "useStoriesSendReplyMutation", account, json!({
+            "lightweight_reaction_actions": {"offsets": [0], "reaction": emoji},
+            "message": emoji, "story_id": card, "story_reply_type": "LIGHT_WEIGHT"}))
+    })
+}
+
+/// Puts an uploaded photo in the account's story, for whomever its story setting names.
+pub fn new_story(account: &str, photo: &str, session: &str) -> Option<Query> {
+    (number(account) && number(photo)).then(|| {
+        change("26770527039211553", "StoriesCreateMutation", account, json!({
+            "audiences": [{"stories": {"self": {"target_id": account}}}], "audiences_is_complete": true,
+            "logging": {"composer_session_id": session}, "navigation_data": null, "source": "WWW",
+            "attachments": [{"photo": {"id": photo, "overlays": []}}], "tracking": [null]}))
+    })
+}
+
+pub fn delete_story(account: &str, story: &str) -> Option<Query> {
+    story_id(story).then(|| {
+        change("31814972964816511", "StoriesDeleteMenuItemRelay3D_StoriesDeleteMutation", account, json!({"story_ids": [story]}))
+    })
+}
+
+/// Whether a change went through. `None` when the answer is not one.
+pub fn parse_changed(body: &[u8]) -> Option<bool> {
+    let data = data(body)?;
+    let done = |field: &str, inner: &str| data.0.get(field).map(|value| inner.is_empty() && value.is_object()
+        || value.get(inner).is_some_and(|value| !value.is_null()));
+    [("xfb_rich_status_create", "status"), ("xfb_rich_status_delete", ""), ("direct_message_reply", ""), ("story_create", "story_id"),
+        ("stories_delete", "")].into_iter().find_map(|(field, inner)| done(field, inner))
+        // One whose field goes by another name says so by holding anything at all.
+        .or_else(|| data.0.as_object().map(|fields| fields.values().any(Value::is_object)))
+}
+
+/// The ID of the note a card is, for deleting it: only an own note has a use for it.
+fn note_number(note: &Value) -> String { id_of(note).unwrap_or_default() }
+
 /// `None` when the answer is not a tray; one without people is an empty list.
 pub fn parse_tray(body: &[u8]) -> Option<Vec<Person>> {
     let data = data(body)?;
@@ -151,7 +313,28 @@ fn story(node: &Value, bucket: &Value) -> Option<Story> {
         Some(note) => words(note)?,
         None => node.get("attachments")?.as_array()?.iter().find_map(|one| picture(one.get("media")?))?,
     };
-    Some(Story { id, at: node.get("creation_time").and_then(Value::as_i64).unwrap_or(0), seen, card })
+    let answer = node.get("story_card_info").and_then(|info| answered(info, note, &card));
+    Some(Story { id, at: node.get("creation_time").and_then(Value::as_i64).unwrap_or(0), seen, card, answer })
+}
+
+fn answered(info: &Value, note: Option<&Value>, card: &Card) -> Option<Answer> {
+    if info.get("can_viewer_text_reply").and_then(Value::as_bool) != Some(true) { return None; }
+    let seconds = |value: Option<&Value>| value.and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok())).filter(|at| *at > 0);
+    let quoted = match card {
+        Card::Note { text, song, .. } => {
+            let song = song.as_ref().map(|(title, artist)| [format!("\u{1f3b5} {title}"), artist.clone()]);
+            let parts = song.into_iter().flatten().chain([text.clone()]).filter(|part| !part.is_empty());
+            parts.collect::<Vec<_>>().join("\n")
+        }
+        _ => String::new(),
+    };
+    Some(Answer {
+        card: info.get("story_card_id")?.as_str().filter(|id| number(id))?.to_owned(),
+        expires: seconds(info.get("reply_thread_expiration_time")).or_else(|| seconds(note?.get("expiration_time")))?,
+        link: info.pointer("/permalink_info/uri").and_then(Value::as_str)
+            .filter(|uri| uri.starts_with("https://") && uri.len() <= 4_096 && !uri.chars().any(char::is_control)).unwrap_or_default().to_owned(),
+        quoted,
+    })
 }
 
 fn words(note: &Value) -> Option<Card> {
@@ -162,7 +345,7 @@ fn words(note: &Value) -> Option<Card> {
     // A note of music alone repeats the song in its text.
     let alone = note.get("note_type").and_then(Value::as_str) == Some("MUSIC_NOTE_MUSIC_ONLY") && song.is_some();
     let text = note.get("description").and_then(Value::as_str).filter(|_| !alone).and_then(line).unwrap_or_default();
-    (!text.is_empty() || song.is_some()).then_some(Card::Note { text, song })
+    (!text.is_empty() || song.is_some()).then(|| Card::Note { text, song, number: note_number(note) })
 }
 
 fn picture(media: &Value) -> Option<Card> {
@@ -243,6 +426,8 @@ mod tests {
     #[test]
     fn a_bucket_holds_notes_songs_photos_and_videos() {
         let node = |id: &str, overlay: Value, media: Value| json!({"node": {"id": id, "creation_time": 100,
+            "story_card_info": {"can_viewer_text_reply": true, "story_card_id": "55", "reply_thread_expiration_time": "900",
+                "permalink_info": {"uri": "https://www.facebook.com/s"}},
             "story_overlays": [{"__typename": "StoryOverlayText"}, overlay], "attachments": [{"media": media}]}});
         let song = json!({"license_music": [{"title": {"text": "Song"}, "display_artist": {"text": "Singer"}}]});
         let photo = json!({"__typename": "Photo", "image": {"uri": "https://a.fbcdn.net/i"}});
@@ -251,7 +436,7 @@ mod tests {
                 {"progressive_url": "https://a.fbcdn.net/sd", "metadata": {"quality": "SD"}},
                 {"progressive_url": "https://a.fbcdn.net/hd", "metadata": {"quality": "HD"}}]}}});
         let note = |text: &str, kind: &str, music: Value| json!({"msgr_user_rich_status":
-            {"description": text, "note_type": kind, "music_metadata": music}});
+            {"id": "77", "description": text, "note_type": kind, "music_metadata": music}});
         let found = parse_buckets(&body(json!({"nodes": [{"id": "11",
             "logger_stories_with_notes": {"edges": [{"node": {"id": "Yg==", "story_card_seen_state": {"is_seen_by_viewer": true}}}]},
             "unified_stories_with_notes": {"edges": [
@@ -265,9 +450,13 @@ mod tests {
         let cards = &found[0].1;
         assert_eq!(cards.iter().map(|c| c.seen).collect::<Vec<_>>(), [false, true, false, false, false]);
         let song = Some(("Song".to_owned(), "Singer".to_owned()));
-        assert_eq!(cards[0].card, Card::Note { text: "hello".into(), song: None });
-        assert_eq!(cards[1].card, Card::Note { text: String::new(), song: song.clone() });
-        assert_eq!(cards[2].card, Card::Note { text: "my words".into(), song });
+        assert_eq!(cards[0].card, Card::Note { text: "hello".into(), song: None, number: "77".into() });
+        assert_eq!(cards[1].card, Card::Note { text: String::new(), song: song.clone(), number: "77".into() });
+        assert_eq!(cards[2].card, Card::Note { text: "my words".into(), song, number: "77".into() });
+        assert_eq!(cards.iter().map(|c| c.answer.as_ref().map(|a| a.quoted.as_str())).collect::<Vec<_>>(),
+            [Some("hello"), Some("\u{1f3b5} Song\nSinger"), Some("\u{1f3b5} Song\nSinger\nmy words"), Some(""), Some("")]);
+        let answer = cards[3].answer.as_ref().unwrap();
+        assert_eq!((answer.card.as_str(), answer.expires, answer.link.as_str()), ("55", 900, "https://www.facebook.com/s"));
         assert_eq!(cards[3].card, Card::Photo { address: "https://a.fbcdn.net/i".into() });
         assert_eq!(cards[4].card, Card::Video { address: "https://a.fbcdn.net/hd".into(), still: "https://a.fbcdn.net/s".into() });
     }
@@ -285,6 +474,52 @@ mod tests {
         assert!(seen("a", "YQ==").is_none() && seen("11", "").is_none() && seen("11", "a b").is_none());
         assert!(parse_seen(&body(json!({"story_update_seen": {"story": {"id": "YQ=="}}}))));
         assert!(!parse_seen(&body(json!({"story_update_seen": null}))));
+    }
+
+    #[test]
+    fn a_change_is_asked_for_only_in_full_and_read_as_done_or_not() {
+        let input = |query: Query| serde_json::from_str::<Value>(&query.variables).unwrap()["input"].clone();
+        let note = input(new_note("1", " hello ", Audience::Friends, "s").unwrap());
+        assert_eq!(note, json!({"audience_list_type": "BLOCKLIST", "description": "hello", "duration": 86400, "note_type": "TEXT_NOTE",
+            "privacy": "FRIENDS", "session_id": "s", "actor_id": "1", "client_mutation_id": "1"}));
+        assert_eq!(input(new_note("1", "x", Audience::Public, "s").unwrap())["audience_list_type"], Value::Null);
+        assert!(new_note("1", &"\u{1f600}".repeat(30), Audience::Friends, "s").is_some());
+        assert!(new_note("1", &"\u{1f600}".repeat(31), Audience::Friends, "s").is_none() && new_note("1", " ", Audience::Friends, "s").is_none());
+        assert_eq!(input(delete_note("1", "77").unwrap())["rich_status_id"], "77");
+        assert_eq!(input(answer("1", "55", "hi").unwrap())["story_reply_type"], "TEXT");
+        let heart = input(react("1", "55", REACTIONS[1]).unwrap());
+        assert_eq!((&heart["story_reply_type"], &heart["lightweight_reaction_actions"]), (&json!("LIGHT_WEIGHT"), &json!({"offsets": [0], "reaction": REACTIONS[1]})));
+        assert!(answer("1", "", "hi").is_none() && answer("1", "55", " ").is_none() && react("1", "55", "x").is_none());
+        let story = input(new_story("1", "9", "s").unwrap());
+        assert_eq!(story["attachments"], json!([{"photo": {"id": "9", "overlays": []}}]));
+        assert_eq!(story["audiences"], json!([{"stories": {"self": {"target_id": "1"}}}]));
+        assert!(new_story("1", "x", "s").is_none() && delete_note("1", "").is_none() && delete_story("1", "").is_none());
+        assert_eq!(input(delete_story("1", "YQ==").unwrap())["story_ids"], json!(["YQ=="]));
+
+        let changed = |answer: Value| parse_changed(&body(answer));
+        assert_eq!(changed(json!({"story_create": {"story_id": "a"}})), Some(true));
+        assert_eq!(changed(json!({"story_create": {"story_id": null}})), Some(false));
+        assert_eq!(changed(json!({"xfb_rich_status_create": {"status": null}})), Some(false));
+        assert_eq!(changed(json!({"xfb_rich_status_create": {"status": {"id": "1"}}})), Some(true));
+        assert_eq!(changed(json!({"direct_message_reply": null})), Some(false));
+        assert_eq!(changed(json!({"direct_message_reply": {"story": null}})), Some(true));
+        assert_eq!(changed(json!({"stories_delete": {"deleted_story_thread_ids": []}})), Some(true));
+        assert_eq!(parse_changed(br#"{"errors":[{"message":"no"}]}"#), None);
+    }
+
+    #[test]
+    fn the_own_bucket_and_the_audiences_are_read() {
+        let mine = |cards: Value| body(json!({"node": {"id": "1", "unified_stories_buckets": {"edges": [{"node": {"id": "11",
+            "story_bucket_owner": {"id": "1", "name": "Me"}, "owner": {"profile_picture": {"uri": "https://a.fbcdn.net/me"}},
+            "unified_stories_with_notes": {"edges": cards}}}]}}}));
+        let person = parse_own(&mine(json!([])), "1").unwrap();
+        assert_eq!((person.bucket.as_str(), person.name.as_str(), person.up, person.seen), ("11", "Me", false, true));
+        assert!(parse_own(&mine(json!([{}])), "1").unwrap().up && parse_own(&mine(json!([])), "2").is_none());
+        let note = |code: &str| parse_note_audience(&body(json!({"viewer": {"actor": {"id": "1"}}, "xfb_fetch_default_note_audience_setting": code})));
+        assert_eq!((note("FRIENDS"), note("NEW")), (Some(Audience::Friends), None));
+        let story = |mode: &str| parse_story_audience(&body(json!({"viewer": {"unified_stories_setting": {"audience_mode": mode},
+            "stories_data": {"audience_mode_list": [{"unified_stories_audience_mode": "FRIENDS", "header": "Friends", "description": "Only them"}]}}})));
+        assert_eq!((story("FRIENDS"), story("CUSTOM")), (Some(("Friends".into(), "Only them".into())), None));
     }
 
     /// `STORIES_TRAY` and `STORIES_BUCKETS` name answers kept on this machine.

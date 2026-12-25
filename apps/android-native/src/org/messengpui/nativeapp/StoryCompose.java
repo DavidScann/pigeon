@@ -1,0 +1,342 @@
+package org.messengpui.nativeapp;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewTreeObserver;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.Executor;
+
+/**
+ * What the person puts up themselves: a note, or a photo in their story. Both say who will see it before anything
+ * is sent, and neither can be sent before that is known. Main thread.
+ */
+final class StoryCompose {
+    interface Host {
+        long handle();
+        void note(String text);
+        /** Something was put up, or may have been. */
+        void changed();
+    }
+
+    private final Activity activity;
+    private final Palette palette;
+    private final Executor worker;
+    private final Host host;
+    private Dialog open;
+
+    StoryCompose(Activity activity, Palette palette, Executor worker, Host host) {
+        this.activity = activity;
+        this.palette = palette;
+        this.worker = worker;
+        this.host = host;
+    }
+
+    boolean showing() { return open != null; }
+
+    void dismiss() { if (open != null) open.dismiss(); }
+
+    private int dp(int n) { return ScreenParts.dp(activity, n); }
+
+    private void opened(Dialog dialog) {
+        open = dialog;
+        LockGate.guard(dialog.getWindow());
+        dialog.setOnDismissListener(d -> { if (open == dialog) open = null; });
+    }
+
+    /** What to do from the own picture in the row. {@code view} is null with nothing up. */
+    void choose(Runnable view, Runnable photo) {
+        LinearLayout sheet = new LinearLayout(activity);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setPadding(0, dp(8), 0, dp(12));
+        if (view != null) sheet.addView(row("View", view));
+        sheet.addView(row("New note", this::write));
+        sheet.addView(row("Add to story", photo));
+        opened(AttachSheet.show(activity, palette, activity.getResources().getDisplayMetrics().density, sheet));
+    }
+
+    private View row(String label, Runnable action) {
+        TextView row = new TextView(activity) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+        };
+        ScreenParts.touchable(row);
+        row.setText(label);
+        row.setTextSize(16);
+        row.setTextColor(palette.ink);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(16), 0, dp(16), 0);
+        row.setMinHeight(dp(56));
+        row.setFocusable(true);
+        row.setOnClickListener(v -> {
+            dismiss();
+            action.run();
+        });
+        return row;
+    }
+
+    private Button button(String label) {
+        Button button = new Button(activity);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(16);
+        button.setTextColor(Color.WHITE);
+        button.setStateListAnimator(null);
+        GradientDrawable pill = new GradientDrawable();
+        pill.setCornerRadius(dp(24));
+        pill.setColor(new ColorStateList(new int[][] {{-android.R.attr.state_enabled}, {}},
+                new int[] {0xff8a8d91, palette.outgoing}));
+        button.setBackground(pill);
+        button.setMinHeight(dp(48));
+        return button;
+    }
+
+    private void write() {
+        LinearLayout sheet = new LinearLayout(activity);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setPadding(dp(16), dp(16), dp(16), dp(16));
+        TextView title = ScreenParts.text(activity, "New note", 22, palette.ink);
+        ScreenParts.heading(title);
+        sheet.addView(title);
+        EditText box = new EditText(activity);
+        box.setHint("Share a note…");
+        box.setTextSize(16);
+        box.setTextColor(palette.ink);
+        box.setHintTextColor(palette.muted);
+        box.setSaveEnabled(false);
+        box.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        box.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
+        box.setMaxLines(3);
+        box.setHorizontallyScrolling(false);
+        box.setFilters(new InputFilter[] {new InputFilter.LengthFilter(Stories.NOTE_LIMIT)});
+        GradientDrawable field = new GradientDrawable();
+        field.setCornerRadius(dp(24));
+        field.setColor(palette.surface);
+        box.setBackground(field);
+        box.setPadding(dp(16), dp(12), dp(16), dp(12));
+        LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(-1, -2);
+        under.topMargin = dp(16);
+        sheet.addView(box, under);
+        TextView count = ScreenParts.text(activity, "0/" + Stories.NOTE_LIMIT, 12, palette.muted);
+        count.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_END);
+        count.setPadding(dp(16), dp(4), dp(16), 0);
+        sheet.addView(count, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView who = ScreenParts.text(activity, "Loading…", 14, palette.muted);
+        who.setPadding(0, dp(8), 0, dp(8));
+        sheet.addView(who, new LinearLayout.LayoutParams(-1, -2));
+        TextView change = ScreenParts.text(activity, "Change", 14, palette.link);
+        change.setGravity(Gravity.CENTER_VERTICAL);
+        change.setMinHeight(dp(48));
+        change.setFocusable(true);
+        change.setVisibility(View.INVISIBLE);
+        sheet.addView(change, new LinearLayout.LayoutParams(-2, -2));
+        Button share = button("Share");
+        share.setEnabled(false);
+        sheet.addView(share, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        Dialog dialog = AttachSheet.show(activity, palette, activity.getResources().getDisplayMetrics().density, sheet);
+        opened(dialog);
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        box.requestFocus();
+        // The keyboard comes only to a window that has the focus, which this one gets after it has slid in.
+        Runnable raise = () -> {
+            InputMethodManager keyboard = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (open == dialog && keyboard != null) keyboard.showSoftInput(box, 0);
+        };
+        box.getViewTreeObserver().addOnWindowFocusChangeListener(new ViewTreeObserver.OnWindowFocusChangeListener() {
+            private boolean done;
+            @Override public void onWindowFocusChanged(boolean focused) {
+                if (!focused || done) return;
+                done = true;
+                box.postDelayed(raise, 100);
+            }
+        });
+        String[] audience = {null, null};
+        Runnable refresh = () -> {
+            count.setText(box.length() + "/" + Stories.NOTE_LIMIT);
+            share.setEnabled(audience[0] != null && !box.getText().toString().trim().isEmpty());
+            if (audience[0] == null) return;
+            String name = Stories.audience(audience[0]);
+            who.setText((audience[0].equals("PUBLIC") ? "Anyone" : audience[0].equals("CUSTOM") ? "Only the people you chose" : name)
+                    + " can see your note on Messenger and Facebook for 24 hours.");
+            change.setVisibility(View.VISIBLE);
+        };
+        box.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) { refresh.run(); }
+        });
+        change.setOnClickListener(v -> {
+            List<String> codes = new ArrayList<>(Arrays.asList("CONTACTS", "FRIENDS", "PUBLIC"));
+            if ("CUSTOM".equals(audience[1])) codes.add("CUSTOM");
+            String[] names = new String[codes.size()];
+            for (int i = 0; i < names.length; i++) names[i] = Stories.audience(codes.get(i));
+            AlertDialog chooser = new ChatQuestion(activity).setTitle("Who can see your note?")
+                    .setSingleChoiceItems(names, codes.indexOf(audience[0]), (d, i) -> {
+                        audience[0] = codes.get(i);
+                        refresh.run();
+                        d.dismiss();
+                    }).setNegativeButton("Cancel", null).create();
+            chooser.show();
+        });
+        long handle = host.handle();
+        worker.execute(() -> {
+            String found = null;
+            try { found = NativeStories.noteAudienceNative(handle); }
+            catch (RuntimeException | LinkageError failed) { /* Said below. */ }
+            String code = found;
+            activity.runOnUiThread(() -> {
+                if (open != dialog) return;
+                if (code == null) {
+                    who.setText("Couldn’t load who can see your note.");
+                    return;
+                }
+                audience[0] = audience[1] = code;
+                refresh.run();
+            });
+        });
+        share.setOnClickListener(v -> {
+            String text = box.getText().toString().trim(), to = audience[0];
+            share.setEnabled(false);
+            box.setEnabled(false);
+            change.setEnabled(false);
+            worker.execute(() -> {
+                int done = made(() -> NativeStories.newNoteNative(host.handle(), text, to));
+                activity.runOnUiThread(() -> {
+                    if (done == NativeStories.NOT_DONE) {
+                        host.note("Couldn’t share your note");
+                        box.setEnabled(true);
+                        change.setEnabled(true);
+                        refresh.run();
+                        return;
+                    }
+                    host.note(done == NativeStories.DONE ? "Your note was created."
+                            : "Couldn’t confirm that your note was shared");
+                    if (open == dialog) dismiss();
+                    host.changed();
+                });
+            });
+        });
+    }
+
+    /** Shows a picked photo as it will look, and who will see it. */
+    void photo(byte[] raw) {
+        worker.execute(() -> {
+            StoryPhoto page = null;
+            try { page = raw == null ? null : StoryPhoto.page(raw); }
+            catch (RuntimeException | OutOfMemoryError unreadable) { /* Said below. */ }
+            if (raw != null) Arrays.fill(raw, (byte) 0);
+            StoryPhoto made = page;
+            activity.runOnUiThread(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                if (made == null) host.note("Choose a readable picture up to 8 MB");
+                else preview(made);
+            });
+        });
+    }
+
+    private void preview(StoryPhoto page) {
+        dismiss();
+        Dialog dialog = new Dialog(activity, android.R.style.Theme_Material_NoActionBar);
+        Window window = dialog.getWindow();
+        window.setBackgroundDrawable(new ColorDrawable(Color.BLACK));
+        opened(dialog);
+        LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setFitsSystemWindows(true);
+        FrameLayout stage = new FrameLayout(activity);
+        ImageView image = new ImageView(activity);
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.setImageBitmap(page.shown);
+        image.setContentDescription("Your photo");
+        stage.addView(image, new FrameLayout.LayoutParams(-1, -1));
+        TextView close = ScreenParts.text(activity, "✕", 22, Color.WHITE);
+        ScreenParts.inCenter(close);
+        close.setContentDescription("Close");
+        close.setFocusable(true);
+        close.setShadowLayer(dp(4), 0, 0, Color.BLACK);
+        close.setOnClickListener(v -> dialog.dismiss());
+        stage.addView(close, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP | Gravity.START));
+        root.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout foot = new LinearLayout(activity);
+        foot.setOrientation(LinearLayout.VERTICAL);
+        foot.setPadding(dp(16), dp(12), dp(16), dp(16));
+        TextView who = ScreenParts.text(activity, "Loading…", 14, 0xffd0d2d6);
+        who.setPadding(0, 0, 0, dp(12));
+        foot.addView(who, new LinearLayout.LayoutParams(-1, -2));
+        Button share = button("Add to story");
+        share.setEnabled(false);
+        foot.addView(share, new LinearLayout.LayoutParams(-1, dp(48)));
+        root.addView(foot, new LinearLayout.LayoutParams(-1, -2));
+        dialog.setContentView(root);
+        dialog.show();
+        window.setLayout(-1, -1);
+        long handle = host.handle();
+        worker.execute(() -> {
+            String[] found = null;
+            try { found = NativeStories.audienceNative(handle); }
+            catch (RuntimeException | LinkageError failed) { /* Said below. */ }
+            String[] audience = found;
+            activity.runOnUiThread(() -> {
+                if (open != dialog) return;
+                if (audience == null || audience.length != 2) {
+                    who.setText("Couldn’t load who can see your story.");
+                    return;
+                }
+                who.setText(audience[0] + (audience[1].isEmpty() ? "" : " · " + audience[1])
+                        + "\nYour story will be visible for 24 hours on Facebook and Messenger.");
+                share.setEnabled(true);
+            });
+        });
+        share.setOnClickListener(v -> {
+            share.setEnabled(false);
+            share.setText("Sharing…");
+            worker.execute(() -> {
+                int done = made(() -> NativeStories.newPhotoNative(host.handle(), page.jpeg));
+                activity.runOnUiThread(() -> {
+                    if (done == NativeStories.NOT_DONE) {
+                        host.note("Couldn’t add to your story");
+                        share.setText("Add to story");
+                        share.setEnabled(true);
+                        return;
+                    }
+                    host.note(done == NativeStories.DONE ? "Added to your story"
+                            : "Couldn’t confirm that it was added to your story");
+                    if (open == dialog) dismiss();
+                    host.changed();
+                });
+            });
+        });
+    }
+
+    interface Change { int run(); }
+
+    /** On a worker. What fails on the way is not known. */
+    static int made(Change change) {
+        try { return change.run(); }
+        catch (RuntimeException | LinkageError failed) { return NativeStories.UNKNOWN; }
+    }
+}

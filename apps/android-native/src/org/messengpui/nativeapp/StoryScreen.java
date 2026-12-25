@@ -1,7 +1,9 @@
 package org.messengpui.nativeapp;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Dialog;
+import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
@@ -10,11 +12,18 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -26,6 +35,7 @@ import java.util.concurrent.Executor;
 /**
  * One person's note and stories after another, over the whole window. A tap on the right goes on and on the left
  * goes back, holding stays, and a photo or a note moves on by itself. A story counts as opened once it is on screen.
+ * It can be answered in the chat with its owner, or deleted when it is the account's own; writing holds it too.
  */
 final class StoryScreen {
     private static final long STAY_MS = 6_000, HOLD_MS = 250;
@@ -36,6 +46,11 @@ final class StoryScreen {
         void face(TextView view, String person);
         /** Opens the chat with this person. */
         void message(Stories.Person person);
+        /** Whether "Allow sending" is on. */
+        boolean sending();
+        void note(String text);
+        /** One of the own ones was deleted, or may have been. */
+        void removed();
     }
 
     private final Activity activity;
@@ -46,13 +61,17 @@ final class StoryScreen {
     private final Dialog dialog;
     private final FrameLayout stage;
     private final LinearLayout bars;
-    private final TextView face, name, when;
+    private final TextView face, name, when, message, delete, send;
+    private final LinearLayout answer, reactions;
+    private final EditText box;
+    /** The picture on show, for an answer to it. */
+    private byte[] onShow;
     private int person, card;
     /** One for each card shown: an answer for an earlier one is dropped. */
     private volatile int turn;
     private ChatPlayer player;
     private long left, since;
-    private boolean ready, held, closed;
+    private boolean ready, held, closed, writing, asking;
     private final Runnable next = () -> move(1);
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -117,23 +136,72 @@ final class StoryScreen {
         top.addView(who, new LinearLayout.LayoutParams(-1, dp(56)));
         root.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
-        TextView message = ScreenParts.text(activity, "Send message", 16, Color.WHITE);
-        message.setGravity(Gravity.CENTER);
-        message.setPadding(dp(24), 0, dp(24), 0);
-        message.setFocusable(true);
-        GradientDrawable pill = new GradientDrawable();
-        pill.setCornerRadius(dp(24));
-        pill.setColor(0x66000000);
-        pill.setStroke(dp(1), 0x99ffffff);
-        message.setBackground(pill);
+        delete = pill("Delete");
+        delete.setOnClickListener(v -> confirm());
+        root.addView(delete, low());
+        answer = new LinearLayout(activity);
+        answer.setOrientation(LinearLayout.VERTICAL);
+        answer.setPadding(dp(16), dp(24), dp(16), dp(16));
+        answer.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, new int[] {0x99000000, 0}));
+        reactions = new LinearLayout(activity);
+        for (String emoji : Stories.REACTIONS) {
+            TextView one = ScreenParts.text(activity, emoji, 28, Color.WHITE);
+            ScreenParts.inCenter(one);
+            one.setFocusable(true);
+            one.setContentDescription("React with " + emoji);
+            one.setOnClickListener(v -> react(one, emoji));
+            reactions.addView(one, new LinearLayout.LayoutParams(0, dp(48), 1));
+        }
+        answer.addView(reactions, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout line = new LinearLayout(activity);
+        line.setGravity(Gravity.BOTTOM);
+        box = new EditText(activity);
+        box.setHint("Send message");
+        box.setTextSize(16);
+        box.setTextColor(Color.WHITE);
+        box.setHintTextColor(0xffd0d2d6);
+        box.setMaxLines(4);
+        box.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
+        box.setFilters(new InputFilter[] {new InputFilter.LengthFilter(2_000)});
+        box.setSaveEnabled(false);
+        box.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        box.setBackground(capsule());
+        box.setMinHeight(dp(48));
+        box.setPadding(dp(16), dp(12), dp(16), dp(12));
+        box.setOnFocusChangeListener((v, focused) -> {
+            writing = focused;
+            rest();
+        });
+        line.addView(box, new LinearLayout.LayoutParams(0, -2, 1));
+        send = ScreenParts.text(activity, "➤", 22, Color.WHITE);
+        ScreenParts.inCenter(send);
+        send.setContentDescription("Send");
+        send.setFocusable(true);
+        send.setVisibility(View.GONE);
+        send.setOnClickListener(v -> answer());
+        line.addView(send, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        box.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) {
+                send.setVisibility(s.toString().trim().isEmpty() ? View.GONE : View.VISIBLE);
+                // What is written waits until it is sent, or left by a tap.
+                rest();
+            }
+        });
+        LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(-1, -2);
+        under.topMargin = dp(8);
+        answer.addView(line, under);
+        root.addView(answer, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+
+        message = pill("Send message");
         message.setOnClickListener(v -> {
             Stories.Person to = this.people.get(person);
             dialog.dismiss();
             host.message(to);
         });
-        FrameLayout.LayoutParams low = new FrameLayout.LayoutParams(-2, dp(48), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        low.bottomMargin = dp(16);
-        root.addView(message, low);
+        root.addView(message, low());
 
         dialog.setContentView(root);
         dialog.setOnDismissListener(d -> {
@@ -143,8 +211,13 @@ final class StoryScreen {
             clear();
             done.run();
         });
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        // Something else than the box has the focus until it is tapped.
+        root.setFocusableInTouchMode(true);
         dialog.show();
         window.setLayout(-1, -1);
+        root.requestFocus();
         card = people.get(person).start();
         load();
         main.post(tick);
@@ -154,7 +227,120 @@ final class StoryScreen {
 
     private int dp(int n) { return ScreenParts.dp(activity, n); }
 
+    private GradientDrawable capsule() {
+        GradientDrawable pill = new GradientDrawable();
+        pill.setCornerRadius(dp(24));
+        pill.setColor(0x66000000);
+        pill.setStroke(dp(1), 0x99ffffff);
+        return pill;
+    }
+
+    private TextView pill(String label) {
+        TextView view = ScreenParts.text(activity, label, 16, Color.WHITE);
+        view.setGravity(Gravity.CENTER);
+        view.setPadding(dp(24), 0, dp(24), 0);
+        view.setFocusable(true);
+        view.setBackground(capsule());
+        return view;
+    }
+
+    private FrameLayout.LayoutParams low() {
+        FrameLayout.LayoutParams low = new FrameLayout.LayoutParams(-2, dp(48), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        low.bottomMargin = dp(16);
+        return low;
+    }
+
+    /** What can be done with the card on show. */
+    private void foot(Stories.Person who, Stories.Card what) {
+        boolean sending = host.sending(), answers = !who.own && sending && what.answer && who.thread != null;
+        delete.setVisibility(who.own && sending ? View.VISIBLE : View.GONE);
+        answer.setVisibility(answers ? View.VISIBLE : View.GONE);
+        reactions.setVisibility(what.note() ? View.GONE : View.VISIBLE);
+        message.setVisibility(who.own || answers ? View.GONE : View.VISIBLE);
+    }
+
+    private void stopWriting() {
+        InputMethodManager keyboard = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (keyboard != null) keyboard.hideSoftInputFromWindow(box.getWindowToken(), 0);
+        box.clearFocus();
+    }
+
+    private void react(TextView tapped, String emoji) {
+        Stories.Card what = people.get(person).cards.get(card);
+        tapped.animate().scaleX(1.6f).scaleY(1.6f).setDuration(120)
+                .withEndAction(() -> tapped.animate().scaleX(1).scaleY(1).setDuration(160));
+        long handle = host.handle();
+        worker.execute(() -> {
+            int done = StoryCompose.made(() -> NativeStories.reactNative(handle, what.id, emoji));
+            if (done != NativeStories.DONE) main.post(() -> host.note(done == NativeStories.NOT_DONE ? "Couldn’t send your reaction"
+                    : "Couldn’t confirm that your reaction was sent"));
+        });
+    }
+
+    /** Sends what is written, once. It is given back only when it certainly did not go. */
+    private void answer() {
+        String text = box.getText().toString().trim();
+        if (text.isEmpty()) return;
+        Stories.Person who = people.get(person);
+        Stories.Card what = who.cards.get(card);
+        byte[] picture = onShow;
+        int mine = turn;
+        long handle = host.handle();
+        box.setText("");
+        stopWriting();
+        worker.execute(() -> {
+            int done = StoryCompose.made(() -> {
+                StoryPhoto small = null;
+                if (!what.note()) {
+                    try { small = StoryPhoto.small(what.video() ? NativeStories.fileNative(handle, what.id, true) : picture); }
+                    catch (RuntimeException | OutOfMemoryError unreadable) { /* It goes without. */ }
+                }
+                return NativeStories.replyNative(handle, what.id, who.thread, text, small == null ? null : small.jpeg,
+                        small == null ? 0 : small.shown.getWidth(), small == null ? 0 : small.shown.getHeight());
+            });
+            main.post(() -> {
+                host.note(done == NativeStories.DONE ? "Reply sent" : done == NativeStories.NOT_DONE ? "Couldn’t send your reply"
+                        : "Couldn’t confirm that your reply was sent");
+                if (done == NativeStories.NOT_DONE && !closed && mine == turn && box.length() == 0) box.setText(text);
+            });
+        });
+    }
+
+    private void confirm() {
+        Stories.Card what = people.get(person).cards.get(card);
+        asking = true;
+        rest();
+        AlertDialog question = new ChatQuestion(activity)
+                .setTitle(what.note() ? "Delete note" : what.video() ? "Delete video?" : "Delete photo?")
+                .setMessage(what.note() ? "Are you sure you want to delete this note?"
+                        : what.video() ? "Delete this video from your story?" : "Delete this photo from your story?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (d, i) -> remove(what)).create();
+        question.setOnDismissListener(d -> {
+            asking = false;
+            if (!closed) rest();
+        });
+        question.show();
+    }
+
+    private void remove(Stories.Card what) {
+        long handle = host.handle();
+        dialog.dismiss();
+        worker.execute(() -> {
+            int done = StoryCompose.made(() -> NativeStories.deleteNative(handle, what.id));
+            main.post(() -> {
+                host.note(done == NativeStories.DONE ? what.note() ? "Your note was deleted." : "Deleted from your story"
+                        : done == NativeStories.NOT_DONE ? "Couldn’t delete it" : "Couldn’t confirm that it was deleted");
+                if (done != NativeStories.NOT_DONE) host.removed();
+            });
+        });
+    }
+
     private boolean touched(View view, MotionEvent event) {
+        if (writing) {
+            if (event.getActionMasked() == MotionEvent.ACTION_UP) stopWriting();
+            return true;
+        }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 held = true;
@@ -194,10 +380,13 @@ final class StoryScreen {
         if (player != null) player.release();
         player = null;
         stage.removeAllViews();
+        onShow = null;
     }
 
     private void load() {
         clear();
+        if (writing) stopWriting();
+        box.setText("");
         main.removeCallbacks(next);
         ready = false;
         left = STAY_MS;
@@ -211,6 +400,7 @@ final class StoryScreen {
         face.setText(NativeInboxAdapter.initial(who.name));
         host.face(face, who.face());
         name.setText(who.name);
+        foot(who, what);
         when.setText(Stories.ago(what.at, System.currentTimeMillis() / 1000));
         bars.removeAllViews();
         for (int i = 0; i < who.cards.size(); i++) {
@@ -243,6 +433,7 @@ final class StoryScreen {
             main.post(() -> {
                 if (closed || mine != turn) return;
                 stage.removeAllViews();
+                onShow = file;
                 if (what.video() && file != null) video(what, file);
                 else if (picture != null) {
                     ImageView image = new ImageView(activity);
@@ -284,7 +475,7 @@ final class StoryScreen {
         ChatPlayer own = player = new ChatPlayer(activity, file, true, false);
         own.onFirstFrame(() -> { if (own == player && !ready) shown(what); });
         own.onEnd(() -> { if (own == player) main.post(next); });
-        if (held) own.pause();
+        if (stays()) own.pause();
         stage.addView(own, new FrameLayout.LayoutParams(-1, -1));
     }
 
@@ -302,17 +493,19 @@ final class StoryScreen {
         });
     }
 
+    private boolean stays() { return held || writing || asking || box.length() > 0; }
+
     /** Runs the time of a photo or note, or stops it while held. */
     private void rest() {
         if (player != null) {
-            if (held) player.pause();
+            if (stays()) player.pause();
             else player.carryOn();
             return;
         }
         main.removeCallbacks(next);
         long now = SystemClock.uptimeMillis();
         if (!ready) return;
-        if (held) {
+        if (stays()) {
             if (since > 0) left -= now - since;
             since = 0;
         } else {

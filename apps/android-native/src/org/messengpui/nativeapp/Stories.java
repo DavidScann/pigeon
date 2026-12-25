@@ -15,6 +15,10 @@ import java.util.Set;
 final class Stories {
     /** People asked about in one request; the server refuses more. */
     static final int TOGETHER = 5;
+    /** What a story can be reacted to with, in Facebook's order. */
+    static final String[] REACTIONS = {"\uD83D\uDC4D", "\u2764\uFE0F", "\uD83D\uDE06", "\uD83D\uDE2E", "\uD83D\uDE22", "\uD83D\uDE21", "\uD83E\uDD17"};
+    /** Longest note, in UTF-16 units. */
+    static final int NOTE_LIMIT = 60;
     /** Most people in the row. */
     static final int MOST = 40;
 
@@ -22,11 +26,14 @@ final class Stories {
         final String id, kind, title, artist, text;
         final long at;
         boolean seen;
+        /** Whether its owner takes an answer. */
+        final boolean answer;
 
-        Card(String id, long at, boolean seen, String kind, String title, String artist, String text) {
+        Card(String id, long at, boolean seen, boolean answer, String kind, String title, String artist, String text) {
             this.id = id;
             this.at = at;
             this.seen = seen;
+            this.answer = answer;
             this.kind = kind;
             this.title = title;
             this.artist = artist;
@@ -51,6 +58,8 @@ final class Stories {
         String thread;
         /** Null until they have been read. */
         List<Card> cards;
+        /** The account itself, which is always in the row and first. */
+        boolean own;
 
         Person(String id, String name, boolean up, boolean seen) {
             this.id = id;
@@ -115,10 +124,11 @@ final class Stories {
         Map<String, List<Card>> cards = new LinkedHashMap<>();
         for (Person person : asked) cards.put(person.id, new ArrayList<>());
         for (String line : lines) {
-            String[] part = line.split("\t", 8);
-            List<Card> own = part.length == 8 ? cards.get(part[0]) : null;
+            String[] part = line.split("\t", 9);
+            List<Card> own = part.length == 9 ? cards.get(part[0]) : null;
             if (own == null) continue;
-            try { own.add(new Card(part[1], Long.parseLong(part[2]), part[3].equals("1") || opened.contains(part[1]), part[4], part[5], part[6], part[7])); }
+            try { own.add(new Card(part[1], Long.parseLong(part[2]), part[3].equals("1") || opened.contains(part[1]), part[4].equals("1"),
+                    part[5], part[6], part[7], part[8])); }
             catch (NumberFormatException unreadable) { /* Left out. */ }
         }
         for (Person person : asked) person.cards = cards.get(person.id);
@@ -145,6 +155,7 @@ final class Stories {
     static List<Person> row(List<Person> people, Map<String, String> active) {
         List<Person> row = new ArrayList<>();
         Set<String> named = new HashSet<>();
+        for (Person person : people) if (person.own && named.add(person.id)) row.add(person);
         for (Person person : people)
             if (person.in(active.keySet()) && named.add(person.id)) {
                 row.add(person);
@@ -163,16 +174,22 @@ final class Stories {
         return row.size() > MOST ? new ArrayList<>(row.subList(0, MOST)) : row;
     }
 
-    /** Those of the row the viewer goes through. */
+    /** Those of the row the viewer goes through, which has the own ones by themselves. */
     static List<Person> viewable(List<Person> row) {
         List<Person> found = new ArrayList<>();
-        for (Person person : row) if (person.cards != null && !person.cards.isEmpty()) found.add(person);
+        for (Person person : row) if (!person.own && person.cards != null && !person.cards.isEmpty()) found.add(person);
         return found;
     }
 
     /** What makes a row look different, to draw it again only then. */
     static List<Object> look(Person person, boolean active) {
-        return Arrays.asList(person.id, person.name, person.note(), person.ring(), person.seen(), active);
+        return Arrays.asList(person.id, person.name, person.note(), person.ring(), person.seen(), active, person.own);
+    }
+
+    /** An audience of a note as Messenger names it. */
+    static String audience(String code) {
+        return code.equals("CONTACTS") ? "Friends and connections" : code.equals("FRIENDS") ? "Friends"
+                : code.equals("PUBLIC") ? "Public" : "Custom";
     }
 
     /** "5m", "3h": how long ago, as the viewer says it. */

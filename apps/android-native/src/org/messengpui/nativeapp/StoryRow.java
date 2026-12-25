@@ -50,7 +50,7 @@ final class StoryRow {
         boolean notes = false;
         for (Stories.Person person : row) {
             now.add(Stories.look(person, person.in(active)));
-            notes |= !person.note().isEmpty();
+            notes |= person.own || !person.note().isEmpty();
         }
         view.setVisibility(row.isEmpty() ? View.GONE : View.VISIBLE);
         if (now.equals(shown)) return;
@@ -60,7 +60,7 @@ final class StoryRow {
     }
 
     private View one(Stories.Person person, boolean active, boolean notes) {
-        String name = person.name;
+        String name = person.own ? "Your note" : person.name;
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
         column.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -86,7 +86,7 @@ final class StoryRow {
         avatar.setGravity(Gravity.CENTER);
         avatar.setTextSize(22);
         avatar.setTextColor(Color.WHITE);
-        avatar.setText(NativeInboxAdapter.initial(name));
+        avatar.setText(NativeInboxAdapter.initial(person.name));
         avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         if (active) avatar.setForeground(new PresenceDot(palette.background, density,
                 column.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL));
@@ -95,8 +95,9 @@ final class StoryRow {
         middle.bottomMargin = dp(4);
         top.addView(avatar, middle);
         String note = person.note();
-        if (!note.isEmpty()) {
-            TextView bubble = ScreenParts.text(context, note, 12, palette.ink);
+        boolean none = note.isEmpty();
+        if (!none || person.own) {
+            TextView bubble = ScreenParts.text(context, none ? "Share a note…" : note, 12, none ? palette.muted : palette.ink);
             ScreenParts.inCenter(bubble);
             bubble.setMaxLines(2);
             bubble.setEllipsize(TextUtils.TruncateAt.END);
@@ -118,7 +119,7 @@ final class StoryRow {
         label.setEllipsize(TextUtils.TruncateAt.END);
         label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         column.addView(label, new LinearLayout.LayoutParams(-1, -2));
-        column.setContentDescription(name + (active ? Presence.SPOKEN : "")
+        column.setContentDescription(person.own ? none ? "Share a note…" : name + ": " + note : name + (active ? Presence.SPOKEN : "")
                 + (note.isEmpty() ? "" : ", note: " + note)
                 + (person.hasStory() ? person.seen() ? ", story" : ", unread story" : ""));
         column.setOnClickListener(tapped -> open.accept(person));

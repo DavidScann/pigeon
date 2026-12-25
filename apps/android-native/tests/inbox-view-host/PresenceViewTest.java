@@ -252,8 +252,8 @@ public final class PresenceViewTest {
         try (Screen s = new Screen(new String[] {TWO.threadId}, ONE, TWO)) {
             check(s.people().getVisibility() == View.VISIBLE, "active people while it is off");
             List<Stories.Person> tray = Stories.people(new String[] {"71\tAn\t1\t0", "72\tBo\t0\t0", "73\tCy\t1\t1"});
-            Stories.fill(Arrays.asList(tray.get(0), tray.get(2)), new String[] {"71\tA\t5\t0\tnote\tSong\tBand\t",
-                    "73\tB\t5\t1\tphoto\t\t\t"}, Collections.emptySet());
+            Stories.fill(Arrays.asList(tray.get(0), tray.get(2)), new String[] {"71\tA\t5\t0\t1\tnote\tSong\tBand\t",
+                    "73\tB\t5\t1\t0\tphoto\t\t\t"}, Collections.emptySet());
             s.seen.stories = tray;
             s.h.view.presenceChanged();
             check(s.people().getVisibility() == View.GONE, "one row, not two");

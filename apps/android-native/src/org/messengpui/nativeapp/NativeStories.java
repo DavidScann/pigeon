@@ -13,6 +13,28 @@ final class NativeStories {
     /** The photo or video of a listed story, or the still of a video. */
     static native byte[] fileNative(long handle, String story, boolean still);
     static native byte[] faceNative(long handle, String person);
+    /** The account itself in one such line, or null. */
+    static native String[] ownNative(long handle);
     /** Tells the owner that this one was opened. False when nothing was told, as with receipts off. */
     static native boolean seenNative(long handle, String story);
+
+    /**
+     * What a change came to. All of these need "Allow sending", ask once and never again, and leave an unknown
+     * one to the person.
+     */
+    static final int DONE = 0, NOT_DONE = 1, UNKNOWN = 2;
+
+    /** Reacts to a story with one of {@link Stories#REACTIONS}. */
+    static native int reactNative(long handle, String story, String emoji);
+    /** Answers a note or story in the chat with its owner, with a small picture of it or null. Waits until it is sent. */
+    static native int replyNative(long handle, String story, String thread, String text, byte[] jpeg, int width, int height);
+    /** Whom a new note goes to by itself: CONTACTS, FRIENDS, PUBLIC or CUSTOM, or null. */
+    static native String noteAudienceNative(long handle);
+    /** Whom the account's stories go to: a name and what it means, or null. */
+    static native String[] audienceNative(long handle);
+    static native int newNoteNative(long handle, String text, String audience);
+    /** Uploads a photo and puts it in the account's story. */
+    static native int newPhotoNative(long handle, byte[] jpeg);
+    /** Deletes a note or story of the account's own. */
+    static native int deleteNative(long handle, String story);
 }
