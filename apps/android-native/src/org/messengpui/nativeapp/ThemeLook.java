@@ -6,15 +6,19 @@ package org.messengpui.nativeapp;
  *
  * <p>Every text on a bubble reaches 4.5:1 at every color its fill passes through. A gradient that no text
  * color reads on all along is darkened or lightened, as a whole and as little as that needs.
- * A background is laid under a veil of the screen's own color, as thick as the screen's quietest text needs
- * over the background's lightest and darkest parts.
+ * Where the theme names the text color of its bubbles itself, that one is used if it reads at 3:1.
+ * A background shows at full strength. The words straight on it are black or white, whichever reads better,
+ * and only where that stays under 3:1 is a veil of the opposite color laid over it, as thin as that needs.
+ *
+ * <p>The header, the message box and its buttons wear the theme's own colors for them. A theme without them
+ * has them made from its background. An icon or a text that would not read is moved until it does.
  *
  * <p>Implementation choice: the gradient runs from the top of the screen down, the first color on top, and
  * the veil and both rules are this client's own, not a capture of Messenger.
  */
 final class ThemeLook {
     private static final int WHITE = 0xffffffff, BLACK = 0xff000000, DARK_INK = 0xff111111;
-    static final double READABLE = 4.5;
+    static final double READABLE = 4.5, VISIBLE = 3;
 
     /** The colors of one side's bubbles and the text color on them. */
     static final class Fill {
@@ -40,20 +44,74 @@ final class ThemeLook {
     final int[] background;
     /** The background picture's address, or empty. */
     final String picture;
+    /** The header, which the status bar above it goes along with: ground, name, the line under it, buttons. */
+    final int bar, barInk, barLine, barKeys;
+    /** The message box's bar, which the navigation bar under it goes along with: ground, words, quiet words, buttons. */
+    final int box, boxInk, boxLine, boxKeys;
+    /** The rounded field in it: ground, text, hint. */
+    final int field, fieldInk, fieldHint;
+    /** Words straight on the background: times, names, "Seen". */
+    final int groundInk;
+    /** The message a reply quotes, seen through a little, and its text. */
+    final int quote, quoteInk;
 
-    private ThemeLook(int accent, Fill own, Fill other, int[] background, String picture) {
-        this.accent = accent;
-        this.accentInk = plain(accent).ink;
-        this.own = own;
-        this.other = other;
-        this.background = background;
-        this.picture = picture;
+    private ThemeLook(ChatTheme.Colors colors, boolean night) {
+        Palette palette = night ? Palette.DARK : Palette.LIGHT;
+        int[] parts = colors.parts;
+        own = fill(colors.own.length == 0 ? new int[]{ colors.fallback } : colors.own, parts[ChatTheme.OWN_TEXT]);
+        other = colors.other.length == 0 ? null : fill(colors.other, parts[ChatTheme.OTHER_TEXT]);
+        // The plain color of a theme can be another one than its bubbles are.
+        accent = colors.own.length == 0 ? colors.fallback : own.colors[0];
+        accentInk = lowest(own.ink, new int[]{ accent }) >= VISIBLE ? own.ink : plain(accent).ink;
+        background = colors.background;
+        picture = colors.picture;
+
+        int behind = background.length == 0 ? palette.background : background[0];
+        bar = part(parts[ChatTheme.BAR], behind, behind);
+        barInk = legible(part(parts[ChatTheme.BAR_TEXT], bar, inkOn(bar)), bar, READABLE);
+        barLine = legible(part(parts[ChatTheme.BAR_LINE], bar, over(barInk, bar, 180)), bar, READABLE);
+        barKeys = legible(part(parts[ChatTheme.BAR_KEYS], bar, accent), bar, VISIBLE);
+        box = part(parts[ChatTheme.BOX], behind, behind);
+        boxInk = inkOn(box);
+        boxLine = legible(over(boxInk, box, 160), box, READABLE);
+        boxKeys = legible(part(parts[ChatTheme.BOX_KEYS], box, barKeys), box, VISIBLE);
+        field = part(parts[ChatTheme.FIELD], box, over(boxInk, box, 20));
+        fieldInk = inkOn(field);
+        fieldHint = legible(over(fieldInk, field, 160), field, READABLE);
+        groundInk = background.length == 0 ? night ? WHITE : BLACK : better(background);
+        int under = other == null ? palette.incoming : other.colors[0];
+        quote = under & 0xffffff | 0x99000000;
+        // It lies over a background of any color, so its text goes by what the two make together.
+        quoteInk = better(new int[]{ over(under, behind, 0x99) });
+    }
+
+    /** A theme's color for a part as it looks on what is under it, or {@code usual} where it has none. */
+    private static int part(int color, int under, int usual) {
+        return color == 0 ? usual : over(color | BLACK, under, color >>> 24);
+    }
+
+    private static int inkOn(int ground) { return better(new int[]{ ground }); }
+
+    /** White or black, whichever reads better over all of these. */
+    static int better(int[] stops) { return lowest(WHITE, stops) >= lowest(BLACK, stops) ? WHITE : BLACK; }
+
+    /** This color, moved towards white or black until it reaches {@code least} on that ground. */
+    static int legible(int color, int ground, double least) {
+        int end = inkOn(ground), shade = color;
+        for (int step = 1; step <= 20 && Palette.contrast(shade, ground) < least; step++) {
+            shade = over(end, color, 255 * step / 20);
+        }
+        return shade;
+    }
+
+    /** The bubbles of a theme that names their text's color itself, or 0 for none. */
+    private static Fill fill(int[] stops, int wanted) {
+        int ink = wanted | BLACK;
+        return wanted >>> 24 >= 0x80 && lowest(ink, stops) >= VISIBLE ? new Fill(stops.clone(), ink) : fill(stops);
     }
 
     static ThemeLook of(ChatTheme theme, boolean night) {
-        ChatTheme.Colors colors = theme.colors(night);
-        return new ThemeLook(colors.fallback, colors.own.length == 0 ? plain(colors.fallback) : fill(colors.own),
-                colors.other.length == 0 ? null : fill(colors.other), colors.background, colors.picture);
+        return new ThemeLook(theme.colors(night), night);
     }
 
     /**
@@ -132,23 +190,17 @@ final class ThemeLook {
         return out;
     }
 
-    /** The colors the screen draws straight onto its ground. */
-    static int[] texts(Palette palette) {
-        return new int[]{ palette.ink, palette.secondary, palette.muted, palette.subtle, palette.danger,
-                palette.linkStrong };
-    }
+    /** What a veil under words of this ink is made of. */
+    static int veilOf(int ink) { return ink == WHITE ? BLACK : WHITE; }
 
     /**
-     * How much of the screen's color to lay over a background, 0 to 255, so that every text on it reads.
+     * How much of a veil to lay over a background, 0 to 255, so that words of {@code ink} on it are seen well.
      * {@code darkest} and {@code lightest} hold the least and the most of each channel found in it, so that
      * every color of the background lies between them.
      */
-    static int veil(Palette palette, int darkest, int lightest) {
+    static int veil(int ink, int darkest, int lightest) {
         for (int alpha = 0; alpha < 255; alpha++) {
-            int low = over(palette.background, darkest, alpha), high = over(palette.background, lightest, alpha);
-            boolean reads = true;
-            for (int ink : texts(palette)) reads &= reads(ink, low, high);
-            if (reads) return alpha;
+            if (reads(ink, over(veilOf(ink), darkest, alpha), over(veilOf(ink), lightest, alpha))) return alpha;
         }
         return 255;
     }
@@ -157,8 +209,8 @@ final class ThemeLook {
     private static boolean reads(int ink, int low, int high) {
         double text = Palette.luminance(ink), least = Palette.luminance(low), most = Palette.luminance(high);
         // A text within the range could sit on its own color.
-        return text < least && (least + 0.05) / (text + 0.05) >= READABLE
-                || text > most && (text + 0.05) / (most + 0.05) >= READABLE;
+        return text < least && (least + 0.05) / (text + 0.05) >= VISIBLE
+                || text > most && (text + 0.05) / (most + 0.05) >= VISIBLE;
     }
 
     /** {@code top} at this alpha over {@code under}. */

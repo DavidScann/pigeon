@@ -123,6 +123,21 @@ final class NativeInboxAdapter extends BaseAdapter {
     /** What a row lays behind itself for this ground of its own. */
     private int cleared(int ground) { return backdrop && ground == palette.background ? 0 : ground; }
 
+    /** The color of words straight on the chat's ground: over a theme's background, its own. */
+    private int onGround(int usual) { return backdrop && look != null ? look.groundInk : usual; }
+
+    /** The quoted message behind a reply. */
+    private void dressQuote(TextView quote) {
+        ((GradientDrawable) quote.getBackground()).setColor(look == null ? palette.quote : look.quote);
+        quote.setTextColor(look == null ? palette.muted : look.quoteInk);
+    }
+
+    /** The ring of how far a message got, seen on the chat's ground. */
+    private void showMark(StateMark mark, int state) {
+        int ink = onGround(accent);
+        mark.show(state, ink, backdrop && look != null ? ThemeLook.veilOf(ink) : palette.background);
+    }
+
     private int inkOnAccent() { return look == null ? palette.inkOn(accent) : look.accentInk; }
     private long generation;
     /** The message the reader was just taken to, lit at this strength from 1 down to 0. */
@@ -318,6 +333,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         @Override public Palette palette() { return palette; }
         @Override public int accent() { return accent; }
         @Override public int ground() { return cleared(palette.background); }
+        @Override public int words(int usual) { return onGround(usual); }
         @Override public long generation() { return generation; }
         @Override public void open(NativeInbox.Message message) { features.openMedia(message); }
         @Override public void actions(NativeInbox.Message message) {
@@ -1102,6 +1118,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (features != null) features.avatar(face, pictureKey(id, message.threadId));
             }
             boolean counted = count > 0 && message.moreReaders > 0;
+            more.setTextColor(onGround(palette.muted));
             more.setVisibility(counted ? View.VISIBLE : View.GONE);
             more.setText(counted ? "+" + message.moreReaders : "");
         }
@@ -1118,7 +1135,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             String when = stamp ? headingTime(message.timestampMs) : null;
             date.setVisibility(stamp || boundary ? View.VISIBLE : View.GONE);
             date.setText(boundary ? unreadLine(when) : stamp ? when : "");
-            date.setTextColor(boundary ? palette.linkStrong : palette.subtle);
+            date.setTextColor(onGround(boundary ? palette.linkStrong : palette.subtle));
             boolean own = mine(message);
             boolean showName = selected || !own && start && names(message);
             String author = own ? "You" : message.sender();
@@ -1132,7 +1149,10 @@ final class NativeInboxAdapter extends BaseAdapter {
                     : selected ? found : showName ? author : "";
             identity.setVisibility(heading.isEmpty() ? View.GONE : View.VISIBLE);
             identity.setText(heading);
-            identity.setTextColor(selected ? palette.linkStrong : palette.muted);
+            identity.setTextColor(onGround(selected ? palette.linkStrong : palette.muted));
+            edited.setTextColor(onGround(palette.subtle));
+            seen.setTextColor(onGround(palette.muted));
+            dressQuote(quote);
             bindQuote(message, reference, (found.isEmpty() ? "" : found + ". ") + answered);
             // Received messages of the signed-in chat keep room for the sender's picture.
             boolean theirs = fromOwner != null && !own;
@@ -1204,8 +1224,9 @@ final class NativeInboxAdapter extends BaseAdapter {
                 links = null;
             }
             matched = selected;
-            ringed = reference != null && !brought && !big;
-            if (said.unsent) bubble.setStroke(dp(1), palette.divider);
+            // The ring is of the ground's color, which a background with a picture does not have.
+            ringed = reference != null && !brought && !big && !backdrop;
+            if (said.unsent) bubble.setStroke(dp(1), onGround(palette.divider));
             paint();
             body.setTypeface(said.unsent ? italic : plain);
             body.setTextSize(big ? 16 * EmojiText.bigScale(said.hotEmoji) : 16);
@@ -1217,7 +1238,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             if (features != null && !said.unsent) features.addresses(body);
             // An unsent message is a notice, not text: quieter than the rest.
             body.setTextColor(fill != null ? fill.ink
-                    : blue ? inkOnAccent() : said.unsent ? palette.muted : palette.ink);
+                    : blue ? inkOnAccent() : said.unsent ? onGround(palette.muted) : big ? onGround(palette.ink) : palette.ink);
             // How far our message got, in words: the line a tap shows, and the last thing TalkBack says.
             String reached = !own || said.unsent ? null
                     : NativeE2eeText.reached(message.seenBy, message.seen, message.delivered);
@@ -1272,7 +1293,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             reactions.setFocusable(inspect);
             Integer state = marks.get(message.id);
             mark.setVisibility(state == null ? View.GONE : View.VISIBLE);
-            if (state != null) mark.show(state, accent, palette.background);
+            if (state != null) showMark(mark, state);
             bindReaders(message, own);
             seen.setVisibility(detailed && reached != null ? View.VISIBLE : View.GONE);
             seen.setText(detailed && reached != null ? reached : "");
@@ -1587,6 +1608,8 @@ final class NativeInboxAdapter extends BaseAdapter {
         void bind(NativeInbox.Message message, NativeInbox.Message previous) {
             // It can be the first row after a long gap, so it carries the time heading like a message.
             boolean stamp = previous == null || message.timestampMs - previous.timestampMs >= TIME_GAP_MS;
+            date.setTextColor(onGround(palette.muted));
+            line.setTextColor(onGround(palette.muted));
             date.setVisibility(stamp ? View.VISIBLE : View.GONE);
             date.setText(stamp ? headingTime(message.timestampMs) : "");
             line.setText(message.body);
@@ -1755,10 +1778,13 @@ final class NativeInboxAdapter extends BaseAdapter {
             bubble.setColor(big ? 0 : accent);
             bubble.shade(big || look == null ? null : ownShade);
             body.setTextSize(big ? 16 * EmojiText.bigScale(row.heldSize) : 16);
-            body.setTextColor(look == null || big ? inkOnAccent() : look.own.ink);
+            body.setTextColor(big ? onGround(palette.ink) : look == null ? inkOnAccent() : look.own.ink);
             body.setText(said);
             body.setContentDescription("You. " + said + (row.confirmed() ? ". Sent" : ". Sending"));
-            mark.show(row.confirmed() ? StateMark.SENT : StateMark.SENDING, accent, palette.background);
+            showMark(mark, row.confirmed() ? StateMark.SENT : StateMark.SENDING);
+            date.setTextColor(onGround(palette.subtle));
+            identity.setTextColor(onGround(palette.muted));
+            dressQuote(quote);
         }
     }
 

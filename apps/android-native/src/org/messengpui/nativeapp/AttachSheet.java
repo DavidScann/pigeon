@@ -68,6 +68,7 @@ final class AttachSheet {
         Window window = dialog.getWindow();
         window.setBackgroundDrawable(background);
         window.setGravity(Gravity.BOTTOM);
+        window.setWindowAnimations(android.R.style.Animation_InputMethod);
         dialog.show();
         window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         return dialog;

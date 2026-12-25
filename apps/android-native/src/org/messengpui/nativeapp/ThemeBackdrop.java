@@ -16,7 +16,7 @@ import android.graphics.drawable.Drawable;
 
 /**
  * What lies behind a themed chat: the theme's background gradient and, once it has arrived, its picture,
- * both under a veil of the screen's own colour that keeps the text on them readable ({@link ThemeLook}).
+ * at full strength; a thin veil only where the words on them would not be seen ({@link ThemeLook}).
  *
  * <p>The picture is made once, at the screen's size, with the veil already in it, and drawing it makes
  * nothing. It is given up on memory pressure.
@@ -28,21 +28,22 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
     /** How large a block of the picture is judged as one colour when the veil is chosen. */
     private static final int BLOCK = 8;
 
-    private final Palette palette;
     private final int[] stops;
+    private final int plain;
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private Shader gradient;
     private Bitmap picture;
     /** Asks for the picture again, once, after the app was in the background and gave it up. */
     private Runnable reload, again;
 
-    ThemeBackdrop(Palette palette, int[] background) {
-        this.palette = palette;
-        stops = veiled(palette, background);
+    /** {@code plain} is the screen's own colour, for a theme with only a picture. */
+    ThemeBackdrop(ThemeLook look, int plain) {
+        this.plain = plain;
+        stops = veiled(look.groundInk, look.background);
     }
 
     /** The gradient's stops as seen through the veil that they need. */
-    static int[] veiled(Palette palette, int[] background) {
+    static int[] veiled(int ink, int[] background) {
         if (background.length == 0) return new int[0];
         int[] least = { 255, 255, 255 }, most = { 0, 0, 0 };
         for (int stop : background) {
@@ -52,10 +53,10 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
                 most[c] = Math.max(most[c], channel);
             }
         }
-        int veil = ThemeLook.veil(palette, Color.rgb(least[0], least[1], least[2]),
+        int veil = ThemeLook.veil(ink, Color.rgb(least[0], least[1], least[2]),
                 Color.rgb(most[0], most[1], most[2]));
         int[] seen = new int[background.length];
-        for (int i = 0; i < seen.length; i++) seen[i] = ThemeLook.over(palette.background, background[i], veil);
+        for (int i = 0; i < seen.length; i++) seen[i] = ThemeLook.over(ThemeLook.veilOf(ink), background[i], veil);
         return seen;
     }
 
@@ -63,7 +64,8 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
      * A screen-sized picture of this file over the theme's colours, under the veil it needs. Null when the
      * file is not a picture. A worker's work.
      */
-    static Bitmap compose(Palette palette, int[] background, byte[] file, int width, int height) {
+    static Bitmap compose(ThemeLook look, int plain, byte[] file, int width, int height) {
+        int[] background = look.background;
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(file, 0, file.length, options);
@@ -77,7 +79,7 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
         Bitmap screen = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(screen);
         Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
-        canvas.drawColor(background.length == 1 ? background[0] : palette.background);
+        canvas.drawColor(background.length == 1 ? background[0] : plain);
         if (background.length > 1) {
             paint.setShader(new LinearGradient(0, 0, 0, height, background, null, Shader.TileMode.CLAMP));
             canvas.drawRect(0, 0, width, height, paint);
@@ -91,7 +93,8 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
         int[] pixels = new int[width * height];
         screen.getPixels(pixels, 0, width, 0, 0, width, height);
         int[] found = ThemeLook.extremes(pixels, width, height, BLOCK);
-        canvas.drawColor(palette.background & 0xffffff | ThemeLook.veil(palette, found[0], found[1]) << 24);
+        int veil = ThemeLook.veil(look.groundInk, found[0], found[1]);
+        if (veil > 0) canvas.drawColor(ThemeLook.veilOf(look.groundInk) & 0xffffff | veil << 24);
         return screen;
     }
 
@@ -117,7 +120,7 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
             return;
         }
         paint.setShader(gradient);
-        paint.setColor(stops.length > 0 ? stops[0] : palette.background);
+        paint.setColor(stops.length > 0 ? stops[0] : plain);
         canvas.drawRect(bounds, paint);
         paint.setShader(null);
         if (again != null) {

@@ -86,6 +86,9 @@ final class NativeSendBar {
     private boolean recording, replacing, choosing;
     private final Palette palette;
     private int accent;
+    /** The open chat's theme, or null; and the grounds that change with it. */
+    private ThemeLook look;
+    private final GradientDrawable field = new GradientDrawable();
     private String quickEmoji = LIKE;
     private final Runnable changed;
     private final ChatDrafts drafts;
@@ -218,10 +221,9 @@ final class NativeSendBar {
         input.setTextSize(16);
         input.setTextColor(palette.ink);
         input.setHintTextColor(palette.muted);
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(palette.surface);
-        background.setCornerRadius(dp(23));
-        input.setBackground(background);
+        field.setColor(palette.surface);
+        field.setCornerRadius(dp(23));
+        input.setBackground(field);
         input.setPadding(dp(16), dp(12), dp(16), dp(12));
         input.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {
@@ -563,7 +565,7 @@ final class NativeSendBar {
         attach.setContentDescription(folded ? "More options" : ATTACH);
         boolean enabled = folded || ready() && flow.canSend();
         attach.setEnabled(enabled);
-        attach.setTextColor(enabled ? accent : palette.muted);
+        attach.setTextColor(enabled ? accent : quiet());
         emojis.setContentDescription(panelOpen() ? "Show keyboard" : "Insert emoji");
     }
 
@@ -620,12 +622,31 @@ final class NativeSendBar {
         return button;
     }
 
+    /** Words on the bar itself that are not the message. */
+    private int quiet() { return look == null ? palette.muted : look.boxLine; }
+
+    /** The open chat's theme, or null for the usual look; its buttons follow in {@link #setAccent}. */
+    void wear(ThemeLook next) {
+        if (next == look) return;
+        look = next;
+        if (next == null) root.setBackground(null);
+        else root.setBackgroundColor(next.box);
+        int ground = next == null ? palette.surface : next.field, ink = next == null ? palette.ink : next.fieldInk;
+        field.setColor(ground);
+        input.setTextColor(ink);
+        input.setHintTextColor(next == null ? palette.muted : next.fieldHint);
+        contextRow.setBackgroundColor(ground);
+        contextText.setTextColor(ink);
+        line.setTextColor(quiet());
+        holdHint.setTextColor(quiet());
+    }
+
     void setAccent(int color) {
         accent = color;
         cancelContext.setTextColor(color);
         if (attach != null) for (TextView key : new TextView[]{attach, camera, gallery, emojis}) key.setTextColor(color);
         if (mic != null) { mic.setTextColor(color); micCancel.setTextColor(color); }
-        send.setTextColor(ready() && flow.canSend() ? color : palette.muted);
+        send.setTextColor(ready() && flow.canSend() ? color : quiet());
         styleComposer();
     }
 
@@ -1362,7 +1383,7 @@ final class NativeSendBar {
         if (emojis != null) emojis.setEnabled(ready());
         if (!visible) closePanel();
         send.setEnabled(enabled);
-        send.setTextColor(enabled ? accent : palette.muted);
+        send.setTextColor(enabled ? accent : quiet());
         sendLabel();
         refreshPanel();
         changed.run();

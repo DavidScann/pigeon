@@ -179,7 +179,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | View a person's profile | **yes**: a page from what is saved here; the public profile opens in the browser | `PersonPage.java`, `PersonScreen.java` | — |
 | Search in the conversation | **yes**: words in any order, with or without accents; older messages from the server in plain chats, encrypted ones as far as they are saved | `inbox_match.rs`, `ServerSearch.java` | live |
 | Change theme for everyone | **yes**: seen working in an encrypted chat on December 24 | `ChatManager.java:361` | live in plain chats |
-| Theme backgrounds and gradients | **yes** | `ThemeScreen.java:103` | live |
+| Theme backgrounds, gradients, header, system bars and message box, in light and dark | **yes** | `ThemeScreen.java:103` | live |
 | Chat color on this device only | **yes** | `WebChatTools.java:766` | — |
 | Change quick reaction | **yes**: Messenger took it in an encrypted chat on December 24 | `ChatDetails.java:123` | live in plain chats |
 | Nicknames | **yes** | `ChatDetails.java:125` | live, facts |
@@ -236,6 +236,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Feature | State here | Proof | Needs |
 | --- | --- | --- | --- |
 | Dark mode | **yes** | `SettingsScreen.java:119` | — |
+| Transitions between pages, tabs, sheets and for a new message | **yes**: chats fade, details slide, as seen in Messenger 589; the rest is our own | `PageMotion.java:22` | live |
 | Turn Active Status on or off, appear offline | **partly**: the account's own setting is read live (December 24) and can be changed with Allow sending on; the change is not yet tried live | `ActiveStatus.java`, `web_session/active_status.rs` | live |
 | Turn read receipts and typing off | **yes** | `SettingsRows.java:106` | live |
 | Block and unblock | **yes**: from a chat | `ChatDetails.java:189` | live |

@@ -21,8 +21,19 @@ final class FullScreen {
 
     /** A screen of its own over the activity, in the palette's colors. */
     static Dialog dialog(Activity activity, Palette palette) {
-        return new Dialog(activity, palette.dark ? android.R.style.Theme_Material_NoActionBar
+        Dialog dialog = new Dialog(activity, palette.dark ? android.R.style.Theme_Material_NoActionBar
                 : android.R.style.Theme_Material_Light_NoActionBar);
+        slides(dialog.getWindow());
+        return dialog;
+    }
+
+    /** Has a page come in from the end side and leave to it, as in Messenger. */
+    static void slides(Window window) {
+        if (window == null) return;
+        Context context = window.getContext();
+        // By name: a build of these screens under another package has no such style, and moves as Android does.
+        int style = context.getResources().getIdentifier("PageWindow", "style", context.getPackageName());
+        if (style != 0) window.setWindowAnimations(style);
     }
 
     /**
@@ -98,6 +109,14 @@ final class FullScreen {
         int now = decor.getSystemUiVisibility();
         decor.setSystemUiVisibility(light ? now & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
                 : now | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+    }
+
+    /** As {@link #statusIcons}, in the navigation bar. */
+    static void footIcons(Window window, boolean light) {
+        View decor = window.getDecorView();
+        int now = decor.getSystemUiVisibility();
+        decor.setSystemUiVisibility(light ? now & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                : now | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
     }
 
     /** Lets a sheet at the bottom edge fill the space behind the navigation bar, with its rows kept clear of it. */

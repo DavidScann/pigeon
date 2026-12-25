@@ -184,7 +184,23 @@ pub struct ThemeColors {
     pub background: Vec<i32>,
     /// The background picture's address, or empty. Not checked here.
     pub picture: String,
+    /// What the header, the message box and the texts wear, in the order of
+    /// [`THEME_PARTS`]. ARGB with the transparency it came with; 0 for none.
+    pub parts: [i32; THEME_PARTS.len()],
 }
+
+/// The fields of a theme that color one part of the chat screen each.
+pub const THEME_PARTS: [&str; 9] = [
+    "title_bar_background_color",
+    "title_bar_text_color",
+    "title_bar_attribution_color",
+    "title_bar_button_tint_color",
+    "composer_background_color",
+    "composer_tint_color",
+    "composer_input_background_color",
+    "message_text_color",
+    "inbound_message_text_color",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Theme {
@@ -310,16 +326,21 @@ fn address(value: Option<&Value>) -> String {
 /// `RRGGBB` or `AARRGGBB`, with or without `#`, as an opaque ARGB value. A
 /// fully transparent one is no color.
 fn color(value: Option<&Value>) -> Option<i32> {
+    shade(value).map(|raw| raw | 0xFF00_0000_u32 as i32)
+}
+
+/// As [`color`], with the transparency it came with.
+fn shade(value: Option<&Value>) -> Option<i32> {
     let text = value?.as_str()?;
     let text = text.strip_prefix('#').unwrap_or(text);
     if !matches!(text.len(), 6 | 8) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let raw = u32::from_str_radix(text, 16).ok()?;
-    if text.len() == 8 && raw >> 24 == 0 {
-        return None;
+    if text.len() == 6 {
+        return Some((raw | 0xFF00_0000) as i32);
     }
-    Some((raw | 0xFF00_0000) as i32)
+    (raw >> 24 != 0).then_some(raw as i32)
 }
 
 fn colors(value: Option<&Value>) -> Vec<i32> {
@@ -342,6 +363,7 @@ fn theme_colors(theme: &Value) -> ThemeColors {
         inbound: colors(theme.get("inbound_message_gradient_colors")),
         background: colors(theme.get("background_gradient_colors")),
         picture: address(theme.get("background_asset").and_then(|a| a.get("image"))),
+        parts: THEME_PARTS.map(|part| shade(theme.get(part)).unwrap_or(0)),
     }
 }
 
@@ -629,6 +651,8 @@ mod tests {
              "fallback_color": "FF0084FF", "gradient_colors": ["FF112233", "#445566", "00FFFFFF", "zz"],
              "inbound_message_gradient_colors": ["FFEEEEEE"],
              "background_gradient_colors": [],
+             "title_bar_background_color": "FFEBF0A8", "composer_input_background_color": "33000000",
+             "title_bar_text_color": "00FFFFFF", "message_text_color": null,
              "background_asset": {"id": "1", "image": {"uri": "https://scontent.xx.fbcdn.net/a.jpg"}},
              "alternative_themes": [
                 {"id": "12", "app_color_mode": "DARK", "gradient_colors": ["FF000001"],
@@ -646,6 +670,9 @@ mod tests {
         assert_eq!(first.light.gradient, [0xFF112233_u32 as i32, 0xFF445566_u32 as i32]);
         assert_eq!(first.light.inbound, [0xFFEEEEEE_u32 as i32]);
         assert_eq!(first.light.picture, "https://scontent.xx.fbcdn.net/a.jpg");
+        // Each part keeps its transparency. A fully transparent or missing one is none.
+        assert_eq!(first.light.parts, [0xFFEBF0A8_u32 as i32, 0, 0, 0, 0, 0, 0x3300_0000, 0, 0]);
+        assert_eq!(first.dark.parts, [0; 9]);
         assert_eq!(first.dark.gradient, [0xFF000001_u32 as i32]);
         // The dark variant has its own lack of a picture, not the light one's.
         assert_eq!(first.dark.picture, "");

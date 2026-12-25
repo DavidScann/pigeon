@@ -931,6 +931,7 @@ public final class WebSessionStatusActivity extends Activity {
         chatTools.settings = this::openSettings;
         chatTools.screen = seen;
         inboxView = new NativeInboxView(this, root, controller, density, this::leaveChats, chatTools);
+        chatTools.appearance = inboxView::refreshAppearance;
         MessageExpiry.watch(this, inboxPath, accountId);
         inboxView.setExpiry(MessageExpiry.VIEW);
         if (resumed) NativeInbox.Changes.publish(inboxPath, accountId);

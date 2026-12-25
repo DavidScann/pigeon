@@ -54,6 +54,12 @@ final class ChatStart {
         view.addView(note, below(12, density));
     }
 
+    /** Over a theme's background its words take this ink; 0 for the usual ones. */
+    void ink(int color, Palette palette) {
+        name.setTextColor(color == 0 ? palette.ink : color);
+        note.setTextColor(color == 0 ? palette.subtle : color);
+    }
+
     private static TextView line(Context context, int size, int color, int style) {
         TextView made = new TextView(context);
         made.setTextSize(size);

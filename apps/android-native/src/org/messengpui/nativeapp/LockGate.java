@@ -135,6 +135,8 @@ final class LockGate {
     private void cover() {
         Palette palette = Palette.forUiMode(activity.getResources().getConfiguration().uiMode);
         cover = FullScreen.dialog(activity, palette);
+        // Covers what is under it at once.
+        if (cover.getWindow() != null) cover.getWindow().setWindowAnimations(0);
         int pad = ScreenParts.dp(activity, 24);
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);

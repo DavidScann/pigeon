@@ -201,6 +201,7 @@ final class SharedMediaScreen {
         dialog.setOnDismissListener(d -> finished());
         Window window = dialog.getWindow();
         if (window != null) FullScreen.apply(window, palette);
+        FullScreen.slides(window);
         dialog.show();
         if (window != null) window.setLayout(-1, -1);
         changes = NativeInbox.Changes.observe(path, account, changed);

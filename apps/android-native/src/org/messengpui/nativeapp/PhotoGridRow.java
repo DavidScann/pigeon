@@ -34,6 +34,8 @@ final class PhotoGridRow {
         int accent();
         /** What the row lays behind itself. */
         default int ground() { return palette().background; }
+        /** The color of words straight on the chat's ground, which a theme can change. */
+        default int words(int usual) { return usual; }
         /** Counts the rows submitted: a press on a row bound before the last one does nothing. */
         long generation();
         void open(NativeInbox.Message message);
@@ -386,12 +388,10 @@ final class PhotoGridRow {
         container.setClipToPadding(false);
         date = new TextView(context);
         date.setGravity(Gravity.CENTER);
-        date.setTextColor(host.palette().subtle);
         date.setTextSize(12);
         container.addView(date, new LinearLayout.LayoutParams(-1, -2));
         identity = new TextView(context);
         identity.setTextSize(13);
-        identity.setTextColor(host.palette().muted);
         identity.setPadding(dp(12), dp(6), dp(12), dp(3));
         identity.setMaxLines(2);
         container.addView(identity, new LinearLayout.LayoutParams(-1, -2));
@@ -436,6 +436,9 @@ final class PhotoGridRow {
         roundTop = line.top;
         roundBottom = line.bottom;
         container.setBackgroundColor(host.ground());
+        date.setTextColor(host.words(host.palette().subtle));
+        identity.setTextColor(host.words(host.palette().muted));
+        if (moreReaders != null) moreReaders.setTextColor(host.words(host.palette().muted));
         container.setGravity(own ? Gravity.END : Gravity.START);
         boolean start = info.start && line.top;
         container.setPaddingRelative(info.side, dp(start ? 5 : 0), info.end, dp(2));
@@ -523,7 +526,7 @@ final class PhotoGridRow {
             // "+4" also on a right-to-left screen.
             moreReaders.setTextDirection(View.TEXT_DIRECTION_LTR);
             moreReaders.setTextSize(11);
-            moreReaders.setTextColor(host.palette().muted);
+            moreReaders.setTextColor(host.words(host.palette().muted));
             moreReaders.setPaddingRelative(dp(3), 0, 0, 0);
             moreReaders.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             readers.addView(moreReaders, new LinearLayout.LayoutParams(-2, -2));

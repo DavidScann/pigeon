@@ -161,18 +161,19 @@ fn numbers(colors: &[i32]) -> String {
     colors.iter().map(i32::to_string).collect::<Vec<_>>().join(",")
 }
 
-/// The five fields of one variant. A picture that the downloader would refuse
+/// The six fields of one variant. A picture that the downloader would refuse
 /// is left out.
 fn variant(colors: &ThemeColors) -> String {
     let picture = messenger_e2ee::media::avatar_url(&colors.picture)
         .map_or("", |_| colors.picture.as_str());
     format!(
-        "{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}",
         colors.fallback.unwrap_or(0),
         numbers(&colors.gradient),
         numbers(&colors.inbound),
         numbers(&colors.background),
         picture,
+        numbers(&colors.parts),
     )
 }
 

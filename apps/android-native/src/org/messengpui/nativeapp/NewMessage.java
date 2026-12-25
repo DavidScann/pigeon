@@ -253,6 +253,7 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         FullScreen.apply(window, palette);
+        window.setWindowAnimations(android.R.style.Animation_InputMethod);
         if (pick != null && pick.first != null) flow.pick(pick.first);
         flow.start();
         dialog.show();

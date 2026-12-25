@@ -23,7 +23,7 @@ import java.util.function.LongSupplier;
 
 /**
  * The themes of one inbox: what each chat wears, the list the pickers show, and the background behind the
- * open chat. The list is asked for only when a picker is opened.
+ * open chat. The list is asked for when a picker is opened, and when a chat wears a theme that is not in it.
  */
 final class ThemeScreen {
     private final Activity activity;
@@ -38,6 +38,11 @@ final class ThemeScreen {
     /** Who waits for the list that is being read, or null. */
     private List<Runnable> waiting;
     private boolean disposed;
+    /** When each theme the list did not hold was last asked for. */
+    private final Map<Long, Long> asked = new java.util.HashMap<>();
+    private static final long ASK_AGAIN_MS = 10 * 60_000;
+    /** Told when a list read by itself may have changed what the open chat wears. */
+    Runnable changed;
 
     private ThemeBackdrop backdrop;
     private ThemeLook shown;
@@ -99,6 +104,17 @@ final class ThemeScreen {
         return themes.look(thread, palette.dark, thread != null && colours.contains(thread));
     }
 
+    /** Has the theme of an opened chat read, where the kept list has none of it. Seldom, and only while connected. */
+    void opened(String thread) {
+        long id = disposed || thread == null ? 0 : themes.missing(thread, colours.contains(thread));
+        if (id == 0 || session.getAsLong() == 0) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        Long before = asked.get(id);
+        if (before != null && now - before < ASK_AGAIN_MS) return;
+        asked.put(id, now);
+        refresh(() -> { if (changed != null && themes.list().containsKey(id)) changed.run(); });
+    }
+
     /** What lies behind the chat, or null for the plain screen. */
     Drawable backdrop(String thread) {
         ThemeLook look = look(thread);
@@ -108,7 +124,7 @@ final class ThemeScreen {
         }
         if (backdrop == null || shown != look) {
             drop();
-            backdrop = new ThemeBackdrop(palette, look.background);
+            backdrop = new ThemeBackdrop(look, palette.background);
             shown = look;
             activity.getApplicationContext().registerComponentCallbacks(backdrop);
             load(look, backdrop);
@@ -132,7 +148,7 @@ final class ThemeScreen {
                 Bitmap made = null;
                 try {
                     byte[] file = ThemeArt.bytes(directory, ThemeArt.name(address), sparing, () -> download(address));
-                    if (file != null) made = ThemeBackdrop.compose(palette, look.background, file, width, height);
+                    if (file != null) made = ThemeBackdrop.compose(look, palette.background, file, width, height);
                 } catch (OutOfMemoryError tooLarge) { made = null; }
                 Bitmap composed = made;
                 if (composed != null) activity.runOnUiThread(() -> {

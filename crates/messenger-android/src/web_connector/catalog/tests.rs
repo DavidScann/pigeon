@@ -99,11 +99,12 @@ fn the_theme_list_is_asked_once_and_kept_for_later() {
         assert_eq!(server.asked().len(), 1);
         assert!(server.asked()[0].contains("doc_id=24474714052117636"));
         let fields: Vec<&str> = lines[0].split('\t').collect();
-        assert_eq!(fields.len(), 12);
+        assert_eq!(fields.len(), 14);
+        assert_eq!(fields[7].split(',').count(), 9);
         assert_eq!(&fields[..2], ["11", "Sample"]);
         assert_eq!(fields[6], "https://scontent.xx.fbcdn.net/a.jpg");
         // A picture from anywhere else never leaves the parser.
-        assert_eq!(fields[11], "");
+        assert_eq!(fields[12], "");
         assert_eq!(cached(inbox, ACCOUNT), lines);
         assert_eq!(listed_themes(inbox, ACCOUNT), HashSet::from([11, 12]));
         // Another account has its own list, and an odd one none.

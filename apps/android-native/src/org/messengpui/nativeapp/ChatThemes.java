@@ -87,6 +87,19 @@ final class ChatThemes {
         return look;
     }
 
+    /**
+     * The theme this chat wears that has to be read from the server first: one the kept list does not hold, or
+     * holds without its parts. 0 when there is nothing to read. Asks nothing itself.
+     */
+    long missing(String thread, boolean colourPicked) {
+        if (thread == null || colourPicked) return 0;
+        long id = picked(thread);
+        if (id <= 0) id = chosenForEveryone(thread);
+        if (id <= 0) return 0;
+        ChatTheme theme = list().get(id);
+        return theme == null || theme.partial ? id : 0;
+    }
+
     /** The names to show in a picker, by ID. */
     Map<Long, String> names() {
         Map<Long, String> names = new LinkedHashMap<>();

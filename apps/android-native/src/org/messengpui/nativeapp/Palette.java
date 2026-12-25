@@ -2,8 +2,8 @@ package org.messengpui.nativeapp;
 
 /**
  * Named colors for the signed-in screens, in a light and a dark variant. Implementation choice: the
- * values are this app's own, picked so body text clears 4.5:1 (see PaletteTest); they are not
- * measurements of Messenger. No Android imports, so host tests can load it.
+ * values are this app's own, picked so body text clears 4.5:1 (see PaletteTest). The dark ground and
+ * fields are Messenger's: black, and the grey of its search box. No Android imports, so host tests can load it.
  */
 final class Palette {
     /** {@code Configuration.UI_MODE_NIGHT_MASK} and {@code UI_MODE_NIGHT_YES}, inlined to stay host-testable. */
@@ -16,10 +16,10 @@ final class Palette {
             rgb(222, 236, 255), rgb(0, 91, 213), rgb(0, 78, 184), rgb(0, 100, 224), rgb(166, 43, 57),
             rgb(86, 89, 94), rgb(228, 230, 234));
     static final Palette DARK = new Palette(true,
-            rgb(24, 25, 26), rgb(58, 59, 60), rgb(228, 230, 235), rgb(206, 208, 212), rgb(190, 193, 198),
-            rgb(176, 179, 184), rgb(62, 64, 66), rgb(58, 59, 60), rgb(0, 96, 223), rgb(26, 45, 79),
+            0xff000000, rgb(51, 51, 52), rgb(228, 230, 235), rgb(190, 193, 198), rgb(190, 193, 198),
+            rgb(176, 179, 184), rgb(56, 57, 59), rgb(51, 51, 52), rgb(0, 96, 223), rgb(26, 45, 79),
             rgb(31, 64, 115), rgb(31, 64, 115), rgb(110, 168, 255), rgb(138, 180, 255), rgb(79, 148, 255),
-            rgb(255, 138, 148), rgb(190, 193, 198), rgb(41, 42, 44));
+            rgb(255, 138, 148), rgb(190, 193, 198), rgb(30, 30, 31));
 
     final boolean dark;
     /** Screen background. */

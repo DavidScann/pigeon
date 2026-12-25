@@ -43,6 +43,12 @@ final class WebChatTools implements NativeInboxView.Features {
     private final SharedPreferences themes, shortcuts;
     /** The server's themes, on top of the colours kept in {@link #themes}. */
     private final ThemeScreen looks;
+    /** What the system bars wear while nothing is held, and whether something is. */
+    private int statusColor, footColor;
+    private boolean dimmed;
+    private android.animation.ValueAnimator statusFade;
+    /** Draws the open chat's look again. */
+    Runnable appearance;
     private final ChatAlerts alerts;
     private final Palette palette;
     private final ExecutorService files = Executors.newSingleThreadExecutor();
@@ -216,7 +222,9 @@ final class WebChatTools implements NativeInboxView.Features {
         stickerSaver = new DataSaver(activity);
         presence = new ChatPresence(activity);
         location = new LocationPrompt(activity, this::chatHeading, this::note);
+        statusColor = footColor = palette.background;
         looks = new ThemeScreen(activity, account, palette, themes, this::handle);
+        looks.changed = () -> { if (!disposed && appearance != null) appearance.run(); };
         sounds.allowCoreThreadTimeOut(true);
         VoiceOutput output = new VoiceOutput(activity);
         sounding = new VoiceRows(new VoiceRows.Files() {
@@ -299,6 +307,7 @@ final class WebChatTools implements NativeInboxView.Features {
         composerBar = null;
         manager.dispose();
         looks.dispose();
+        if (statusFade != null) statusFade.cancel();
         polls.dispose();
         closeTray();
         closeStickerSearch();
@@ -1378,6 +1387,7 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public void opened(String thread) {
+        looks.opened(thread);
         String path = inboxPath();
         try {
             NativeInbox.execute(() -> {
@@ -1767,11 +1777,57 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void pickEmoji(java.util.function.Consumer<String> done) { pickEmoji(done, false); }
 
+    @Override public Runnable leave(View screen, int from) {
+        return PageMotion.leave(screen, palette.background, from);
+    }
+
+    @Override public void arrive(View row) { PageMotion.arrive(row); }
+
+    @Override public void rise(View shade, View pill, View panel) { PageMotion.rise(shade, pill, panel); }
+
+    @Override public void wear(ThemeLook look, boolean box) {
+        int top = look == null ? palette.background : look.bar;
+        int foot = look == null ? palette.background : box || look.background.length == 0 ? look.box
+                : look.background[look.background.length - 1];
+        if (top == statusColor && foot == footColor) return;
+        statusColor = top;
+        footColor = foot;
+        if (!dimmed) colorBars();
+    }
+
+    /** The status bar changes its color along with the page under it, not ahead of it. */
+    private void fadeStatus(int color) {
+        android.view.Window window = activity.getWindow();
+        if (statusFade != null) statusFade.cancel();
+        statusFade = null;
+        int from = window.getStatusBarColor();
+        if (from == color) return;
+        if (!PageMotion.allowed()) {
+            window.setStatusBarColor(color);
+            return;
+        }
+        statusFade = android.animation.ValueAnimator.ofArgb(from, color).setDuration(PageMotion.SHEET_MS);
+        statusFade.addUpdateListener(at -> window.setStatusBarColor((Integer) at.getAnimatedValue()));
+        statusFade.start();
+    }
+
+    private void colorBars() {
+        android.view.Window window = activity.getWindow();
+        fadeStatus(statusColor);
+        window.setNavigationBarColor(footColor);
+        FullScreen.statusIcons(window, ThemeLook.better(new int[]{ statusColor }) == Color.WHITE);
+        FullScreen.footIcons(window, ThemeLook.better(new int[]{ footColor }) == Color.WHITE);
+    }
+
     @Override public void dim(boolean on) {
-        int color = on ? palette.dimmed() : palette.background;
-        activity.getWindow().setStatusBarColor(color);
-        activity.getWindow().setNavigationBarColor(on ? MessageOverlay.raised(palette) : palette.background);
-        FullScreen.statusIcons(activity.getWindow(), palette.dark || on);
+        dimmed = on;
+        int color = on ? ThemeLook.over(Color.BLACK, statusColor, 0x99) : palette.background;
+        if (on) {
+            fadeStatus(color);
+            activity.getWindow().setNavigationBarColor(MessageOverlay.raised(palette));
+            FullScreen.statusIcons(activity.getWindow(), true);
+            FullScreen.footIcons(activity.getWindow(), palette.dark);
+        } else colorBars();
         // Beside a camera cutout there is only the window's own background.
         activity.getWindow().getDecorView().setBackgroundColor(color);
         // The chat lies under a shade of its own, so it keeps its color while the window's is darker.

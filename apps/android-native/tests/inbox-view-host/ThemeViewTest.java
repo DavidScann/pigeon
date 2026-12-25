@@ -35,7 +35,11 @@ public final class ThemeViewTest {
     private static final int RED = 0xffb00020, BLUE = 0xff1a237e, PALE = 0xfffff3c4, MINT = 0xffd7f5dd;
 
     private static String colors(int fallback, String own, String other, String ground, String picture) {
-        return fallback + "\t" + own + "\t" + other + "\t" + ground + "\t" + picture;
+        return colors(fallback, own, other, ground, picture, "");
+    }
+
+    private static String colors(int fallback, String own, String other, String ground, String picture, String parts) {
+        return fallback + "\t" + own + "\t" + other + "\t" + ground + "\t" + picture + "\t" + parts;
     }
 
     private static String list(int... stops) {
@@ -136,16 +140,18 @@ public final class ThemeViewTest {
         check(dark.accent == PALE && Palette.contrast(dark.accentInk, PALE) >= 4.5, "the dark variant");
     }
 
-    private static void aBackgroundIsVeiledUntilTheScreensTextReads() {
+    private static void aBackgroundIsVeiledOnlyUntilTheWordsOnItAreSeen() {
         Random random = new Random(11);
-        for (Palette palette : new Palette[]{ Palette.LIGHT, Palette.DARK }) {
+        int clear = 0;
+        for (int ink : new int[]{ 0xffffffff, 0xff000000 }) {
             for (int trial = 0; trial < 300; trial++) {
                 int a = random.nextInt(0x1000000), b = random.nextInt(0x1000000), low = 0xff000000, high = 0xff000000;
                 for (int shift = 0; shift <= 16; shift += 8) {
                     low |= Math.min(a >> shift & 0xff, b >> shift & 0xff) << shift;
                     high |= Math.max(a >> shift & 0xff, b >> shift & 0xff) << shift;
                 }
-                int veil = ThemeLook.veil(palette, low, high);
+                int veil = ThemeLook.veil(ink, low, high);
+                if (veil == 0) clear++;
                 for (int sample = 0; sample < 40; sample++) {
                     int color = 0xff000000;
                     for (int shift = 0; shift <= 16; shift += 8) {
@@ -153,15 +159,16 @@ public final class ThemeViewTest {
                         color |= (sample == 0 ? least : sample == 1 ? most
                                 : least + random.nextInt(most - least + 1)) << shift;
                     }
-                    int ground = ThemeLook.over(palette.background, color, veil);
-                    for (int ink : ThemeLook.texts(palette)) {
-                        if (Palette.contrast(ink, ground) < 4.5) check(false, "veiled ground, trial " + trial);
-                    }
+                    int ground = ThemeLook.over(ThemeLook.veilOf(ink), color, veil);
+                    if (Palette.contrast(ink, ground) < 3) check(false, "veiled ground, trial " + trial);
                 }
                 assertions++;
             }
-            check(ThemeLook.veil(palette, palette.background, palette.background) == 0, "the screen's own color");
         }
+        check(clear > 50, "a background that needs no veil has none: " + clear);
+        // A pale green with dark red in it, and a night blue with grey: both shown as they are.
+        check(ThemeLook.veil(0xff000000, 0xff9b6466, 0xffebf0a8) == 0, "a light picture at full strength");
+        check(ThemeLook.veil(0xffffffff, 0xff20303a, 0xff728691) == 0, "a dark one too");
         int[] pixels = new int[64];
         Arrays.fill(pixels, 0xff808080);
         pixels[0] = 0xffffffff;
@@ -171,6 +178,55 @@ public final class ThemeViewTest {
         for (int i = 0; i < half.length; i++) half[i] = i < 32 ? 0xff000000 : 0xffffffff;
         found = ThemeLook.extremes(half, 8, 8, 4);
         check(found[0] == 0xff000000 && found[1] == 0xffffffff, "a dark half and a light half are both seen");
+    }
+
+    private static void theHeaderAndTheMessageBoxWearTheThemesOwnColors() {
+        int bar = 0xffebf0a8, line = 0xffecf0b0, keys = 0xff6b9f4b, box = 0xffffffff, boxKeys = 0xff0000c0;
+        ThemeLook own = ThemeLook.of(theme(colors(RED, list(BLUE, BLUE), "", list(MINT, MINT), "",
+                list(bar, 0xff112211, line, keys, box, boxKeys, 0x0d000000, 0xffffffff, 0)),
+                colors(BLUE, "", "", "", "")), false);
+        check(own.bar == bar && own.barInk == 0xff112211, "the header's own ground and name");
+        check(Palette.contrast(own.barLine, bar) >= 4.5, "a line that could not be read is moved until it can");
+        check(own.barKeys != keys && Palette.contrast(own.barKeys, bar) >= 3, "so is a button");
+        check(own.box == box && own.boxKeys == boxKeys, "the message box and its buttons");
+        check(own.field == 0xfff2f2f2, "a see-through field is seen over the box: " + Integer.toHexString(own.field));
+        check(own.accent == BLUE, "voice messages go with the bubbles, not with the theme's plain color");
+
+        ThemeLook bare = ThemeLook.of(theme(colors(RED, "", "", list(BLUE, BLUE), ""), colors(BLUE, "", "", "", "")), false);
+        check(bare.bar == BLUE && bare.box == BLUE && bare.barInk == 0xffffffff, "without them, the background's");
+        check(bare.groundInk == 0xffffffff, "a dark background has white words, also by day");
+        ThemeLook none = ThemeLook.of(theme(colors(RED, "", "", "", ""), colors(BLUE, "", "", "", "")), true);
+        check(none.bar == Palette.DARK.background && none.box == Palette.DARK.background, "nor a background: the screen's");
+
+        Random random = new Random(5);
+        for (int trial = 0; trial < 2000; trial++) {
+            int[] parts = new int[9];
+            for (int i = 0; i < 9; i++) parts[i] = random.nextInt(4) == 0 ? 0 : random.nextInt();
+            ThemeLook any = ThemeLook.of(theme(colors(RED, list(random.nextInt() | 0xff000000), "", "", "", list(parts)),
+                    colors(BLUE, "", "", "", "")), trial % 2 == 0);
+            check(any.bar >>> 24 == 255 && any.box >>> 24 == 255 && any.field >>> 24 == 255, "grounds hide what is behind");
+            check(Palette.contrast(any.barInk, any.bar) >= 4.5 && Palette.contrast(any.barLine, any.bar) >= 4.5
+                    && Palette.contrast(any.boxInk, any.box) >= 4.5 && Palette.contrast(any.fieldInk, any.field) >= 4.5
+                    && Palette.contrast(any.fieldHint, any.field) >= 4.5, "every word reads, trial " + trial);
+            check(Palette.contrast(any.barKeys, any.bar) >= 3 && Palette.contrast(any.boxKeys, any.box) >= 3,
+                    "every button is seen, trial " + trial);
+            check(ThemeLook.lowest(any.own.ink, any.own.colors) >= 3, "and so is a message, trial " + trial);
+        }
+    }
+
+    private static void aListKeptWithoutThePartsIsWornAndReadAgain() {
+        String old = RED + "\t\t\t\t";
+        Kept kept = new Kept();
+        kept.onPhone = new String[]{ "1\tone\t" + old + "\t" + old };
+        ChatThemes themes = new ChatThemes(kept, kept);
+        check(themes.missing(GROUP, false) == 0, "a chat with no theme misses none");
+        kept.named.put(GROUP, 1L);
+        check(themes.look(GROUP, false, false).accent == RED, "worn as it is");
+        check(themes.missing(GROUP, false) == 1 && themes.missing(GROUP, true) == 0, "but its parts are missing");
+        kept.onServer = new String[]{ listed(1, "one", RED) };
+        check(themes.fetch() && themes.missing(GROUP, false) == 0, "until the list is read again");
+        kept.named.put(GROUP, 55L);
+        check(themes.missing(GROUP, false) == 55 && kept.asked == 1, "one the list does not hold is missing too");
     }
 
     /** The phone's kept choices and the server's list, both made up. */
@@ -350,6 +406,21 @@ public final class ThemeViewTest {
         check(chat.row(1, row).getBackgroundColor() == Palette.LIGHT.background, "without one, the usual ground");
     }
 
+    private static void wordsOnABackdropTakeItsInk() {
+        ThemeLook look = look(false);
+        check(look.groundInk == 0xffffffff, "white on this blue");
+        Chat chat = new Chat(Palette.LIGHT, look, talk());
+        chat.adapter.backdrop = true;
+        LinearLayout first = chat.row(0), unsent = chat.row(2);
+        check(((TextView) first.getChildAt(0)).getCurrentTextColor() == look.groundInk, "the time");
+        check(body(unsent).getCurrentTextColor() == look.groundInk, "an unsent message, which has no fill");
+        check(body(first).getCurrentTextColor() == look.other.ink, "a bubble's own text does not");
+        chat.adapter.look(null);
+        chat.adapter.backdrop = false;
+        chat.row(0, first);
+        check(((TextView) first.getChildAt(0)).getCurrentTextColor() == Palette.LIGHT.subtle, "and the usual ones return");
+    }
+
     /** A list that holds these rows one above the other, moved as a scroll would. */
     private static final class Rows extends ViewGroup {
         Rows() { super(new Context()); }
@@ -408,8 +479,11 @@ public final class ThemeViewTest {
         linesThatDoNotReadAreLeftOut();
         textReadsAtEveryPointOfEveryGradientUsed();
         aGradientNothingReadsOnIsMovedAsLittleAsItNeeds();
-        aBackgroundIsVeiledUntilTheScreensTextReads();
+        aBackgroundIsVeiledOnlyUntilTheWordsOnItAreSeen();
+        theHeaderAndTheMessageBoxWearTheThemesOwnColors();
+        wordsOnABackdropTakeItsInk();
         theListIsKeptAndAFailedAnswerChangesNothing();
+        aListKeptWithoutThePartsIsWornAndReadAgain();
         aChatWearsThisPhonesChoiceThenEveryones();
         backgroundPicturesAreKeptAFewAndSpareData();
         aThemedChatsRowsWearIt();

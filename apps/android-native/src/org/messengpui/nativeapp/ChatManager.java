@@ -785,6 +785,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         screen.setContentView(column);
         Window window = screen.getWindow();
         FullScreen.apply(window, palette);
+        FullScreen.slides(window);
         memberScreen = screen;
         screen.show();
         window.setLayout(-1, -1);

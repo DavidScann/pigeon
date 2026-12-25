@@ -277,6 +277,21 @@ final class NativeInboxView {
         int accent(String thread);
         /** The chat's theme in the screen's light or dark, or null for the usual look. Cheap: asked often. */
         default ThemeLook look(String thread) { return null; }
+        /**
+         * Has the system bars go along with the open chat's theme, or with the screen for null. {@code box} says
+         * whether the message box is at the foot of the chat.
+         */
+        default void wear(ThemeLook look, boolean box) {}
+        /**
+         * Keeps what {@code screen} shows now over it while another page takes its place. What is returned lets
+         * it go: the new page fades in, coming from the end side for 1, from the start side for -1. Null where
+         * the phone's animations are off.
+         */
+        default Runnable leave(View screen, int from) { return null; }
+        /** Has a message that just came to the foot of the chat rise into its place. */
+        default void arrive(View row) {}
+        /** Has the parts of the held message's screen come in: its shade, the reactions, the bar of actions. */
+        default void rise(View shade, View pill, View panel) {}
         /** What lies behind the chat, or null for the plain screen. The same object while nothing changes. */
         default Drawable backdrop(String thread) { return null; }
         /**
@@ -323,6 +338,12 @@ final class NativeInboxView {
     private final float density;
     private final Runnable onExit;
     private final boolean readOnly;
+    /** The header with the line under it, which a theme colors whole. */
+    private final LinearLayout topBar;
+    private int barGround;
+    /** Lets the page before this one go, once the new one has something to show. */
+    private Runnable entering;
+    private final Runnable enter = this::enter;
     private final TextView back, heading, messages, latest, banner, submit, status, retry;
     private final TextView newer, match, more, find;
     private final LinearLayout header, editor;
@@ -531,7 +552,7 @@ final class NativeInboxView {
             root.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
         }
         chatsPage = page;
-        LinearLayout bar = new LinearLayout(context);
+        LinearLayout bar = topBar = new LinearLayout(context);
         bar.setOrientation(LinearLayout.VERTICAL);
         bar.addView(header, new LinearLayout.LayoutParams(-1, -2));
         page.addView(bar, new LinearLayout.LayoutParams(-1, -2));
@@ -1021,6 +1042,8 @@ final class NativeInboxView {
         }
         // The signed-in inbox follows its rows by ID through every read. A reader at the
         // newest row stays there, anyone else keeps the row they are looking at.
+        String newestBefore = displayed == null || displayed.active().rows.isEmpty() ? null
+                : displayed.active().rows.get(0).id;
         boolean follow = readOnly && !changed && displayed.active().loaded && pane.loaded
                 && displayed.active().rows != pane.rows && adapter.getCount() > 0;
         boolean newest = follow && !searching && state.selectedMessageId == null && atNewest();
@@ -1036,6 +1059,7 @@ final class NativeInboxView {
                     - (pane.newerCount - displayed.history.newerCount);
             rows.restorePosition(rows.visiblePosition() + older, rows.visibleTop());
         }
+        leave(displayed, state);
         displayed = state;
         if (changed) {
             olderAsked = growing = false;
@@ -1149,6 +1173,7 @@ final class NativeInboxView {
                     + (state.viewingReply ? " loaded below the original" : " loaded below the match");
         }
         trackSendBar(state);
+        wearBars();
         showBanner();
         boolean failed = pane.error != NativeInbox.Error.NONE;
         boolean invalid = (searching || readOnly && state.screen == Screen.THREADS)
@@ -1217,6 +1242,9 @@ final class NativeInboxView {
             choosing = kept;
             fillOverlay();
         }
+        if (entering != null && pane.loaded) enter();
+        if (follow && newest && history && !pane.rows.isEmpty() && !pane.rows.get(0).id.equals(newestBefore)
+                && !controller.fromOwner(pane.rows.get(0))) arrived();
         if (state != controller.state()) return;
         long ticket = state.server == null ? 0 : state.server.ticket;
         if (ticket != serverTicket) {
@@ -1236,6 +1264,40 @@ final class NativeInboxView {
             controller.refreshUpdates(state, this::atNewest);
         }
         findWhenLoaded();
+    }
+
+    /** Between the list of chats and a chat, or a chat and a search, the page changes with a movement. */
+    private void leave(State before, State after) {
+        if (features == null || !readOnly || before == null || before.closed || entering != null) return;
+        if (before.screen == after.screen && Objects.equals(before.selectedThreadId, after.selectedThreadId)) return;
+        entering = features.leave(screen, depth(after) >= depth(before) ? 1 : -1);
+        // A chat that takes longer to read is shown empty rather than late.
+        if (entering != null) screen.postDelayed(enter, 150);
+    }
+
+    private static int depth(State state) {
+        return state.screen == Screen.THREADS ? 0 : state.screen == Screen.SEARCH ? 1 : 2;
+    }
+
+    private void enter() {
+        screen.removeCallbacks(enter);
+        Runnable go = entering;
+        entering = null;
+        if (go != null) go.run();
+    }
+
+    /** The row at the foot of the chat is new: before it is first drawn, it starts to rise. */
+    private void arrived() {
+        if (features == null) return;
+        ViewTreeObserver tree = rows.getViewTreeObserver();
+        tree.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                rows.getViewTreeObserver().removeOnPreDrawListener(this);
+                int last = rows.getChildCount() - 1;
+                if (!disposed && last >= 0 && rows.atEnd()) features.arrive(rows.getChildAt(last));
+                return true;
+            }
+        });
     }
 
     /** The messages of the rows on screen. */
@@ -1375,6 +1437,7 @@ final class NativeInboxView {
             made.title(NativeWebInbox.title(row));
             features.avatar(made.picture, row.threadId);
             features.profile(row.threadId, made::person);
+            made.ink(startInk(), palette);
             chatStart = made;
         }
         adapter.start(chatStart);
@@ -1495,8 +1558,10 @@ final class NativeInboxView {
             return;
         }
         if (menu) saveViewport();
+        Runnable go = features.leave(screen, 0);
         controller.menuTab(menu);
         showTabs();
+        if (go != null) go.run();
         if (menu) readOwnName();
     }
 
@@ -2028,6 +2093,7 @@ final class NativeInboxView {
         screenAccessibility = screen.getImportantForAccessibility();
         screen.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         if (features != null) features.dim(true);
+        if (features != null) overlay.rise(features);
         overlay.requestFocus();
         overlay.focusMessage();
         if (removable) features.removalKind(message.threadId, scope -> removalAnswered(generation, scope));
@@ -2983,9 +3049,19 @@ final class NativeInboxView {
             rows.setBackground(behind);
         }
         adapter.notifyDataSetChanged();
-        int text = palette.legible(accent);
+        int text = look == null ? palette.legible(accent) : look.barKeys;
+        int ground = look == null ? palette.background : look.bar;
+        if (look == null) topBar.setBackground(null);
+        else topBar.setBackgroundColor(ground);
+        if (ground != barGround) headerDot = null;
+        barGround = ground;
+        heading.setTextColor(look == null ? palette.ink : look.barInk);
+        banner.setTextColor(look == null ? palette.banner : look.barLine);
+        if (chatStart != null) chatStart.ink(startInk(), palette);
+        wearBars();
         if (sendBar != null) {
-            sendBar.setAccent(text);
+            sendBar.wear(look);
+            sendBar.setAccent(look == null ? text : look.boxKeys);
             sendBar.setQuickEmoji(thread == null ? null : features.quickEmoji(thread));
         }
         back.setTextColor(text);
@@ -2996,6 +3072,18 @@ final class NativeInboxView {
         if (compose != null) compose.setTextColor(text);
         features.styleHeader(back, find, chatCall, chatVideo, chatMenu);
         features.styleListHeader(compose);
+    }
+
+    private void wearBars() {
+        if (features == null || displayed == null) return;
+        features.wear(displayed.screen == Screen.HISTORY && displayed.selectedThreadId != null
+                ? features.look(displayed.selectedThreadId) : null, sendBar != null && sendBar.visible());
+    }
+
+    private int startInk() {
+        ThemeLook look = backdrop == null || displayed == null || displayed.selectedThreadId == null ? null
+                : features.look(displayed.selectedThreadId);
+        return look == null ? 0 : look.groundInk;
     }
 
     /** Refresh presentation on the existing pane. Keep its editor and scroll anchor. */
@@ -3045,7 +3133,7 @@ final class NativeInboxView {
         if (features == null || adapter == null || displayed == null) return;
         adapter.presence(rows);
         boolean inChat = sendThread != null && displayed.screen == Screen.HISTORY && features.activeNow(sendThread);
-        if (inChat && headerDot == null) headerDot = new PresenceDot(palette.background, density,
+        if (inChat && headerDot == null) headerDot = new PresenceDot(barGround, density,
                 heading.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL, dp(32));
         Drawable dot = inChat ? headerDot : null;
         if (heading.getForeground() != dot) heading.setForeground(dot);
@@ -3101,7 +3189,11 @@ final class NativeInboxView {
     private void showWaiting() {
         if (disposed || adapter == null || displayed == null) return;
         boolean follow = displayed.screen == Screen.HISTORY && rows.atEnd();
-        if (adapter.waiting(waiting(displayed)) && follow) rows.followEnd();
+        int before = adapter.getCount();
+        if (adapter.waiting(waiting(displayed)) && follow) {
+            rows.followEnd();
+            if (adapter.getCount() > before) arrived();
+        }
     }
 
     /**

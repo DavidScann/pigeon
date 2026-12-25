@@ -135,6 +135,8 @@ final class MessageOverlay extends ViewGroup {
         addView(panel, new LayoutParams(-1, -2));
     }
 
+    void rise(NativeInboxView.Features features) { features.rise(scrim, pill, panel); }
+
     private int raised() { return raised(palette); }
 
     /** The color of the action bar, which the navigation bar under it takes on. */
