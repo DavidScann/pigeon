@@ -388,8 +388,8 @@ The web-session thread starts the client on its own thread once the bootstrap pa
 
 Reads the owner's own encrypted history from the account's secure storage.
 Seen working on a real account on 2026-12-25: PIN, joining and older pages.
-About one message in 35 could not be read and is left out, and many old
-stickers do not download; neither cause is known yet.
+At least two pages of 50 had one or two messages that could not be read and are
+left out, and many old stickers do not download; neither cause is known yet.
 
 **Settings → Restore chat history** (`RestoreScreen.java`, `RestoreView.java`,
 `RestoreHistory.java`; `web_connector/restore.rs`) goes through these steps:
