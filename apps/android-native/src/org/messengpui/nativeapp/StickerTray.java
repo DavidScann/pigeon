@@ -43,7 +43,7 @@ final class StickerTray {
         default boolean sparing() { return false; }
     }
 
-    private static final int EDGE_DP = 84;
+    private static final int EDGE_DP = 76;
     private final Activity activity;
     private final Palette palette;
     private final Host host;
@@ -91,43 +91,25 @@ final class StickerTray {
     private int dp(int n) { return Math.round(activity.getResources().getDisplayMetrics().density * n); }
     private static String key(StickerRecents.Entry e) { return e.thread + "\n" + e.id; }
 
-    /** Show saved references first on the favorites tab and newest items in
-     * Recent. Only the selected tab is bound to the grid. */
-    View content(java.util.Map<StickerRecents.Entry,Long> eligible, StickerRecents favorites) {
-        if (eligible.isEmpty()) {
-            android.widget.TextView none = new android.widget.TextView(activity);
-            none.setPadding(dp(18), dp(12), dp(18), dp(12));
-            none.setGravity(android.view.Gravity.CENTER);
-            none.setTextColor(palette.muted);
-            none.setText(host.catalogOnly() ? "Recent Messenger stickers from chats without end-to-end encryption appear here."
-                    : "Stickers you send or receive appear here.");
-            return none;
-        }
-        final List<StickerRecents.Entry> entries = new ArrayList<>();
-        android.widget.LinearLayout column = new android.widget.LinearLayout(activity);
-        column.setOrientation(android.widget.LinearLayout.VERTICAL);
-        android.widget.LinearLayout tabs = new android.widget.LinearLayout(activity);
-        android.widget.Button recent = new android.widget.Button(activity), pinned = new android.widget.Button(activity);
-        recent.setText("Recent");
-        pinned.setText("Favorites");
-        for (android.widget.Button tab : new android.widget.Button[]{recent, pinned}) {
-            tab.setAllCaps(false);
-            tab.setStateListAnimator(null);
-        }
-        tabs.addView(recent, new android.widget.LinearLayout.LayoutParams(0, dp(48),1));
-        tabs.addView(pinned, new android.widget.LinearLayout.LayoutParams(0, dp(48),1));
-        column.addView(tabs);
-        android.widget.TextView hint = new android.widget.TextView(activity);
-        hint.setPadding(dp(18), dp(6), dp(18), dp(6));
-        hint.setTextColor(palette.muted);
-        hint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        column.addView(hint);
+    /** The recent stickers, newest first, or the favorites. */
+    View content(java.util.Map<StickerRecents.Entry,Long> eligible, StickerRecents favorites, boolean favoritesOnly) {
+        final List<StickerRecents.Entry> entries = new ArrayList<>(favorites.tab(eligible, favoritesOnly));
+        android.widget.FrameLayout page = new android.widget.FrameLayout(activity);
+        android.widget.TextView none = new android.widget.TextView(activity);
+        none.setPadding(dp(16), dp(24), dp(16), dp(24));
+        none.setGravity(android.view.Gravity.CENTER);
+        none.setTextSize(14);
+        none.setTextColor(palette.muted);
+        none.setText(favoritesOnly ? "Hold a sticker to add it to your favorites." : "Recently used stickers will appear here.");
+        none.setVisibility(entries.isEmpty() ? View.VISIBLE : View.GONE);
+        page.addView(none, new android.widget.FrameLayout.LayoutParams(-1, -2));
         GridView grid = new GridView(activity);
         grid.setColumnWidth(dp(EDGE_DP));
         grid.setNumColumns(GridView.AUTO_FIT);
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         grid.setPadding(dp(8), dp(8), dp(8), dp(8));
-        column.addView(grid,new android.widget.LinearLayout.LayoutParams(-1,0,1));
+        grid.setClipToPadding(false);
+        page.addView(grid, new android.widget.FrameLayout.LayoutParams(-1, -1));
         BaseAdapter adapter = new BaseAdapter() {
             public int getCount() { return entries.size(); }
             public Object getItem(int i) { return entries.get(i); }
@@ -151,35 +133,15 @@ final class StickerTray {
             }
         };
         grid.setAdapter(adapter);
-        final boolean[] favoritesOnly = {false};
         Runnable display = () -> {
             if (closed) return;
-            for (ImageView cell : bound.keySet()) if (cell != null) {
-                stop(cell.getDrawable());
-                cell.setImageDrawable(null);
-            }
-            visible.clear();
-            bound.clear();
-            entries.clear();
-            entries.addAll(favorites.tab(eligible, favoritesOnly[0]));
-            recent.setEnabled(favoritesOnly[0]);
-            pinned.setEnabled(!favoritesOnly[0]);
-            for (android.widget.Button tab : new android.widget.Button[]{recent, pinned}) {
-                // The tab on show is the disabled one.
-                tab.setTextColor(tab.isEnabled() ? palette.muted : palette.ink);
-                tab.setBackgroundColor(tab.isEnabled() ? 0 : palette.surface);
-            }
-            hint.setText(entries.isEmpty() ? "Hold a recent sticker to add it to Favorites."
-                    : favoritesOnly[0] ? "Hold a sticker to remove it from Favorites." : "Hold a sticker to add or remove a favorite.");
+            none.setVisibility(entries.isEmpty() ? View.VISIBLE : View.GONE);
             adapter.notifyDataSetChanged();
-            grid.setSelection(0);
         };
         // A recent sticker whose picture is no longer to be had cannot be sent either. A favorite stays, and says so.
         unavailable = entry -> {
-            if (!favoritesOnly[0] && !favorites.contains(entry) && entries.remove(entry)) adapter.notifyDataSetChanged();
+            if (!favoritesOnly && !favorites.contains(entry) && entries.remove(entry)) display.run();
         };
-        recent.setOnClickListener(v -> { if (!choosing) { favoritesOnly[0]=false; display.run(); } });
-        pinned.setOnClickListener(v -> { if (!choosing) { favoritesOnly[0]=true; display.run(); } });
         grid.setOnItemClickListener((parent, view, index, id) -> {
             if (closed || index<0 || index>=entries.size() || !key(entries.get(index)).equals(bound.get(view))) return;
             if (held(key(entries.get(index)))) {
@@ -196,13 +158,12 @@ final class StickerTray {
             boolean changed = remove ? favorites.remove(item) : favorites.record(item.thread,item.id,System.currentTimeMillis());
             if (changed) {
                 host.note(remove ? "Removed from Favorites" : "Added to Favorites");
-                if (favoritesOnly[0]) display.run();
-                else adapter.notifyDataSetChanged();
+                if (favoritesOnly && remove) entries.remove(item);
+                display.run();
             } else host.note("Can’t change this favorite");
             return true;
         });
-        display.run();
-        return column;
+        return page;
     }
 
     private final class Star extends Drawable {
@@ -239,7 +200,7 @@ final class StickerTray {
             cell.setContentDescription(cell.getContentDescription() + ". " + LoadMark.WORDS);
             return;
         }
-        cell.setImageResource(android.R.drawable.ic_menu_gallery);
+        cell.setImageDrawable(null);
         long session = host.handle();
         if (closed || session == 0 || !loading.add(key)) return;
         int edge = gridEdge(dp(EDGE_DP));

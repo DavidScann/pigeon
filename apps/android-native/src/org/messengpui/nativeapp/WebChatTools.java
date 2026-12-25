@@ -114,7 +114,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private MediaTransfer opening;
     private final StickerRecents favorites;
     private StickerTray tray;
-    /** The packs under the panel, and the search in its own window with a shelf of its own. */
+    /** The packs in the panel, and the search in its own window with a shelf of its own. */
     private StickerShelf shelf, searchShelf;
     private Dialog stickerSearch, gifSearch;
     private GifShelf gifShelf;
@@ -332,7 +332,7 @@ final class WebChatTools implements NativeInboxView.Features {
         looks.dispose();
         if (statusFade != null) statusFade.cancel();
         polls.dispose();
-        closeTray();
+        closeStickers();
         closeStickerSearch();
         closeGifSearch();
         discardVoiceNote();
@@ -2438,6 +2438,10 @@ final class WebChatTools implements NativeInboxView.Features {
     private void closeTray() {
         if (tray != null) tray.close();
         tray = null;
+    }
+
+    private void closeStickers() {
+        closeTray();
         if (shelf != null) shelf.close();
         shelf = null;
     }
@@ -2590,79 +2594,41 @@ final class WebChatTools implements NativeInboxView.Features {
         } catch (RejectedExecutionException closing) { note("GIF was not sent"); }
     }
 
-    /** The sticker tab: one's own stickers, the packs and the search. Returns the place the chosen part is put in. */
-    private LinearLayout stickerParts(String thread, NativeSendBar bar, long generation, LinearLayout into,
-            Runnable own) {
-        LinearLayout body = new LinearLayout(activity);
-        body.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout parts = new LinearLayout(activity);
-        Button mine = new Button(activity), packs = new Button(activity), search = new Button(activity);
-        mine.setText("Yours");
-        packs.setText("Packs");
-        search.setText("Search");
-        // The part on show is marked; the search is a window over it.
-        Consumer<Button> chosen = shown -> {
-            for (Button part : new Button[]{mine, packs}) {
-                part.setSelected(part == shown);
-                part.setBackgroundColor(part == shown ? palette.surface : 0);
-            }
-        };
-        for (Button part : new Button[]{mine, packs, search}) {
-            part.setAllCaps(false);
-            part.setStateListAnimator(null);
-            part.setBackgroundColor(0);
-            part.setTextColor(palette.ink);
-            parts.addView(part, new LinearLayout.LayoutParams(0, dp(48), 1));
-        }
-        chosen.accept(mine);
-        mine.setOnClickListener(view -> {
-            chosen.accept(mine);
-            own.run();
-        });
-        packs.setOnClickListener(view -> {
-            chosen.accept(packs);
-            closeTray();
-            body.removeAllViews();
-            shelf = new StickerShelf(activity, palette, shelfHost(thread, bar, generation));
-            body.addView(shelf.packs(), new LinearLayout.LayoutParams(-1, -1));
-        });
-        search.setOnClickListener(view -> {
-            if (disposed || !bar.offersStickers(thread, generation)) return;
-            closeStickerSearch();
-            searchShelf = new StickerShelf(activity, palette, shelfHost(thread, bar, generation));
-            StickerShelf opened = searchShelf;
-            Dialog window = opened.search(() -> {
-                opened.close();
-                if (searchShelf == opened) searchShelf = null;
-            });
-            stickerSearch = window;
-            window.show();
-        });
-        into.addView(parts);
-        into.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
-        return body;
-    }
-
-    /** Fills the panel's sticker tab. Returns what cancels the loading and drops the pictures. */
+    /**
+     * Fills the panel's sticker tab: the chosen part over the strip of keys. Returns what cancels the loading and
+     * drops the pictures.
+     */
     private Runnable stickers(String thread, NativeSendBar bar, long generation, LinearLayout into) {
-        closeTray();
-        final boolean[] gone = {false};
-        Runnable close = () -> { gone[0] = true; closeTray(); };
-        // "Yours" reads one's own stickers again, into the same place.
-        Runnable[] own = new Runnable[1];
-        LinearLayout body = stickerParts(thread, bar, generation, into, () -> own[0].run());
-        own[0] = () -> {
-            if (gone[0] || disposed || !bar.offersStickers(thread, generation)) return;
+        closeStickers();
+        LinearLayout page = new LinearLayout(activity);
+        page.setOrientation(LinearLayout.VERTICAL);
+        // Own stickers are read again each time, into the same place.
+        Runnable[] leave = {() -> {}};
+        Consumer<Boolean> own = favoritesOnly -> {
+            leave[0].run();
             closeTray();
-            body.removeAllViews();
-            ownStickers(thread, bar, generation, body, gone);
+            page.removeAllViews();
+            if (disposed || !bar.offersStickers(thread, generation)) return;
+            boolean[] gone = {false};
+            leave[0] = () -> gone[0] = true;
+            ownStickers(thread, bar, generation, page, gone, favoritesOnly);
         };
-        ownStickers(thread, bar, generation, body, gone);
-        return close;
+        StickerShelf opened = new StickerShelf(activity, palette, shelfHost(thread, bar, generation));
+        shelf = opened;
+        into.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
+        into.addView(opened.strip(page, () -> own.accept(false), () -> own.accept(true), () -> {
+            leave[0].run();
+            closeTray();
+        }), new LinearLayout.LayoutParams(-1, dp(48)));
+        own.accept(false);
+        return () -> {
+            leave[0].run();
+            closeStickers();
+        };
     }
 
     private void ownStickers(String thread, NativeSendBar bar, long generation, LinearLayout into,
-            boolean[] gone) {
+            boolean[] gone, boolean favoritesOnly) {
         TextView status = new TextView(activity);
         status.setGravity(Gravity.CENTER);
         status.setTextColor(palette().muted);
@@ -2672,7 +2638,6 @@ final class WebChatTools implements NativeInboxView.Features {
         long session = source.session();
         if (session == 0) { status.setText("Reconnect to use stickers"); return; }
         String[] references = favorites.references();
-        status.setText("Loading stickers…");
         try {
             NativeInbox.execute(() -> {
                 String path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
@@ -2695,14 +2660,14 @@ final class WebChatTools implements NativeInboxView.Features {
                             || status.getParent() != into) return;
                     if (refs == null) { status.setText("Couldn’t load stickers"); return; }
                     into.removeAllViews();
-                    showStickers(thread, bar, generation, session, eligible, into);
+                    showStickers(thread, bar, generation, session, eligible, into, favoritesOnly);
                 });
             });
         } catch (RejectedExecutionException busy) { status.setText("Couldn’t load stickers"); }
     }
 
     private void showStickers(String thread, NativeSendBar bar, long generation, long session,
-            java.util.Map<StickerRecents.Entry,Long> eligible, LinearLayout into) {
+            java.util.Map<StickerRecents.Entry,Long> eligible, LinearLayout into, boolean favoritesOnly) {
         boolean catalog = !bar.encrypted();
         StickerTray opened = new StickerTray(activity, palette, new StickerTray.Host() {
             public long handle() { return !disposed && session == source.session() ? session : 0; }
@@ -2718,7 +2683,7 @@ final class WebChatTools implements NativeInboxView.Features {
             }
         });
         tray = opened;
-        into.addView(opened.content(eligible, favorites), new LinearLayout.LayoutParams(-1, -1));
+        into.addView(opened.content(eligible, favorites, favoritesOnly), new LinearLayout.LayoutParams(-1, -1));
     }
 
     @Override public ComposerPanel.Host panelHost() {

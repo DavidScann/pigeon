@@ -8,6 +8,9 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
@@ -20,13 +23,14 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
+import android.widget.AbsListView;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.GridView;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.HashSet;
 import java.util.Set;
@@ -51,7 +55,7 @@ final class StickerShelf {
         void chosen(long sticker, Drawable preview);
     }
 
-    private static final int EDGE_DP = 84;
+    private static final int EDGE_DP = 76;
     private static final int CACHE_BYTES = 4 * 1024 * 1024;
     private static final String NOTICE = "What you type here is sent to Messenger to search its stickers.";
 
@@ -69,8 +73,8 @@ final class StickerShelf {
     /** Tapped while pictures were held back, being fetched, and fetched in vain. */
     private final Set<Long> tapped = new HashSet<>(), loading = new HashSet<>(), broken = new HashSet<>();
     private boolean closed;
-    /** Redraws the list of packs as it is on screen now: an answer may come back to a list made anew. */
-    private Runnable packsShown = () -> {};
+    /** Every cover of a tray is wanted, so none is turned away as a sticker out of sight is. */
+    private final ExecutorService covers = Executors.newFixedThreadPool(2);
 
     StickerShelf(Activity activity, Palette palette, Host host) {
         this.activity = activity;
@@ -182,7 +186,7 @@ final class StickerShelf {
                 cell.setContentDescription(name + ". " + LoadMark.WORDS);
                 return;
             }
-            cell.setImageResource(android.R.drawable.ic_menu_gallery);
+            cell.setImageDrawable(null);
             cell.setContentDescription(name + ". Loading");
             fetch(sticker);
         }
@@ -214,81 +218,137 @@ final class StickerShelf {
         }
     }
 
-    /** The packs of the account's tray; a tap on one shows its stickers. */
-    View packs() {
-        LinearLayout column = new LinearLayout(activity);
-        column.setOrientation(LinearLayout.VERTICAL);
-        showPacks(column, new StickerList());
-        return column;
-    }
-
-    private void showPacks(LinearLayout column, StickerList packs) {
-        column.removeAllViews();
-        TextView status = line();
-        column.addView(status);
-        ScrollView scroll = new ScrollView(activity);
-        LinearLayout rows = new LinearLayout(activity);
-        rows.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(rows);
-        column.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        Runnable[] fill = new Runnable[1];
-        Consumer<Boolean> load = next -> {
+    /**
+     * The keys under the sticker page: the two given, then the cover of each pack of the account's tray, which
+     * shows that pack in {@code page}. More packs are read as the strip is moved to its end.
+     */
+    View strip(LinearLayout page, Runnable recent, Runnable favorites, Runnable leaving) {
+        HorizontalScrollView strip = new HorizontalScrollView(activity);
+        strip.setHorizontalScrollBarEnabled(false);
+        strip.setFillViewport(true);
+        LinearLayout keys = new LinearLayout(activity);
+        keys.setGravity(Gravity.CENTER_VERTICAL);
+        keys.setPadding(dp(4), 0, dp(4), 0);
+        strip.addView(keys);
+        float density = activity.getResources().getDisplayMetrics().density;
+        PanelKey lately = EmojiGrid.key(activity, PanelKey.Icon.CLOCK, "Recently used stickers", palette, density);
+        PanelKey starred = EmojiGrid.key(activity, PanelKey.Icon.STAR, "Favorite stickers", palette, density);
+        add(keys, lately, recent);
+        add(keys, starred, favorites);
+        mark(keys, lately);
+        StickerList packs = new StickerList();
+        int own = keys.getChildCount();
+        Runnable[] load = new Runnable[1];
+        TextView again = button("Try again", () -> load[0].run());
+        load[0] = () -> {
+            boolean next = !packs.items.isEmpty();
             int ticket = packs.ask(next);
             if (ticket == 0) return;
-            fill[0].run();
+            keys.removeView(again);
             read(session -> NativeCatalog.stickerTrayNative(session, next), lines -> {
-                if (packs.answer(ticket, lines, true)) packsShown.run();
+                if (!packs.answer(ticket, lines, true)) return;
+                for (int i = keys.getChildCount() - own; i < packs.items.size(); i++) {
+                    StickerList.Item pack = packs.items.get(i);
+                    add(keys, cover(pack), () -> {
+                        leaving.run();
+                        page.removeAllViews();
+                        showPack(page, pack);
+                    });
+                }
+                if (packs.failed()) keys.addView(again, new LinearLayout.LayoutParams(-2, dp(48)));
             });
         };
-        fill[0] = () -> {
-            rows.removeAllViews();
-            for (StickerList.Item pack : packs.items) {
-                Button open = button(pack.name.isEmpty() ? "Sticker pack" : pack.name,
-                        () -> showPack(column, packs, pack));
-                open.setTextColor(palette.ink);
-                rows.addView(open, new LinearLayout.LayoutParams(-1, -2));
-            }
-            if (packs.more() && !packs.busy()) rows.addView(button("More packs", () -> load.accept(true)));
-            if (packs.failed()) rows.addView(button("Try again", () -> load.accept(!packs.items.isEmpty())));
-            status.setText(packs.busy() ? "Loading packs\u2026" : packs.failed() ? "Couldn\u2019t load sticker packs"
-                    : packs.items.isEmpty() ? "No sticker packs" : "");
-            status.setVisibility(status.getText().length() == 0 ? View.GONE : View.VISIBLE);
-        };
-        packsShown = fill[0];
-        if (packs.items.isEmpty()) load.accept(false);
-        fill[0].run();
+        strip.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+            if (packs.more() && x + strip.getWidth() > keys.getWidth() - dp(96)) load[0].run();
+        });
+        load[0].run();
+        return strip;
     }
 
-    private void showPack(LinearLayout column, StickerList packs, StickerList.Item pack) {
-        column.removeAllViews();
-        column.addView(button("\u2039 All packs", () -> showPacks(column, packs)),
-                new LinearLayout.LayoutParams(-2, -2));
-        TextView status = line();
-        column.addView(status);
-        Grid grid = new Grid();
-        column.addView(grid.view, new LinearLayout.LayoutParams(-1, 0, 1));
-        Button further = button("More stickers", () -> {});
-        column.addView(further, new LinearLayout.LayoutParams(-1, -2));
-        Runnable[] fill = new Runnable[1];
-        Consumer<Boolean> load = next -> {
-            int ticket = grid.list.ask(next);
-            if (ticket == 0) return;
-            fill[0].run();
-            read(session -> NativeCatalog.stickerPackNative(session, pack.id, next), lines -> {
-                if (grid.list.answer(ticket, lines, true)) fill[0].run();
-            });
+    private void add(LinearLayout keys, View key, Runnable open) {
+        PressMark.round(key, palette);
+        key.setOnClickListener(view -> {
+            if (closed || view.isSelected()) return;
+            mark(keys, view);
+            open.run();
+        });
+        keys.addView(key, new LinearLayout.LayoutParams(dp(48), dp(48)));
+    }
+
+    private static void mark(LinearLayout keys, View chosen) {
+        for (int i = 0; i < keys.getChildCount(); i++) {
+            View key = keys.getChildAt(i);
+            if (key instanceof PanelKey) ((PanelKey) key).select(key == chosen);
+            else key.setSelected(key == chosen);
+        }
+    }
+
+    /** A pack's key: its cover, and until that is there the outline of a sticker. */
+    private View cover(StickerList.Item pack) {
+        ImageView key = new ImageView(activity) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
         };
-        fill[0] = () -> {
+        key.setContentDescription(pack.name.isEmpty() ? "Sticker pack" : pack.name);
+        key.setFocusable(true);
+        key.setPadding(dp(10), dp(10), dp(10), dp(10));
+        key.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        GradientDrawable chip = new GradientDrawable();
+        chip.setColor(palette.surface);
+        chip.setCornerRadius(dp(12));
+        StateListDrawable ground = new StateListDrawable();
+        ground.addState(new int[]{android.R.attr.state_selected}, new InsetDrawable(chip, dp(4)));
+        key.setBackground(ground);
+        // An inset is also a padding, which would leave the picture no room.
+        key.setPadding(dp(10), dp(10), dp(10), dp(10));
+        key.setImageDrawable(ChatHeaderIcon.drawable(ChatHeaderIcon.Icon.STICKER, palette.muted));
+        long session = host.handle();
+        try {
+            covers.execute(() -> {
+                Bitmap decoded = null;
+                try {
+                    byte[] data = NativeCatalog.packCoverNative(session, pack.id);
+                    if (data != null) decoded = WebChatTools.sample(data, dp(28));
+                } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) { decoded = null; }
+                Bitmap made = decoded;
+                main.post(() -> { if (!closed && made != null) key.setImageBitmap(made); });
+            });
+        } catch (RejectedExecutionException shut) { /* The outline stays. */ }
+        return key;
+    }
+
+    /** One pack. Its further stickers are read as the end comes near. */
+    private void showPack(LinearLayout page, StickerList.Item pack) {
+        TextView status = line();
+        page.addView(status);
+        Button again = button("Try again", () -> {});
+        page.addView(again, new LinearLayout.LayoutParams(-1, dp(48)));
+        Grid grid = new Grid();
+        page.addView(grid.view, new LinearLayout.LayoutParams(-1, 0, 1));
+        Runnable show = () -> {
             StickerList list = grid.list;
-            status.setText(list.busy() ? "Loading stickers\u2026" : list.failed() ? "Couldn\u2019t load stickers"
-                    : list.items.isEmpty() ? "No stickers in this pack" : "");
+            status.setText(list.failed() ? "Couldn\u2019t load stickers"
+                    : !list.busy() && list.items.isEmpty() ? "No stickers to show" : "");
             status.setVisibility(status.getText().length() == 0 ? View.GONE : View.VISIBLE);
-            further.setText(list.failed() ? "Try again" : "More stickers");
-            further.setVisibility(!list.busy() && (list.more() || list.failed()) ? View.VISIBLE : View.GONE);
+            again.setVisibility(list.failed() ? View.VISIBLE : View.GONE);
             grid.adapter.notifyDataSetChanged();
         };
-        further.setOnClickListener(view -> load.accept(!grid.list.items.isEmpty()));
-        load.accept(false);
+        Runnable load = () -> {
+            boolean next = !grid.list.items.isEmpty();
+            int ticket = grid.list.ask(next);
+            if (ticket == 0) return;
+            read(session -> NativeCatalog.stickerPackNative(session, pack.id, next), lines -> {
+                if (grid.list.answer(ticket, lines, true)) show.run();
+            });
+        };
+        again.setOnClickListener(view -> load.run());
+        grid.view.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(AbsListView view, int state) {}
+            @Override public void onScroll(AbsListView view, int first, int visible, int total) {
+                if (total > 0 && first + visible > total - 10 && grid.list.more() && !grid.list.failed()) load.run();
+            }
+        });
+        load.run();
+        show.run();
     }
 
     /** The search, in a window of its own: a field inside the panel would close it under the keyboard. */
@@ -363,6 +423,7 @@ final class StickerShelf {
         closed = true;
         reads.shutdownNow();
         pictures.shutdownNow();
+        covers.shutdownNow();
         cache.evictAll();
     }
 }
