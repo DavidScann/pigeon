@@ -1783,6 +1783,9 @@ final class WebChatTools implements NativeInboxView.Features {
                 mic.setLayoutParams(timer);
             }
         } else ChatHeaderIcon.apply(mic, ChatHeaderIcon.Icon.MIC, size);
+        for (TextView key : new TextView[]{attach, emojis, mic, send}) if (key != null) PageMotion.gives(key);
+        // The quick reaction and the arrow take each other's place.
+        if (send.getBackground() instanceof ChatHeaderIcon != (sendingText && !editing)) PageMotion.pop(send);
         if (sendingText && !editing) ChatHeaderIcon.apply(send, ChatHeaderIcon.Icon.SEND, size);
         else {
             ChatHeaderIcon.clear(send);
@@ -1819,9 +1822,12 @@ final class WebChatTools implements NativeInboxView.Features {
         return PageMotion.leave(screen, palette.background, from);
     }
 
-    @Override public void arrive(View row, boolean own) {
-        if (own) PageMotion.sent(row); else PageMotion.arrive(row);
-    }
+    @Override public void arrive(android.view.ViewGroup rows, boolean own) { PageMotion.arrive(rows, own); }
+
+    @Override public void reorder(java.util.Map<View, Integer> rows) { PageMotion.reorder(rows); }
+    @Override public void pop(View view) { PageMotion.pop(view); }
+    @Override public void appear(View view) { PageMotion.appear(view); }
+    @Override public void fadeOut(android.view.ViewGroup parent, View gone) { PageMotion.fadeOut(parent, gone); }
 
     @Override public void rise(View shade, View pill, View panel) { PageMotion.rise(shade, pill, panel); }
 
@@ -2701,6 +2707,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 TonePopup.show(activity, cell, choices, palette, chosen);
             }
             @Override public void press(View key) { PressMark.round(key, palette); }
+            @Override public void appear(View page) { PageMotion.appear(page); }
             @Override public Runnable media(ComposerPanelState.Tab tab, String thread, NativeSendBar bar, long generation,
                     LinearLayout into) {
                 return tab == ComposerPanelState.Tab.GIFS ? gifs(thread, bar, generation, into)

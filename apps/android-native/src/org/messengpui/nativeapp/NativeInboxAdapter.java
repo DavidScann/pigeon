@@ -577,6 +577,17 @@ final class NativeInboxAdapter extends BaseAdapter {
         return screen == Screen.THREADS ? message.threadId : message.id;
     }
 
+    /** What the reactions on the messages drawn lately were, so that a new one is seen to come. */
+    private final Map<String, String> reactionsShown = new java.util.LinkedHashMap<String, String>() {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, String> eldest) { return size() > 200; }
+    };
+
+    /** Whether a message on the screen before has other reactions now, and some. */
+    private boolean reacted(String id, String counts) {
+        String now = counts == null ? "" : counts, before = reactionsShown.put(id, now);
+        return before != null && !now.isEmpty() && !now.equals(before);
+    }
+
     int find(String key) {
         if (key == null) return -1;
         for (int i = 0; i < messages.size(); i++) {
@@ -1265,6 +1276,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             String counts = message.unsent ? null : message.reactions;
             reactions.setVisibility(counts == null ? View.GONE : View.VISIBLE);
             reactions.setText(counts == null ? "" : counts);
+            if (reacted(message.id, counts) && features != null) features.pop(reactions);
             boolean inspect = counts != null && features != null;
             String viewer = message.myReaction == null ? "" : ". You reacted " + message.myReaction;
             reactions.setContentDescription(counts == null ? null : "Reactions: " + counts + viewer

@@ -858,6 +858,7 @@ final class NativeSendBar {
         boolean active = editing() || quote != null;
         nameReply();
         cancelContext.setContentDescription(editing() ? "Cancel edit message" : "Cancel reply");
+        if (active && contextRow.getVisibility() != View.VISIBLE && features != null) features.appear(contextRow);
         contextRow.setVisibility(active ? View.VISIBLE : View.GONE);
         sendLabel();
         refreshPanel();

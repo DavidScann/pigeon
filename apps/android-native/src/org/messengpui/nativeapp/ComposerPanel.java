@@ -38,6 +38,8 @@ final class ComposerPanel extends LinearLayout {
         void tones(View cell, String[] choices, Consumer<String> chosen);
         /** Marks a key or an emoji while it is pressed. */
         default void press(View key) {}
+        /** Has the page of another tab come in. */
+        default void appear(View page) {}
         /**
          * Fills {@code into} with the stickers or the GIFs that can go into this chat. Returns what stops the
          * loading and lets go of the pictures.
@@ -216,6 +218,8 @@ final class ComposerPanel extends LinearLayout {
             emojiTab.select(emoji);
             stickerTab.select(state.tab() == ComposerPanelState.Tab.STICKERS);
             gifTab.select(state.tab() == ComposerPanelState.Tab.GIFS);
+            View page = emoji ? emojiPage : mediaPage;
+            if (getVisibility() == View.VISIBLE && page.getVisibility() != View.VISIBLE) host.appear(page);
             emojiPage.setVisibility(emoji ? View.VISIBLE : View.GONE);
             mediaPage.setVisibility(emoji ? View.GONE : View.VISIBLE);
             if (emoji) releaseMedia();

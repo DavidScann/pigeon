@@ -1,13 +1,21 @@
 package org.messengpui.nativeapp;
 
+import android.animation.ObjectAnimator;
+import android.animation.PropertyValuesHolder;
+import android.animation.StateListAnimator;
 import android.animation.ValueAnimator;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Picture;
 import android.graphics.drawable.BitmapDrawable;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.animation.Interpolator;
 import android.view.animation.PathInterpolator;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * How pages, messages and the held message's screen move. All of it follows the phone's own setting for
@@ -17,8 +25,13 @@ import android.view.animation.PathInterpolator;
  * then fades. In Messenger a chat fades in over the list; the small step sideways is this client's own.
  */
 final class PageMotion {
-    static final int PAGE_MS = 220, TAB_MS = 140, ROW_MS = 200, SHEET_MS = 200, SENT_MS = 120;
-    private static final Interpolator SETTLE = new PathInterpolator(0.2f, 0, 0, 1);
+    static final int PAGE_MS = 220, TAB_MS = 140, ROW_MS = 200, SHEET_MS = 200, POP_MS = 150, PRESS_MS = 100;
+    /**
+     * Material 3's curves: what moves on the screen, what comes in, which is nearly there after a few frames, and
+     * what leaves. Its times for small parts are 50 to 200 ms, and nothing here is longer but a whole page.
+     */
+    private static final Interpolator SETTLE = new PathInterpolator(0.2f, 0, 0, 1),
+            ENTER = new PathInterpolator(0.05f, 0.7f, 0.1f, 1), LEAVE = new PathInterpolator(0.3f, 0, 1, 1);
 
     private PageMotion() {}
 
@@ -88,23 +101,115 @@ final class PageMotion {
         } catch (RuntimeException | OutOfMemoryError refused) { return null; }
     }
 
-    /** A message just sent is there at once, from its first frame; it only settles the last few steps. */
-    static void sent(View row) {
-        if (!allowed()) return;
-        row.setTranslationY(10 * row.getResources().getDisplayMetrics().density);
-        row.animate().translationY(0).setDuration(SENT_MS)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator())
-                .withEndAction(() -> row.setTranslationY(0));
+    /**
+     * A new row at the foot of {@code rows}: it comes from under the message box and lifts the rows before it, so
+     * nothing jumps. The list is already as it will stay, and only its drawing is late. Another row meanwhile adds
+     * its height to what is left of the way.
+     */
+    static void arrive(ViewGroup rows, boolean own) {
+        int last = rows.getChildCount() - 1;
+        if (!allowed() || last < 0) return;
+        View row = rows.getChildAt(last);
+        Lift lift = LIFTS.get(rows);
+        if (lift == null) LIFTS.put(rows, lift = new Lift());
+        lift.start(rows, Math.min(row.getHeight(), rows.getHeight() / 2f));
+        if (own) return;
+        row.setAlpha(0);
+        row.animate().alpha(1).setDuration(ROW_MS).setInterpolator(ENTER).withEndAction(() -> row.setAlpha(1));
     }
 
-    /** A message rises a little into its place. */
-    static void arrive(View row) {
+    private static final Map<ViewGroup, Lift> LIFTS = new WeakHashMap<>();
+
+    /** Draws every row of a list a little lower than it is, by less and less. */
+    private static final class Lift {
+        private ValueAnimator way;
+        private float left;
+        /** What was moved, also a row the list has let go of since. */
+        private final Set<View> moved = new HashSet<>();
+
+        void start(ViewGroup rows, float by) {
+            if (way != null) way.cancel();
+            float from = left + by;
+            way = ValueAnimator.ofFloat(from, 0).setDuration(ROW_MS);
+            way.setInterpolator(ENTER);
+            way.addUpdateListener(at -> place(rows, (Float) at.getAnimatedValue()));
+            way.start();
+            place(rows, from);
+        }
+
+        private void place(ViewGroup rows, float by) {
+            left = by;
+            Set<View> now = new HashSet<>();
+            for (int i = 0; i < rows.getChildCount(); i++) {
+                View row = rows.getChildAt(i);
+                row.setTranslationY(by);
+                now.add(row);
+            }
+            for (View row : moved) if (!now.contains(row)) row.setTranslationY(0);
+            moved.clear();
+            if (by != 0) moved.addAll(now);
+        }
+    }
+
+    /** Rows of the chat list that stand elsewhere now glide there from {@code by} pixels away; null is a new one. */
+    static void reorder(Map<View, Integer> rows) {
         if (!allowed()) return;
-        row.setAlpha(0);
-        row.setTranslationY(20 * row.getResources().getDisplayMetrics().density);
-        row.animate().alpha(1).translationY(0).setDuration(ROW_MS).setInterpolator(SETTLE)
-                // Also when the row is taken for another message meanwhile.
-                .withEndAction(() -> { row.setAlpha(1); row.setTranslationY(0); });
+        for (Map.Entry<View, Integer> one : rows.entrySet()) {
+            View row = one.getKey();
+            if (one.getValue() == null) row.setAlpha(0);
+            else row.setTranslationY(one.getValue());
+            row.animate().alpha(1).translationY(0).setDuration(ROW_MS).setInterpolator(SETTLE).withEndAction(() -> {
+                row.setAlpha(1);
+                row.setTranslationY(0);
+            });
+        }
+    }
+
+    /** Something small that was not there, or says something else now: a count, a key, a badge. */
+    static void pop(View view) {
+        if (!allowed() || !view.isLaidOut()) return;
+        view.setScaleX(0.6f);
+        view.setScaleY(0.6f);
+        view.animate().scaleX(1).scaleY(1).setDuration(POP_MS).setInterpolator(ENTER).withEndAction(() -> {
+            view.setScaleX(1);
+            view.setScaleY(1);
+        });
+    }
+
+    /** A strip that opens over the message box, or a page of the panel under it. */
+    static void appear(View view) {
+        if (!allowed()) return;
+        view.setAlpha(0);
+        view.setTranslationY(8 * view.getResources().getDisplayMetrics().density);
+        view.animate().alpha(1).translationY(0).setDuration(POP_MS).setInterpolator(ENTER).withEndAction(() -> {
+            view.setAlpha(1);
+            view.setTranslationY(0);
+        });
+    }
+
+    /** Has a key give a little under the finger. The system plays it, and skips it where animations are off. */
+    static void gives(View key) {
+        if (key.getStateListAnimator() != null) return;
+        StateListAnimator states = new StateListAnimator();
+        states.addState(new int[]{android.R.attr.state_pressed}, scale(key, 0.88f, PRESS_MS));
+        states.addState(new int[0], scale(key, 1, POP_MS));
+        key.setStateListAnimator(states);
+    }
+
+    private static ObjectAnimator scale(View key, float to, int time) {
+        ObjectAnimator scale = ObjectAnimator.ofPropertyValuesHolder(key,
+                PropertyValuesHolder.ofFloat(View.SCALE_X, to), PropertyValuesHolder.ofFloat(View.SCALE_Y, to)).setDuration(time);
+        scale.setInterpolator(ENTER);
+        return scale;
+    }
+
+    /** Takes {@code gone} out of {@code parent}, which can be used at once, and lets its picture fade. */
+    static void fadeOut(ViewGroup parent, View gone) {
+        parent.removeView(gone);
+        if (!allowed() || !parent.isAttachedToWindow() || gone.getWidth() == 0) return;
+        parent.getOverlay().add(gone);
+        gone.animate().alpha(0).setDuration(PRESS_MS).setInterpolator(LEAVE)
+                .withEndAction(() -> parent.getOverlay().remove(gone));
     }
 
     static void rise(View shade, View pill, View panel) {

@@ -30,8 +30,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -298,8 +300,16 @@ final class NativeInboxView {
          * the phone's animations are off.
          */
         default Runnable leave(View screen, int from) { return null; }
-        /** Has a message that just came to the foot of the chat rise into its place. */
-        default void arrive(View row, boolean own) {}
+        /** Has a message that just came to the foot of the chat rise into its place, with the rows before it. */
+        default void arrive(ViewGroup rows, boolean own) {}
+        /** Has rows glide from where they stood, so many pixels lower, or fade in where there is no number. */
+        default void reorder(Map<View, Integer> rows) {}
+        /** Draws the eye to something small that is new or says something else now. */
+        default void pop(View view) {}
+        /** Has a strip or a page come in. */
+        default void appear(View view) {}
+        /** Takes a view out of its parent at once, and lets the sight of it fade. */
+        default void fadeOut(ViewGroup parent, View gone) { parent.removeView(gone); }
         /** Has the parts of the held message's screen come in: its shade, the reactions, the bar of actions. */
         default void rise(View shade, View pill, View panel) {}
         /** What lies behind the chat, or null for the plain screen. The same object while nothing changes. */
@@ -1256,6 +1266,8 @@ final class NativeInboxView {
         adapter.chatName = history ? heading.getText().toString() : null;
         showStart();
         if (state.screen == Screen.SEARCH) adapter.searching(state.messageQuery);
+        if (features != null && state.screen == Screen.THREADS && !changed && !firstPage && !routeChanged && !reset
+                && rows.visiblePosition() == 0) reorder();
         boolean waited = adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply,
                 waiting(state));
         if (!history) showTypingRows();
@@ -1344,7 +1356,40 @@ final class NativeInboxView {
             @Override public boolean onPreDraw() {
                 rows.getViewTreeObserver().removeOnPreDrawListener(this);
                 int last = rows.getChildCount() - 1;
-                if (!disposed && last >= 0 && rows.atEnd()) features.arrive(rows.getChildAt(last), own);
+                if (!disposed && last >= 0 && rows.atEnd()) features.arrive(rows, own);
+                return true;
+            }
+        });
+    }
+
+    /** The rows of the chat list are about to change: those that move are seen to. */
+    private void reorder() {
+        Map<String, Integer> stood = new HashMap<>();
+        int first = rows.getFirstVisiblePosition();
+        for (int i = 0; i < rows.getChildCount(); i++) {
+            String key = adapter.key(first + i);
+            if (key != null) stood.put(key, rows.getChildAt(i).getTop());
+        }
+        if (stood.isEmpty()) return;
+        ViewTreeObserver tree = rows.getViewTreeObserver();
+        tree.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                rows.getViewTreeObserver().removeOnPreDrawListener(this);
+                if (disposed || displayed == null || displayed.screen != Screen.THREADS) return true;
+                Map<View, Integer> moves = new HashMap<>();
+                boolean moved = false;
+                int top = rows.getFirstVisiblePosition();
+                for (int i = 0; i < rows.getChildCount(); i++) {
+                    String key = adapter.key(top + i);
+                    if (key == null) continue;
+                    View row = rows.getChildAt(i);
+                    Integer from = stood.get(key);
+                    if (from != null && from == row.getTop()) continue;
+                    moves.put(row, from == null ? null : from - row.getTop());
+                    moved |= from != null;
+                }
+                // A page of other chats altogether is not a chat that moved.
+                if (moved) features.reorder(moves);
                 return true;
             }
         });
@@ -1925,7 +1970,9 @@ final class NativeInboxView {
                 || !rows.nearEnd(dp(LatestButton.SIZE_DP)));
         if (chat && !window && (!away || seenNewest == null)) seenNewest = list.get(0).id;
         down.count(away && !window ? arrivedSince(list) : 0);
-        showAction(down, away && choosing == null);
+        boolean shown = away && choosing == null;
+        if (shown && down.getVisibility() != View.VISIBLE && features != null) features.pop(down);
+        showAction(down, shown);
     }
 
     /** Messages of others above the one that was newest at the bottom, or 0 when that one is not loaded. */
@@ -2348,7 +2395,8 @@ final class NativeInboxView {
         MessageOverlay open = overlay;
         overlay = null;
         if (open != null) {
-            ((ViewGroup) open.getParent()).removeView(open);
+            ViewGroup over = (ViewGroup) open.getParent();
+            if (features != null) features.fadeOut(over, open); else over.removeView(open);
             screen.setImportantForAccessibility(screenAccessibility);
             if (features != null) features.dim(false);
         }
