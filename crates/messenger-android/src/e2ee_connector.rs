@@ -478,6 +478,8 @@ pub(crate) struct E2eeControl {
     /// Groups whose member list the web session saw change, by thread id; true when
     /// someone was removed. Kept across connections until the client takes them.
     group_notes: Mutex<BTreeMap<String, bool>>,
+    /// The chat last opened on the screen, whatever its kind.
+    facing: Mutex<Option<String>>,
     /// Ends the client's wait, for a command just queued.
     pub(crate) waker: Waker,
 }
@@ -485,7 +487,7 @@ pub(crate) struct E2eeControl {
 impl E2eeControl {
     pub(crate) fn new() -> Self {
         Self { commands: Mutex::new(VecDeque::new()), stop: AtomicBool::new(false), finished: AtomicBool::new(false),
-            store: Mutex::new(None), group_notes: Mutex::default(), waker: Waker::new() }
+            store: Mutex::new(None), group_notes: Mutex::default(), facing: Mutex::default(), waker: Waker::new() }
     }
 
     /// Where the chat keys are kept, once the encrypted client opened it.
@@ -496,6 +498,14 @@ impl E2eeControl {
 }
 
 impl Shared {
+    /// `thread` is open on the screen: whom a message there goes to is looked up before one is written.
+    pub(crate) fn face(&self, thread: &str) {
+        let mut facing = lock(&self.e2ee.facing);
+        if facing.as_deref() == Some(thread) { return; }
+        *facing = Some(thread.to_owned());
+        self.e2ee.waker.wake();
+    }
+
     /// Accepts the registration request only when the device is not registered and no request is
     /// pending. The phase moves to `registering` at once, so a second tap is refused.
     pub(crate) fn request_e2ee_registration(&self) -> bool {
@@ -1209,6 +1219,19 @@ impl Chat {
         let from_me = sender == account;
         let participant = (matches!(self, Self::Group(_)) && !from_me).then(|| format!("{sender}@msgr"));
         MessageKey { remote_jid: None, from_me: Some(from_me), id: Some(id.to_owned()), participant }
+    }
+}
+
+/// The encrypted chat `thread`, when a message could go there as it stands.
+fn ready_chat(store: &InboxStore, account: &str, thread: &str) -> Option<Chat> {
+    let route = {
+        let _writer = web_connector::inbox_write_lock();
+        store.thread_route(account, thread).ok()?
+    };
+    if route.held.is_some() || route.blocked { return None; }
+    match route.peer {
+        ThreadPeer::Itself => Some(Chat::Person(account.to_owned())),
+        peer => Chat::of(peer, thread),
     }
 }
 
@@ -2605,6 +2628,8 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
     let mut online_since: Option<std::time::Instant> = None;
     let mut hosts = media::DownloadHosts::default();
     let mut devices_asked: Option<std::time::Instant> = None;
+    // The chat already looked up for on this connection.
+    let mut faced: Option<String> = None;
     loop {
         if stopping(shared) { let _ = client.close(); lock(&shared.status).e2ee.phase = E2eePhase::Off; return Ended::Finished; }
         // Before anything queued is sealed, so it uses a list and key that fit.
@@ -2626,6 +2651,17 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
             && devices_asked.is_none_or(|at| at.elapsed() >= DEVICES_AGAIN) {
             devices_asked = Some(std::time::Instant::now());
             client.look_up_other_devices(DEVICES_WAIT);
+        }
+        // A send that is waiting asks by itself, and first.
+        if online_since.is_some() && shared.sending_allowed() && lock(&shared.e2ee.commands).is_empty() {
+            let facing = lock(&shared.e2ee.facing).clone();
+            if facing != faced && let Some(thread) = facing.as_deref() {
+                if sink.store.is_none() { sink.store = open_inbox(shared, inbox, account); }
+                if let Some(chat) = sink.store.as_ref().and_then(|store| ready_chat(store, account, thread)) {
+                    client.look_up_recipients(chat.address(), DEVICES_WAIT);
+                }
+                faced = facing;
+            }
         }
         // Written only when it changed: a write wakes the app.
         let others = client.other_devices();

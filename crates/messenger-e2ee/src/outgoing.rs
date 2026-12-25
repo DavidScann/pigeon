@@ -291,6 +291,25 @@ impl<T: Transport> Client<T> {
         self.other_devices()
     }
 
+    /// Learns the devices of `peer`, named as in [`Client::send_text`], and our own, so that the next
+    /// message there does not wait for them. Reads only: no session is started and no key is taken.
+    pub fn look_up_recipients(&mut self, peer: &str, timeout: Duration) -> bool {
+        let Some(chat) = group::chat(peer).filter(|_| self.is_online()) else { return false };
+        let own_user = self.device.account_id().to_string();
+        let in_group = chat.server == GROUP_SERVER;
+        let users = if in_group {
+            match self.group_members(&chat, timeout) {
+                Ok(members) if members.contains(&own_user) => members,
+                _ => return false,
+            }
+        } else {
+            let mut users = vec![chat.user.clone()];
+            if chat.user != own_user { users.push(own_user); }
+            users
+        };
+        self.lookup_devices(&users, in_group, timeout).is_ok()
+    }
+
     /// Makes the sends inside `send` state `timer` beside their content. Reactions, edits and
     /// unsends never state it. `None` leaves every byte as without this call.
     pub fn timed<R>(&mut self, timer: Option<Disappearing>, send: impl FnOnce(&mut Self) -> R) -> R {

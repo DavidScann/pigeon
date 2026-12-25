@@ -37,6 +37,7 @@ impl Shared {
     }
 
     pub(super) fn route_revision(&self, thread: String) -> u64 {
+        self.face(&thread);
         lock(&self.routes).observe(thread)
     }
 

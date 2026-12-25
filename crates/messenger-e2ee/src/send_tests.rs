@@ -1099,3 +1099,16 @@ fn whether_we_have_another_device_is_known_only_after_a_lookup() {
         assert!(sent_messages(&h).is_empty(), "a lookup only reads");
     }
 }
+
+#[test]
+fn a_chat_looked_up_when_opened_sends_without_asking_again() {
+    let mut h = online_with(server_with(&[2], &[3]));
+    assert!(h.client.look_up_recipients(PEER, WAIT));
+    let asked = iq_count(&h, "fbid:devices");
+    assert_eq!(asked, 1);
+    assert!(sent_messages(&h).is_empty(), "looking up sends no message");
+    assert!(h.client.look_up_recipients(PEER, WAIT));
+    confirmed(&h.client.send_text(PEER, "hello", WAIT).outcome);
+    assert_eq!(iq_count(&h, "fbid:devices"), asked);
+    assert_eq!(open_all(&h, &sent_messages(&h)[0]).len(), 2);
+}
