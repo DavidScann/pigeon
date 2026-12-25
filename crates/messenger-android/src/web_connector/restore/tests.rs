@@ -51,6 +51,7 @@ impl Fixture {
         if let Some(kept) = kept {
             keys.history_device().write(kept.to_string().as_bytes()).unwrap();
         }
+        keys.history_compared(COMPARED, CHAT).write(b"1").unwrap();
         shared.load_restore();
         let fixture = Self { shared, server, keys, dir };
         let mut store = fixture.store();
@@ -160,6 +161,37 @@ fn a_chat_fills_from_the_storage_and_keeps_what_it_has() {
     assert_eq!(rows(&fixture).len(), 4);
     assert_eq!(fixture.shared.ask_sealed(CHAT, 0, now).0, Older::Complete);
     assert_eq!(fixture.server.asked().len(), 2);
+}
+
+#[test]
+fn what_an_earlier_version_left_out_comes_back_once() {
+    let fixture = Fixture::new(Some(kept(true)));
+    fixture.keys.history_compared(COMPARED, CHAT).erase().unwrap();
+    let saved = |id: &str, at: u64| InboxMessage { id: id.into(), thread_id: CHAT.into(), sender_id: FRIEND.into(), body: "saved".into(), timestamp_ms: at };
+    persist_expiring(&mut fixture.store(), ACCOUNT, &[], &[saved("50", 50_000), saved("30", 30_000)], (&[], 0), &mut 0, "test").unwrap();
+    let pages = || {
+        fixture.server.answer(answer(vec![record("50", FRIEND, 50_000, &words("x")), record("45", FRIEND, 45_000, &words("left out"))], Some(40_000)));
+        fixture.server.answer(answer(vec![record("35", FRIEND, 35_000, &words("left out")), record("30", FRIEND, 30_000, &words("x"))], Some(30_000)));
+    };
+    let reference = || {
+        let payload: Value = serde_json::from_str(fixture.asked()["restore_payload_strings"][0].as_str().unwrap()).unwrap();
+        payload["success"]["reference_timestamp"].as_str().unwrap().parse::<u64>().unwrap()
+    };
+    // Stopped halfway, it starts over.
+    fixture.server.answer(answer(vec![record("50", FRIEND, 50_000, &words("x"))], Some(40_000)));
+    assert_eq!(fixture.page(), Older::Failed);
+    lock(&fixture.shared.restore).chats.clear();
+    pages();
+    assert_eq!(fixture.page(), Older::Loaded);
+    assert_eq!(fixture.server.asked().len(), 4);
+    assert_eq!(reference(), 40_000);
+    let ids = fixture.store().history_page(ACCOUNT, CHAT, None, 50).unwrap().messages.into_iter().map(|row| row.id).collect::<HashSet<_>>();
+    assert_eq!(ids, ["50", "45", "35", "30"].map(String::from).into());
+    // In a later session it goes on from the oldest.
+    lock(&fixture.shared.restore).chats.clear();
+    fixture.server.answer(answer(vec![], None));
+    assert_eq!(fixture.page(), Older::Complete);
+    assert_eq!(reference(), 31_000);
 }
 
 #[test]

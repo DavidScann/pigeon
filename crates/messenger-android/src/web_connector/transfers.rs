@@ -100,7 +100,7 @@ impl Shared {
             }
             self.fetch_sealed(thread.to_owned(), id.to_owned(), false, |host, media, payload| {
                 refused(host.fetch(media, payload, &target))
-            })
+            }, |address| refused(plain_fetch(address, &target)))
         } else {
             self.plain_checked(thread, id, kind.0, Some(token), |url| refused(plain_fetch(url, &target)))
         };

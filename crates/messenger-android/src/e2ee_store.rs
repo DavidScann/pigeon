@@ -117,6 +117,13 @@ impl EncryptedFileStore {
         Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone() }
     }
 
+    /// Says that what is saved of a chat was compared with the secure storage once. A higher
+    /// `revision` has every chat compared again.
+    pub(crate) fn history_compared(&self, revision: u32, thread: &str) -> Self {
+        let name = format!("{}-compared-{revision}", Self::media_name(&self.account, thread));
+        Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone() }
+    }
+
     /// Neither a thread ID nor the route becomes a path component. The name also
     /// binds the sealed contents to this specific account, route and conversation.
     #[cfg(any(target_os = "android", feature = "host-jni", test))]

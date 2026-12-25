@@ -26,6 +26,11 @@ use std::collections::{HashMap, HashSet};
 const PAGE: u32 = 50;
 /// Most pages asked for in a row when none of them has anything to show.
 const MAX_PAGES: usize = 6;
+/// Raise this when more kinds of messages can be read than before: the pages already read of
+/// each chat are then read once more, for what was left out of them.
+const COMPARED: u32 = 1;
+/// Most pages read again of one chat.
+const MAX_COMPARED: usize = 60;
 /// How soon a failed page can be asked for again.
 const COOL_DOWN: Duration = Duration::from_secs(5);
 /// A PIN in Messenger is six digits.
@@ -411,13 +416,20 @@ impl Shared {
         let (ids, (inbox, account)) = (self.restore_ids.get().ok_or(None)?, self.inbox.get().ok_or(None)?);
         let mut store = { let _writer = inbox_write_lock(); InboxStore::open(inbox, account).map_err(|_| None)? };
         let name = store.sealed_name(account, thread).ok().flatten().ok_or(None)?;
+        let oldest = store.oldest_message_ms(account, thread).map_err(|_| None)?;
+        let compared = self.e2ee.chat_store().map(|store| store.history_compared(COMPARED, thread));
+        // From the newest message down to the oldest saved one, the first time.
+        let mut comparing = before_ms.is_none() && oldest.is_some()
+            && compared.as_ref().is_some_and(|file| matches!(file.read(), Ok(None)));
         // Messages that came live have their time in whole seconds.
-        let mut before = match before_ms {
-            Some(before) => before,
-            None => store.oldest_message_ms(account, thread).map_err(|_| None)?.map_or_else(wall_ms, |oldest| oldest + 1_000),
+        let mut before = match (before_ms, oldest) {
+            (Some(before), _) => before,
+            (None, Some(oldest)) if !comparing => oldest + 1_000,
+            _ => wall_ms(),
         };
         let chat = Thread { owner_id: account, id: &name.id, is_group: name.group };
-        for _ in 0..MAX_PAGES {
+        let (mut read_again, mut empty) = (0, 0);
+        while empty < MAX_PAGES && read_again < MAX_COMPARED {
             if self.stop.load(Ordering::Acquire) {
                 return Err(Some(Trouble::NoAnswer));
             }
@@ -436,9 +448,19 @@ impl Shared {
                 lock(&self.status).e2ee.note_detail(&format!("restore: storage: {step} {code}"));
                 Some(Trouble::NoAnswer)
             })?;
+            let below = page.before_ms.is_none_or(|next| oldest.is_none_or(|oldest| next <= oldest));
             match page.before_ms {
-                Some(next) if saved == 0 => before = next,
-                next => return Ok(next),
+                Some(next) if comparing && !below => (before, read_again) = (next, read_again + 1),
+                next => {
+                    if comparing && let Some(file) = &compared {
+                        let _ = file.write(b"1");
+                    }
+                    comparing = false;
+                    match next {
+                        Some(next) if saved == 0 => (before, empty) = (next, empty + 1),
+                        next => return Ok(next),
+                    }
+                }
             }
         }
         Ok(Some(before))

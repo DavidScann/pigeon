@@ -685,9 +685,8 @@ impl Shared {
     /// Resolve against the live account before any CDN transfer. HTTP runs on
     /// the requesting worker so a slow download never stalls the message pump.
     pub(crate) fn download(&self, thread: String, id: String) -> Option<Zeroizing<Vec<u8>>> {
-        let rx = self.queue_download(thread, id.clone(), std::time::Instant::now())?;
-        let (conn, kind, payload) = rx.recv_timeout(DOWNLOAD_WAIT).ok()?;
-        self.with_renewal(&id, &payload, false, |payload| conn.download(kind, payload).map(Zeroizing::new))
+        self.fetch_sealed(thread, id, false, |host, kind, payload| host.download(kind, payload).map(Zeroizing::new),
+            |address| media::plain_attachment(address).map(Zeroizing::new))
     }
 
     /// One download, and a second one from a fresh address when the first has run out and this
@@ -695,6 +694,7 @@ impl Shared {
     /// erased its descriptor, and gets nothing.
     fn with_renewal<T>(&self, id: &str, payload: &[u8], still: bool, mut fetch: impl FnMut(&[u8]) -> Option<T>) -> Option<T> {
         if stopping(self) { return None; }
+        media::clear_status();
         if let Some(out) = self.while_kept(id, payload, || fetch(payload)) { return Some(out); }
         let status = media::last_status();
         if stopping(self) { return None; }
@@ -713,16 +713,25 @@ impl Shared {
     }
 
     /// [`download`](Self::download) through whatever `fetch` does with the host and descriptor. A
-    /// message unsent or removed while it ran erased its descriptor, and gets nothing.
+    /// message unsent or removed while it ran erased its descriptor, and gets nothing. `named` fetches
+    /// a sticker that has no file of its own, from its public address.
     pub(crate) fn fetch_sealed<T>(
         &self,
         thread: String,
         id: String,
         still: bool,
         mut fetch: impl FnMut(&media::DownloadHost, MediaKind, &[u8]) -> Option<T>,
+        named: impl FnOnce(&str) -> Option<T>,
     ) -> Option<T> {
         let rx = self.queue_download(thread, id.clone(), std::time::Instant::now())?;
         let (conn, kind, payload) = rx.recv_timeout(DOWNLOAD_WAIT).ok()?;
+        if kind == MediaKind::Sticker && !media::has_file(&payload) {
+            if stopping(self) { return None; }
+            let address = self.named_sticker(&payload)?;
+            let out = self.while_kept(&id, &payload, || named(&address));
+            if out.is_none() { lock(&self.status).e2ee.note_detail("sticker: picture not fetched"); }
+            return out;
+        }
         self.with_renewal(&id, &payload, still, |payload| fetch(&conn, kind, payload))
     }
 
@@ -785,7 +794,7 @@ impl Shared {
         if !named { return None; }
         self.fetch_sealed(thread, id, true, |host, kind, payload| {
             if kind == MediaKind::Video { host.poster(payload).map(Zeroizing::new) } else { None }
-        })
+        }, |_| None)
     }
 
     /// The size the saved descriptor states. One local read, like the thumbnail.

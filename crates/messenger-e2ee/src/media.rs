@@ -155,7 +155,7 @@ struct Descriptor<'a> {
     path: &'a str,
 }
 
-fn field(data: &[u8], number: u32) -> Option<&[u8]> {
+pub(crate) fn field(data: &[u8], number: u32) -> Option<&[u8]> {
     let mut reader = Reader::new(data, Limits::default()).ok()?;
     let mut found = None;
     while let Some(f) = reader.next_field().ok()? {
@@ -232,9 +232,20 @@ std::thread_local! {
     static ANSWERED: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
 }
 
+/// Before a file is asked for, so that [`last_status`] speaks of this one: a descriptor that
+/// names no file makes no request at all.
+pub fn clear_status() {
+    ANSWERED.set(0);
+}
+
 /// The status a download host gave this thread's last request, and 0 when it gave none.
 pub fn last_status() -> u16 {
     ANSWERED.get()
+}
+
+/// Whether a saved descriptor names a file of its own that can be fetched.
+pub fn has_file(payload: &[u8]) -> bool {
+    descriptor(payload).is_some()
 }
 
 /// Whether a saved video descriptor points at a still that can be fetched.
@@ -528,6 +539,17 @@ fn network() -> Option<Client> {
         .timeout(Duration::from_secs(20))
         .build()
         .ok()
+}
+
+/// Hand a sealed request to its relay, without anything that says whose it is. A relay that
+/// could not be reached is tried once more; the request only reads.
+pub fn through_relay(sealed: &crate::unlinked::Sealed) -> Result<Vec<u8>, crate::unlinked::Trouble> {
+    use crate::unlinked::{MAX_ANSWER, RELAY, Trouble};
+    let send = || network()?.post(RELAY).header("Content-Type", "message/ohttp-req")
+        .header("Origin", "https://www.facebook.com").body(sealed.bytes.clone()).send().ok();
+    let response = send().or_else(send).ok_or(Trouble::Relay(0))?;
+    let status = response.status().as_u16();
+    bounded(response, MAX_ANSWER).ok_or(Trouble::Relay(status))
 }
 
 fn bounded(response: Response, max: usize) -> Option<Vec<u8>> {
