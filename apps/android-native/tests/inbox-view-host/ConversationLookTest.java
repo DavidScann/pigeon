@@ -384,11 +384,23 @@ public final class ConversationLookTest {
                     own ? null : "Ada", false, NativeInbox.KIND_BUMPED, false, false, null, to(one[1], one[2], "first"),
                     false, null));
             LinearLayout row = chat.row(0);
-            check(("↪ " + one[3]).contentEquals(identity(row).getText()), one[3]);
-            check("Bumped a message.".contentEquals(body(row).getText())
-                    && "first".contentEquals(quote(row).getText()), "a bump quotes what it brings up");
-            check(quote(row).performClick() && chat.opened.size() == 1, "and leads to it");
+            check(one[3].contentEquals(identity(row).getText()), one[3]);
+            check("first".contentEquals(body(row).getText()) && quote(row).getVisibility() == View.GONE,
+                    "a bump is what it brings up, not a quote of it");
+            check(body(row).performClick() && chat.opened.size() == 1 && identity(row).performClick()
+                    && chat.opened.size() == 2, "and leads to it where it is not among the rows");
+            check(body(row).performLongClick() && chat.held.size() == 1 && "r".equals(chat.held.get(0).id),
+                    "a long press is about the bump");
         }
+        // The original is here: the whole of it is shown, though the excerpt is cut.
+        NativeInbox.Message bump = new NativeInbox.Message("r", GROUP, OWNER, "", 2 * MINUTE, null, null, null, false, -1,
+                null, false, NativeInbox.KIND_BUMPED, false, false, null, to("bo", "Bo", "the wh…"), false, null);
+        Chat near = new Chat(said("target", "bo", "Bo", MINUTE, "the whole of it"), bump);
+        LinearLayout again = near.row(1);
+        check("the whole of it".contentEquals(body(again).getText()), "the original itself, once more");
+        check(body(again).performLongClick() && "r".equals(near.held.get(0).id), "still held as the bump");
+        Chat gone = new Chat(message("target", "bo", "Bo", MINUTE, "", true, null, null, null), bump);
+        check("the wh…".contentEquals(body(gone.row(1)).getText()), "an unsent original is not drawn as ours");
         check(NativeInbox.Message.unshown(NativeInbox.KIND_BUMPED) && !NativeInbox.Message.unshown(NativeInbox.KIND_GIF)
                 && "You bumped a message.".equals(NativeInbox.Message.sentLine(NativeInbox.KIND_BUMPED, "You"))
                 && "Ada bumped a message.".equals(NativeInbox.Message.sentLine(NativeInbox.KIND_BUMPED, "Ada"))

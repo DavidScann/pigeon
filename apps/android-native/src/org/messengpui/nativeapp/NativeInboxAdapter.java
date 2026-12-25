@@ -1116,7 +1116,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             String answered = reference == null ? null : replyLine(message, reference, own, author);
             // The line that says who answered whom already names the sender.
             String found = selected ? (quoted ? "Original · " : "Match · ") + author : "";
-            String heading = answered != null ? (found.isEmpty() ? "" : found + "\n") + "↪ " + answered
+            String heading = answered != null ? (found.isEmpty() ? "" : found + "\n") + (message.kind == NativeInbox.KIND_BUMPED ? "" : "↪ ") + answered
                     : selected ? found : showName ? author : "";
             identity.setVisibility(heading.isEmpty() ? View.GONE : View.VISIBLE);
             identity.setText(heading);
@@ -1130,51 +1130,58 @@ final class NativeInboxAdapter extends BaseAdapter {
             // The time stays in the middle of the screen.
             date.setPaddingRelative(Math.max(0, end - side), dp(10), Math.max(0, side - end), dp(7));
             bindPicture(message, theirs && (next == null || next.event() || startsRun(next, message)));
-            boolean blue = own && !message.unsent && !selected;
-            boolean attachment = features != null && !message.unsent && message.kind != NativeInbox.KIND_TEXT
-                    && !NativeInbox.Message.unshown(message.kind);
-            long mediaStamp = attachment ? features.mediaStamp(message) : 0;
+            // A bump is the message it brings up, once more, as in Messenger. One that is not among the rows here
+            // is told by its words.
+            boolean brought = reference != null && message.kind == NativeInbox.KIND_BUMPED && fromOwner != null;
+            NativeInbox.Message original = brought ? among(reference.id) : null;
+            NativeInbox.Message said = original == null || original.unsent ? message : original;
+            if (brought) quote.setVisibility(View.GONE);
+            boolean blue = own && !said.unsent && !selected;
+            boolean attachment = features != null && !said.unsent && said.kind != NativeInbox.KIND_TEXT
+                    && !NativeInbox.Message.unshown(said.kind);
+            long mediaStamp = attachment ? features.mediaStamp(said) : 0;
             int count = (int)(mediaStamp & 63);
             // A non-media rebind must also unregister the old media key.
             preview.fallback = null;
-            boolean previewed = features != null && features.preview(preview, message, dp(260), mediaStamp) && attachment;
+            boolean previewed = features != null && features.preview(preview, said, dp(260), mediaStamp) && attachment;
             if (!previewed) { preview.setTag(null); preview.setVisibility(View.GONE); }
             // A file is a card with its name. An encrypted one keeps that name as its text; a plain one keeps a
             // caption there.
-            boolean filed = attachment && message.kind == NativeInbox.KIND_DOCUMENT && count <= 1
+            boolean filed = attachment && said.kind == NativeInbox.KIND_DOCUMENT && count <= 1
                     && features.namesFiles();
-            boolean named = filed && message.body != null && !message.id.startsWith("mid.");
-            String caption = named || message.body == null ? "" : message.body;
+            boolean named = filed && said.body != null && !said.id.startsWith("mid.");
+            String caption = named || said.body == null ? "" : said.body;
             // Keep the file count visible even when the first photo replaces its label.
             // One sound plays in its own bubble. Several attachments are still chosen from a list.
             boolean voiced = attachment && count <= 1 && features.playsVoice()
-                    && (message.kind == NativeInbox.KIND_VOICE || message.kind == NativeInbox.KIND_AUDIO);
-            boolean available = attachment && !voiced && (message.kind != NativeInbox.KIND_OTHER || count > 0);
+                    && (said.kind == NativeInbox.KIND_VOICE || said.kind == NativeInbox.KIND_AUDIO);
+            boolean available = attachment && !voiced && (said.kind != NativeInbox.KIND_OTHER || count > 0);
             // Data saving may have left the picture for a tap.
             boolean waits = previewed && features.waitsForTap(preview);
             String action = count > 1 ? count + " attachments · Tap to choose"
                     : available ? "Tap to open" : "Preview unavailable";
-            boolean located = message.kind == NativeInbox.KIND_LOCATION || message.kind == NativeInbox.KIND_LIVE_LOCATION;
-            ReadableContent.Place shared = located && !message.unsent ? ReadableContent.Place.parse(message.place) : null;
-            ReadableContent.Poll asked = message.kind == NativeInbox.KIND_POLL && !message.unsent
-                    ? ReadableContent.Poll.parse(message.pollText) : null;
-            ReadableContent.Contact person = message.kind == NativeInbox.KIND_CONTACT && !message.unsent
-                    ? ReadableContent.Contact.parse(message.contact) : null;
+            boolean located = said.kind == NativeInbox.KIND_LOCATION || said.kind == NativeInbox.KIND_LIVE_LOCATION;
+            ReadableContent.Place shared = located && !said.unsent ? ReadableContent.Place.parse(said.place) : null;
+            ReadableContent.Poll asked = said.kind == NativeInbox.KIND_POLL && !said.unsent
+                    ? ReadableContent.Poll.parse(said.pollText) : null;
+            ReadableContent.Contact person = said.kind == NativeInbox.KIND_CONTACT && !said.unsent
+                    ? ReadableContent.Contact.parse(said.contact) : null;
             // A card says what came; the bubble then holds only words the sender typed with it.
             boolean carded = shared != null || asked != null || person != null || filed;
             String shown = previewed || voiced || carded ? caption
-                    : message.unsent ? message.unsentNotice(own) : message.display();
+                    : said.unsent ? said.unsentNotice(own)
+                    : brought && said == message ? excerpt(reference) : said.display();
             if (attachment && !voiced && !filed && (!previewed || count > 1)) shown += (shown.isEmpty() ? "" : "\n") + action;
             // A card stands in for text that is not there: no bubble with its label above it.
-            boolean onlyCard = (message.card != null && !message.unsent && !attachment || carded) && caption.isEmpty();
+            boolean onlyCard = (said.card != null && !said.unsent && !attachment || carded) && caption.isEmpty();
             body.setVisibility((previewed || voiced) && shown.isEmpty() || onlyCard ? View.GONE : View.VISIBLE);
             // One to three emoji and nothing else: large, with no bubble. An implementation choice.
-            boolean big = message.kind == NativeInbox.KIND_TEXT && !message.unsent && EmojiText.isBig(message.display());
+            boolean big = said.kind == NativeInbox.KIND_TEXT && !said.unsent && EmojiText.isBig(said.display());
             // An unsent message is an outline. A reply is ringed in the row's color, to stand off what it quotes.
             bubble.setColor(big ? 0 : blue ? accent : selected ? palette.selectionBubble
-                    : message.unsent ? 0 : palette.incoming);
+                    : said.unsent ? 0 : palette.incoming);
             // Only a theme has fills of its own, and only for a bubble that would have had a usual one.
-            ThemeLook.Fill fill = look == null || big || message.unsent || selected ? null
+            ThemeLook.Fill fill = look == null || big || said.unsent || selected ? null
                     : blue ? look.own : own ? null : look.other;
             bubble.shade(fill == null ? null : blue ? ownShade : otherShade);
             if (fill != null) {
@@ -1185,27 +1192,27 @@ final class NativeInboxAdapter extends BaseAdapter {
                 links = null;
             }
             matched = selected;
-            ringed = reference != null && !big;
-            if (message.unsent) bubble.setStroke(dp(1), palette.divider);
+            ringed = reference != null && !brought && !big;
+            if (said.unsent) bubble.setStroke(dp(1), palette.divider);
             paint();
-            body.setTypeface(message.unsent ? italic : plain);
-            body.setTextSize(big ? 16 * EmojiText.bigScale(message.hotEmoji) : 16);
-            CharSequence text = features == null || message.unsent ? shown : features.links(shown);
-            if (message.mentions != null && !message.unsent && shown.startsWith(caption)) {
-                text = MentionStyle.marked(text, caption.length(), message.mentions);
+            body.setTypeface(said.unsent ? italic : plain);
+            body.setTextSize(big ? 16 * EmojiText.bigScale(said.hotEmoji) : 16);
+            CharSequence text = features == null || said.unsent ? shown : features.links(shown);
+            if (said.mentions != null && !said.unsent && shown.startsWith(caption)) {
+                text = MentionStyle.marked(text, caption.length(), said.mentions);
             }
             body.setText(text);
-            if (features != null && !message.unsent) features.addresses(body);
+            if (features != null && !said.unsent) features.addresses(body);
             // An unsent message is a notice, not text: quieter than the rest.
             body.setTextColor(fill != null ? fill.ink
-                    : blue ? inkOnAccent() : message.unsent ? palette.muted : palette.ink);
+                    : blue ? inkOnAccent() : said.unsent ? palette.muted : palette.ink);
             // How far our message got, in words: the line a tap shows, and the last thing TalkBack says.
-            String reached = !own || message.unsent ? null
+            String reached = !own || said.unsent ? null
                     : NativeE2eeText.reached(message.seenBy, message.seen, message.delivered);
             String told = reached == null ? "" : ". " + reached;
             body.setContentDescription(showName ? null : author + ". " + shown + told);
-            bindVoice(message, voiced, blue, selected, showName ? "" : author + ". ", told);
-            String pictured = previewed ? (showName ? "" : author + ". ") + kindLabel(message.wordKind())
+            bindVoice(said, voiced, blue, selected, showName ? "" : author + ". ", told);
+            String pictured = previewed ? (showName ? "" : author + ". ") + kindLabel(said.wordKind())
                     + (caption.isEmpty() ? "" : ". " + caption) + ". " : "";
             preview.setContentDescription(previewed ? pictured + (waits ? "Tap to load" : action) + told : null);
             if (previewed) {
@@ -1217,7 +1224,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                     preview.setContentDescription(null);
                     preview.setOnClickListener(null);
                     preview.setOnLongClickListener(null);
-                    String fallback = message.display() + "\n" + action;
+                    String fallback = said.display() + "\n" + action;
                     body.setVisibility(View.VISIBLE);
                     body.setText(fallback);
                     body.setContentDescription(showName ? null : author + ". " + fallback + told);
@@ -1268,7 +1275,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setOnClickListener(view -> {
                 if (bound != generation || body.hasSelection()) return;
                 if (features != null && features.openLink(body, downX, downY)) return;
-                if (available) features.openMedia(message);
+                if (available) features.openMedia(said);
+                else if (brought && said == message) openReply.accept(reference);
                 else if (features != null && !own && !message.unsent
                         && NativeInbox.Message.opensOnce(message.kind)) features.openOnce(message);
                 else if (fromOwner == null) actions.accept(message);
@@ -1283,11 +1291,11 @@ final class NativeInboxAdapter extends BaseAdapter {
             preview.setOnClickListener(!previewed ? null : view -> {
                 if (bound != generation) return;
                 if (!features.waitsForTap(preview)) {
-                    features.openMedia(message);
+                    features.openMedia(said);
                     return;
                 }
-                features.loadNow(message);
-                features.preview(preview, message, dp(260), mediaStamp);
+                features.loadNow(said);
+                features.preview(preview, said, dp(260), mediaStamp);
                 preview.setContentDescription(pictured + action + told);
             });
             preview.setOnLongClickListener(!previewed ? null : view -> {
@@ -1299,11 +1307,11 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (bound == generation) actions.accept(message);
             });
             reaction.setClickable(emoji != 0);
-            bindCard(message, own, selected, showName ? "" : author + ". ", told);
-            bindReadable(message, shared, asked, person, filed ? named ? message.body.trim() : "" : null, available, selected,
+            bindCard(said, own, selected, showName ? "" : author + ". ", told);
+            bindReadable(said, shared, asked, person, filed ? named ? said.body.trim() : "" : null, available, selected,
                     showName ? "" : author + ". ", told);
-            bindForward(message, own, previewed ? preview : filed ? readable
-                    : message.card != null && !message.unsent ? card : null);
+            bindForward(said, own, previewed ? preview : filed ? readable
+                    : said.card != null && !said.unsent ? card : null);
         }
 
         /** Beside a picture, a file or a link's card, on the side where its row has room, as in Messenger. */
@@ -1407,11 +1415,11 @@ final class NativeInboxAdapter extends BaseAdapter {
             readable.setOnClickListener(!on || fromOwner == null && file == null ? null : view -> {
                 if (bound != generation) return;
                 if (file != null && opens) features.openMedia(message);
-                else if (fromOwner != null) toggleDetail(message.id);
+                else if (fromOwner != null) toggleDetail(container.bound.id);
             });
             readable.setOnLongClickListener(!on ? null : view -> {
                 if (bound != generation) return false;
-                actions.accept(message);
+                actions.accept(container.bound);
                 return true;
             });
             readable.setClickable(on && (fromOwner != null || file != null));
@@ -1439,11 +1447,11 @@ final class NativeInboxAdapter extends BaseAdapter {
             features.voiceBubble(voice, message, said, told);
             long bound = generation;
             voice.setOnClickListener(view -> {
-                if (bound == generation) toggleDetail(message.id);
+                if (bound == generation) toggleDetail(container.bound.id);
             });
             View.OnLongClickListener hold = view -> {
                 if (bound != generation) return false;
-                actions.accept(message);
+                actions.accept(container.bound);
                 return true;
             };
             for (View part : new View[] {voice, voice.play, voice.speed}) part.setOnLongClickListener(hold);
@@ -1454,8 +1462,7 @@ final class NativeInboxAdapter extends BaseAdapter {
          * gives no reply for it. {@code line} is what the heading above says.
          */
         private void bindQuote(NativeInbox.Message message, Reply reference, String line) {
-            String excerpt = reference == null ? "" : reference.excerpt.isEmpty() ? "Attachment"
-                    : reference.excerpt.replace('\n', ' ');
+            String excerpt = excerpt(reference);
             quote.setVisibility(reference == null ? View.GONE : View.VISIBLE);
             quote.setText(excerpt);
             long bound = generation;
@@ -1529,12 +1536,12 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (bound != generation) return;
                 if (shown.openable()) { if (features != null) features.open(shown.url); }
                 else if (fromOwner != null) {
-                    toggleDetail(message.id);
+                    toggleDetail(container.bound.id);
                 }
             });
             card.setOnLongClickListener(view -> {
                 if (bound != generation) return false;
-                actions.accept(message);
+                actions.accept(container.bound);
                 return true;
             });
         }
@@ -1829,6 +1836,16 @@ final class NativeInboxAdapter extends BaseAdapter {
                 : fromOwner == null && !reference.sender.isEmpty() ? reference.sender : null;
         if (name == null) return author + did + "a message";
         return author + did + name + (bumped ? "'s message" : "");
+    }
+
+    private static String excerpt(Reply reference) {
+        return reference == null ? "" : reference.excerpt.isEmpty() ? "Attachment" : reference.excerpt.replace('\n', ' ');
+    }
+
+    /** The message with this ID where it is one of the rows here, or null. */
+    private NativeInbox.Message among(String id) {
+        for (NativeInbox.Message one : messages) if (one.id.equals(id)) return one;
+        return null;
     }
 
     /** The first letter of a name, shown where there is no picture. */

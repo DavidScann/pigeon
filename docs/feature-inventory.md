@@ -94,7 +94,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Voice message transcription | **no** | ref “Transcribe” | outside |
 | Files received | **yes**: a card with name and size; up to 100 MB; over 8 MB from a private file | `MediaTransfer.java` | live |
 | View-once photos and videos | **partly**: encrypted chats; sending seen live (Messenger shows "View photo"), opening a received one tested offline only, up to 32 MiB; none in plain chats | `ViewOnceScreen.java`, `e2ee_connector.rs` | live |
-| Received location and live location | **partly**: a card with “Open in maps”, in plain chats only when the address is in the one known form; no map picture, and a live one is not followed | `ReadableCard.java`, `inbox_readable.rs`, `incoming.rs` | live, facts |
+| Received location and live location | **partly**: a card with “Open in maps”, in plain chats only when the address is in the one known form; a pinned one from Messenger seen live December 25 in an encrypted chat; no map picture, and a live one is not followed | `ReadableCard.java`, `inbox_readable.rs`, `incoming.rs` | live, facts |
 | Received contact card | **partly**: one of the two forms in encrypted chats, with call, email and Add to contacts; the other keeps a line | `ReadableContent.java`, `readable.rs` | live, facts |
 | Several photos sent together in one bubble | **yes**: photos and videos of one sender within two minutes | `PhotoRuns.java`, `PhotoGridRow.java` | — |
 | Disappearing messages honoured | **partly**: encrypted chats; only timers learned from received messages | `NativeInboxView.java:2320` | live |
