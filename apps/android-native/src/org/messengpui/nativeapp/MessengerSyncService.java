@@ -7,6 +7,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -36,8 +38,6 @@ public final class MessengerSyncService extends Service {
     private static final long RETRY_FIRST_MS = 10_000, RETRY_MAX_MS = 300_000, STOP_GRACE_MS = 3_000;
     /** New messages are read this many at a time, and so many times in one look; the next look goes on. */
     private static final int QUERY_LIMIT = 50, QUERY_PAGES = 10;
-    /** Failures that waiting can fix. The others (signed out, checkpoint, changed page) need the person. */
-    private static final List<String> TRANSIENT = Arrays.asList("http", "connect", "gateway", "clock", "not_connected", "unexpected_page");
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private HandlerThread thread;
@@ -45,6 +45,8 @@ public final class MessengerSyncService extends Service {
     private boolean begun;
     private volatile boolean stopped;
     private volatile long handle;
+    /** Held while a session is taken up or shown, and while the service ends: no session outlives it. */
+    private final Object running = new Object();
 
     // Worker-thread state.
     private String account, inboxPath, lastText = "", lastSignature = "", lastReplyGate = "";
@@ -76,6 +78,16 @@ public final class MessengerSyncService extends Service {
         return true;
     }
 
+    /** The phone's network came back or changed. What waits for its turn goes now, from the shortest wait again. */
+    private final ConnectivityManager.NetworkCallback network = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network now) {
+            networkCame = true;
+            hurry();
+        }
+    };
+    private volatile boolean networkCame;
+    private boolean hearsNetwork;
+
     /** Ends the session and the notification. */
     static void stop(Context context) {
         context.stopService(new Intent(context, MessengerSyncService.class));
@@ -86,6 +98,10 @@ public final class MessengerSyncService extends Service {
         MessageNotifier.ensureChannels(this);
         activeCalls = calls;
         MessengerSyncState.nudge = nudged;
+        try {
+            getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(network);
+            hearsNetwork = true;
+        } catch (RuntimeException ignored) { /* A lost connection is then tried again at its turns only. */ }
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -146,7 +162,16 @@ public final class MessengerSyncService extends Service {
     }
 
     @Override public void onDestroy() {
-        stopped = true;
+        long session;
+        synchronized (running) {
+            stopped = true;
+            session = handle;
+            handle = 0;
+        }
+        if (hearsNetwork) {
+            hearsNetwork = false;
+            getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
+        }
         synchronized (calls) {
             if (activeCalls == calls) {
                 activeCalls = null;
@@ -156,8 +181,6 @@ public final class MessengerSyncService extends Service {
         if (MessengerSyncState.nudge == nudged) MessengerSyncState.nudge = () -> { };
         if (worker != null) worker.removeCallbacksAndMessages(null);
         NotificationReplies.abandon(this, MessengerSyncState.get().account);
-        long session = handle;
-        handle = 0;
         if (session != 0) NativeWebSession.stopNative(session);
         if (thread != null) thread.quitSafely();
         // A start that found no session or a broken one keeps saying so; the screen shows it.
@@ -238,10 +261,20 @@ public final class MessengerSyncService extends Service {
         account = owner;
         if (!MessengerSyncState.signingOut) SyncRestart.want(SyncRestartReceiver.store(preferences()), owner);
         keyUnavailable = keyFailed;
-        handle = started;
+        boolean late;
+        synchronized (running) {
+            late = stopped;
+            if (!late) {
+                handle = started;
+                MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING, started,
+                        owner, null, keyFailed));
+            }
+        }
+        if (late) {
+            NativeWebSession.stopNative(started);
+            return false;
+        }
         hear(started);
-        MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING, started,
-                owner, null, keyFailed));
         return true;
     }
 
@@ -301,7 +334,10 @@ public final class MessengerSyncService extends Service {
         wholeAt = SystemClock.elapsedRealtime();
         MessengerSyncState.Snapshot snapshot = new MessengerSyncState.Snapshot(
                 MessengerSyncState.Phase.RUNNING, handle, account, status, keyUnavailable);
-        MessengerSyncState.set(snapshot);
+        synchronized (running) {
+            if (stopped) return;
+            MessengerSyncState.set(snapshot);
+        }
         refreshNotification(status);
         NotificationReplies.tick();
         long now = SystemClock.elapsedRealtime();
@@ -366,7 +402,8 @@ public final class MessengerSyncService extends Service {
         } catch (Exception ignored) { }
         String text;
         if (phase.equals("live") || phase.equals("syncing")) { everLive = true; text = "Connected to Messenger"; }
-        else if (needsPerson(phase, error, permanent)) text = "Sign in again to keep receiving messages";
+        else if (needsPerson(phase, permanent)) text = "Sign in again to keep receiving messages";
+        else if (phase.equals("failed") && error.equals("storage")) text = "Messages can't be saved on this phone. Trying again…";
         else text = everLive ? "Reconnecting…" : "Connecting…";
         NotificationManager manager = getSystemService(NotificationManager.class);
         boolean allowed = manager != null && manager.areNotificationsEnabled();
@@ -428,21 +465,22 @@ public final class MessengerSyncService extends Service {
         }
     }
 
-    private static boolean needsPerson(String phase, String error, boolean permanent) {
-        return phase.equals("disconnected") && permanent || phase.equals("failed") && !TRANSIENT.contains(error);
+    /** Signed out, a check on the account, or another account: the session says so. Waiting can fix the rest. */
+    private static boolean needsPerson(String phase, boolean permanent) {
+        return permanent && (phase.equals("disconnected") || phase.equals("failed"));
     }
 
     /** True once a transient loss has lasted past its backoff. A permanent one, or a sign-out, never reconnects. */
     private boolean reconnectDue(String status, long now) {
-        String phase = "", error = "";
+        String phase = "";
         boolean permanent = false;
         try {
             JSONObject s = new JSONObject(status);
             phase = s.optString("phase");
-            error = s.optString("error");
             permanent = s.optBoolean("permanent");
         } catch (Exception ignored) { }
-        boolean lost = phase.equals("disconnected") && !permanent || phase.equals("failed") && TRANSIENT.contains(error);
+        boolean lost = !permanent && (phase.equals("disconnected") || phase.equals("failed"));
+        if (networkCame) { networkCame = false; backoff = RETRY_FIRST_MS; retryAt = 0; }
         if (phase.equals("live")) { backoff = RETRY_FIRST_MS; retryAt = 0; }
         waiting = lost && !MessengerSyncState.signingOut;
         if (!waiting) { if (!lost) retryAt = 0; hurried = false; return false; }

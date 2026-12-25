@@ -1069,6 +1069,8 @@ public final class WebSessionStatusActivity extends Activity {
         // Android may have ended the connection while the screen was away. One the person ended stays ended.
         if (!signedOut && !MessengerSyncState.signingOut && MessengerSyncState.get().phase == MessengerSyncState.Phase.IDLE
                 && SyncRestartReceiver.wanted(this)) startService();
+        // Someone who opens the app does not wait for the next try.
+        MessengerSyncService.hurry();
         warnRestricted();
         // A pause can span several syncs. Re-read once when the screen returns.
         MessageExpiry.resumed();
