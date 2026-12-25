@@ -78,6 +78,16 @@ public final class MessengerSyncService extends Service {
         return true;
     }
 
+    /** Whether a newer record of the account waits to take the place of the session that runs. */
+    private static volatile boolean renewed;
+
+    /** The person logged in again to the same account: the session starts over from the new record. */
+    static void renew(Context context) {
+        renewed = true;
+        start(context);
+        MessengerSyncState.nudge();
+    }
+
     /** The phone's network came back or changed. What waits for its turn goes now, from the shortest wait again. */
     private final ConnectivityManager.NetworkCallback network = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network now) {
@@ -200,6 +210,7 @@ public final class MessengerSyncService extends Service {
     /** Opens the saved record and starts the native session. False after it ended the service. */
     private boolean startSession() {
         if (stopped) return false;
+        renewed = false;
         long startedAtMs = System.currentTimeMillis();
         final Context app = getApplicationContext();
         NativeSessionStore store = NativeSessionStore.forWebSession(app);
@@ -322,6 +333,11 @@ public final class MessengerSyncService extends Service {
 
     private void tick() {
         if (stopped || handle == 0) return;
+        if (renewed && !MessengerSyncState.signingOut) {
+            backoff = RETRY_FIRST_MS;
+            reconnect();
+            return;
+        }
         String status = NativeWebSession.statusNative(handle);
         // Most looks between two seconds find nothing new, and cost no more than this.
         MessengerSyncState.Snapshot last = MessengerSyncState.get();

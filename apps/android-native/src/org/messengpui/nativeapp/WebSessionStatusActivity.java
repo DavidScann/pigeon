@@ -67,7 +67,7 @@ public final class WebSessionStatusActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     /** The account's Active Status waits on the network, so it has a thread of its own. */
     private final ExecutorService activeWorker = Executors.newSingleThreadExecutor();
-    private TextView status, detail, openInbox, enableE2ee, connect, notificationSettings, logOut;
+    private TextView status, detail, openInbox, enableE2ee, connect, signInAgain, notificationSettings, logOut;
     /** This account's switches are offered in Settings. See {@link #showSwitch}. */
     private boolean switchesShown;
     private SettingsScreen settings;
@@ -196,6 +196,10 @@ public final class WebSessionStatusActivity extends Activity {
         connect = action("Connect", this::reconnectService);
         connect.setVisibility(View.GONE);
         actions.addView(connect);
+        // Facebook ended the session. The chats, keys and settings of this phone stay for the same account.
+        signInAgain = action("Log in again", this::signInAgain);
+        signInAgain.setVisibility(View.GONE);
+        actions.addView(signInAgain);
         notificationSettings = action("Notification settings", this::openNotificationSettings);
         notificationSettings.setVisibility(View.GONE);
         actions.addView(notificationSettings);
@@ -216,6 +220,7 @@ public final class WebSessionStatusActivity extends Activity {
         status.setText("Loading the saved session…");
         ScreenParts.heading(title);
         backToSettings = state != null && state.getBoolean(STATE_BACK_TO_SETTINGS);
+        renewing = state != null && state.getBoolean(STATE_RENEWING);
         // A redraw after Log out, as from Dark mode, must not sign in again.
         signedOut = state != null && state.getBoolean(STATE_SIGNED_OUT)
                 && (MessengerSyncState.signingOut || signOutCleared != null);
@@ -239,6 +244,7 @@ public final class WebSessionStatusActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putBoolean(EXTRA_CHATS, !signedOut && (openChatsWhenReady || reopenInbox || inboxView != null));
         state.putString(EXTRA_THREAD, pendingThread);
+        state.putBoolean(STATE_RENEWING, renewing);
         state.putString(EXTRA_ACCOUNT, pendingAccount);
         state.putString(EXTRA_REMINDER, pendingReminder);
         state.putBoolean(STATE_SETTINGS, settings != null);
@@ -391,6 +397,7 @@ public final class WebSessionStatusActivity extends Activity {
         }
         if (inboxView != null && (snapshot.phase != MessengerSyncState.Phase.RUNNING || snapshot.status == null))
             inboxView.refreshSend();
+        signInAgain.setVisibility(snapshot.rejected() ? View.VISIBLE : View.GONE);
         switch (snapshot.phase) {
             case STARTING:
                 openInbox.setVisibility(View.GONE);
@@ -742,6 +749,16 @@ public final class WebSessionStatusActivity extends Activity {
         startActivityForResult(new Intent(this, WebSessionLoginActivity.class), SIGN_IN_REQUEST);
     }
 
+    /** Set while the login page is open for a session that Facebook ended. */
+    private static final String STATE_RENEWING = "renewing";
+    private boolean renewing;
+
+    private void signInAgain() {
+        if (signedOut || MessengerSyncState.signingOut || !MessengerSyncState.get().rejected()) return;
+        renewing = true;
+        startActivityForResult(new Intent(this, WebSessionLoginActivity.class), SIGN_IN_REQUEST);
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (gate.result(request, result)) return;
@@ -753,10 +770,19 @@ public final class WebSessionStatusActivity extends Activity {
         }
         if (chatTools != null && chatTools.result(request, result, data)) return;
         if (request != SIGN_IN_REQUEST) return;
+        boolean again = renewing;
+        renewing = false;
         signInReturned = result != RESULT_OK;
-        if (result == RESULT_OK) startService();
+        if (result == RESULT_OK && again) {
+            requestedAt = SystemClock.elapsedRealtime();
+            try { MessengerSyncService.renew(getApplicationContext()); }
+            catch (RuntimeException e) { status.setText("The connection service could not start."); }
+        } else if (result == RESULT_OK) startService();
+        else if (result == WebSessionLoginActivity.RESULT_STORAGE_FAILED && again)
+            Toast.makeText(this, "That was a different account. To change accounts, log out first.", Toast.LENGTH_LONG).show();
         else if (result == WebSessionLoginActivity.RESULT_STORAGE_FAILED)
             status.setText("The session could not be saved on this device. If another account is saved, log out first.");
+        else if (again) return;
         else finish();
     }
 
@@ -1138,7 +1164,7 @@ public final class WebSessionStatusActivity extends Activity {
             case "live": status.setText("Connected."); break;
             case "stopped": status.setText("Stopped."); break;
             case "disconnected": status.setText(s.optBoolean("permanent")
-                    ? "Facebook ended this session. Log out, then log in again." : "The connection closed."); break;
+                    ? "Facebook ended this session. Log in again to go on." : "The connection closed."); break;
             case "failed": status.setText(explain(s.optString("error"))); break;
             default: status.setText("Not running.");
         }
@@ -1189,10 +1215,10 @@ public final class WebSessionStatusActivity extends Activity {
 
     private static String explain(String error) {
         switch (error) {
-            case "logged_out": return "Facebook says this session is signed out. Log out here, then log in again.";
-            case "checkpoint": return "Facebook wants you to confirm this sign-in. Complete the check on facebook.com, then sign in again.";
+            case "logged_out": return "Facebook ended this session. Log in again to go on.";
+            case "checkpoint": return "Facebook wants you to confirm this sign-in. Complete the check on facebook.com, then log in again.";
             case "account_mismatch": return "Facebook returned a different account than the saved session.";
-            case "invalid_session": return "The saved session is incomplete. Log out, then log in again.";
+            case "invalid_session": return "The saved session is incomplete. Log in again to go on.";
             case "bootstrap_parse": return "Facebook's page changed in a way this version cannot read yet.";
             case "unexpected_page": return "Facebook returned an unexpected page.";
             case "connect": return "The Messenger connection could not be opened.";
