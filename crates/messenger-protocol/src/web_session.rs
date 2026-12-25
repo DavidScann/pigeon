@@ -3,6 +3,7 @@
 //! Everything here builds or parses data. Nothing sends a request.
 
 pub mod active_status;
+pub mod stories;
 pub mod cat;
 pub mod catalog;
 pub mod cookies;

@@ -57,7 +57,7 @@ impl Server {
 
 /// A signed-in session whose queries go to `server`, its inbox in a directory
 /// of its own.
-fn fixture(test: impl FnOnce(&Shared, &Server, &Path)) {
+pub(in crate::web_connector) fn fixture(test: impl FnOnce(&Shared, &Server, &Path)) {
     let dir = std::env::temp_dir().join(format!(
         "catalog-{}-{}",
         std::process::id(),

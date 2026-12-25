@@ -684,6 +684,11 @@ pub fn gif_attachment(raw: &str, max: usize) -> Option<Vec<u8>> {
     None
 }
 
+/// The photo or video of a story, held in memory like a view-once file.
+pub fn story_file(raw: &str) -> Option<Vec<u8>> {
+    bounded(network()?.get(avatar_url(raw)?).send().ok()?, MAX_ONCE_BYTES)
+}
+
 /// A plain attachment of any size up to [`MAX_LARGE_BYTES`], for one the person asked for.
 pub fn plain_fetch(raw: &str, target: &Target<'_>) -> Result<Received, Refusal> {
     let response = network()

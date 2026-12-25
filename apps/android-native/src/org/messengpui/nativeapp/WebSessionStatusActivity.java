@@ -608,6 +608,7 @@ public final class WebSessionStatusActivity extends Activity {
         facts.dataSaver = DataSaver.chosen(this);
         facts.androidSaver = DataSaver.androidSaver(this);
         facts.seeActive = ChatPresence.chosen(this);
+        facts.stories = StoryFeed.chosen(this);
         facts.ownActive = ActiveStatus.state(snapshot.handle);
         facts.ownActiveBusy = activeBusy;
         return facts;
@@ -669,6 +670,11 @@ public final class WebSessionStatusActivity extends Activity {
             }
             if (id == SettingsRows.Id.SEE_ACTIVE) {
                 ChatPresence.choose(WebSessionStatusActivity.this, on);
+                return;
+            }
+            if (id == SettingsRows.Id.STORIES) {
+                StoryFeed.choose(WebSessionStatusActivity.this, on);
+                if (inboxView != null) inboxView.presenceChanged();
                 return;
             }
             if (id == SettingsRows.Id.OWN_ACTIVE) {
@@ -953,6 +959,7 @@ public final class WebSessionStatusActivity extends Activity {
         chatTools.screen = seen;
         inboxView = new NativeInboxView(this, root, controller, density, this::leaveChats, chatTools);
         chatTools.appearance = inboxView::refreshAppearance;
+        chatTools.storiesChanged = inboxView::presenceChanged;
         MessageExpiry.watch(this, inboxPath, accountId);
         inboxView.setExpiry(MessageExpiry.VIEW);
         if (resumed) NativeInbox.Changes.publish(inboxPath, accountId);

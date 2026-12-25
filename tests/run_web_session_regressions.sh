@@ -71,6 +71,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/ReplyOutboxTest.java" \
     "$web_repo/tests/web-session-host/NotificationPlannerTest.java" \
     "$web_src/ReactionNews.java" "$web_repo/tests/web-session-host/ReactionNewsTest.java" \
+    "$web_src/Stories.java" "$web_src/NativeStories.java" "$web_src/StoryFeed.java" "$web_src/StoryRow.java" "$web_src/StoryScreen.java" "$web_repo/tests/web-session-host/StoriesTest.java" \
     "$web_src/DataSaver.java" "$web_repo/tests/web-session-host/DataSaverTest.java" \
     "$web_src/MediaData.java" "$web_src/MediaFiles.java" "$web_src/MediaTransfer.java" "$web_src/MediaProgress.java" \
     "$web_src/NativeMedia.java" "$web_repo/tests/web-session-host/MediaTransferTest.java" \
@@ -133,6 +134,7 @@ queue E2eeStatusTextTest
 queue NotificationPlannerTest
 queue ReactionNewsTest
 queue DataSaverTest
+queue StoriesTest
 queue GalleryTest
 # A heap smaller than the largest file it copies: what grows with the file fails here.
 queue MediaTransferTest -Xmx48m

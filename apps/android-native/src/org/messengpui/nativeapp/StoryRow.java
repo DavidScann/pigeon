@@ -1,0 +1,127 @@
+package org.messengpui.nativeapp;
+
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+
+/** The row above the chats: each picture with its note over it, a ring for a story and a dot for who is active. */
+final class StoryRow {
+    final HorizontalScrollView view;
+    private final LinearLayout people;
+    private final Context context;
+    private final Palette palette;
+    private final float density;
+    private final Consumer<Stories.Person> open;
+    private final BiConsumer<TextView, String> picture;
+    private List<Object> shown = new ArrayList<>();
+
+    StoryRow(Context context, Palette palette, float density, Consumer<Stories.Person> open,
+            BiConsumer<TextView, String> picture) {
+        this.context = context;
+        this.palette = palette;
+        this.density = density;
+        this.open = open;
+        this.picture = picture;
+        view = new HorizontalScrollView(context);
+        view.setHorizontalScrollBarEnabled(false);
+        people = new LinearLayout(context);
+        people.setPadding(dp(8), dp(4), dp(8), dp(4));
+        view.addView(people);
+        view.setVisibility(View.GONE);
+    }
+
+    private int dp(int n) { return Math.round(density * n); }
+
+    /** @param active IDs of who is active */
+    void show(List<Stories.Person> row, Set<String> active) {
+        List<Object> now = new ArrayList<>();
+        boolean notes = false;
+        for (Stories.Person person : row) {
+            now.add(Stories.look(person, person.in(active)));
+            notes |= !person.note().isEmpty();
+        }
+        view.setVisibility(row.isEmpty() ? View.GONE : View.VISIBLE);
+        if (now.equals(shown)) return;
+        shown = now;
+        people.removeAllViews();
+        for (Stories.Person person : row) people.addView(one(person, person.in(active), notes), new LinearLayout.LayoutParams(dp(88), -2));
+    }
+
+    private View one(Stories.Person person, boolean active, boolean notes) {
+        String name = person.name;
+        LinearLayout column = new LinearLayout(context);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setGravity(Gravity.CENTER_HORIZONTAL);
+        column.setPadding(dp(4), dp(4), dp(4), dp(4));
+        column.setFocusable(true);
+        ScreenParts.touchable(column);
+
+        FrameLayout top = new FrameLayout(context);
+        boolean ring = person.ring();
+        if (ring) {
+            View circle = new View(context);
+            GradientDrawable line = new GradientDrawable();
+            line.setCornerRadius(dp(32));
+            line.setStroke(dp(2), person.seen() ? palette.divider : palette.dot);
+            circle.setBackground(line);
+            top.addView(circle, new FrameLayout.LayoutParams(dp(64), dp(64), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        }
+        TextView avatar = new TextView(context);
+        GradientDrawable ground = new GradientDrawable();
+        ground.setCornerRadius(dp(28));
+        ground.setColor(NativeInboxAdapter.avatarColor(person.id));
+        avatar.setBackground(ground);
+        avatar.setGravity(Gravity.CENTER);
+        avatar.setTextSize(22);
+        avatar.setTextColor(Color.WHITE);
+        avatar.setText(NativeInboxAdapter.initial(name));
+        avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        if (active) avatar.setForeground(new PresenceDot(palette.background, density,
+                column.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL));
+        picture.accept(avatar, person.face());
+        FrameLayout.LayoutParams middle = new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        middle.bottomMargin = dp(4);
+        top.addView(avatar, middle);
+        String note = person.note();
+        if (!note.isEmpty()) {
+            TextView bubble = ScreenParts.text(context, note, 12, palette.ink);
+            ScreenParts.inCenter(bubble);
+            bubble.setMaxLines(2);
+            bubble.setEllipsize(TextUtils.TruncateAt.END);
+            bubble.setPadding(dp(8), dp(4), dp(8), dp(4));
+            GradientDrawable paper = new GradientDrawable();
+            paper.setCornerRadius(dp(14));
+            paper.setColor(palette.dark ? palette.surface : palette.background);
+            paper.setStroke(Math.max(1, dp(1)), palette.divider);
+            bubble.setBackground(paper);
+            bubble.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            top.addView(bubble, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        }
+        // Everyone sits on one line, with room for a note over them only while somebody has one.
+        column.addView(top, new LinearLayout.LayoutParams(-1, dp(notes ? 92 : 64)));
+
+        TextView label = ScreenParts.text(context, name, 12, palette.ink);
+        ScreenParts.inCenter(label);
+        label.setSingleLine(true);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        column.addView(label, new LinearLayout.LayoutParams(-1, -2));
+        column.setContentDescription(name + (active ? Presence.SPOKEN : "")
+                + (note.isEmpty() ? "" : ", note: " + note)
+                + (person.hasStory() ? person.seen() ? ", story" : ", unread story" : ""));
+        column.setOnClickListener(tapped -> open.accept(person));
+        return column;
+    }
+}

@@ -17,7 +17,7 @@ import java.util.List;
 final class SettingsRows {
     enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, APP_ICON, SOUNDS, BACKGROUND, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
             CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, BLOCKED, RESTRICTED, DELIVERY, OWN_LINK,
-            OWN_ACTIVE, SEE_ACTIVE, RESTORE, VERSION, SETTINGS }
+            OWN_ACTIVE, SEE_ACTIVE, STORIES, RESTORE, VERSION, SETTINGS }
 
     /** Also the titles of the screens these two rows open. */
     static final String BLOCKED_ROW = "Blocked", RESTRICTED_ROW = "Restricted profiles",
@@ -37,7 +37,8 @@ final class SettingsRows {
     }
 
     static final String PREFERENCES = "Preferences", PRIVACY = "Privacy & safety",
-            ACCOUNT = "Account";
+            ACCOUNT = "Account", EXPERIMENTAL = "Experimental";
+    static final String STORIES_ROW = "Notes and stories", STORIES_NOTE = "Show them above your chats";
     static final String ACTIVE_STATUS = "Active status", SEE_ACTIVE_ROW = "See when others are active";
     static final String SEE_ACTIVE_NOTE = "This app does not show when you are active. Messenger may hide "
             + "others\u2019 status for that reason.";
@@ -77,6 +78,8 @@ final class SettingsRows {
         boolean savePhotos, canSavePhotos;
         /** "See when others are active", on unless turned off. */
         boolean seeActive = true;
+        /** "Notes and stories", off unless turned on. */
+        boolean stories;
         /** The account's own Active Status, unknown while it loads or when it could not be read. */
         ActiveStatus.State ownActive = ActiveStatus.State.UNKNOWN;
         /** A change of it is on its way. */
@@ -187,6 +190,8 @@ final class SettingsRows {
             privacy.add(toggle(Id.SENDING, "Allow sending", SENDING_NOTE, facts.sending, true));
         }
         if (!privacy.isEmpty()) sections.add(new Section(PRIVACY, privacy));
+        if (facts.account && open) sections.add(new Section(EXPERIMENTAL, Collections.singletonList(
+                toggle(Id.STORIES, STORIES_ROW, STORIES_NOTE, facts.stories, true))));
         List<Row> account = new ArrayList<>();
         if (facts.account && facts.lists && open) account.add(row(Id.OWN_LINK, OWN_LINK_ROW, "", true));
         account.add(row(Id.CONNECTION, "Connection", facts.connection.line, open));

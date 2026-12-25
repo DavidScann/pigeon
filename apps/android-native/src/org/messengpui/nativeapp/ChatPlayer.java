@@ -32,7 +32,7 @@ final class ChatPlayer extends LinearLayout {
     private int resumeAt = -1;
     private static final int LAST_PICTURE_MS = 250;
     private boolean still;
-    private Runnable firstFrame = () -> {};
+    private Runnable firstFrame = () -> {}, end = () -> {};
     private int duration;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -141,6 +141,7 @@ final class ChatPlayer extends LinearLayout {
             finished = true;
             update(duration);
             toggle.setText("Replay");
+            end.run();
         });
         position.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onStartTrackingTouch(SeekBar bar) { scrubbing = true; }
@@ -168,6 +169,19 @@ final class ChatPlayer extends LinearLayout {
 
     /** Runs when the video has drawn its first frame. */
     void onFirstFrame(Runnable action) { firstFrame = action; }
+
+    /** Runs when it has played to its end, or cannot go on. */
+    void onEnd(Runnable action) { end = action; }
+
+    /** Goes on after {@link #pause}, at once or when it can. */
+    void carryOn() {
+        if (released || finished) return;
+        starts = true;
+        start();
+    }
+
+    /** How much of it has played, 0 to 1. */
+    float part() { return duration <= 0 ? 0 : position() / (float) duration; }
 
     private void start() {
         if (!prepared || !visible || released) return;
@@ -298,6 +312,7 @@ final class ChatPlayer extends LinearLayout {
         toggle.setEnabled(false);
         position.setEnabled(false);
         release();
+        end.run();
     }
 
     void release() {

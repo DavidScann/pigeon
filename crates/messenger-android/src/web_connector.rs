@@ -24,6 +24,7 @@ mod join;
 mod message_search;
 mod shared_media;
 pub(crate) mod stickers;
+mod stories;
 mod manage;
 mod polls;
 mod pinned_chats;
@@ -508,6 +509,7 @@ pub(crate) struct Shared {
     /// What the pickers list is asked through this; set once the page is read.
     reads: OnceLock<catalog::Reads>,
     catalog: Mutex<catalog::Memory>,
+    stories: Mutex<stories::Memory>,
     /// Saved send preference. Plain sends check it again just before dispatch.
     allow_send: AtomicBool,
     pub(crate) next_request: AtomicU64,
@@ -522,7 +524,7 @@ impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
             stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), restore: Mutex::default(), unlinked: Mutex::default(), unlinked_cards: Mutex::new(messenger_e2ee::unlinked::Stock::for_cards()), restore_ids: OnceLock::new(), message_search: Mutex::default(), shared_media: Mutex::default(), join: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(), chat_pins: Mutex::default(), presence: Mutex::default(), full_contacts: Mutex::default(),
-            e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), synced_themes: Mutex::default(), reads: OnceLock::new(), catalog: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default(), waker: Waker::new() }
+            e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), synced_themes: Mutex::default(), reads: OnceLock::new(), catalog: Mutex::default(), stories: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default(), waker: Waker::new() }
     }
 
     pub(crate) fn status_json(&self) -> String { lock(&self.status).to_json() }

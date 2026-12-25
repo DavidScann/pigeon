@@ -51,6 +51,7 @@ public final class SettingsTest {
 
     private static final String SAVER = " [Data saver off] [Save photos off disabled]";
 
+    private static final String TRIAL = "\nExperimental: [Notes and stories = Show them above your chats off]";
     private static final String ACTIVE = "\nActive status: [Active Status off disabled] [See when others are active on]";
 
     private static SettingsRows.Row saver(SettingsRows.Facts facts) {
@@ -160,14 +161,14 @@ public final class SettingsTest {
         facts.account = true;
         facts.screenLock = true;
         facts.lockAfter = "After 1 minute";
-        expect(facts, PLAIN + SAVER + ACTIVE + "\nPrivacy & safety: [Message delivery] [App lock off]\n"
-                + "Account: [Connection = Connected] [Log out]", "offered to a signed-in account");
+        expect(facts, PLAIN + SAVER + ACTIVE + "\nPrivacy & safety: [Message delivery] [App lock off]"
+                + TRIAL + "\nAccount: [Connection = Connected] [Log out]", "offered to a signed-in account");
         facts.appLock = true;
-        expect(facts, PLAIN + SAVER + ACTIVE + "\nPrivacy & safety: [Message delivery] [App lock on] [Lock after = After 1 minute]\n"
-                + "Account: [Connection = Connected] [Log out]", "on, with its delay");
+        expect(facts, PLAIN + SAVER + ACTIVE + "\nPrivacy & safety: [Message delivery] [App lock on] [Lock after = After 1 minute]"
+                + TRIAL + "\nAccount: [Connection = Connected] [Log out]", "on, with its delay");
         facts.screenLock = false;
-        expect(facts, PLAIN + SAVER + ACTIVE + "\nPrivacy & safety: [Message delivery] [App lock off disabled]\n"
-                + "Account: [Connection = Connected] [Log out]", "no screen lock: it cannot be on");
+        expect(facts, PLAIN + SAVER + ACTIVE + "\nPrivacy & safety: [Message delivery] [App lock off disabled]"
+                + TRIAL + "\nAccount: [Connection = Connected] [Log out]", "no screen lock: it cannot be on");
         for (SettingsRows.Section section : SettingsRows.of(facts)) for (SettingsRows.Row row : section.rows)
             if (row.id == SettingsRows.Id.APP_LOCK)
                 check(row.note.equals(SettingsRows.NO_SCREEN_LOCK), "and the row says why");

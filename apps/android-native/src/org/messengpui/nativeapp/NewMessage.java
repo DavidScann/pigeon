@@ -115,10 +115,12 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         }, this, pick == null ? null : pick.excluded);
     }
 
-    static Dialog show(Activity activity, String account, Consumer<String> open, Runnable newGroup,
+    /** @param name whom to look for at once, or "" */
+    static Dialog show(Activity activity, String account, String name, Consumer<String> open, Runnable newGroup,
             BiConsumer<TextView, String> pictures) {
         NewMessage screen = new NewMessage(activity, account, open, newGroup, null, pictures);
         screen.create();
+        if (!name.isEmpty()) screen.query.setText(name);
         return screen.dialog;
     }
 

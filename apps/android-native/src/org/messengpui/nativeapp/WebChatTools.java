@@ -63,6 +63,9 @@ final class WebChatTools implements NativeInboxView.Features {
     private AlertDialog playback;
     /** The view-once photo or video on screen. Leaving closes it. */
     private android.app.Dialog viewingOnce;
+    private final StoryFeed stories;
+    /** The chat list draws its row again. */
+    Runnable storiesChanged = () -> {};
     /** The progress of a large file on its way out. */
     private AlertDialog uploadDialog;
     /** The list of an edited message's earlier texts, the message it is of and what it shows. */
@@ -221,6 +224,22 @@ final class WebChatTools implements NativeInboxView.Features {
         videos = new VideoSends(activity, this);
         stickerSaver = new DataSaver(activity);
         presence = new ChatPresence(activity);
+        stories = new StoryFeed(activity, new StoryFeed.Host() {
+            @Override public long handle() { return WebChatTools.this.handle(); }
+            @Override public boolean ready() {
+                return screen != null && MessengerSyncState.watching(screen) && MessengerSyncState.get().live();
+            }
+            @Override public boolean sparing() { return stickerSaver.sparing(); }
+            @Override public void face(TextView view, String person) { media.avatar(view, person); }
+            @Override public String chat(String person) {
+                try { return NativePeople.findChatNative(inboxPath(), WebChatTools.this.account, person); }
+                catch (RuntimeException | LinkageError failed) { return null; }
+            }
+            @Override public void find(String name, java.util.function.Consumer<String> open) { compose(name, open); }
+            @Override public void changed() { if (!disposed) storiesChanged.run(); }
+            @Override public void note(String text) { WebChatTools.this.note(text); }
+        });
+        media.strangers(stories::face);
         location = new LocationPrompt(activity, this::chatHeading, this::note);
         statusColor = footColor = palette.background;
         looks = new ThemeScreen(activity, account, palette, themes, this::handle);
@@ -271,6 +290,7 @@ final class WebChatTools implements NativeInboxView.Features {
         location.paused();
         ++mediaGeneration;
         presence.pause(handle());
+        stories.pause();
         sounding.pause();
         media.rest();
         if (playback != null) playback.dismiss();
@@ -285,6 +305,7 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void dispose() {
         disposed = true;
+        stories.dispose();
         // App lock and a closed screen end it: the listener goes and nothing is sent.
         location.end();
         // Before the screen's parts go: what has arrived is counted, and the person is told what did not go.
@@ -347,11 +368,13 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public boolean canCompose() { return true; }
 
-    @Override public void compose(java.util.function.Consumer<String> open) {
+    @Override public void compose(java.util.function.Consumer<String> open) { compose("", open); }
+
+    private void compose(String name, java.util.function.Consumer<String> open) {
         if (disposed || activity.isFinishing() || activity.isDestroyed() || MessengerSyncState.signingOut
                 || composer != null && composer.isShowing()) return;
         java.util.function.Consumer<String> opened = thread -> { if (!disposed) open.accept(thread); };
-        composer = NewMessage.show(activity, account, opened, () -> manager.newGroup(opened), media::savedAvatar);
+        composer = NewMessage.show(activity, account, name, opened, () -> manager.newGroup(opened), media::savedAvatar);
     }
 
     @Override public boolean hasSettings() { return settings != null; }
@@ -1181,6 +1204,11 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public void forgetSearch(String thread) { RecentSearches.remove(activity, account, thread); }
+
+    @Override public List<Stories.Person> stories() { return stories.people(); }
+
+    @Override public void openStory(Stories.Person person, List<Stories.Person> row,
+            java.util.function.Consumer<String> message) { stories.open(person, row, message); }
 
     @Override public void opens(java.util.function.Consumer<String> open) { openChat = open; }
 

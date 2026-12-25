@@ -7,6 +7,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -28,6 +29,7 @@ public final class PresenceViewTest {
         aPinnedMutedRowSaysActiveAfterTheName();
         theActiveRowIsThereOnlyWithSomebody();
         theOpenChatSaysItUnderTheName();
+        theRowOfNotesAndStoriesTakesItsPlace();
         System.out.println("PASS " + assertions + " presence view assertions.");
     }
 
@@ -35,6 +37,11 @@ public final class PresenceViewTest {
     private static final class Seen implements NativeInboxView.Features {
         final Set<String> active = new HashSet<>();
         String line = "";
+        List<Stories.Person> stories;
+        final List<String> opened = new ArrayList<>();
+        @Override public List<Stories.Person> stories() { return stories; }
+        @Override public void openStory(Stories.Person person, List<Stories.Person> row,
+                java.util.function.Consumer<String> message) { opened.add(person.id + " of " + row.size()); }
         int minutes = -1;
         List<String> asked;
         @Override public void avatar(TextView view, String thread) {}
@@ -238,6 +245,33 @@ public final class PresenceViewTest {
             s.seen.line = "";
             s.h.view.refreshSend();
             check(!s.h.banner.getText().toString().contains("Active"), "and can go: " + s.h.banner.getText());
+        }
+    }
+
+    private static void theRowOfNotesAndStoriesTakesItsPlace() {
+        try (Screen s = new Screen(new String[] {TWO.threadId}, ONE, TWO)) {
+            check(s.people().getVisibility() == View.VISIBLE, "active people while it is off");
+            List<Stories.Person> tray = Stories.people(new String[] {"71\tAn\t1\t0", "72\tBo\t0\t0", "73\tCy\t1\t1"});
+            Stories.fill(Arrays.asList(tray.get(0), tray.get(2)), new String[] {"71\tA\t5\t0\tnote\tSong\tBand\t",
+                    "73\tB\t5\t1\tphoto\t\t\t"}, Collections.emptySet());
+            s.seen.stories = tray;
+            s.h.view.presenceChanged();
+            check(s.people().getVisibility() == View.GONE, "one row, not two");
+            HorizontalScrollView row = (HorizontalScrollView) ((ViewGroup) s.people().getParent()).getChildAt(
+                    ((ViewGroup) s.people().getParent()).indexOfChild(s.people()) + 1);
+            LinearLayout all = (LinearLayout) row.getChildAt(0);
+            List<String> said = new ArrayList<>();
+            for (int i = 0; i < all.getChildCount(); i++) said.add(all.getChildAt(i).getContentDescription().toString());
+            check(row.getVisibility() == View.VISIBLE && said.equals(Arrays.asList(NativeWebInbox.title(TWO) + ", active now",
+                    "An, note: \u266a Song \u00b7 Band", "Cy, story")), "who is active, then who has something up: " + said);
+            View kept = all.getChildAt(1);
+            s.h.view.presenceChanged();
+            check(all.getChildAt(1) == kept, "not built again each poll");
+            kept.performClick();
+            check(s.seen.opened.equals(Collections.singletonList("71 of 3")), "a tap opens it: " + s.seen.opened);
+            s.seen.stories = null;
+            s.h.view.presenceChanged();
+            check(row.getVisibility() == View.GONE && s.people().getVisibility() == View.VISIBLE, "turned off, the old row is back");
         }
     }
 }

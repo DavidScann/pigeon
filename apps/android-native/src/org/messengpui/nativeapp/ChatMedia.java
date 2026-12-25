@@ -280,6 +280,8 @@ final class ChatMedia {
         previews.evictAll();
     };
 
+    private volatile java.util.function.BiFunction<Long, String, byte[]> strangers;
+
     ChatMedia(Activity activity, String account, WebChatTools.MediaSource source, MediaFacts facts) {
         this.facts = facts;
         this.source = source;
@@ -1017,7 +1019,7 @@ final class ChatMedia {
             }
         }
         // Not known to this session, or not yet: what was shown stays.
-        if (version == 0) return false;
+        if (version == 0) return strangerAvatar(handle, revision, thread, cached);
         long now = System.currentTimeMillis();
         if (cached != null && version == cached.version) {
             deliver(thread, cached.bitmap, version, cached.saved, handle, revision);
@@ -1058,6 +1060,25 @@ final class ChatMedia {
             if (square != null) square.recycle();
             Arrays.fill(data, (byte)0);
         }
+    }
+
+    /** Finds the picture of a person this session has no chat with, on a worker. */
+    void strangers(java.util.function.BiFunction<Long, String, byte[]> value) { strangers = value; }
+
+    /** Held in memory only, and asked for again no sooner than any other. */
+    private boolean strangerAvatar(long handle, long revision, String person, Avatar cached) {
+        java.util.function.BiFunction<Long, String, byte[]> from = strangers;
+        long now = System.currentTimeMillis();
+        if (cached != null && cached.version == 0 && !avatarStale(cached.saved, now)) {
+            deliver(person, cached.bitmap, 0, cached.saved, handle, revision);
+            return true;
+        }
+        byte[] data = from == null ? null : from.apply(handle, person);
+        Bitmap square = data == null ? null : square(data);
+        if (square == null) return false;
+        try { deliver(person, round(square), 0, now, handle, revision); }
+        finally { square.recycle(); }
+        return true;
     }
 
     private void deliver(String thread, Bitmap bitmap, long version, long saved, long handle, long revision) {

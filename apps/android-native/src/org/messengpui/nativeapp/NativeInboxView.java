@@ -65,6 +65,12 @@ final class NativeInboxView {
     }
 
     interface Features {
+        /** Everyone named for the row of notes and stories, or null while that row is off. */
+        default List<Stories.Person> stories() { return null; }
+        /** Opens what a person of the row has up, or their chat. */
+        default void openStory(Stories.Person person, List<Stories.Person> row, java.util.function.Consumer<String> message) {
+            message.accept(person.id);
+        }
         default ChatDrafts drafts() { return new ChatDrafts.Memory(); }
         /** Hands over the composer of this screen's chats, when there is one. */
         default void composer(NativeSendBar bar) {}
@@ -439,6 +445,8 @@ final class NativeInboxView {
     private RecentPanel recents;
     /** The people active now, above the signed-in chat list. */
     private ActiveRow activeRow;
+    private StoryRow storyRow;
+    private List<Stories.Person> storyPeople = Collections.emptyList();
     /** The size of the chat's picture in the header. */
     static final int FACE_DP = 40;
     private TextView face;
@@ -651,13 +659,14 @@ final class NativeInboxView {
         searchMessages.setVisibility(View.GONE);
         searching.addView(searchMessages, new LinearLayout.LayoutParams(-1, -2));
         if (readOnly && features != null) {
-            activeRow = new ActiveRow(context, palette, density, thread -> {
+            activeRow = new ActiveRow(context, palette, density, this::openPerson, features::avatar);
+            searching.addView(activeRow.view, new LinearLayout.LayoutParams(-1, -2));
+            storyRow = new StoryRow(context, palette, density, person -> {
                 if (!current() || displayed.screen != Screen.THREADS) return;
                 hideKeyboard();
-                saveViewport();
-                controller.openThread(thread);
+                features.openStory(person, storyPeople, this::openPerson);
             }, features::avatar);
-            searching.addView(activeRow.view, new LinearLayout.LayoutParams(-1, -2));
+            searching.addView(storyRow.view, new LinearLayout.LayoutParams(-1, -2));
         }
         page.addView(searching, new LinearLayout.LayoutParams(-1, -2));
         status = label("", 14, palette.muted, false);
@@ -3163,6 +3172,17 @@ final class NativeInboxView {
         return displayed.screen == Screen.THREADS ? adapter.shownChats(rows) : Collections.<String>emptyList();
     }
 
+    /** From the row above the chats. */
+    private void openPerson(String thread) {
+        if (!current() || displayed.screen != Screen.THREADS) return;
+        hideKeyboard();
+        saveViewport();
+        controller.openThread(thread);
+    }
+
+    /** Who is active, or what they have up, may have changed. */
+    void presenceChanged() { if (!disposed) showPresence(); }
+
     /** The dots, the header's and the row of active people: each changes only where someone did. */
     private void showPresence() {
         if (features == null || adapter == null || displayed == null) return;
@@ -3174,12 +3194,19 @@ final class NativeInboxView {
         if (face.getForeground() != dot) face.setForeground(dot);
         if (activeRow == null) return;
         List<NativeInbox.Message> active = new ArrayList<>();
-        if (displayed.screen == Screen.THREADS && displayed.list == ThreadList.CHATS
-                && !NativeInboxController.hasQueryText(displayed.query)) {
+        boolean list = displayed.screen == Screen.THREADS && displayed.list == ThreadList.CHATS
+                && !NativeInboxController.hasQueryText(displayed.query);
+        if (list) {
             for (NativeInbox.Message row : displayed.threads.rows)
                 if (features.activePerson(row.threadId)) active.add(row);
         }
-        activeRow.show(active);
+        List<Stories.Person> stories = list ? features.stories() : null;
+        // One row or the other: that of stories has the active people in it too.
+        activeRow.show(stories == null ? active : Collections.<NativeInbox.Message>emptyList());
+        java.util.Map<String, String> names = new java.util.LinkedHashMap<>();
+        if (stories != null) for (NativeInbox.Message row : active) names.put(row.threadId, NativeWebInbox.title(row));
+        storyPeople = stories == null ? Collections.<Stories.Person>emptyList() : Stories.row(stories, names);
+        storyRow.show(storyPeople, names.keySet());
     }
 
     private void showBanner() {
