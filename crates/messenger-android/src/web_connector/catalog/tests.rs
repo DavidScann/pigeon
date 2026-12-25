@@ -239,7 +239,8 @@ fn a_sticker_is_not_queued_while_sending_is_off() {
 
 fn tray(next: Option<&str>, packs: &[i64]) -> Value {
     json!({"id": "900", "tray_packs": {
-        "edges": packs.iter().map(|id| json!({"node": {"id": id.to_string(), "name": "Pack"}})).collect::<Vec<_>>(),
+        "edges": packs.iter().map(|id| json!({"node": {"id": id.to_string(), "name": "Pack",
+            "thumbnail_image": {"uri": format!("https://{}/{id}.png", if *id == 22 { "example.invalid" } else { "scontent.xx.fbcdn.net" })}}})).collect::<Vec<_>>(),
         "page_info": {"has_next_page": next.is_some(), "end_cursor": next}}})
 }
 
@@ -256,6 +257,10 @@ fn the_tray_pages_only_when_asked_and_stops_at_a_repeated_cursor() {
         assert!(server.asked()[1].contains("after_cursor%22%3A%22c1%22"));
         server.answer(json!({"fetch__StickerStore": tray(Some("c2"), &[23])}));
         assert_eq!(shared.sticker_tray(true).unwrap(), ["0", "23\tPack"]);
+        // Covers are remembered page after page, and only from Messenger's own hosts.
+        assert_eq!(shared.pack_cover_address(21).as_deref(), Some("https://scontent.xx.fbcdn.net/21.png"));
+        assert!(shared.pack_cover_address(23).is_some());
+        assert!(shared.pack_cover_address(22).is_none() && shared.pack_cover_address(24).is_none());
         assert_eq!(shared.sticker_tray(true).unwrap(), ["0"]);
         assert_eq!(server.asked().len(), 3);
     });

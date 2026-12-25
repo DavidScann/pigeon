@@ -57,6 +57,8 @@ final class NativeCatalog {
     static native byte[] gifFileNative(long handle, long gif, boolean preferVideo);
     /** First "1" when there is more, else "0", then lines of pack ID and name. */
     static native String[] stickerTrayNative(long handle, boolean more);
+    /** The cover of a pack that this session listed, or null. One download. */
+    static native byte[] packCoverNative(long handle, long pack);
     static native String[] stickerPackNative(long handle, long pack, boolean more);
     /** The picture of a sticker that this session listed, or null. */
     static native byte[] stickerPictureNative(long handle, long sticker);

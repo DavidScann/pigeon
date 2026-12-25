@@ -72,6 +72,8 @@ pub(super) struct Memory {
     /// The tray's store and where its next page starts.
     tray: Option<(i64, String)>,
     packs: HashMap<i64, String>,
+    /// The covers of the packs a tray listed. No address crosses into Java.
+    covers: HashMap<i64, String>,
     /// When the blocked list was last asked for, and what that gave: an ID and a
     /// name for each person, or nothing when it failed. In memory only.
     blocked: Option<(Instant, Option<Vec<String>>)>,
@@ -516,7 +518,17 @@ impl Shared {
             .filter(|_| found.store > 0)
             .map(|cursor| (found.store, cursor));
         let has_more = next.is_some();
-        lock(&self.catalog).tray = next;
+        {
+            let mut memory = lock(&self.catalog);
+            memory.tray = next;
+            for pack in &found.packs {
+                if messenger_e2ee::media::avatar_url(&pack.cover).is_some()
+                    && (memory.covers.len() < MAX_PACKS_KNOWN || memory.covers.contains_key(&pack.id))
+                {
+                    memory.covers.insert(pack.id, pack.cover.clone());
+                }
+            }
+        }
         let lines = found
             .packs
             .iter()
@@ -786,6 +798,11 @@ impl Shared {
         lock(&self.catalog).pictures.get(&sticker).cloned()
     }
 
+    /// The cover of a pack this session listed.
+    pub(super) fn pack_cover_address(&self, pack: i64) -> Option<String> {
+        lock(&self.catalog).covers.get(&pack).cloned()
+    }
+
     /// Whether this session was given the sticker by a search or a pack.
     pub(super) fn listed_sticker(&self, sticker: i64) -> bool {
         lock(&self.catalog).pictures.contains_key(&sticker)
@@ -1048,6 +1065,20 @@ mod jni_boundary {
     ) -> jbyteArray {
         bytes(env, || {
             let address = session(handle)?.sticker_address(sticker)?;
+            messenger_e2ee::media::avatar(&address)
+        })
+    }
+
+    /// Worker only. The cover of a pack this session listed.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_packCoverNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        pack: jlong,
+    ) -> jbyteArray {
+        bytes(env, || {
+            let address = session(handle)?.pack_cover_address(pack)?;
             messenger_e2ee::media::avatar(&address)
         })
     }

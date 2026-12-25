@@ -110,11 +110,14 @@ pub fn sticker_search(text: &str) -> Option<Query> {
     ))
 }
 
+/// Covers are asked for as 20 points; at this scale they are sharp on a phone.
+const COVER_SCALE: u32 = 3;
+
 pub fn sticker_tray() -> Query {
     Query::new(
         "28475074195489368",
         "CometStickerPickerCardQuery",
-        json!({"feedbackID": null, "scale": 1, "stickerInterface": "MESSAGES"}),
+        json!({"feedbackID": null, "scale": COVER_SCALE, "stickerInterface": "MESSAGES"}),
     )
 }
 
@@ -126,7 +129,7 @@ pub fn sticker_tray_page(store: i64, cursor: &str) -> Query {
             "after_cursor": cursor,
             "count": 20,
             "id": store.to_string(),
-            "scale": 1,
+            "scale": COVER_SCALE,
             "stickerInterface": "MESSAGES",
             "thumbnailHeight": 20,
             "thumbnailWidth": 20,
@@ -231,6 +234,8 @@ pub struct Sticker {
 pub struct Pack {
     pub id: i64,
     pub name: String,
+    /// The address of its cover, or empty.
+    pub cover: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -500,6 +505,7 @@ fn tray(store: &Value) -> Option<TrayPage> {
             Some(Pack {
                 id: id(node.get("id"))?,
                 name: label(node.get("name")),
+                cover: address(node.get("thumbnail_image")),
             })
         })
         .filter(|pack| seen.insert(pack.id))
@@ -753,13 +759,18 @@ mod tests {
 
     #[test]
     fn tray_and_pack_pages_say_where_the_next_one_starts() {
-        let packs = json!({"edges": [{"node": {"id": "21", "name": "Cats"}}],
+        let packs = json!({"edges": [{"node": {"id": "21", "name": "Cats",
+                "thumbnail_image": {"uri": "https://scontent.xx.fbcdn.net/21.png"}}},
+                {"node": {"id": "22", "name": "Dogs", "thumbnail_image": {"uri": "http://a.example/b"}}}],
             "page_info": {"has_next_page": true, "end_cursor": "c1"}});
         let first = parse_sticker_tray(&answer(json!({"picker_plugins": {"sticker_picker":
             {"sticker_store": {"id": "900", "tray_packs": packs}}}})))
         .unwrap();
         assert_eq!(first.store, 900);
-        assert_eq!(first.packs, [Pack { id: 21, name: "Cats".into() }]);
+        assert_eq!(first.packs, [
+            Pack { id: 21, name: "Cats".into(), cover: "https://scontent.xx.fbcdn.net/21.png".into() },
+            Pack { id: 22, name: "Dogs".into(), cover: String::new() },
+        ]);
         assert_eq!(first.next.as_deref(), Some("c1"));
         let done = json!({"edges": [], "page_info": {"has_next_page": false, "end_cursor": "c2"}});
         let second =
