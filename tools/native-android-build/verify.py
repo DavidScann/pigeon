@@ -63,7 +63,8 @@ def load_alignments(library, abi):
 
 
 # What another app can start. Anything added here reads input a stranger wrote.
-EXPORTED = {".MainActivity", ".ShareActivity", ".LinkActivity", ".SyncRestartReceiver"}
+# Full names, as the renamed package makes aapt2 write them.
+EXPORTED = {f"org.messengpui.nativeapp.{name}" for name in ("MainActivity", "ShareActivity", "LinkActivity", "SyncRestartReceiver")}
 
 
 def exported_components(tree):

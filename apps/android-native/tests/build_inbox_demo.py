@@ -163,7 +163,8 @@ def build(production, work, packets=False, updates=False, chat=False):
     version = badging.stdout.split("versionName='", 1)[1].split("'", 1)[0]
     run(aapt, "link", "-I", platform, "--manifest", TESTS.parent / "AndroidManifest.xml",
         "--min-sdk-version", "26", "--target-sdk-version", "35", "--version-code", "1",
-        "--version-name", version, "--replace-version", "-o", prod_res, *resources)
+        "--version-name", version, "--replace-version", "--rename-manifest-package", PRODUCTION,
+        "--rename-resources-package", PRODUCTION, "-o", prod_res, *resources)
     with zipfile.ZipFile(original) as apk, zipfile.ZipFile(prod_res) as linked:
         require(sorted(p.name for p in prod_dex.glob("*.dex")) == ["classes.dex"]
                 and (prod_dex / "classes.dex").read_bytes() == apk.read("classes.dex"),
