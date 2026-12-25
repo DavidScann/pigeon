@@ -78,6 +78,8 @@ final class NativeInboxAdapter extends BaseAdapter {
     private String detail;
     private Consumer<Runnable> resizing = Runnable::run;
     private boolean quoted;
+    /** What the open chat is called, or null. */
+    String chatName;
     private Predicate<NativeInbox.Message> fromOwner;
     /** Whether a sender ID is the signed-in account, for a quoted original that is only an ID. */
     private Predicate<String> ownerId;
@@ -304,7 +306,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         info.date = previous == null || first.timestampMs - previous.timestampMs >= TIME_GAP_MS
                 ? headingTime(first.timestampMs) : null;
         if (first.id.equals(firstUnread)) info.date = unreadLine(info.date);
-        info.name = line.top && theirs && info.start && !first.threadId.equals(first.senderId) ? first.sender() : null;
+        info.name = line.top && theirs && info.start && names(first) ? first.sender() : null;
         info.said = info.own ? "You" : first.sender();
         info.face = theirs && (next == null || next.event() || startsRun(next, messages.get(newest))) ? first : null;
         row.bind(line, shown, hidden, info);
@@ -1108,7 +1110,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             date.setText(boundary ? unreadLine(when) : stamp ? when : "");
             date.setTextColor(boundary ? palette.linkStrong : palette.subtle);
             boolean own = mine(message);
-            boolean showName = selected || !own && start && !message.threadId.equals(message.senderId);
+            boolean showName = selected || !own && start && names(message);
             String author = own ? "You" : message.sender();
             container.setGravity(own ? Gravity.END : Gravity.START);
             identity.setTextAlignment(own ? View.TEXT_ALIGNMENT_VIEW_END : View.TEXT_ALIGNMENT_VIEW_START);
@@ -1837,6 +1839,11 @@ final class NativeInboxAdapter extends BaseAdapter {
                 : fromOwner == null && !reference.sender.isEmpty() ? reference.sender : null;
         if (name == null) return author + did + "a message";
         return author + did + name + (bumped ? "'s message" : "");
+    }
+
+    /** Whether a run of someone else's messages says whose it is: not in a chat called by that person's name. */
+    private boolean names(NativeInbox.Message message) {
+        return !message.threadId.equals(message.senderId) && !(fromOwner != null && message.sender().equals(chatName));
     }
 
     private static String excerpt(Reply reference) {

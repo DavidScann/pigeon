@@ -1178,6 +1178,7 @@ final class NativeInboxView {
         if (history) adapter.reading(onScreen(), end);
         adapter.archivedList = state.screen == Screen.THREADS && state.list == ThreadList.ARCHIVED;
         adapter.firstUnread = history ? state.firstUnread : null;
+        adapter.chatName = history ? heading.getText().toString() : null;
         showStart();
         if (state.screen == Screen.SEARCH) adapter.searching(state.messageQuery);
         boolean waited = adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply,
@@ -1640,6 +1641,10 @@ final class NativeInboxView {
             if (!disposed && generation == headingGeneration && thread.equals(titledThread(displayed)) && title != null && !title.trim().isEmpty()
                     && !title.contentEquals(heading.getText())) {
                 heading.setText(title);
+                if (displayed.screen == Screen.HISTORY && !title.equals(adapter.chatName)) {
+                    adapter.chatName = title;
+                    adapter.notifyDataSetChanged();
+                }
                 showHeaderPicture(displayed.screen == Screen.HISTORY ? thread : null);
             }
         });

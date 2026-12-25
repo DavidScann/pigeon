@@ -370,6 +370,12 @@ public final class ConversationLookTest {
     }
 
     private static void bumpsSayWhoBumpedWhose() {
+        // A chat of two is called by the other's name, so nothing in it needs that name again.
+        Chat two = new Chat(said("1", "ada", "Ada", 0, "one"));
+        check(identity(two.row(0)).getVisibility() == View.VISIBLE, "a group names who writes");
+        two.adapter.chatName = "Ada";
+        check(identity(two.row(0)).getVisibility() == View.GONE
+                && "Ada. one".contentEquals(body(two.row(0)).getContentDescription()), "TalkBack still says who");
         String[][] cases = {
             {"ada", OWNER, null, "Ada bumped your message"},
             {"ada", "ada", "Ada", "Ada bumped their message"},
