@@ -397,8 +397,8 @@ final class WebChatTools implements NativeInboxView.Features {
     void showRestricted(java.util.function.Consumer<String> open) { if (!disposed) manager.showRestricted(open); }
     void showOwnLink() { if (!disposed) manager.showOwnLink(); }
 
-    /** The account's own picture, if this device holds it. Never asks the server. */
-    @Override public void ownAvatar(TextView view) { media.savedAvatar(view, NativeInboxAdapter.PERSON + account); }
+    /** The account's own picture. Nothing else asks for it under the account's ID, so it is fetched when it is not held. */
+    @Override public void ownAvatar(TextView view) { media.avatar(view, NativeInboxAdapter.PERSON + account); }
 
     @Override public String ownAccount() { return account; }
 
