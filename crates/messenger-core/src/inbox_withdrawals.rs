@@ -17,6 +17,10 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
     Ok(())
 }
 
+pub(super) fn available(connection: &rusqlite::Connection) -> Result<bool, StorageError> {
+    state::exact(connection, "inbox_plain_withdrawals", DDL)
+}
+
 pub(super) fn check(tx: &Transaction<'_>) -> Result<(), StorageError> {
     if !state::exact(tx, "inbox_plain_withdrawals", DDL)?
         || !super::removals::clears(tx)?
@@ -72,6 +76,7 @@ impl InboxStore {
                 valid_id(id)?;
                 changed += super::polls::retire_message(&tx, thread, id)?;
                 changed += super::pins::forget(&tx, thread, id)?;
+                changed += super::extras::forget_target(&tx, id)?;
                 if let Some(event) = &mut event {
                     changed += event.execute(params![thread, id])?;
                 }

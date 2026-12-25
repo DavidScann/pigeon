@@ -141,6 +141,9 @@ pub use mentions::{MAX_MENTION_UPDATES, MAX_MENTIONS, MentionSpan, MessageMentio
 #[path = "inbox_hot_emoji.rs"]
 mod hot_emoji;
 pub use hot_emoji::{HotEmoji, MAX_HOT_EMOJI_BYTES, MAX_HOT_EMOJI_SIZE, MAX_HOT_EMOJI_UPDATES};
+#[path = "inbox_extras.rs"]
+mod extras;
+pub use extras::{EarlierUpdate, MAX_EXTRAS, ReplyExtra};
 #[path = "inbox_cards.rs"]
 mod cards;
 pub use cards::{MAX_CARDS_PER_MESSAGE, MessageCard, PlainCard};
@@ -434,6 +437,7 @@ impl InboxStore {
             receipts_off::migrate(&tx)?;
             reaction_news::migrate(&tx)?;
             readable::migrate(&tx)?;
+            extras::migrate(&tx)?;
             sealed_votes::migrate(&tx)?;
             usernames::migrate(&tx)?;
             first_names::migrate(&tx)?;
@@ -530,6 +534,7 @@ impl InboxStore {
         receipts_off::migrate(&tx)?;
         reaction_news::migrate(&tx)?;
         readable::migrate(&tx)?;
+        extras::migrate(&tx)?;
         sealed_votes::migrate(&tx)?;
         usernames::migrate(&tx)?;
         first_names::migrate(&tx)?;

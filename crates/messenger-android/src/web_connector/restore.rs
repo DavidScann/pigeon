@@ -566,6 +566,7 @@ fn incoming_of(part: Part, account: &str, thread: &str, group: bool) -> Incoming
         message_id: part.message_id,
         timestamp: Some(part.timestamp_ms / 1_000),
         is_group: group,
+        forwarded: part.application.is_forwarded == Some(true),
         reply_to: part.application.quoted.and_then(|quoted| quoted.stanza_id),
         ephemeral: part.application.ephemeral,
         content: part.content,

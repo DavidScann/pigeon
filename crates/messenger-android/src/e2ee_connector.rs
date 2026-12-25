@@ -1758,6 +1758,8 @@ pub(crate) struct Incoming {
     pub(crate) messages: Vec<InboxMessage>,
     replies: Vec<ReplyLink>,
     mentions: Vec<MessageMentions>,
+    /// Chat and message of what was sent on from elsewhere.
+    forwarded: Vec<(String, String)>,
     cards: Vec<web_connector::cards::Received>,
     read: Vec<Read>,
     /// Polls whose votes can be opened, and votes to count.
@@ -1898,6 +1900,9 @@ pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, o
                 }
             }
             if let Mapped::Save(row) | Mapped::Change(InboxChange::Attachment { message: row, .. }) = &mapped {
+                if message.forwarded {
+                    out.forwarded.push((row.thread_id.clone(), row.id.clone()));
+                }
                 let spans = mentions_of(&message.content);
                 if !spans.is_empty() {
                     out.mentions.push(MessageMentions { thread_id: row.thread_id.clone(), message_id: row.id.clone(), spans });
@@ -2057,6 +2062,12 @@ pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mu
     web_connector::save_links(store,account,&incoming.replies)?;
     // A mention only decorates a saved message, so a failure never ends the connection.
     let _ = web_connector::save_mentions(store, account, &incoming.mentions);
+    if !incoming.forwarded.is_empty() {
+        let _writer = web_connector::inbox_write_lock();
+        for chunk in incoming.forwarded.chunks(messenger_core::sqlite::inbox::MAX_EXTRAS) {
+            let _ = store.mark_forwarded(account, chunk);
+        }
+    }
     // A group's lines are not messages. A failure to save them never ends the connection.
     let (mut lined, mut unlined) = (false, false);
     if !incoming.groups.is_empty() {
@@ -2981,7 +2992,7 @@ mod tests {
     fn incoming(thread_key: Option<&str>, content: Content) -> IncomingMessage {
         IncomingMessage { chat: Jid::new("200", "msgr"), thread_key: thread_key.map(Into::into),
             sender: Jid::messenger("100000000000002", 3), message_id: "3EB0SYNTHETIC".into(), timestamp: Some(1_700_000_000),
-            from_me: false, is_group: false, reply_to: None, ephemeral: None, content }
+            from_me: false, is_group: false, reply_to: None, forwarded: false, ephemeral: None, content }
     }
 
     fn text(value: &str) -> Content {

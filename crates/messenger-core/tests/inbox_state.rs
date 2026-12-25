@@ -256,7 +256,7 @@ fn changes_apply_in_order_in_one_transaction_and_bad_input_rejects_all() {
         unsent: false,
         reactions: vec![ReactionCount { emoji: "🔥".into(), count: 1 }],
         my_reaction: None,
-        reply: None,
+        reply: None, reply_line: None, forwarded: false,
         delivered: false, seen: false, seen_by: None, readers: vec![], more_readers: 0, event: false, mentions: vec![], card: None, pinned: false, place: None, poll_text: None, poll_votes: None, contact: None, earlier: 0, hot_emoji_size: None,
     });
     // One invalid change rejects the call before anything is written.

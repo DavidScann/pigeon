@@ -17,7 +17,7 @@ const FLOOR: &str = "CREATE TABLE inbox_message_floor(singleton INTEGER PRIMARY 
 const CLEARS: &str = "CREATE TABLE inbox_plain_clears(thread_id TEXT PRIMARY KEY,through_ms INTEGER NOT NULL CHECK(through_ms>=0)) STRICT";
 // Keyed by message ID alone: an encrypted message can arrive under the peer's
 // account ID before it is moved into its thread.
-const LOCAL: &str = "CREATE TABLE inbox_local_removals(message_id TEXT PRIMARY KEY) STRICT, WITHOUT ROWID";
+pub(super) const LOCAL: &str = "CREATE TABLE inbox_local_removals(message_id TEXT PRIMARY KEY) STRICT, WITHOUT ROWID";
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
     for (name, ddl) in [
@@ -87,6 +87,7 @@ pub(super) fn retire_message(tx: &Transaction<'_>, thread: &str, id: &str) -> Re
 pub(super) fn mark(tx: &Transaction<'_>, id: &str) -> Result<(), StorageError> {
     tx.prepare_cached("INSERT OR IGNORE INTO inbox_local_removals(message_id) VALUES(?1)")?
         .execute([id])?;
+    super::extras::forget_target(tx, id)?;
     Ok(())
 }
 

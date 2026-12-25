@@ -92,6 +92,8 @@ pub struct IncomingMessage {
     pub is_group: bool,
     /// Only the reference is retained. Original text is resolved in this thread on read.
     pub reply_to: Option<String>,
+    /// Its sender sent it on from another chat.
+    pub forwarded: bool,
     /// The sender's disappearing message setting, as stated.
     pub ephemeral: Option<EphemeralSetting>,
     pub content: Content,

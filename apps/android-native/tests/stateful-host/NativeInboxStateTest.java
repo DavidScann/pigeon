@@ -120,6 +120,10 @@ public final class NativeInboxStateTest {
                 && held.messages.get(1).hotEmoji == 3 && held.messages.get(2).hotEmoji == 2 && held.messages.get(3).hotEmoji == 1
                 && held.messages.get(4).hotEmoji == 0 && held.messages.get(2).with(null, null).hotEmoji == 2,
                 "a held quick reaction's size through JNI");
+        NativeInbox.Message words = held.messages.get(0), usual = held.messages.get(4);
+        check(words.forwarded && "Replied to a synthetic story".equals(words.replyLine) && words.reply.id.isEmpty()
+                && "synthetic story".equals(words.reply.excerpt) && !usual.forwarded && usual.replyLine == null,
+                "where a message came from through JNI");
         NativeInbox.Page states = await(NativeInbox.readHistory(new java.io.File(args[1]).getPath(), account, "look", null, 20));
         // Newest first: k19, k18, k17, k16.
         NativeInbox.Message sent = states.messages.get(0), arrived = states.messages.get(1),

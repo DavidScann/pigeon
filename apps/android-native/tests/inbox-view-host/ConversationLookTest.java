@@ -233,6 +233,27 @@ public final class ConversationLookTest {
         Chat empty = new Chat(answer("ada", "Ada", to("bo", "Bo", "")));
         check("Attachment".contentEquals(quote(empty.row(0)).getText()), "an original without words");
 
+        // The server's copy of an original that is not saved here can be read, but leads nowhere.
+        Chat copy = new Chat(answer("ada", "Ada", new Reply("", "bo", "first", "Bo")));
+        LinearLayout told = copy.row(0);
+        check("↪ Ada replied to Bo".contentEquals(identity(told).getText()) && "first".contentEquals(quote(told).getText())
+                && !quote(told).isClickable() && !identity(told).isClickable() && !quote(told).isFocusable()
+                && "Reply. Ada replied to Bo. first".contentEquals(quote(told).getContentDescription()), "a quote without its original");
+        NativeInbox.Message story = answer("ada", "Ada", new Reply("", "", "", null));
+        story.replyLine = "Ada replied to your story";
+        LinearLayout storied = new Chat(story).row(0);
+        check("↪ Ada replied to your story".contentEquals(identity(storied).getText())
+                && "Attachment".contentEquals(quote(storied).getText()), "a story has the server's heading");
+
+        // A forwarded message says who sent it on, in place of the name alone.
+        for (String[] one : new String[][] {{"ada", "Ada", "Ada forwarded a message"}, {OWNER, null, "You forwarded a message"}}) {
+            NativeInbox.Message on = answer(one[0], one[1], null);
+            on.forwarded = true;
+            Chat chat = new Chat(on.with(null, null));
+            check(one[2].contentEquals(identity(chat.row(0)).getText())
+                    && identity(chat.row(0)).getVisibility() == View.VISIBLE, one[2]);
+        }
+
         // A window around a message reads as the chat does, quotes included.
         Chat context = new Chat(Palette.LIGHT, "r", answer("ada", "Ada", to("bo", "Bo", "first")));
         LinearLayout found = context.row(0);

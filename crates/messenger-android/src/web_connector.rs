@@ -388,8 +388,37 @@ impl Themes {
         (opaque && (high == 0 || high == -1)).then_some(raw as u32 as i32)
     }
 
+    fn wear_emoji(&mut self, id: i64, choice: Option<&String>) {
+        match choice {
+            Some(symbol) if messenger_core::sqlite::inbox::valid_quick_emoji(symbol)
+                && (self.emoji.len()<Self::LIMIT || self.emoji.contains_key(&id))
+                && self.emoji.get(&id)!=Some(symbol) => {
+                self.emoji.insert(id,symbol.clone());
+                self.pending_emoji.insert(id,Some(symbol.clone()));
+            }
+            None if self.emoji.remove(&id).is_some() => { self.pending_emoji.insert(id,None); }
+            _ => {}
+        }
+    }
+
     fn update(&mut self, records: &[Record]) {
         for record in records {
+            match record {
+                // Said on their own, without the chat's row. No emoji is the usual one.
+                Record::ThreadUpdate(ThreadUpdate::Emoji { thread_key, emoji }) if *thread_key > 0 => {
+                    self.wear_emoji(*thread_key, Some(emoji).filter(|emoji| !emoji.is_empty()));
+                }
+                Record::ThreadUpdate(ThreadUpdate::Theme { thread_key, theme_id, color }) if *thread_key > 0 => {
+                    if let Some(color) = color.and_then(Self::bubble_color)
+                        && (self.choices.len() < Self::LIMIT || self.choices.contains_key(theme_id))
+                        && self.choices.insert(*theme_id, color) != Some(color) {
+                        self.pending_choices.insert(*theme_id, color);
+                    }
+                    self.ids_changed |= self.theme_id(*thread_key) != *theme_id;
+                    self.settle(*thread_key, &Look::Theme(*theme_id));
+                }
+                _ => {}
+            }
             let Record::Thread(thread) = record else { continue };
             let id = thread.thread_key;
             if id <= 0 { continue; }
@@ -400,18 +429,7 @@ impl Themes {
                 && self.ids.insert(id, named) != Some(named) {
                 self.ids_changed = true;
             }
-            if let Some(choice) = &thread.custom_emoji {
-                match choice {
-                    Some(symbol) if messenger_core::sqlite::inbox::valid_quick_emoji(symbol)
-                        && (self.emoji.len()<Self::LIMIT || self.emoji.contains_key(&id))
-                        && self.emoji.get(&id)!=Some(symbol) => {
-                        self.emoji.insert(id,symbol.clone());
-                        self.pending_emoji.insert(id,Some(symbol.clone()));
-                    }
-                    None if self.emoji.remove(&id).is_some() => { self.pending_emoji.insert(id,None); }
-                    _ => {}
-                }
-            }
+            if let Some(choice) = &thread.custom_emoji { self.wear_emoji(id, choice.as_ref()); }
             if let (Some(theme), Some(color)) = (thread.theme_id, thread.outgoing_bubble_color.and_then(Self::bubble_color))
                 && (self.choices.len() < Self::LIMIT || self.choices.contains_key(&theme))
                 && self.choices.insert(theme, color) != Some(color) {
@@ -755,6 +773,11 @@ pub(crate) fn map_directory(records: &[Record]) -> Directory {
                         thread_id: added.thread_key.to_string(), contact_id: added.contact_id.to_string(),
                         name: (!nickname.is_empty()).then(|| nickname.clone()) });
                 }
+            }
+            Record::ThreadUpdate(ThreadUpdate::Nickname { thread_key, contact_id, name }) => {
+                directory.participants.push(ParticipantChange::Nickname {
+                    thread_id: thread_key.to_string(), contact_id: contact_id.to_string(),
+                    name: (!name.is_empty()).then(|| name.clone()) });
             }
             Record::ParticipantRemoved { thread_key, contact_id } if *thread_key > 0 && *contact_id > 0 => {
                 directory.participants.push(ParticipantChange::Remove {
@@ -2099,7 +2122,7 @@ mod tests {
     pub(super) fn message(id: &str, thread: i64, text: Option<&str>) -> Message {
         Message { source: MessageSource::Insert, thread_key: thread, message_id: id.into(), offline_threading_id: None,
             sender_id: Some(100000000000002), timestamp_ms: Some(1_700_000_000_500), text: text.map(Into::into),
-            sticker_id: None, edit_count: None, is_admin_message: false, is_unsent: false, reply_to_message_id: None, hot_emoji_size: None, has_attachments: false,
+            sticker_id: None, edit_count: None, is_admin_message: false, is_unsent: false, reply_to_message_id: None, quote: None, forwarded: false, hot_emoji_size: None, has_attachments: false,
             mentions: vec![] }
     }
 
@@ -2738,6 +2761,28 @@ mod tests {
         assert!(lock(&shared.outgoing).is_empty());
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_change_someone_makes_shows_without_the_chats_row() {
+        let mut themes = Themes::default();
+        themes.update(&[themed(42, ThreadSource::DeleteThenInsert, Some(0xFF11_2233))]);
+        themes.take_pending();
+        let theme = |color| Record::ThreadUpdate(ThreadUpdate::Theme { thread_key: 42, theme_id: 9, color });
+        let emoji = |emoji: &str| Record::ThreadUpdate(ThreadUpdate::Emoji { thread_key: 42, emoji: emoji.into() });
+        themes.ids_changed = false;
+        themes.update(&[theme(Some(0xFF44_5566)), emoji("🌻")]);
+        assert_eq!((themes.theme_id(42), themes.bubble(42), themes.ids_changed), (9, 0xFF44_5566u32 as i32, true));
+        assert_eq!(themes.emoji.get(&42).map(String::as_str), Some("🌻"));
+        assert_eq!(themes.take_pending().len(), 1);
+        themes.update(&[emoji("not one"), emoji("")]);
+        assert_eq!((themes.emoji.get(&42), themes.pending_emoji.get(&42)), (None, Some(&None)));
+
+        let named = |name: &str| map_directory(&[Record::ThreadUpdate(ThreadUpdate::Nickname {
+            thread_key: 42, contact_id: 7, name: name.into() })]).participants;
+        let change = |name: Option<&str>| vec![ParticipantChange::Nickname {
+            thread_id: "42".into(), contact_id: "7".into(), name: name.map(Into::into) }];
+        assert_eq!((named("Bo"), named("")), (change(Some("Bo")), change(None)));
     }
 
     #[test]

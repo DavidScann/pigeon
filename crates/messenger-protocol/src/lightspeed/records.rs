@@ -21,6 +21,10 @@
 //! | `updateThreadSnippet` | [`ThreadSnippet`] | 0 key, 1 snippet, 2 admin flag, 3 sender |
 //! | `syncUpdateThreadName` | [`ThreadUpdate`] | 0 name, 1 key |
 //! | `setThreadImageURL` | [`ThreadUpdate`] | 0 key, 1 URL, 2 fallback |
+//! | `updateThreadCustomEmoji` | [`ThreadUpdate`] | 0 key, 1 emoji |
+//! | `updateThreadTheme` | [`ThreadUpdate`] | 0 key, 1 theme, 2 color of our bubbles |
+//! | `updateThreadParticipantNickname` | [`ThreadUpdate`] | 0 key, 1 contact, 2 nickname |
+//! | `updateOrInsertEditMessageHistory` | [`EarlierVersion`] | 0 message ID, 1 key, 2 time, 3 text |
 //! | `deleteThread` | `ThreadDeleted` | 0 key |
 //! | `moveThreadToE2EECutoverFolder` | `ThreadMovedToEncrypted` | 0 key |
 //! | `moveThreadToArchivedFolder` | `ThreadArchived` | 0 key |
@@ -135,6 +139,10 @@ pub mod procedure {
     pub const MARK_THREAD_READ_V2: &str = "markThreadReadV2";
     pub const UPDATE_THREAD_MUTE: &str = "updateThreadMuteSetting";
     pub const RESET_USER_BLOCK_STATUS: &str = "resetUserBlockStatus";
+    pub const UPDATE_THREAD_EMOJI: &str = "updateThreadCustomEmoji";
+    pub const UPDATE_THREAD_THEME: &str = "updateThreadTheme";
+    pub const UPDATE_NICKNAME: &str = "updateThreadParticipantNickname";
+    pub const EDIT_HISTORY: &str = "updateOrInsertEditMessageHistory";
     pub const UPSERT_THEME: &str = "upsertTheme";
     pub const UPSERT_GRADIENT_COLOR: &str = "upsertGradientColor";
     pub const EXECUTE_FIRST_BLOCK: &str = "executeFirstBlockForSyncTransaction";
@@ -154,8 +162,9 @@ pub mod procedure {
     pub const ISSUE_NEW_ERROR: &str = "issueNewError";
 
     /// Every name above whose mapping is strict. `updateThreadMuteSetting`, `resetUserBlockStatus`,
-    /// `upsertTheme` and `insertAttachmentCta` are left out: an unexpected shape of one stays
-    /// unhandled.
+    /// `upsertTheme`, `insertAttachmentCta`, `updateThreadCustomEmoji`, `updateThreadTheme`,
+    /// `updateThreadParticipantNickname` and `updateOrInsertEditMessageHistory` are left out: an
+    /// unexpected shape of one stays unhandled.
     pub const TYPED: &[&str] = &[
         DELETE_THEN_INSERT_THREAD,
         UPDATE_OR_INSERT_THREAD,
@@ -377,6 +386,10 @@ pub struct Message {
     pub is_unsent: bool,
     pub edit_count: Option<i64>,
     pub reply_to_message_id: Option<String>,
+    /// What the server says of the message this one answers, for when that is not saved here.
+    pub quote: Option<ReplyQuote>,
+    /// Sent on from another chat: `upsertMessage` position 43 or `deleteThenInsertMessage` 42.
+    pub forwarded: bool,
     /// "@Name" spans of `text`, unchecked against it.
     pub mentions: Vec<Mention>,
     /// 1 to 3 when the sender held the quick reaction to send it larger: `upsertMessage` position
@@ -393,6 +406,43 @@ impl Message {
         self.reply_to_message_id
             .as_deref()
             .is_some_and(|id| !id.is_empty())
+    }
+}
+
+/// The answered message as a reply's own row describes it: positions 24 to 35 of `upsertMessage`
+/// and `deleteThenInsertMessage`, as the web client's own `LSDeleteThenInsertMessage` names them.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReplyQuote {
+    /// The answered thing is a message of the chat, not a story or a note.
+    pub of_message: bool,
+    pub sender_id: Option<i64>,
+    /// Its text. Empty for a picture and the like.
+    pub text: String,
+    /// The server's own line, such as "You replied to a story".
+    pub line: String,
+    /// The type of the picture or video it shows, such as `image/jpeg`.
+    pub mime: String,
+}
+
+impl fmt::Debug for ReplyQuote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReplyQuote").field("of_message", &self.of_message).finish_non_exhaustive()
+    }
+}
+
+/// `updateOrInsertEditMessageHistory`: a text an edited message had before.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EarlierVersion {
+    pub message_id: String,
+    pub thread_key: i64,
+    /// When that text was written.
+    pub timestamp_ms: i64,
+    pub text: String,
+}
+
+impl fmt::Debug for EarlierVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EarlierVersion").finish_non_exhaustive()
     }
 }
 
@@ -848,11 +898,23 @@ impl fmt::Debug for ThreadMute {
 pub enum ThreadUpdate {
     Name { thread_key: i64, name: Option<String> },
     Image { thread_key: i64, url: Option<String>, fallback: Option<String> },
+    /// The chat's quick reaction, empty for the usual one.
+    Emoji { thread_key: i64, emoji: String },
+    /// The chat's theme and the color of our bubbles in it.
+    Theme { thread_key: i64, theme_id: i64, color: Option<i64> },
+    /// What one person is called in the chat, empty for no nickname.
+    Nickname { thread_key: i64, contact_id: i64, name: String },
 }
 
 impl fmt::Debug for ThreadUpdate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kind = match self { Self::Name { .. } => "ThreadName", Self::Image { .. } => "ThreadImage" };
+        let kind = match self {
+            Self::Name { .. } => "ThreadName",
+            Self::Image { .. } => "ThreadImage",
+            Self::Emoji { .. } => "ThreadEmoji",
+            Self::Theme { .. } => "ThreadTheme",
+            Self::Nickname { .. } => "ThreadNickname",
+        };
         f.debug_struct(kind).finish_non_exhaustive()
     }
 }
@@ -883,6 +945,7 @@ pub enum Record {
     },
     Message(Message),
     MessageEdited(MessageEdit),
+    EarlierVersion(EarlierVersion),
     MessageUnsent(UnsentMessage),
     MessageDeleted(DeletedMessage),
     MessagePinned(PinnedMessage),
@@ -1302,6 +1365,12 @@ impl Record {
                     message: a.opt_string(3)?,
                 }))
             }
+            // Lenient, all four: the positions are the web client's own, and a row of another shape is left alone.
+            p::UPDATE_THREAD_EMOJI | p::UPDATE_THREAD_THEME | p::UPDATE_NICKNAME | p::EDIT_HISTORY
+                if chat_change(call.name.as_str(), values).is_some() =>
+            {
+                chat_change(call.name.as_str(), values).expect("checked above")
+            }
             // Lenient on purpose, like the mute row below.
             p::SET_PINNED_MESSAGE
                 if matches!((values.first(), values.get(1), values.get(2)),
@@ -1503,6 +1572,52 @@ fn thread(
     })
 }
 
+/// Longest text of a chat change that is kept, in bytes.
+const MAX_CHANGE_BYTES: usize = 64 * 1024;
+
+/// A change to a chat, or an earlier text of a message, that comes without the whole row.
+fn chat_change(name: &str, values: &[Value]) -> Option<Record> {
+    use procedure as p;
+    let id = |at: usize| match values.get(at) {
+        Some(Value::I64(id)) if *id > 0 => Some(*id),
+        _ => None,
+    };
+    // Null, unset and the empty text all clear the field. A row that ends before it is odd.
+    let text = |at: usize, most: usize| match values.get(at)? {
+        Value::Null | Value::Undefined => Some(String::new()),
+        Value::String(text) if text.len() <= most => Some(text.clone()),
+        _ => None,
+    };
+    Some(match name {
+        p::UPDATE_THREAD_EMOJI => {
+            Record::ThreadUpdate(ThreadUpdate::Emoji { thread_key: id(0)?, emoji: text(1, 64)? })
+        }
+        p::UPDATE_THREAD_THEME => Record::ThreadUpdate(ThreadUpdate::Theme {
+            thread_key: id(0)?,
+            theme_id: id(1)?,
+            color: match values.get(2) {
+                Some(Value::I64(color)) => Some(*color),
+                _ => None,
+            },
+        }),
+        p::UPDATE_NICKNAME => Record::ThreadUpdate(ThreadUpdate::Nickname {
+            thread_key: id(0)?,
+            contact_id: id(1)?,
+            name: text(2, 512)?,
+        }),
+        p::EDIT_HISTORY => Record::EarlierVersion(EarlierVersion {
+            message_id: match values.first()? {
+                Value::String(id) if !id.trim().is_empty() && id.len() <= MAX_PINNED_ID => id.clone(),
+                _ => return None,
+            },
+            thread_key: id(1)?,
+            timestamp_ms: id(2)?,
+            text: text(3, MAX_CHANGE_BYTES).filter(|text| !text.is_empty())?,
+        }),
+        _ => return None,
+    })
+}
+
 fn message(a: &Args<'_>, source: MessageSource) -> Result<Message, RecordError> {
     let sticker_id = a.opt_i64(11)?;
     let text = a.opt_string(0)?;
@@ -1527,11 +1642,45 @@ fn message(a: &Args<'_>, source: MessageSource) -> Result<Message, RecordError> 
         is_unsent: a.flag(17)?,
         // This column shifts on the delete-then-insert variant. Older rows omit it.
         edit_count: a.opt_i64(if source == MessageSource::DeleteThenInsert {67} else {68}).ok().flatten().filter(|n| *n>0),
+        quote: reply_quote(a, source),
+        forwarded: forwarded(a, source),
         reply_to_message_id,
         mentions,
         hot_emoji_size,
         has_attachments: sticker_id.is_some_and(|id| id != 0),
     })
+}
+
+/// Longest quoted text or line kept, in characters. What is shown is shorter still.
+const MAX_QUOTE_CHARS: usize = 200;
+
+/// A decoration: a column of another kind reads as absent and never costs the message. Position 26
+/// is 1 only while the answered message can be shown; one that was unsent has another value.
+fn reply_quote(a: &Args<'_>, source: MessageSource) -> Option<ReplyQuote> {
+    if source == MessageSource::Insert || a.opt_i64(26).ok().flatten() != Some(1) {
+        return None;
+    }
+    let text = |at| {
+        let value = a.opt_string(at).ok().flatten().unwrap_or_default();
+        value.chars().take(MAX_QUOTE_CHARS).collect::<String>()
+    };
+    let quote = ReplyQuote {
+        of_message: a.opt_i64(24).ok().flatten() == Some(1),
+        sender_id: a.opt_i64(29).ok().flatten().filter(|id| *id > 0),
+        text: text(28),
+        line: text(27),
+        mime: text(35),
+    };
+    (quote.of_message || !quote.line.trim().is_empty()).then_some(quote)
+}
+
+fn forwarded(a: &Args<'_>, source: MessageSource) -> bool {
+    let at = match source {
+        MessageSource::Upsert => 43,
+        MessageSource::DeleteThenInsert => 42,
+        MessageSource::Insert => return false,
+    };
+    matches!(a.get(at), Value::Bool(true))
 }
 
 /// The held quick reaction's size. The column is optional and its value is never trusted: a

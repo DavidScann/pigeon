@@ -414,6 +414,7 @@ pub(crate) fn process_message<R: RngCore + CryptoRng>(
                     timestamp: node.attr_string("t").and_then(|t| t.parse().ok()),
                     from_me: route.from_me,
                     is_group: route.is_group,
+                    forwarded: decoded.application.is_forwarded == Some(true),
                     reply_to: decoded.application.quoted.and_then(|q| q.stanza_id),
                     ephemeral: decoded.application.ephemeral,
                     content: decoded.content,

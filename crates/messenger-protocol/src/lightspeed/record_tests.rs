@@ -846,6 +846,68 @@ fn the_dark_look_of_a_theme_and_its_gradients_are_read() {
 }
 
 #[test]
+fn changes_to_a_chat_without_its_row_are_read_and_odd_ones_left_alone() {
+    let emoji = |value| one("updateThreadCustomEmoji", vec![int(7), value, json!([9])]).unwrap();
+    for (value, expected) in [(json!("🌻"), "🌻"), (json!(""), ""), (json!([9]), "")] {
+        assert_eq!(emoji(value), Record::ThreadUpdate(ThreadUpdate::Emoji { thread_key: 7, emoji: expected.into() }));
+    }
+    assert_eq!(one("updateThreadTheme", vec![int(7), int(5), int(4_278_190_335)]).unwrap(),
+        Record::ThreadUpdate(ThreadUpdate::Theme { thread_key: 7, theme_id: 5, color: Some(4_278_190_335) }));
+    let named = one("updateThreadParticipantNickname", vec![int(7), int(8), json!("Bo"), json!("bo")]).unwrap();
+    assert_eq!(named, Record::ThreadUpdate(ThreadUpdate::Nickname { thread_key: 7, contact_id: 8, name: "Bo".into() }));
+    let earlier = one("updateOrInsertEditMessageHistory", vec![json!(MID), int(7), int(T0), json!("before"), int(2)]).unwrap();
+    assert_eq!(earlier, Record::EarlierVersion(EarlierVersion {
+        message_id: MID.into(), thread_key: 7, timestamp_ms: T0, text: "before".into() }));
+    assert!(!format!("{named:?}{earlier:?}").contains("Bo") && !format!("{earlier:?}").contains("before"));
+    for (name, args) in [
+        ("updateThreadCustomEmoji", vec![int(0), json!("x")]),
+        ("updateThreadCustomEmoji", vec![int(7)]),
+        ("updateThreadCustomEmoji", vec![int(7), int(1)]),
+        ("updateThreadTheme", vec![int(7), json!("5")]),
+        ("updateThreadParticipantNickname", vec![int(7), int(8), json!("a".repeat(600))]),
+        ("updateOrInsertEditMessageHistory", vec![json!(MID), int(7), int(T0), json!("")]),
+        ("updateOrInsertEditMessageHistory", vec![int(1), int(7), int(T0), json!("x")]),
+    ] {
+        assert!(matches!(one(name, args).unwrap(), Record::Unhandled { .. }), "{name}");
+    }
+}
+
+#[test]
+fn a_reply_row_says_what_it_answers_and_a_forwarded_one_that_it_is() {
+    let read = |name: &str, extra: &[(usize, Json)]| {
+        let Record::Message(m) = one(name, message_row(82, extra)).unwrap() else { panic!() };
+        m
+    };
+    let quoted = [(23, json!("mid.$old")), (24, int(1)), (25, int(1)), (26, int(1)), (27, json!("You replied to Bo")),
+        (28, json!("asked")), (29, int(PEER)), (35, json!("image/jpeg"))];
+    for name in ["upsertMessage", "deleteThenInsertMessage"] {
+        let quote = read(name, &quoted).quote.unwrap();
+        assert_eq!((quote.of_message, quote.sender_id, quote.text.as_str(), quote.mime.as_str()),
+            (true, Some(PEER), "asked", "image/jpeg"));
+        assert!(!format!("{quote:?}").contains("asked"));
+        // Taken back, or of an unknown state: nothing is repeated.
+        for status in [int(2), json!([9]), json!("1")] {
+            let mut cells = quoted.to_vec();
+            cells[3].1 = status;
+            assert_eq!(read(name, &cells).quote, None);
+        }
+        // A story or a note is only known by the server's line.
+        let mut story = quoted.to_vec();
+        story[1].1 = int(2);
+        assert!(!read(name, &story).quote.unwrap().of_message);
+        story[4].1 = json!([9]);
+        assert_eq!(read(name, &story).quote, None);
+        assert_eq!(read(name, &[]).quote, None);
+    }
+    assert_eq!(read("insertMessage", &quoted).quote, None);
+    for (name, at) in [("upsertMessage", 43), ("deleteThenInsertMessage", 42)] {
+        assert!(read(name, &[(at, json!(true))]).forwarded);
+        assert!(!read(name, &[(at, json!(false))]).forwarded && !read(name, &[]).forwarded);
+        assert!(!read(name, &[(85 - at, json!(true))]).forwarded, "the other variant's place");
+    }
+}
+
+#[test]
 fn contacts_map_id_name_and_picture() {
     let args = row(
         22,

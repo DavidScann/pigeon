@@ -151,7 +151,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Copy text | **yes** | `MessageActions.java:16` | — |
 | Forward to several chats | **yes**: one Send per chat | `ForwardSheet.java:50` | live |
 | Edit your message | **yes** | `MessageActions.java:16` | live |
-| See earlier versions of an edited message † | **yes**: the texts this phone had before each edit, at most ten | `inbox_readable.rs`, `WebChatTools.java` | live |
+| See earlier versions of an edited message † | **yes**: the texts this phone had before each edit, and in plain chats those Messenger sends (not yet seen live), at most ten | `inbox_readable.rs`, `WebChatTools.java` | live |
 | Unsend for everyone | **yes** | `MessageOverlay.java:68` | live |
 | Remove for you | **yes**: in encrypted chats our other devices are told | `MessageActions.java:18`, `web_connector/removals.rs` | live |
 | Pin a message and list pins | **yes** | `MessageActions.java:17`, `PinnedMessagesScreen.java:22` | live, facts |

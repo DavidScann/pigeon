@@ -261,6 +261,10 @@ final class NativeInbox {
         String[] place, pollText;
         /** A received contact card, as {@link ReadableContent.Contact} reads it; else null. */
         String[] contact;
+        /** Sent on from another chat. Set once by the reader. */
+        boolean forwarded;
+        /** The heading of a reply to a story or a note, in the server's words, or null. Set once by the reader. */
+        String replyLine;
         /** How many earlier texts of this edited message are saved. Set once by the reader. */
         int earlier;
         /** On a chat list row: what the newest message says is saved here. Set once by the reader. */
@@ -521,6 +525,8 @@ final class NativeInbox {
             copy.pollText = pollText;
             copy.contact = contact;
             copy.earlier = earlier;
+            copy.forwarded = forwarded;
+            copy.replyLine = replyLine;
             copy.hotEmoji = hotEmoji;
             copy.shownHere = shownHere;
             copy.delivered = delivered;

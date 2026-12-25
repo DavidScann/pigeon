@@ -59,7 +59,7 @@ pub use decode::{
     decode_payload, decode_publish_response, opcode,
 };
 pub use records::{
-    AttachmentCta, AttachmentKind, AttachmentRef, Contact, ContactSource, DeletedMessage, Message, MessageEdit, MessageRange,
+    AttachmentCta, AttachmentKind, AttachmentRef, Contact, ContactSource, DeletedMessage, EarlierVersion, Message, MessageEdit, ReplyQuote, MessageRange,
     MessageRangeLimit,
     MessageSource, PinnedMessage, SealedPin, RangeSource, ReactionAction, ReactionUpdate, TypingIndicator, ReadReceipt, DeliveryReceipt, Record, RecordError, SendConfirmation, SendFailure,
     SyncFailure, SyncTransactionEnd, SyncTransactionStart, TaskError, TaskFailure, TaskSignal,

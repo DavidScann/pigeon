@@ -3,6 +3,7 @@
 //! | Procedure | Positions read |
 //! | --- | --- |
 //! | `updateThreadParticipantAdminStatus` | 0 thread, 1 contact, 2 admin |
+//! | `overwriteAllThreadParticipantsAdminStatus` | 0 thread, 1 admin; read only when false |
 //! | `addParticipantIdToGroupThread` | the typed participant row, admin at 6 |
 //!
 //! Positions come from one public source (the mautrix-meta table definitions, facts only) and are
@@ -15,6 +16,7 @@ use super::value::Value;
 use std::fmt;
 
 const UPDATE_ADMIN_STATUS: &str = "updateThreadParticipantAdminStatus";
+const OVERWRITE_ADMIN_STATUS: &str = "overwriteAllThreadParticipantsAdminStatus";
 
 /// One change to what is known about a group's admins, in the order the server sent it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,6 +57,18 @@ pub fn admin_status(record: &Record) -> Option<(i64, i64, bool)> {
     }
 }
 
+/// The chat whose people all lost the role at once. Nothing is read from one that makes everybody
+/// an admin: who "everybody" is, is not in the row.
+fn all_removed(record: &Record) -> Option<i64> {
+    match record {
+        Record::Unhandled { name, args } if name == OVERWRITE_ADMIN_STATUS => match args.as_slice() {
+            [Value::I64(thread), Value::Bool(false), ..] => Some(*thread),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Every admin change a batch of records carries.
 pub fn admin_changes(records: &[Record]) -> Vec<AdminChange> {
     let set = |thread_key: i64, contact_id: i64, admin| {
@@ -80,7 +94,10 @@ pub fn admin_changes(records: &[Record]) -> Vec<AdminChange> {
             Record::ParticipantsCleared { thread_key } | Record::ThreadDeleted { thread_key } => {
                 clear(*thread_key)
             }
-            _ => admin_status(record).and_then(|(thread, contact, admin)| set(thread, contact, admin)),
+            _ => match all_removed(record) {
+                Some(thread) => clear(thread),
+                None => admin_status(record).and_then(|(thread, contact, admin)| set(thread, contact, admin)),
+            },
         })
         .collect()
 }
@@ -172,5 +189,15 @@ mod tests {
         );
         let shown = format!("{:?}", admin_changes(&records));
         assert!(!shown.contains("42"), "{shown}");
+    }
+
+    #[test]
+    fn a_role_taken_from_everyone_clears_the_chat_and_one_given_to_everyone_says_nothing() {
+        let all = |thread: Value, admin: Value| Record::Unhandled {
+            name: "overwriteAllThreadParticipantsAdminStatus".into(), args: vec![thread, admin] };
+        assert_eq!(admin_changes(&[all(Value::I64(42), Value::Bool(false))]), [AdminChange::Clear { thread_key: 42 }]);
+        for (thread, admin) in [(Value::I64(42), Value::Bool(true)), (Value::I64(0), Value::Bool(false)), (Value::Null, Value::Bool(false))] {
+            assert!(admin_changes(&[all(thread, admin)]).is_empty());
+        }
     }
 }

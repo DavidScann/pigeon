@@ -625,18 +625,30 @@ fn confirmed_by(command: &mut Command, account: i64, records: &[Record]) -> bool
             _ => false,
         }),
         // A full participant row carries the name, empty once cleared.
-        Action::Nickname { contact, name } => records.iter().any(|r| {
-            matches!(r, Record::ParticipantAdded(added)
-                if added.thread_key == key && added.contact_id == *contact
-                    && added.nickname.as_deref() == Some(name.as_str()))
+        Action::Nickname { contact, name } => records.iter().any(|r| match r {
+            Record::ParticipantAdded(added) => {
+                added.thread_key == key && added.contact_id == *contact
+                    && added.nickname.as_deref() == Some(name.as_str())
+            }
+            Record::ThreadUpdate(ThreadUpdate::Nickname { thread_key, contact_id, name: saved }) => {
+                *thread_key == key && contact_id == contact && saved.as_str() == name.as_str()
+            }
+            _ => false,
         }),
-        Action::QuickEmoji(emoji) => records.iter().any(|r| {
-            matches!(r, Record::Thread(t)
-                if t.thread_key == key && matches!(&t.custom_emoji, Some(Some(set)) if set == emoji))
+        Action::QuickEmoji(emoji) => records.iter().any(|r| match r {
+            Record::Thread(t) => t.thread_key == key && matches!(&t.custom_emoji, Some(Some(set)) if set == emoji),
+            Record::ThreadUpdate(ThreadUpdate::Emoji { thread_key, emoji: set }) => {
+                *thread_key == key && set.as_str() == emoji.as_str()
+            }
+            _ => false,
         }),
-        Action::Theme(theme) => records
-            .iter()
-            .any(|r| matches!(r, Record::Thread(t) if t.thread_key == key && t.theme_id == Some(*theme))),
+        Action::Theme(theme) => records.iter().any(|r| match r {
+            Record::Thread(t) => t.thread_key == key && t.theme_id == Some(*theme),
+            Record::ThreadUpdate(ThreadUpdate::Theme { thread_key, theme_id, .. }) => {
+                *thread_key == key && theme_id == theme
+            }
+            _ => false,
+        }),
         Action::Photo => {
             command.pictured |= records.iter().any(|r| {
                 let link = match r {

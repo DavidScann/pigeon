@@ -222,6 +222,28 @@ pub(super) fn keep(tx: &Transaction<'_>, message_id: &str, new_text: &str, repla
     trim(tx, "inbox_earlier_texts", MAX_EARLIER_ROWS)
 }
 
+/// Add an earlier text the server lists to an edited message of a plain chat, unless it is kept
+/// already or is what the message says now.
+pub(super) fn add_earlier(tx: &Transaction<'_>, thread_id: &str, message_id: &str, text: &str) -> Result<usize, StorageError> {
+    if !available(tx)? || threads_schema(tx)?.is_none() {
+        return Ok(0);
+    }
+    let added = tx
+        .prepare_cached(
+            "INSERT INTO inbox_earlier_texts(message_id,body,replaced_ms)
+             SELECT m.id,?3,0 FROM inbox_messages m JOIN inbox_threads t ON t.thread_id=m.thread_id
+             JOIN inbox_message_state s ON s.message_id=m.id
+             WHERE m.id=?1 AND m.thread_id=?2 AND t.encrypted=0 AND s.unsent=0 AND s.edited_at_ms IS NOT NULL
+               AND m.body<>?3 AND NOT EXISTS(SELECT 1 FROM inbox_earlier_texts e WHERE e.message_id=?1 AND e.body=?3)
+               AND (SELECT count(*) FROM inbox_earlier_texts e WHERE e.message_id=?1)<?4",
+        )?
+        .execute(params![message_id, thread_id, text, MAX_EARLIER_PER_MESSAGE])?;
+    if added > 0 {
+        trim(tx, "inbox_earlier_texts", MAX_EARLIER_ROWS)?;
+    }
+    Ok(added)
+}
+
 fn trim(tx: &Transaction<'_>, table: &str, most: i64) -> Result<(), StorageError> {
     let rows: i64 = tx.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
     if rows > most {

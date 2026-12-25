@@ -234,6 +234,10 @@ pub struct MessageDetail {
     pub my_reaction: Option<String>,
     /// Resolved from the current original in this conversation.
     pub reply: Option<super::ReplyTarget>,
+    /// The heading of a reply to a story or a note, in the server's words.
+    pub reply_line: Option<String>,
+    /// Sent on from another chat.
+    pub forwarded: bool,
     /// Someone else's device has our message. Always set on a seen one.
     pub delivered: bool,
     /// Someone else has read our message.
@@ -914,6 +918,7 @@ fn details_for(connection: &Connection, account: &str, ids: &[String]) -> Result
             detail.reply = Some(super::ReplyTarget {message_id,sender_id,excerpt,sender_name});
         }
     }
+    super::extras::fill(connection, ids, &mut found)?;
     super::cards::fill(connection, ids, &mut found)?;
     super::hot_emoji::fill(connection, ids, &mut found)?;
     super::readable::fill(connection, ids, &mut found)?;

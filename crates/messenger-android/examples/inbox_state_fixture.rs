@@ -1,6 +1,6 @@
 //! Synthetic, offline fixture for the Java/JNI test of edited, unsent, attachment and reacted messages.
 
-use messenger_core::sqlite::inbox::{AdminUpdate, ChatTimer, ContactName, FactUpdate, GroupRead, HotEmoji, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageCard, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PinUpdate, PlainCard, PollChange, PollUpdate, Readable, Receipt, ReplyLink, StoredContact, StoredPlace, StoredPoll, ThreadFolder, ThreadMeta};
+use messenger_core::sqlite::inbox::{AdminUpdate, ChatTimer, ContactName, FactUpdate, GroupRead, HotEmoji, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageCard, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PinUpdate, PlainCard, PollChange, PollUpdate, Readable, Receipt, ReplyLink, StoredContact, StoredPlace, StoredPoll, ThreadFolder, ThreadMeta, ReplyExtra};
 use std::error::Error;
 
 const ACCOUNT: &str = "7";
@@ -357,6 +357,12 @@ fn add_held(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     }])?;
     let held = |id: &str, size| HotEmoji { thread_id: CHAT.into(), message_id: id.into(), size };
     store.store_hot_emoji(ACCOUNT, &[held("h1", 1), held("h2", 2), held("h3", 3)])?;
+    // The words were sent on from elsewhere, and answer a story that is not a message here.
+    store.mark_forwarded(ACCOUNT, &[(CHAT.into(), "hw".into())])?;
+    store.store_quotes(ACCOUNT, &[ReplyExtra {
+        thread_id: CHAT.into(), message_id: "hw".into(), target_id: "story".into(), sender_id: "8".into(),
+        excerpt: "synthetic story".into(), line: "Replied to a synthetic story".into(),
+    }])?;
     Ok(())
 }
 

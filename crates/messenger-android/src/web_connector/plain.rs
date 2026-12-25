@@ -4,7 +4,10 @@
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use super::*;
-use messenger_core::sqlite::inbox::{HotEmoji, MAX_EMOJI_BYTES, MessageKind, PlainEdit, ThreadPeer, ThreadRoute};
+use messenger_core::sqlite::{
+    StorageError,
+    inbox::{EarlierUpdate, HotEmoji, MAX_EMOJI_BYTES, MAX_EXTRAS, MessageKind, PlainEdit, ReplyExtra, ThreadPeer, ThreadRoute},
+};
 use messenger_protocol::{
     connector::{ChatOutcome, ReactionOutcome},
     lightspeed::{DeletedMessage, ReactionAction, ThreadType},
@@ -984,6 +987,30 @@ pub(super) fn edits(
     Ok(changed)
 }
 
+/// What a reply repeats of the message, story or note it answers.
+fn quote_of(m: &messenger_protocol::lightspeed::Message) -> Option<ReplyExtra> {
+    let quote = m.quote.as_ref()?;
+    let target = m.reply_to_message_id.as_ref().filter(|id| valid_id(id))?;
+    let kind = match quote.mime.split('/').next() {
+        Some("image") if quote.mime == "image/gif" => "GIF",
+        Some("image") => "📷 Photo",
+        Some("video") => "🎥 Video",
+        Some("audio") => "🎤 Voice message",
+        // One that has run out comes with neither words nor a picture.
+        _ if !quote.of_message && quote.line.to_lowercase().contains("story") => "Story",
+        _ => "",
+    };
+    Some(ReplyExtra {
+        thread_id: m.thread_key.to_string(),
+        message_id: m.message_id.clone(),
+        target_id: target.clone(),
+        sender_id: quote.sender_id.map(|id| id.to_string()).unwrap_or_default(),
+        excerpt: if quote.text.trim().is_empty() { kind.to_owned() } else { quote.text.clone() },
+        // What a message says of another is told in this app's own words.
+        line: if quote.of_message { String::new() } else { quote.line.clone() },
+    })
+}
+
 /// Apply only after the batch's messages and metadata have been stored.
 pub(super) fn incoming(
     store: &mut InboxStore,
@@ -992,6 +1019,9 @@ pub(super) fn incoming(
 ) -> Result<usize, (&'static str, &'static str)> {
     let mut links = Vec::new();
     let mut held = Vec::new();
+    let mut forwarded = Vec::new();
+    let mut quotes = Vec::new();
+    let mut earlier = Vec::new();
     let mut changes = Vec::new();
     let mut checked = HashMap::new();
     for record in records {
@@ -1010,6 +1040,27 @@ pub(super) fn incoming(
                 message_id: m.message_id.clone(),
                 target_id: target.clone(),
             });
+        }
+        // Where a message came from, and what it answers, as its own row says.
+        if let Record::Message(m) = record
+            && (m.forwarded || m.quote.is_some())
+            && !m.is_admin_message
+            && !m.is_unsent
+            && valid_id(&m.message_id)
+            && m.thread_key > 0
+            && *checked
+                .entry(m.thread_key)
+                .or_insert_with(|| plain_thread(store, account, &m.thread_key.to_string()))
+        {
+            if m.forwarded {
+                forwarded.push((m.thread_key.to_string(), m.message_id.clone()));
+            }
+            quotes.extend(quote_of(m));
+        }
+        if let Record::EarlierVersion(e) = record
+            && valid_id(&e.message_id)
+        {
+            earlier.push(e);
         }
         // A quick reaction held to send it larger. An edited row says nothing of its size.
         if let Record::Message(m) = record
@@ -1061,6 +1112,27 @@ pub(super) fn incoming(
         });
     }
     let mut count = save_links(store, account, &links)?;
+    if !forwarded.is_empty() || !quotes.is_empty() || !earlier.is_empty() {
+        // The server's order is not known; the texts are listed as they were written.
+        earlier.sort_by_key(|e| e.timestamp_ms);
+        let _writer = inbox_write_lock();
+        let failed = |e: StorageError| ("extras", e.code());
+        for chunk in forwarded.chunks(MAX_EXTRAS) {
+            count += store.mark_forwarded(account, chunk).map_err(failed)?;
+        }
+        for chunk in quotes.chunks(MAX_EXTRAS) {
+            count += store.store_quotes(account, chunk).map_err(failed)?;
+        }
+        for chunk in earlier.chunks(MAX_EXTRAS) {
+            let threads: Vec<_> = chunk.iter().map(|e| e.thread_key.to_string()).collect();
+            let items: Vec<_> = chunk
+                .iter()
+                .zip(&threads)
+                .map(|(e, thread_id)| EarlierUpdate { thread_id, message_id: &e.message_id, text: &e.text })
+                .collect();
+            count += store.add_earlier_texts(account, &items).map_err(failed)?;
+        }
+    }
     if !held.is_empty() {
         let _writer = inbox_write_lock();
         for chunk in held.chunks(messenger_core::sqlite::inbox::MAX_HOT_EMOJI_UPDATES) {
@@ -2091,6 +2163,52 @@ mod tests {
                     .is_empty()
             );
             assert_eq!(apply(store, &[row(11, "synthetic-target-id", set(3))]), 1);
+        });
+    }
+
+    #[test]
+    fn a_page_saves_what_a_reply_answers_where_a_message_came_from_and_its_earlier_texts() {
+        use super::super::tests::message;
+        use messenger_protocol::lightspeed::{EarlierVersion, ReplyQuote};
+        fixture(|store, _| {
+            let of = |id: &str, thread: i64, quote: ReplyQuote| {
+                let mut row = message(id, thread, Some("example"));
+                row.reply_to_message_id = Some("not-saved".into());
+                row.quote = Some(quote);
+                row.forwarded = true;
+                Record::Message(row)
+            };
+            let quote = |of_message, text: &str, mime: &str| ReplyQuote {
+                of_message, sender_id: Some(202), text: text.into(), line: "You replied to a story".into(), mime: mime.into(),
+            };
+            let mut apply = |rows: &[Record]| incoming(store, OWNER, rows).unwrap();
+            assert_eq!(apply(&[
+                of("synthetic-target-id", 11, quote(true, "", "video/mp4")),
+                of("other", 12, quote(false, "seen", "")),
+                of("private", 13, quote(true, "secret", "")),
+                of("missing", 11, quote(true, "x", "")),
+            ]), 6, "two links, two marks, two quotes");
+            assert_eq!(apply(&[of("other", 12, quote(false, "seen", ""))]), 0);
+            for (of_message, words) in [(false, "Story"), (true, "")] {
+                let mut row = message("m", 12, None);
+                (row.reply_to_message_id, row.quote) = (Some("s".into()), Some(quote(of_message, "", "")));
+                assert_eq!(quote_of(&row).unwrap().excerpt, words);
+            }
+            let first = store.message_detail("synthetic-target-id").unwrap();
+            assert!(first.forwarded && first.reply_line.is_none());
+            assert_eq!(first.reply.unwrap().excerpt, "🎥 Video");
+            let story = store.message_detail("other").unwrap();
+            assert_eq!((story.reply.unwrap().excerpt.as_str(), story.reply_line.as_deref()),
+                ("seen", Some("You replied to a story")));
+            let sealed = store.message_detail("private").unwrap();
+            assert!(!sealed.forwarded && sealed.reply.is_none());
+
+            let earlier = |text: &str, at| Record::EarlierVersion(EarlierVersion {
+                message_id: "other".into(), thread_key: 12, timestamp_ms: at, text: text.into() });
+            store.apply_plain_edits(OWNER, &[PlainEdit { message_id: "other", original: None, version: 2, text: "now" }]).unwrap();
+            assert_eq!(incoming(store, OWNER, &[earlier("example", 9), earlier("zero", 3), earlier("one", 5)]).unwrap(), 2);
+            let texts = store.earlier_texts(OWNER, "12", "other").unwrap();
+            assert_eq!(texts.iter().map(|t| t.body.as_str()).collect::<Vec<_>>(), ["example", "zero", "one"]);
         });
     }
 }

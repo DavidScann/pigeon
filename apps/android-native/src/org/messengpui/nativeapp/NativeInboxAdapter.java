@@ -1127,7 +1127,9 @@ final class NativeInboxAdapter extends BaseAdapter {
             String answered = reference == null ? null : replyLine(message, reference, own, author);
             // The line that says who answered whom already names the sender.
             String found = selected ? (quoted ? "Original · " : "Match · ") + author : "";
+            String sent = message.forwarded && !message.unsent ? forwardLine(message, author) : null;
             String heading = answered != null ? (found.isEmpty() ? "" : found + "\n") + (message.kind == NativeInbox.KIND_BUMPED ? "" : "↪ ") + answered
+                    : sent != null ? (found.isEmpty() ? "" : found + "\n") + sent
                     : selected ? found : showName ? author : "";
             identity.setVisibility(heading.isEmpty() ? View.GONE : View.VISIBLE);
             identity.setText(heading);
@@ -1483,7 +1485,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             quote.setText(excerpt);
             long bound = generation;
             // A window of the local inbox never opens another; one of the signed-in chat is the chat.
-            boolean canOpen = reference != null && (anchor == null || fromOwner != null);
+            // The server's copy of an original that is not saved here has no ID, as there is nothing to open.
+            boolean canOpen = reference != null && !reference.id.isEmpty() && (anchor == null || fromOwner != null);
             View.OnClickListener show = !canOpen ? null : v -> {
                 if (bound == generation) openReply.accept(reference);
             };
@@ -1857,8 +1860,16 @@ final class NativeInboxAdapter extends BaseAdapter {
                 || !previous.senderId.equals(message.senderId);
     }
 
+    /** Who sent on what, in the reference app's wording. */
+    static String forwardLine(NativeInbox.Message message, String author) {
+        int kind = message.wordKind();
+        return author + " forwarded " + (kind == NativeInbox.KIND_GIF ? "a GIF" : kind == NativeInbox.KIND_VIDEO ? "a video"
+                : kind == NativeInbox.KIND_IMAGE ? "an image" : "a message");
+    }
+
     /** Who answered whom, in the reference app's wording. */
     private String replyLine(NativeInbox.Message message, Reply reference, boolean own, String author) {
+        if (message.replyLine != null) return message.replyLine;
         boolean bumped = message.kind == NativeInbox.KIND_BUMPED;
         String did = bumped ? " bumped " : " replied to ";
         if (reference.sender.equals(message.senderId)) {

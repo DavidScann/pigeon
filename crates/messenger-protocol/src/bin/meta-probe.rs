@@ -280,6 +280,7 @@ fn kind_name(record: &Record) -> &'static str {
         Record::UserBlockStatus(_) => "user_block_status",
         Record::Message(_) => "message",
         Record::MessageEdited(_) => "message_edited",
+        Record::EarlierVersion(_) => "earlier_version",
         Record::MessageUnsent(_) => "message_unsent",
         Record::MessageDeleted(_) => "message_deleted",
         Record::MessagePinned(_) => "message_pinned",

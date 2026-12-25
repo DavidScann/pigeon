@@ -195,6 +195,13 @@ mod android {
             if let Some(detail) = detail.filter(|d| d.earlier > 0) {
                 env.set_field(&item, "earlier", "I", JValue::Int(detail.earlier as jint))?;
             }
+            if detail.is_some_and(|d| d.forwarded) {
+                env.set_field(&item, "forwarded", "Z", JValue::Bool(true.into()))?;
+            }
+            if let Some(line) = detail.and_then(|d| d.reply_line.as_deref()) {
+                let line = env.auto_local(env.new_string(line)?);
+                env.set_field(&item, "replyLine", "Ljava/lang/String;", JValue::Object(&line))?;
+            }
             if detail.is_some_and(|d| d.pinned) {
                 env.set_field(&item, "pinned", "Z", JValue::Bool(true.into()))?;
             }
