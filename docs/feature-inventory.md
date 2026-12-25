@@ -112,7 +112,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Quick reaction button on an empty box | **yes** | `NativeSendBar.java:648` | live |
 | Hold the quick reaction to send it larger † | **partly**: sent in plain chats; a received one is drawn larger from an inferred position (R56), not yet seen on a device | `HoldToSize.java`, `gateway/task.rs` | live, facts |
 | @mentions in groups, with “everyone” | **yes** | `Mentions.java:17` | live |
-| Emoji picker with search, recents, skin tones | **yes** | `ComposerPanel.java:209` | — |
+| Emoji picker with search, recents, skin tones | **yes** | `EmojiGrid.java`, `MediaSearch.java` | live |
 | Recent and favorite stickers | **yes** | `StickerTray.java:106` | live |
 | Sticker store and sticker search | **partly**: plain and encrypted chats, the account's packs, one page of search | `StickerShelf.java:218` | live, facts |
 | Avatar stickers | **no** | ref “Open Avatar Sticker tray” | outside |
