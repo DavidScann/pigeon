@@ -233,8 +233,9 @@ public final class MainActivity extends Activity {
         loginRoot.removeAllViews();
         float fullHeight = NativeAuthLayoutPolicy.loginCanvasHeight(viewportHeight, Math.round(1080 * scale));
         int ink = night() ? Color.rgb(228, 230, 235) : INK, quiet = night() ? Color.rgb(176, 179, 184) : QUIET;
-        PigeonView logo = new PigeonView(this);
+        PigeonView logo = new PigeonView(this, night());
         logo.setContentDescription("Pigeon logo. Long press for local offline demo.");
+        logo.setOnClickListener(v -> logo.flap());
         logo.setOnLongClickListener(v -> { new AlertDialog.Builder(this).setTitle("Local offline demo").setMessage("Open sample chats backed by Rust on this device. This does not sign in and cannot send messages to Messenger.").setNegativeButton("Cancel", null).setPositiveButton("Open local demo", (dialog, which) -> enterDemo()).show(); return true; });
         TextView name = loginText("Pigeon", 90, ink);
         name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));

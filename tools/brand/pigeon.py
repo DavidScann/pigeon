@@ -30,6 +30,10 @@ LIGHT = Polygon([(8, 2), (20, 2), (30, 12), (30, 24)])  # the wing above its fol
 STRIPES = [Polygon([(9, a - 9), (a / 2, a / 2), ((a + 4) / 2, (a + 4) / 2), (9, a - 5)]) for a in (33, 41)]
 
 
+# Facets too pale to see on a white page, and what the login screen uses there instead.
+ON_WHITE = {"#FFFFFF": "#DCE7F1", "#F4F8FB": "#C9D8E6", "#DCE7F1": "#B5CCE0", "#CFDDEA": "#A9C2D8", "#B5CCE0": "#8FAECB"}
+
+
 def cut():
     """Name -> what is seen of it. No two overlap, so that see-through tones do not add up."""
     rounded = lambda shape: shape.buffer(ROUND, quad_segs=6)
@@ -124,52 +128,91 @@ def main():
     (res / "drawable/ic_launcher_solid.xml").write_text(vector("One color, shaded, for Android's themed icons.", "\n".join(
         f'    <path android:fillColor="#{round(a * 255):02X}FFFFFF" android:fillType="evenOdd" android:pathData="{path}" />'
         for a, path in tones())))
-    rows = "\n".join("        {0x%s, %s}," % (c[1:], ", ".join("%gf" % v for p in corners(one) for v in place(p)))
+    rows = "\n".join("        {0x%s, 0x%s, %s}," % (c[1:], ON_WHITE.get(c, c)[1:], ", ".join("%gf" % v for p in corners(one) for v in place(p)))
                      for name, c in COLORS.items() for one in CUT[name])
+    wing = sum(len(CUT[name]) for name in COLORS if name not in LAYERS["wing"])
     java = ROOT / "apps/android-native/src/org/messengpui/nativeapp/PigeonView.java"
     java.write_text(f'''package org.messengpui.nativeapp;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.view.View;
+import android.view.animation.LinearInterpolator;
 
-/** The app's own mark on its round ground. Written by tools/brand/pigeon.py. */
+/** The app's own mark, without a ground. Written by tools/brand/pigeon.py. */
 final class PigeonView extends View {{
-    /** A color without its alpha, then the corners of one facet; back to front. */
+    /** The colors on black and on white, without alpha, then the corners of one facet; back to front. */
     private static final float[][] FACETS = {{
 {rows}
     }};
+    /** The wing's facets are the last ones. */
+    private static final int WING = {wing};
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path[] facets = new Path[FACETS.length];
 
-    PigeonView(Context context) {{
+    private final int shade;
+    private ValueAnimator flapping;
+    /** How far the wing is folded down, 0 to 1. */
+    private float beat;
+
+    PigeonView(Context context, boolean dark) {{
         super(context);
+        shade = dark ? 0 : 1;
         paint.setStyle(Paint.Style.FILL_AND_STROKE);
         paint.setStrokeWidth(.15f);
         for (int i = 0; i < facets.length; i++) {{
             Path path = facets[i] = new Path();
-            path.moveTo(FACETS[i][1], FACETS[i][2]);
-            for (int at = 3; at < FACETS[i].length; at += 2) path.lineTo(FACETS[i][at], FACETS[i][at + 1]);
+            path.moveTo(FACETS[i][2], FACETS[i][3]);
+            for (int at = 4; at < FACETS[i].length; at += 2) path.lineTo(FACETS[i][at], FACETS[i][at + 1]);
             path.close();
         }}
+    }}
+
+    /** Three wing beats, each smaller than the last. */
+    void flap() {{
+        if (flapping != null || !ValueAnimator.areAnimatorsEnabled()) return;
+        flapping = ValueAnimator.ofFloat(0, 1).setDuration(780);
+        flapping.setInterpolator(new LinearInterpolator());
+        flapping.addUpdateListener(animation -> {{
+            float at = animation.getAnimatedFraction();
+            if (at >= 1) flapping = null;
+            beat = at >= 1 ? 0 : (float) ((1 - Math.cos(at * 6 * Math.PI)) / 2) * (1 - .4f * at);
+            invalidate();
+        }});
+        flapping.start();
+    }}
+
+    @Override protected void onDetachedFromWindow() {{
+        if (flapping != null) flapping.cancel();
+        flapping = null;
+        beat = 0;
+        super.onDetachedFromWindow();
     }}
 
     @Override protected void onDraw(Canvas canvas) {{
         float size = Math.min(getWidth(), getHeight());
         canvas.save();
         canvas.translate((getWidth() - size) / 2, (getHeight() - size) / 2);
-        // The icon keeps a margin that a launcher cuts away; 72 of its 108 units are what is seen.
-        canvas.scale(size / 72f, size / 72f);
-        canvas.translate(-18, -18);
-        circle(canvas, 0x{GROUND[1:]}, 54, 54, 35.9f);
-        for (int i = 0; i < facets.length; i++) {{
-            paint.setColor(0xFF000000 | (int) FACETS[i][0]);
+        // The icon's units; the 46 around the pigeon itself.
+        canvas.scale(size / 46f, size / 46f);
+        canvas.translate(-32.5f, -30.5f - 2.5f * beat);
+        draw(canvas, 0, WING);
+        circle(canvas, 0x{GROUND[1:]}, {place(EYE[:2])[0]:g}f, {place(EYE[:2])[1]:g}f, {EYE[2] * SCALE:.2f}f);
+        // The wing folds down over its lower edge.
+        canvas.scale(1, 1 - .7f * beat, 0, 62);
+        canvas.rotate(-8 * beat, 57, 62);
+        draw(canvas, WING, facets.length);
+        canvas.restore();
+    }}
+
+    private void draw(Canvas canvas, int from, int to) {{
+        for (int i = from; i < to; i++) {{
+            paint.setColor(0xFF000000 | (int) FACETS[i][shade]);
             canvas.drawPath(facets[i], paint);
         }}
-        circle(canvas, 0x{GROUND[1:]}, {place(EYE[:2])[0]:g}f, {place(EYE[:2])[1]:g}f, {EYE[2] * SCALE:.2f}f);
-        canvas.restore();
     }}
 
     private void circle(Canvas canvas, int color, float x, float y, float radius) {{
