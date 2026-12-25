@@ -10,7 +10,7 @@ import subprocess
 import zipfile
 
 # What a phone knows the app as. The Java package keeps its old name: Rust's JNI names are made from it.
-PACKAGE = "moe.saltcute.messenger.rs"
+PACKAGE = "moe.saltcute.pigeon"
 ROOT = Path(__file__).resolve().parents[2]
 ABIS = {
     "x86_64": ("x86_64-linux-android", "x86_64-linux-android"),
@@ -87,7 +87,7 @@ def main():
             env[f"AR_{target.replace('-', '_')}"] = str(tool(compiler_dir / "llvm-ar"))
             # Panic messages carry source paths. The build machine's own folders stay out of the APK.
             flags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
-            for place, name in ((Path.home(), "/home"), (Path(env.get("CARGO_HOME", Path.home() / ".cargo")), "/cargo"), (ROOT, "/messenger-rs")):
+            for place, name in ((Path.home(), "/home"), (Path(env.get("CARGO_HOME", Path.home() / ".cargo")), "/cargo"), (ROOT, "/pigeon")):
                 flags.append(f"--remap-path-prefix={place}={name}")
             env.pop("RUSTFLAGS", None)
             env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
@@ -100,14 +100,7 @@ def main():
         tool(library)
         native[abi] = {"path": str(library.relative_to(ROOT)), "sha256": digest(library), "bytes": library.stat().st_size}
     apk = None
-    derived_assets = {}
     if not args.native_only:
-        from registration_art import ASSET_NAME, SOURCE_PNG, derive_registration_art
-        art_asset = build / "assets" / ASSET_NAME
-        try:
-            derived_assets[f"assets/{ASSET_NAME}"] = derive_registration_art(ROOT / SOURCE_PNG, art_asset)
-        except ValueError as error:
-            raise SystemExit(str(error)) from error
         app = ROOT / "apps/android-native"
         android_jar = tool(sdk / "platforms" / args.platform / "android.jar")
         tools = sdk / "build-tools" / args.build_tools
@@ -137,7 +130,6 @@ def main():
         unsigned = build / "unsigned.apk"
         shutil.copy2(base, unsigned)
         with zipfile.ZipFile(unsigned, "a") as archive:
-            zip_add(archive, art_asset, f"assets/{ASSET_NAME}")
             for path in sorted((build / "dex").glob("*.dex")):
                 zip_add(archive, path, path.name)
             for abi in selected:
@@ -162,7 +154,6 @@ def main():
         "git_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         "sdk": str(sdk), "ndk": str(ndk), "build_tools": args.build_tools, "platform": args.platform,
         "libraries": native, "apk": None if apk is None else {"path": str(apk.relative_to(ROOT)), "sha256": digest(apk), "bytes": apk.stat().st_size},
-        "derived_assets": derived_assets,
         "architecture": "Android Views and Rust through JNI, with account-scoped inbox sync and opt-in sending",
     }
     if args.shape_recorder:

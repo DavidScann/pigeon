@@ -6,8 +6,6 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -274,8 +272,8 @@ public final class MainActivity extends Activity {
         };
         place(language, languageChevron, 254, 18, 32, 20);
         place(loginRoot, language, 374, 277, 332, 57);
-        BrandView logo = new BrandView(this, false);
-        logo.setContentDescription("Messenger from Meta logo. Long press for local offline demo.");
+        PigeonView logo = new PigeonView(this);
+        logo.setContentDescription("Pigeon logo. Long press for local offline demo.");
         logo.setOnLongClickListener(v -> { new AlertDialog.Builder(this).setTitle("Local offline demo").setMessage("Open sample chats backed by Rust on this device. This does not sign in and cannot send messages to Messenger.").setNegativeButton("Cancel", null).setPositiveButton("Open local demo", (dialog, which) -> enterDemo()).show(); return true; });
         place(loginRoot, logo, 459, 565, 162, 161);
         identifier = loginField("Mobile number or email", false);
@@ -295,9 +293,9 @@ public final class MainActivity extends Activity {
         TextView create = loginButton("Create new account", false);
         create.setOnClickListener(v -> showRegistration());
         place(loginRoot, create, 42, NativeAuthLayoutPolicy.loginCreateTop(fullHeight), 996, 116);
-        BrandView meta = new BrandView(this, true);
-        meta.setContentDescription("Meta logo");
-        place(loginRoot, meta, 460, NativeAuthLayoutPolicy.loginFooterTop(fullHeight) + 2, 163, 43);
+        TextView unofficial = text("Unofficial. Not made by Meta.", 34, Color.rgb(104, 106, 110), false);
+        unofficial.setGravity(Gravity.CENTER);
+        place(loginRoot, unofficial, 42, NativeAuthLayoutPolicy.loginFooterTop(fullHeight) - 8, 996, 63);
         if (largeAuthText()) {
             prepareLargeAuthText(loginRoot);
             reflowLargeLoginPage();
@@ -624,27 +622,10 @@ public final class MainActivity extends Activity {
     private void showRegistration() {
         FrameLayout page = authPage("registration");
         authBack(page, this::confirmRegistrationCancel);
-        // Only static illustration pixels are runtime-derived; every control and label remains native.
-        try (java.io.InputStream stream = getAssets().open("registration-illustration.png")) {
-            BitmapFactory.Options options = new BitmapFactory.Options();
-            options.inScaled = false;
-            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            Bitmap bitmap = BitmapFactory.decodeStream(stream, null, options);
-            if (bitmap == null || bitmap.getWidth() != 1080 || bitmap.getHeight() != 809) {
-                throw new IllegalStateException("Invalid registration illustration asset");
-            }
-            bitmap.setDensity(Bitmap.DENSITY_NONE);
-            ImageView artwork = new ImageView(this);
-            artwork.setScaleType(ImageView.ScaleType.FIT_XY);
-            artwork.setImageBitmap(bitmap);
-            artwork.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            artwork.setClickable(false);
-            artwork.setFocusable(false);
-            place(page, artwork, 0, 286, 1080, 809);
-        } catch (java.io.IOException error) {
-            throw new IllegalStateException("Required registration illustration asset is missing", error);
-        }
-        TextView heading = text("Get started on Messenger with a Meta Account", 65, INK, false);
+        PigeonView artwork = new PigeonView(this);
+        artwork.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        place(page, artwork, 360, 510, 360, 360);
+        TextView heading = text("Get started with a Meta Account", 65, INK, false);
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         heading.setLineSpacing(px(6), 1f);
         heading.setPadding(0,px(6),0,0);
@@ -1495,43 +1476,5 @@ public final class MainActivity extends Activity {
         private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
         CheckView(Context context,boolean checked){super(context);this.checked=checked;}
         @Override protected void onDraw(Canvas canvas){float s=getWidth()/48f;canvas.save();canvas.scale(s,s);paint.setStyle(checked?Paint.Style.FILL:Paint.Style.STROKE);paint.setStrokeWidth(5);paint.setColor(checked?BLUE:Color.rgb(147,151,154));canvas.drawRoundRect(3,3,45,45,7,7,paint);if(checked){paint.setStyle(Paint.Style.STROKE);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);paint.setStrokeWidth(5);paint.setColor(Color.WHITE);Path tick=new Path();tick.moveTo(14,24);tick.lineTo(21,30);tick.lineTo(33,17);canvas.drawPath(tick,paint);}canvas.restore();}
-    }
-    private final class BrandView extends View {
-        private final boolean meta;
-        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-        BrandView(Context context,boolean meta){super(context);this.meta=meta;}
-        @Override protected void onDraw(Canvas canvas){
-            canvas.save();
-            if(meta){
-                canvas.scale(getWidth()/164f,getHeight()/45f);
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(5);
-                paint.setStrokeCap(Paint.Cap.ROUND);
-                paint.setStrokeJoin(Paint.Join.ROUND);
-                paint.setShader(new android.graphics.LinearGradient(2, 8, 47, 31, new int[]{Color.rgb(0,95,224), Color.rgb(0,129,250), Color.rgb(0,100,224)}, null, android.graphics.Shader.TileMode.CLAMP));
-                Path infinity=new Path();
-                
-                
-                
-                
-                
-                
-                
-                canvas.drawPath(infinity,paint);
-                paint.setShader(null);
-                paint.setColor(Color.rgb(28,43,51));
-                paint.setStrokeWidth(4.6f);
-                paint.setStrokeCap(Paint.Cap.SQUARE);
-                paint.setStrokeJoin(Paint.Join.MITER);
-                Path word=new Path();
-                
-                
-                word.quadTo(129,35,135,34.5f);
-                
-                canvas.drawPath(word,paint);
-                paint.setStyle(Paint.Style.FILL);
-            }else{canvas.scale(getWidth()/160f,getHeight()/160f);paint.setColor(Color.rgb(0,103,255));canvas.drawCircle(80,78,78,paint);Path tail=new Path();tail.moveTo(28,122);tail.lineTo(29,153);tail.quadTo(30,159,37,156);tail.lineTo(65,144);tail.close();canvas.drawPath(tail,paint);paint.setColor(Color.WHITE);Path bolt=new Path();bolt.moveTo(33,97);bolt.lineTo(59,55);bolt.quadTo(62,50,67,54);bolt.lineTo(92,70);bolt.lineTo(123,49);bolt.quadTo(130,46,128,54);bolt.lineTo(101,96);bolt.quadTo(98,101,93,98);bolt.lineTo(68,82);bolt.lineTo(39,103);bolt.quadTo(29,108,33,97);canvas.drawPath(bolt,paint);}
-            canvas.restore();
-        }
     }
 }

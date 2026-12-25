@@ -104,7 +104,7 @@ def verify(directory, abi, head, sources, digest):
     require(len(certs) == 1, "Expected a single signer")
     run(tools / "zipalign", "-c", "-P", "16", "4", apk)
     badging = run(tools / "aapt2", "dump", "badging", apk).splitlines()
-    require(badging[0].startswith("package: name='moe.saltcute.messenger.rs' ") and "compileSdkVersion='35'" in badging[0],
+    require(badging[0].startswith("package: name='moe.saltcute.pigeon' ") and "compileSdkVersion='35'" in badging[0],
             "Unexpected application or compile SDK")
     manifest = run(tools / "aapt2", "dump", "xmltree", "--file", "AndroidManifest.xml", apk)
     require(exported_components(manifest) == EXPORTED, "Unexpected exported component")
@@ -117,8 +117,7 @@ def verify(directory, abi, head, sources, digest):
         name = f"lib/{abi}/libmessenger_android.so"
         require([p for p in names if p.startswith("lib/")] == [name], "Unexpected native payload")
         require([p for p in names if p.endswith(".dex")] == ["classes.dex"], "Unexpected DEX payload")
-        require([p for p in names if p.startswith("assets/")] == ["assets/registration-illustration.png"],
-                "Unexpected assets, check for fixtures")
+        require(not [p for p in names if p.startswith("assets/")], "Unexpected assets, check for fixtures")
         entry = archive.getinfo(name)
         magic, filename, extra = struct.unpack_from("<4s22xHH", data, entry.header_offset)
         offset = entry.header_offset + 30 + filename + extra

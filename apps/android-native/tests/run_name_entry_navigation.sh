@@ -50,8 +50,6 @@ with zipfile.ZipFile(archive_path, "a") as archive:
     archive.write(dex_path, "classes.dex", compress_type=zipfile.ZIP_STORED)
     archive.write(x86_path, "lib/x86_64/libmessenger_android.so", compress_type=zipfile.ZIP_STORED)
     archive.write(arm_path, "lib/arm64-v8a/libmessenger_android.so", compress_type=zipfile.ZIP_STORED)
-    with zipfile.ZipFile(production_apk) as production:
-        archive.writestr("assets/registration-illustration.png", production.read("assets/registration-illustration.png"), compress_type=zipfile.ZIP_STORED)
 PY
 
 aligned="$test_root/aligned.apk"

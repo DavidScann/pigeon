@@ -141,7 +141,7 @@ public final class NativeViewRegressionActivity extends Activity implements Appl
             }
             if (!contactsGateLostFocus) { main.postDelayed(this::ready, 100); return; }
             if (nameEntryChecked) {
-                if (textNode(root, "Get started on Messenger with a Meta Account") == null) {
+                if (textNode(root, "Get started with a Meta Account") == null) {
                     main.postDelayed(this::ready, 100);
                     return;
                 }

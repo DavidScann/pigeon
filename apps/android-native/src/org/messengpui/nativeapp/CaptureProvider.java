@@ -18,7 +18,7 @@ import java.io.FileNotFoundException;
  * refused. The path mapping is a pure static so host tests can check it without a device.
  */
 public final class CaptureProvider extends ContentProvider {
-    public static final String AUTHORITY = "moe.saltcute.messenger.rs.capture";
+    public static final String AUTHORITY = "moe.saltcute.pigeon.capture";
     private static final String PHOTO = "photo", VIDEO = "video";
 
     /** The fixed path for this capture kind. */

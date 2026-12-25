@@ -20,7 +20,7 @@ public final class CameraCaptureTest {
         check(CameraCapture.action(true).equals("android.media.action.VIDEO_CAPTURE"), "a video captures video");
 
         // The provider owns one fixed authority and exactly two paths; anything else is refused.
-        check(CaptureProvider.AUTHORITY.equals("moe.saltcute.messenger.rs.capture"), "the authority is fixed");
+        check(CaptureProvider.AUTHORITY.equals("moe.saltcute.pigeon.capture"), "the authority is fixed");
         check(CaptureProvider.pathFor(false).equals("photo"), "a photo path is photo");
         check(CaptureProvider.pathFor(true).equals("video"), "a video path is video");
         check(CaptureProvider.knownPath(CaptureProvider.pathFor(false)), "the photo path is known");

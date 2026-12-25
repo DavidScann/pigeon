@@ -91,7 +91,7 @@ public final class LinkActivity extends Activity {
 
     private void resolve() {
         if (link == null) {
-            line.setText("This link can’t be opened in Messenger-rs.");
+            line.setText("This link can’t be opened in Pigeon.");
             return;
         }
         if (MessengerSyncState.signingOut) { finish(); return; }
@@ -102,7 +102,7 @@ public final class LinkActivity extends Activity {
         String live = running.phase == MessengerSyncState.Phase.RUNNING ? running.account : null;
         // An exported activity must respect Disconnect, even when a session is still saved.
         if (live == null && !SyncRestartReceiver.wanted(this)) {
-            line.setText("Open Messenger-rs and connect, then open the link again.");
+            line.setText("Open Pigeon and connect, then open the link again.");
             return;
         }
         final android.content.Context app = getApplicationContext();
@@ -115,7 +115,7 @@ public final class LinkActivity extends Activity {
                     : hash != null ? groupOf(inbox, account, hash) : chat(inbox, account, number, username);
             main.post(() -> {
                 if (isFinishing() || isDestroyed() || MessengerSyncState.signingOut) return;
-                if (account == null) line.setText("Open Messenger-rs and sign in, then open the link again.");
+                if (account == null) line.setText("Open Pigeon and sign in, then open the link again.");
                 // The app may have locked while the saved chats were read.
                 else if (gate.locked()) asked = false;
                 // A request that already left is followed, even if its group is saved by now.

@@ -26,7 +26,6 @@ run_check bash apps/android-native/tests/run_regressions.sh
 run_check bash tests/run_web_session_regressions.sh
 run_check python3 apps/android-native/tests/run_inbox_view_regressions.py
 run_check bash apps/android-native/tests/run_inbox_regressions.sh
-run_check python3 tools/native-android-build/test_registration_art.py
 run_check python3 tools/native-android-build/test_verify.py
 run_check python3 tools/live-check/test_shape_report.py
 run_check bash tests/run_session_regressions.sh

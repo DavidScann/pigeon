@@ -38,8 +38,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[3]
 TESTS = ROOT / "apps/android-native/tests"
 JAVA = "org.messengpui.nativeapp"
-PRODUCTION = "moe.saltcute.messenger.rs"
-ART = "assets/registration-illustration.png"
+PRODUCTION = "moe.saltcute.pigeon"
 ABIS = ("arm64-v8a", "x86_64")
 
 
@@ -171,7 +170,7 @@ def build(production, work, packets=False, updates=False, chat=False):
                 "Production classes differ from the APK")
         require(all(linked.read(name) == apk.read(name) for name in linked.namelist()),
                 "Production resources differ from the APK")
-        payload = {ART: apk.read(ART)}
+        payload = {}
         for abi in abis:
             name = f"lib/{abi}/libmessenger_android.so"
             data = source(name).read_bytes()
