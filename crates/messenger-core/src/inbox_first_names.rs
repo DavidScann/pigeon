@@ -4,7 +4,7 @@
 //! name differs between languages. A name is personal data: nothing here logs or formats one.
 
 use super::{InboxStore, StorageError, error, read_progress, state::exact, valid_id};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 const TABLE: &str = "CREATE TABLE inbox_first_names(contact_id TEXT PRIMARY KEY,name TEXT NOT NULL) STRICT";
 /// Most contacts with a saved first name. A new one past the cap is dropped.
@@ -30,6 +30,17 @@ pub(super) fn shorter(full: String, first: Option<String>) -> String {
 }
 
 impl InboxStore {
+    /// What a line about a person calls them in one chat: their nickname there, else their first name, else the whole.
+    pub(super) fn short_name_in_thread(connection: &Connection, thread: &str, contact: &str)
+        -> Result<Option<String>, StorageError> {
+        if let Some(name) = super::nicknames::of(connection, thread, contact)? { return Ok(Some(name)); }
+        let Some(full) = Self::name_in_thread(connection, thread, contact)? else { return Ok(None) };
+        if !available(connection)? { return Ok(Some(full)); }
+        let first = connection.prepare_cached("SELECT name FROM inbox_first_names WHERE contact_id=?1")?
+            .query_row([contact], |r| r.get(0)).optional()?;
+        Ok(Some(shorter(full, first)))
+    }
+
     pub fn has_first_name(&self, contact: &str) -> Result<bool, StorageError> {
         Ok(available(&self.connection)? && self.connection
             .prepare_cached("SELECT 1 FROM inbox_first_names WHERE contact_id=?1")?.exists([contact])?)

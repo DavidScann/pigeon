@@ -176,6 +176,12 @@ impl InboxReader {
             }
             let mut details = super::InboxStore::message_details_in_transaction(tx, account, &ids)
                 .unwrap_or_default();
+            // "Alex replied to you" says the first name, as the name of the one replied to does.
+            for m in page.messages.iter().filter(|m| details.get(&m.id).is_some_and(|detail| detail.reply.is_some())) {
+                if let Ok(Some(name)) = super::InboxStore::short_name_in_thread(tx, &m.thread_id, &m.sender_id) {
+                    names.insert(m.id.clone(), name);
+                }
+            }
             // Not optional: a line that lost its mark would be offered as a message.
             let mut lines = HashSet::new();
             for id in super::events::among(tx, &ids)? {

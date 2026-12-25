@@ -195,6 +195,32 @@ fn what_an_earlier_version_left_out_comes_back_once() {
 }
 
 #[test]
+fn opening_a_chat_compares_what_it_has_once_and_reads_nothing_older() {
+    let fixture = Fixture::new(Some(kept(true)));
+    let file = fixture.keys.history_compared(COMPARED, CHAT);
+    file.erase().unwrap();
+    let saved = |id: &str, at: u64| InboxMessage { id: id.into(), thread_id: CHAT.into(), sender_id: FRIEND.into(), body: "saved".into(), timestamp_ms: at };
+    persist_expiring(&mut fixture.store(), ACCOUNT, &[], &[saved("50", 50_000), saved("30", 30_000)], (&[], 0), &mut 0, "test").unwrap();
+    let open = || {
+        assert_eq!(fixture.shared.ask_sealed(CHAT, i64::MAX, Instant::now()).0, Older::Stored);
+        fixture.settled();
+    };
+    // An earlier session stopped above 48.
+    file.write(b"48000").unwrap();
+    fixture.server.answer(answer(vec![record("40", FRIEND, 40_000, &words("skipped"))], Some(30_000)));
+    open();
+    let payload: Value = serde_json::from_str(fixture.asked()["restore_payload_strings"][0].as_str().unwrap()).unwrap();
+    assert_eq!(payload["success"]["reference_timestamp"], "48000");
+    assert_eq!(fixture.store().history_page(ACCOUNT, CHAT, None, 50).unwrap().messages.len(), 3);
+    assert_eq!(fixture.shared.sealed_state(CHAT).0, Older::Loaded);
+    // Neither now nor in a later session is it asked again.
+    open();
+    lock(&fixture.shared.restore).chats.clear();
+    open();
+    assert_eq!(fixture.server.asked().len(), 1);
+}
+
+#[test]
 fn a_restored_message_has_its_reactions_edits_and_unsends() {
     let fixture = Fixture::new(Some(kept(true)));
     let key = |id: &str| MessageKey { id: Some(id.into()), ..MessageKey::default() };

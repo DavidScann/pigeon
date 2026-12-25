@@ -907,7 +907,7 @@ fn details_for(connection: &Connection, account: &str, ids: &[String]) -> Result
                 std::collections::hash_map::Entry::Occupied(known) => known.get().clone(),
                 std::collections::hash_map::Entry::Vacant(unknown) => {
                     let (thread_id, sender_id) = unknown.key();
-                    let name = super::InboxStore::name_in_thread(connection, thread_id, sender_id)?;
+                    let name = super::InboxStore::short_name_in_thread(connection, thread_id, sender_id)?;
                     unknown.insert(name).clone()
                 }
             };

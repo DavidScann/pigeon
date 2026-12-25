@@ -88,7 +88,8 @@ pub(crate) struct Restore {
     /// Files the storage said it does not have.
     lost: HashSet<String>,
     chats: HashMap<String, Chat>,
-    queue: VecDeque<String>,
+    /// The chats to read, and whether each was only opened.
+    queue: VecDeque<(String, bool)>,
     reading: bool,
 }
 
@@ -326,8 +327,8 @@ impl Shared {
         answer_data(&answer?)
     }
 
-    /// Ask for messages of an encrypted chat before the oldest saved one. `i64::MAX` only says
-    /// whether there can be any.
+    /// Ask for messages of an encrypted chat before the oldest saved one. `i64::MAX`, as a chat opens, only
+    /// says whether there can be any; the saved ones are then compared once, see [`COMPARED`].
     pub(crate) fn ask_sealed(self: &Arc<Self>, thread: &str, shown_ms: i64, now: Instant) -> Progress {
         let mut restore = lock(&self.restore);
         if restore.member.is_none() || self.stop.load(Ordering::Acquire) {
@@ -340,12 +341,13 @@ impl Shared {
                 _ => {}
             }
         }
-        if shown_ms == i64::MAX {
+        let opened = shown_ms == i64::MAX;
+        if opened && (restore.chats.contains_key(thread) || self.compared(thread).is_none_or(|(_, from)| from.is_none())) {
             return Progress(Older::Stored, 0);
         }
         let before_ms = restore.chats.get(thread).and_then(|chat| chat.before_ms);
         restore.chats.insert(thread.to_owned(), Chat { older: Older::Loading, at: now, before_ms });
-        restore.queue.push_back(thread.to_owned());
+        restore.queue.push_back((thread.to_owned(), opened));
         if !restore.reading {
             let shared = Arc::clone(self);
             restore.reading = std::thread::Builder::new().name("history-pages".into()).spawn(move || shared.read_chats()).is_ok();
@@ -355,7 +357,18 @@ impl Shared {
                 return Progress(Older::Failed, 0);
             }
         }
-        Progress(Older::Loading, 0)
+        Progress(if opened { Older::Stored } else { Older::Loading }, 0)
+    }
+
+    /// Where comparing the saved part of a chat starts, or `None` once it was done. The file keeps the word.
+    fn compared(&self, thread: &str) -> Option<(EncryptedFileStore, Option<u64>)> {
+        let file = self.e2ee.chat_store()?.history_compared(COMPARED, thread);
+        let from = match file.read() {
+            Ok(None) => Some(wall_ms()),
+            Ok(Some(kept)) if kept.as_slice() != b"1" => std::str::from_utf8(&kept).ok().and_then(|at| at.parse().ok()),
+            _ => None,
+        };
+        Some((file, from))
     }
 
     pub(crate) fn sealed_state(&self, thread: &str) -> Progress {
@@ -366,20 +379,20 @@ impl Shared {
 
     fn read_chats(&self) {
         loop {
-            let (thread, before_ms, member) = {
+            let (thread, opened, before_ms, member) = {
                 let mut restore = lock(&self.restore);
-                let Some(thread) = restore.queue.pop_front() else {
+                let Some((thread, opened)) = restore.queue.pop_front() else {
                     restore.reading = false;
                     return;
                 };
-                (thread.clone(), restore.chats.get(&thread).and_then(|chat| chat.before_ms), restore.member.take())
+                (thread.clone(), opened, restore.chats.get(&thread).and_then(|chat| chat.before_ms), restore.member.take())
             };
             // Taken out while in use, so that no lock is held across a request.
             let Some(mut member) = member else {
                 lock(&self.restore).chats.remove(&thread);
                 continue;
             };
-            let outcome = self.read_chat(&mut member, &thread, before_ms);
+            let outcome = self.read_chat(&mut member, &thread, before_ms, opened);
             let gone = matches!(outcome, Err(Some(Trouble::Gone)));
             let (older, next) = match &outcome {
                 Ok(Some(next)) => (Older::Loaded, Some(*next)),
@@ -411,22 +424,22 @@ impl Shared {
     }
 
     /// Pages of one chat until something new was saved. Where to go on, or `None` at the
-    /// beginning of the chat. `Err(None)` for a chat that cannot be asked for.
-    fn read_chat(&self, member: &mut Member, thread: &str, before_ms: Option<u64>) -> Result<Option<u64>, Option<Trouble>> {
+    /// beginning of the chat. `Err(None)` for a chat that cannot be asked for. One only `opened` is compared, and
+    /// nothing older is read.
+    fn read_chat(&self, member: &mut Member, thread: &str, before_ms: Option<u64>, opened: bool) -> Result<Option<u64>, Option<Trouble>> {
         let (ids, (inbox, account)) = (self.restore_ids.get().ok_or(None)?, self.inbox.get().ok_or(None)?);
         let mut store = { let _writer = inbox_write_lock(); InboxStore::open(inbox, account).map_err(|_| None)? };
         let name = store.sealed_name(account, thread).ok().flatten().ok_or(None)?;
         let oldest = store.oldest_message_ms(account, thread).map_err(|_| None)?;
-        let compared = self.e2ee.chat_store().map(|store| store.history_compared(COMPARED, thread));
+        let (compared, from) = self.compared(thread).unzip();
         // From the newest message down to the oldest saved one, the first time.
-        let mut comparing = before_ms.is_none() && oldest.is_some()
-            && compared.as_ref().is_some_and(|file| matches!(file.read(), Ok(None)));
+        let from = from.flatten().filter(|_| oldest.is_some());
         // Messages that came live have their time in whole seconds.
-        let mut before = match (before_ms, oldest) {
-            (Some(before), _) => before,
-            (None, Some(oldest)) if !comparing => oldest + 1_000,
-            _ => wall_ms(),
-        };
+        let mut before = before_ms.or(from).or(oldest.map(|oldest| oldest + 1_000)).unwrap_or_else(wall_ms);
+        let mut comparing = from.is_some() && oldest.is_some_and(|oldest| before > oldest + 1_000);
+        if opened && !comparing {
+            return Ok(Some(before));
+        }
         let chat = Thread { owner_id: account, id: &name.id, is_group: name.group };
         let (mut read_again, mut empty) = (0, 0);
         while empty < MAX_PAGES && read_again < MAX_COMPARED {
@@ -457,11 +470,16 @@ impl Shared {
                     }
                     comparing = false;
                     match next {
+                        next if opened => return Ok(next),
                         Some(next) if saved == 0 => (before, empty) = (next, empty + 1),
                         next => return Ok(next),
                     }
                 }
             }
+        }
+        // A long chat goes on from here in the next session.
+        if comparing && let Some(file) = &compared {
+            let _ = file.write(before.to_string().as_bytes());
         }
         Ok(Some(before))
     }

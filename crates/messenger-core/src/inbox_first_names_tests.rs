@@ -51,6 +51,9 @@ fn the_list_names_a_member_by_first_name_and_search_keeps_the_whole_one() {
         name: Some("Alex of the club".into()) }]).unwrap();
     assert_eq!(listed("10"), "Alex of the club");
     assert!(store.apply_first_names("8", &[]).is_err());
+    let called = |thread| InboxStore::short_name_in_thread(&store.connection, thread, "8").unwrap().unwrap();
+    assert_eq!((called("8").as_str(), called("10").as_str()), ("Alex", "Alex of the club"));
+    assert_eq!(InboxStore::short_name_in_thread(&store.connection, "8", "99").unwrap(), None);
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }
