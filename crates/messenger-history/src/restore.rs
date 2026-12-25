@@ -66,7 +66,7 @@ pub enum Trouble {
 /// Posts one request and gives the body's `data`, or nothing.
 pub type Post<'a> = dyn FnMut(&Ask) -> Option<Value> + 'a;
 
-fn ask(post: &mut Post<'_>, doc_id: &'static str, name: &'static str, field: &str, variables: Value) -> Result<Value, Trouble> {
+pub(crate) fn ask(post: &mut Post<'_>, doc_id: &'static str, name: &'static str, field: &str, variables: Value) -> Result<Value, Trouble> {
     let request = Ask { doc_id, name, variables: Zeroizing::new(variables.to_string()) };
     let mut data = post(&request).ok_or(Trouble::NoAnswer)?;
     match data.get_mut(field).map(Value::take) {
@@ -76,7 +76,7 @@ fn ask(post: &mut Post<'_>, doc_id: &'static str, name: &'static str, field: &st
     }
 }
 
-fn text<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
     value[name].as_str().filter(|text| !text.is_empty())
 }
 
@@ -332,6 +332,10 @@ pub struct Unread {
     /// A kind or version this crate does not read.
     pub unsupported: usize,
     pub failed: usize,
+    /// Records with no content of any form. Messenger leaves these out too.
+    pub empty: usize,
+    /// Which form failed first and how.
+    pub why: Option<(&'static str, Error)>,
     /// Reactions, edits and unsends that did not open.
     pub changes: usize,
 }
@@ -471,22 +475,34 @@ impl<'a> Reader<'a> {
             return None;
         }
         let (plain, own, copy) = (&stanzas["top_level_protobuf_unencrypted"], &stanzas["top_level_protobuf"], &stanzas["top_level_protobuf_v2"]);
-        let opened = if copy.is_object() {
-            text(record, "otid").ok_or(Error::Malformed).and_then(|id| self.copy(copy, id))
-        } else if plain.is_object() {
-            self.plain(plain)
-        } else if own.is_object() {
-            self.stanza(own)
-        } else {
-            self.unread.echo += usize::from(record["echo_document"].is_object());
-            self.unread.failed += usize::from(!record["echo_document"].is_object());
-            return None;
-        };
-        let message = match opened.and_then(part) {
+        // A record can hold the same message in more than one form: the first that opens counts.
+        let mut opened = Err(("none", Error::Malformed));
+        for (form, sealed) in [("copy", copy), ("plain", plain), ("own", own)] {
+            if opened.is_ok() || !sealed.is_object() {
+                continue;
+            }
+            let read = match form {
+                "copy" => text(record, "otid").ok_or(Error::Malformed).and_then(|id| self.copy(copy, id)),
+                "plain" => self.plain(plain),
+                _ => self.stanza(own),
+            };
+            opened = match (read.and_then(part), opened) {
+                (Ok(message), _) => Ok(message),
+                (Err(error), Err(("none", _))) => Err((form, error)),
+                (Err(_), first) => first,
+            };
+        }
+        let message = match opened {
             Ok(Some(message)) => message,
             // An event or an admin note has no words of its own.
             Ok(None) => return None,
-            Err(error) => {
+            Err(("none", _)) => {
+                self.unread.echo += usize::from(record["echo_document"].is_object());
+                self.unread.empty += usize::from(!record["echo_document"].is_object());
+                return None;
+            }
+            Err((form, error)) => {
+                self.unread.why.get_or_insert((form, error));
                 match error {
                     Error::UnknownEpoch => self.unread.epoch += 1,
                     Error::Unsupported => self.unread.unsupported += 1,

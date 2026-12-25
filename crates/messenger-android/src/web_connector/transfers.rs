@@ -98,7 +98,7 @@ impl Shared {
             if token != 0 {
                 return None;
             }
-            self.fetch_sealed(thread.to_owned(), id.to_owned(), |host, media, payload| {
+            self.fetch_sealed(thread.to_owned(), id.to_owned(), false, |host, media, payload| {
                 refused(host.fetch(media, payload, &target))
             })
         } else {

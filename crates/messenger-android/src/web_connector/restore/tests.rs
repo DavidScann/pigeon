@@ -282,3 +282,39 @@ fn a_trace_is_a_random_uuid() {
     assert_eq!(one.split('-').map(str::len).collect::<Vec<_>>(), [8, 4, 4, 4, 12]);
     assert_eq!(one.as_bytes()[14], b'4');
 }
+
+#[test]
+fn a_file_whose_address_ran_out_gets_a_new_one() {
+    let fixture = Fixture::new(Some(kept(true)));
+    let wrap = |parts: Writer| {
+        let mut out = Writer::new();
+        out.message(1, &parts);
+        out
+    };
+    let descriptor = |path: &str| {
+        let (mut file, mut info, mut both) = (Writer::new(), Writer::new(), Writer::new());
+        file.bytes(1, &[1; 32]).bytes(2, &[2; 32]).bytes(3, &[3; 32]).string(4, path);
+        info.string(4, "object");
+        both.message(1, &file).message(2, &info);
+        wrap(wrap(both)).finish()
+    };
+    let live = InboxMessage { id: "30".into(), thread_id: CHAT.into(), sender_id: FRIEND.into(), body: String::new(), timestamp_ms: 8_000 };
+    persist_expiring(&mut fixture.store(), ACCOUNT, &[], &[live], (&[], 0), &mut 0, "test").unwrap();
+    let renewed = |path: Value| json!({ "viewer": { "messenger_default_encrypted_backup": { "mailbox": {
+        "batch_resigned_attachment_cdn_url": [{ "instance_key": "object", "path": path }] } } } });
+    fixture.server.answer(renewed(json!("/v/new.enc?oh=2")));
+    let (_, fresh) = fixture.shared.renew_file("30", &descriptor("/v/old.enc"), false, 403).unwrap();
+    assert_eq!(*fresh, descriptor("/v/new.enc?oh=2"));
+    let asked: Value = serde_json::from_str(fixture.asked()["request"][0]["payload"].as_str().unwrap()).unwrap();
+    assert_eq!((&asked["thread_id"], &asked["raw_identifiers"]["otid"]), (&json!(FRIEND), &json!("30")));
+
+    // One the storage does not have is not asked for again.
+    fixture.server.answer(renewed(Value::Null));
+    for _ in 0..2 {
+        assert!(fixture.shared.renew_file("30", &descriptor("/v/old.enc"), false, 403).is_none());
+    }
+    assert_eq!(fixture.server.asked().len(), 2);
+    let alone = Fixture::new(None);
+    assert!(alone.shared.renew_file("30", &descriptor("/v/old.enc"), false, 403).is_none());
+    assert!(alone.server.asked().is_empty(), "a phone that has not joined asks for nothing");
+}

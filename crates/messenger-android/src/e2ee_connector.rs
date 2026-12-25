@@ -685,10 +685,31 @@ impl Shared {
     /// Resolve against the live account before any CDN transfer. HTTP runs on
     /// the requesting worker so a slow download never stalls the message pump.
     pub(crate) fn download(&self, thread: String, id: String) -> Option<Zeroizing<Vec<u8>>> {
-        let rx = self.queue_download(thread, id, std::time::Instant::now())?;
+        let rx = self.queue_download(thread, id.clone(), std::time::Instant::now())?;
         let (conn, kind, payload) = rx.recv_timeout(DOWNLOAD_WAIT).ok()?;
-        if stopping(self) {return None;}
-        conn.download(kind,&payload).map(Zeroizing::new)
+        self.with_renewal(&id, &payload, false, |payload| conn.download(kind, payload).map(Zeroizing::new))
+    }
+
+    /// One download, and a second one from a fresh address when the first has run out and this
+    /// phone has joined the account's secure storage. A message unsent or removed meanwhile
+    /// erased its descriptor, and gets nothing.
+    fn with_renewal<T>(&self, id: &str, payload: &[u8], still: bool, mut fetch: impl FnMut(&[u8]) -> Option<T>) -> Option<T> {
+        if stopping(self) { return None; }
+        if let Some(out) = self.while_kept(id, payload, || fetch(payload)) { return Some(out); }
+        let status = media::last_status();
+        if stopping(self) { return None; }
+        if !matches!(status, 403 | 404 | 410) {
+            lock(&self.status).e2ee.note_detail(&format!("file: not opened, answered {status}"));
+            return None;
+        }
+        let (store, fresh) = self.renew_file(id, payload, still, status)?;
+        let out = self.while_kept(id, payload, || fetch(&fresh));
+        if out.is_none() {
+            lock(&self.status).e2ee.note_detail(&format!("old file: {status}, then {} at the new address", media::last_status()));
+            return None;
+        }
+        let _ = self.save_descriptor(&store, id, &fresh);
+        out
     }
 
     /// [`download`](Self::download) through whatever `fetch` does with the host and descriptor. A
@@ -697,14 +718,12 @@ impl Shared {
         &self,
         thread: String,
         id: String,
-        fetch: impl FnOnce(&media::DownloadHost, MediaKind, &[u8]) -> Option<T>,
+        still: bool,
+        mut fetch: impl FnMut(&media::DownloadHost, MediaKind, &[u8]) -> Option<T>,
     ) -> Option<T> {
         let rx = self.queue_download(thread, id.clone(), std::time::Instant::now())?;
         let (conn, kind, payload) = rx.recv_timeout(DOWNLOAD_WAIT).ok()?;
-        if stopping(self) {
-            return None;
-        }
-        self.while_kept(&id, &payload, || fetch(&conn, kind, &payload))
+        self.with_renewal(&id, &payload, still, |payload| fetch(&conn, kind, payload))
     }
 
     /// A view-once picture or video of someone else's, fetched like any other but only while sending
@@ -764,7 +783,7 @@ impl Shared {
     pub(crate) fn poster(&self, thread: String, id: String) -> Option<Zeroizing<Vec<u8>>> {
         let named = media::has_poster(&self.descriptor(&id)?.read().ok()??);
         if !named { return None; }
-        self.fetch_sealed(thread, id, |host, kind, payload| {
+        self.fetch_sealed(thread, id, true, |host, kind, payload| {
             if kind == MediaKind::Video { host.poster(payload).map(Zeroizing::new) } else { None }
         })
     }

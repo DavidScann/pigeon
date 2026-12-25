@@ -13,13 +13,14 @@ use super::history::{Older, Progress};
 use super::*;
 use crate::e2ee_connector::{Incoming, absorb, load_state, persist_restored};
 use crate::e2ee_store::EncryptedFileStore;
+use messenger_core::sqlite::inbox::MessageKind;
 use messenger_e2ee::{events::IncomingMessage, jid::Jid};
 use messenger_history::restore::{self, Ask, Part, Restored, Trouble};
-use messenger_history::{Enrolment, Member, Thread};
+use messenger_history::{Enrolment, File, FileKeys, Member, Thread, fresh_path};
 use messenger_protocol::e2ee_message::Content;
 use messenger_protocol::web_session::catalog::{Query, answer_data};
 use rand::{RngCore, rngs::OsRng};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Messages asked for at a time.
 const PAGE: u32 = 50;
@@ -77,6 +78,10 @@ pub(crate) struct Restore {
     /// The PIN the vault refused. It is not tried twice.
     refused: Option<Zeroizing<Vec<u8>>>,
     member: Option<Member>,
+    /// What a file's address is asked for with, for as long as there is a member.
+    files: Option<Arc<FileKeys>>,
+    /// Files the storage said it does not have.
+    lost: HashSet<String>,
     chats: HashMap<String, Chat>,
     queue: VecDeque<String>,
     reading: bool,
@@ -133,6 +138,7 @@ impl Shared {
             Ok(Some(bytes)) => match Enrolment::from_bytes(&bytes) {
                 Ok(Some(_)) => restore.stage = Stage::Unsettled,
                 Ok(None) => if let Ok(member) = Member::from_bytes(&bytes) {
+                    restore.files = Some(Arc::new(member.file_keys()));
                     (restore.member, restore.stage) = (Some(member), Stage::Joined);
                 },
                 Err(_) => {}
@@ -259,6 +265,7 @@ impl Shared {
                 // The kept request stays when this fails, and gives the same device again.
                 let kept = file.write(&member.to_bytes()).is_ok();
                 let mut restore = lock(&self.restore);
+                restore.files = Some(Arc::new(member.file_keys()));
                 (restore.member, restore.refused) = (Some(member), None);
                 restore.chats.clear();
                 drop(restore);
@@ -269,6 +276,41 @@ impl Shared {
                 self.set_stage(Stage::Failed, "joining refused");
             }
             Err(trouble) => self.set_stage(Stage::Unsettled, kind(trouble)),
+        }
+    }
+
+    /// The descriptor of a saved file with a fresh address from the storage, and the store its
+    /// message is in. `status` is what the old address answered. Changes nothing on the server.
+    pub(crate) fn renew_file(&self, id: &str, payload: &[u8], still: bool, status: u16) -> Option<(InboxStore, Zeroizing<Vec<u8>>)> {
+        let note = |what: &str| lock(&self.status).e2ee.note_detail(&format!("old file: {status}, {what}"));
+        let Some(object_id) = messenger_e2ee::media::object_id(payload, still) else {
+            note("it has no name");
+            return None;
+        };
+        let keys = {
+            let restore = lock(&self.restore);
+            if restore.lost.contains(&object_id) { return None; }
+            restore.files.clone()?
+        };
+        let (inbox, account) = self.inbox.get()?;
+        let store = { let _writer = inbox_write_lock(); InboxStore::open(inbox, account).ok()? };
+        let row = store.message(id).ok()??;
+        let name = store.sealed_name(account, &row.thread_id).ok()??;
+        let media_type = if still { "preview" } else { media_type(store.message_detail(id).ok()?.kind)? };
+        let file = File {
+            thread_id: &name.id, message_id: id, object_id: &object_id, media_type, sent_ms: u64::try_from(row.timestamp_ms).ok()?,
+        };
+        match fresh_path(&mut |ask| self.post_restore(ask), &keys, &file) {
+            Ok(path) => {
+                let fresh = messenger_e2ee::media::with_path(payload, still, &path).map(Zeroizing::new);
+                note(if fresh.is_some() { "new address" } else { "new address not usable" });
+                Some((store, fresh?))
+            }
+            Err(trouble) => {
+                note(&format!("no new address for a {media_type}: {}", kind(trouble)));
+                if trouble == Trouble::Refused { lock(&self.restore).lost.insert(object_id); }
+                None
+            }
         }
     }
 
@@ -346,6 +388,7 @@ impl Shared {
                 if gone {
                     restore.chats.clear();
                     restore.queue.clear();
+                    restore.files = None;
                 } else {
                     restore.member = Some(member);
                 }
@@ -385,8 +428,9 @@ impl Shared {
             if page.unread != restore::Unread::default() {
                 let unread = page.unread;
                 lock(&self.status).e2ee.note_detail(&format!(
-                    "restore: {} read, {} old form, {} unknown epoch, {} unsupported, {} failed, {} changes failed",
-                    page.messages.len(), unread.echo, unread.epoch, unread.unsupported, unread.failed, unread.changes));
+                    "restore: {} read, {} old form, {} unknown epoch, {} unsupported, {} failed, {} changes failed, {} empty{}",
+                    page.messages.len(), unread.echo, unread.epoch, unread.unsupported, unread.failed, unread.changes, unread.empty,
+                    unread.why.map_or_else(String::new, |(form, error)| format!("; first: {form}, {error}"))));
             }
             let saved = self.save_restored(&mut store, account, thread, name.group, page.messages).map_err(|(step, code)| {
                 lock(&self.status).e2ee.note_detail(&format!("restore: storage: {step} {code}"));
@@ -429,6 +473,21 @@ impl Shared {
         }
         persist_restored(self, store, account, incoming, &files)
     }
+}
+
+/// The server's word for what an attachment is.
+fn media_type(kind: MessageKind) -> Option<&'static str> {
+    Some(match kind {
+        MessageKind::Image => "image",
+        MessageKind::Video => "video",
+        MessageKind::Gif => "gif",
+        MessageKind::Voice | MessageKind::Audio => "audio",
+        MessageKind::Document => "file",
+        MessageKind::Sticker => "sticker",
+        // The picture of a card.
+        MessageKind::Text => "xma",
+        _ => return None,
+    })
 }
 
 /// Whether the message was to disappear before now.

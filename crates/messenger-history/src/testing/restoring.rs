@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use super::*;
+use super::text;
 use crate::pin::PinLogin;
 use crate::restore::*;
 
@@ -327,14 +328,18 @@ fn a_page_gives_its_messages_with_what_was_done_to_them() {
         json!({ "otid": "6", "protobuf_stanzas": { "top_level_protobuf": sealed(&open), "message_tags": ["EB_VISIBILITY_METADATA"] } }),
         json!({ "otid": "7", "protobuf_stanzas": { "top_level_protobuf_unencrypted": {
             "protobuf_timestamp_ms": "550", "unencrypted_protobuf": b64(backup(OWNER, "mid.550", 550, &text("open"))) } } }),
+        // One form that does not open beside one that does.
+        json!({ "otid": "8", "protobuf_stanzas": { "top_level_protobuf_v2": {}, "top_level_protobuf": sealed(&open) } }),
         Value::Null,
     ];
     let (page, asked) = ask_page(&mut member, Some(answer(records, Some(500))));
     let page = page.ok().unwrap();
     assert_eq!(page.before_ms, Some(500));
     assert!(!page.learned);
-    assert_eq!(page.unread, Unread { echo: 1, epoch: 1, unsupported: 1, failed: 2, changes: 1 });
-    assert_eq!(page.messages.len(), 2);
+    assert_eq!(page.unread, Unread {
+        echo: 1, epoch: 1, unsupported: 1, failed: 1, changes: 1, empty: 1, why: Some(("own", Error::Decrypt)),
+    });
+    assert_eq!(page.messages.len(), 3);
     let one = &page.messages[0];
     assert_eq!((words(&one.message.content), one.message.timestamp_ms, one.message.sender_id.as_str()), ("hello", 500, FRIEND));
     assert_eq!(one.changes.iter().map(|change| change.timestamp_ms).collect::<Vec<_>>(), [600, 700]);

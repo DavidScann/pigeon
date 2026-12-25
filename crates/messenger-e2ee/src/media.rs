@@ -186,12 +186,21 @@ fn poster(payload: &[u8]) -> Option<Descriptor<'_>> {
 /// The same descriptor with the path of a newer address of its file. `None` when the
 /// descriptor or the address is not one that could be fetched.
 pub fn with_address(payload: &[u8], address: &str) -> Option<Vec<u8>> {
+    with_path(payload, false, &address_path(address)?)
+}
+
+fn address_path(address: &str) -> Option<String> {
     let url = Url::parse(address).ok().filter(|url| url.scheme() == "https" && url.host_str().is_some_and(cdn))?;
-    let path = &match url.query() {
+    Some(match url.query() {
         Some(query) => format!("{}?{query}", url.path()),
         None => url.path().to_owned(),
-    };
-    descriptor(payload)?;
+    })
+}
+
+/// The same descriptor with a newer path of its file, or of the still of its video.
+pub fn with_path(payload: &[u8], still: bool, path: &str) -> Option<Vec<u8>> {
+    let read = if still { poster } else { descriptor };
+    read(payload)?;
     fn put(data: &[u8], way: &[u32], path: &str) -> Option<Vec<u8>> {
         let mut reader = Reader::new(data, Limits::default()).ok()?;
         let mut out = Writer::new();
@@ -207,8 +216,25 @@ pub fn with_address(payload: &[u8], address: &str) -> Option<Vec<u8>> {
         }
         Some(out.finish())
     }
-    let fresh = put(payload, &[1, 1, 1, 4], path)?;
-    descriptor(&fresh).is_some().then_some(fresh)
+    let way: &[u32] = if still { &[1, 1, 2, 3, 2, 3] } else { &[1, 1, 1, 4] };
+    let fresh = put(payload, way, path)?;
+    read(&fresh).is_some().then_some(fresh)
+}
+
+/// The server's name of the file, or of the still of a video.
+pub fn object_id(payload: &[u8], still: bool) -> Option<String> {
+    let info = field(field(field(payload, 1)?, 1)?, 2)?;
+    let id = if still { field(field(field(info, 3)?, 2)?, 6)? } else { field(info, 4)? };
+    std::str::from_utf8(id).ok().filter(|id| !id.is_empty() && id.len() <= 512).map(str::to_owned)
+}
+
+std::thread_local! {
+    static ANSWERED: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
+}
+
+/// The status a download host gave this thread's last request, and 0 when it gave none.
+pub fn last_status() -> u16 {
+    ANSWERED.get()
 }
 
 /// Whether a saved video descriptor points at a still that can be fetched.
@@ -683,12 +709,15 @@ impl DownloadHost {
         if url.host_str() != Some(host.as_str()) {
             return None;
         }
-        network()?
+        ANSWERED.set(0);
+        let response = network()?
             .get(url)
             .header("Origin", "https://www.facebook.com")
             .header("Referer", "https://www.facebook.com/")
             .send()
-            .ok()
+            .ok()?;
+        ANSWERED.set(response.status().as_u16());
+        Some(response)
     }
 
     pub fn download(&self, kind: MediaKind, payload: &[u8]) -> Option<Vec<u8>> {

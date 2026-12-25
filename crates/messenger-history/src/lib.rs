@@ -19,6 +19,7 @@ mod device;
 mod enrol;
 mod envelope;
 mod epoch;
+mod files;
 mod message;
 mod pin;
 pub mod restore;
@@ -33,6 +34,7 @@ pub use copies::{Copy, KeyMaker, MessageKey, SealedKey, open_copy};
 pub use device::{EncryptedSecrets, VirtualDevice};
 pub use enrol::{Enrolment, Member};
 pub use epoch::{Epochs, MAX_EPOCHS, NewerEpoch, OlderEpoch};
+pub use files::{File, FileKeys, fresh_path};
 pub use message::{
     EncryptionVersion, MAX_SUPPLEMENTS, Message, PersonReaction, Record, Stanza, Opened, Thread, assemble, open_record, open_stanza,
     open_unencrypted,
