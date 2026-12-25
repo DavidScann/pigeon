@@ -1,4 +1,4 @@
-//! The whole rows of the people the chat list names as last writers in groups. The short rows that
+//! The whole rows of the people the chat list names by first name as last writers. The short rows that
 //! come by themselves leave the first name and the username empty (seen live December 25, 2026).
 //!
 //! One question at a time, for one person, once in the life of the process, and only while the chat
@@ -85,12 +85,14 @@ mod tests {
         let mut store = InboxStore::open(&path, ME).unwrap();
         let chat = |id: u64, kind| ThreadMeta { thread_id: id.to_string(), name: None, kind, encrypted: false,
             last_activity_ms: id, unread_count: None, has_messages: false };
-        let chats: Vec<_> = (100..106).map(|id| chat(id, 2)).chain([chat(8, 1)]).collect();
+        let chats: Vec<_> = (100..106).map(|id| chat(id, 2)).chain([chat(8, 1), chat(106, 1)]).collect();
         store.upsert_threads(ME, &chats).unwrap();
         let say = |thread: u64, sender: u64| InboxMessage { id: format!("m{thread}"), thread_id: thread.to_string(),
             sender_id: sender.to_string(), body: "hello".into(), timestamp_ms: thread };
-        // Our own, a one-to-one and the same person twice are not asked about.
-        let messages = vec![say(105, 21), say(104, 21), say(103, 7), say(102, 22), say(101, 23), say(100, 24), say(8, 8)];
+        // Our own, typed words in a one-to-one and the same person twice are not asked about.
+        let mut messages = vec![say(105, 21), say(104, 21), say(103, 7), say(102, 22), say(101, 23), say(100, 24), say(8, 8), say(106, 25)];
+        // A photo in a one-to-one: the list says who sent it.
+        messages.last_mut().unwrap().body.clear();
         let mut sequence = 0;
         persist(&mut store, ME, &[], &messages, &mut sequence).unwrap();
         let shared = Shared::new(false);
@@ -102,13 +104,15 @@ mod tests {
             gateway.0.clone()
         };
         assert!(turn(&shared, &store, 0, false).is_empty(), "not in front");
-        assert_eq!(turn(&shared, &store, 1, true), [21]);
-        assert_eq!(turn(&shared, &store, 5, true), [21], "waits for the answer");
+        assert_eq!(turn(&shared, &store, 1, true), [25]);
+        store.apply_first_names(ME, &[("25".into(), "Bo".into())]).unwrap();
+        assert_eq!(turn(&shared, &store, 4, true), [25, 21]);
+        assert_eq!(turn(&shared, &store, 5, true), [25, 21], "waits for the answer");
         store.apply_first_names(ME, &[("21".into(), "Alex".into())]).unwrap();
-        assert_eq!(turn(&shared, &store, 6, true), [21, 22]);
-        assert_eq!(turn(&shared, &store, 17, true), [21, 22, 23]);
-        assert_eq!(turn(&shared, &store, 28, true), [21, 22, 23, 24]);
-        for at in [39, 80, 200] { assert_eq!(turn(&shared, &store, at, true).len(), 4); }
+        assert_eq!(turn(&shared, &store, 6, true), [25, 21, 22]);
+        assert_eq!(turn(&shared, &store, 17, true), [25, 21, 22, 23]);
+        assert_eq!(turn(&shared, &store, 28, true), [25, 21, 22, 23, 24]);
+        for at in [39, 80, 200] { assert_eq!(turn(&shared, &store, at, true).len(), 5); }
         assert_eq!(lock(&shared.full_contacts).missed, GIVE_UP_AFTER);
         drop(store);
         let _ = std::fs::remove_file(&path);

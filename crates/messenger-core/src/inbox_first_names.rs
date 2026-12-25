@@ -35,7 +35,8 @@ impl InboxStore {
             .prepare_cached("SELECT 1 FROM inbox_first_names WHERE contact_id=?1")?.exists([contact])?)
     }
 
-    /// Who wrote last in the newest groups of the main list, where no first name is saved. The newest first.
+    /// Who the list names by first name, where none is saved: the last writers in the newest groups, and in chats of
+    /// two whose newest message has no words. The newest first.
     pub fn writers_without_first_name(&self, account: &str) -> Result<Vec<String>, StorageError> {
         if account != self.account {
             return Err(error("owner_mismatch", "Inbox belongs to another account"));
@@ -44,11 +45,11 @@ impl InboxStore {
             return Ok(Vec::new());
         }
         let mut query = self.connection.prepare_cached(
-            "SELECT m.sender_id FROM (SELECT thread_id FROM inbox_threads WHERE kind IN (2,16)
+            "SELECT m.sender_id FROM (SELECT thread_id,kind FROM inbox_threads
                 ORDER BY last_activity_ms DESC LIMIT 100) t
              JOIN inbox_messages m ON m.id=(SELECT id FROM inbox_messages WHERE thread_id=t.thread_id
                 ORDER BY timestamp_ms DESC,id DESC LIMIT 1)
-             WHERE m.sender_id<>?1 AND NOT EXISTS(SELECT 1 FROM inbox_first_names f WHERE f.contact_id=m.sender_id)
+             WHERE m.sender_id<>?1 AND (t.kind IN (2,16) OR m.body='') AND NOT EXISTS(SELECT 1 FROM inbox_first_names f WHERE f.contact_id=m.sender_id)
              GROUP BY m.sender_id ORDER BY max(m.timestamp_ms) DESC")?;
         Ok(query.query_map([account], |r| r.get(0))?.collect::<Result<_, _>>()?)
     }
