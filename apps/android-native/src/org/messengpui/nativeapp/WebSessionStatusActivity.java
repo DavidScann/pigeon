@@ -415,7 +415,9 @@ public final class WebSessionStatusActivity extends Activity {
                     enableE2ee.setVisibility(View.GONE);
                     break;
                 }
+                boolean known = accountId != null;
                 accountId = snapshot.account;
+                if (!known) warnRestricted();
                 e2eeKeyUnavailable = snapshot.e2eeKeyUnavailable;
                 boolean ready = snapshot.canOpenInbox(accountId);
                 openInbox.setVisibility(ready ? View.VISIBLE : View.GONE);

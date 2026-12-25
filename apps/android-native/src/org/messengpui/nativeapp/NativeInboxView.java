@@ -95,6 +95,8 @@ final class NativeInboxView {
         default void ownChat(String thread, Runnable yes) {}
         default void chatHeading(String thread, java.util.function.Consumer<String> ready) {}
         default void invalidateAvatars() {}
+        /** Encrypted chats are connected again. True when pictures that failed may now be had. */
+        default boolean retryPictures() { return false; }
         /** Draws the composer's buttons. A button that reads as something else for now is passed as null. */
         default void styleComposer(TextView attach, TextView emojis, TextView mic, TextView send,
                 boolean recording, boolean sendingText, boolean editing) {}
@@ -2998,6 +3000,12 @@ final class NativeInboxView {
         features.invalidateAvatars();
         showHeaderPicture(thread);
         applyTheme(thread);
+    }
+
+    /** Pictures that failed while encrypted chats were not connected are asked for again. */
+    void refreshPictures() {
+        if (disposed || features == null || !features.retryPictures()) return;
+        if (displayed != null && displayed.screen == Screen.HISTORY) adapter.notifyDataSetChanged();
     }
 
     /** The initial the chat list shows, then the chat's picture over it where there is one. */

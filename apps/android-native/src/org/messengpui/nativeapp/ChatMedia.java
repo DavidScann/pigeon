@@ -555,8 +555,8 @@ final class ChatMedia {
     }
 
     /**
-     * Queues one decode of a tile. A screen holds more tiles than rows, so tiles leave room in the queue: a
-     * row of its own that is turned away counts that as a failure.
+     * Queues one decode of a tile. A screen holds more tiles than rows, so tiles leave room in the queue for
+     * rows of their own.
      */
     private boolean askCell(ThreadPoolExecutor workers, long handle, NativeInbox.Message row, String key, String job,
             long token, int edge, boolean still) {
@@ -692,7 +692,9 @@ final class ChatMedia {
             });
         } catch (RejectedExecutionException full) {
             loadingPreviews.remove(key);
-            release(view);
+            view.postDelayed(() -> {
+                if (!disposed && key.equals(shown.get(view)) && key.equals(view.getTag())) card(view, row);
+            }, CELL_AGAIN_MS);
         }
     }
 
@@ -734,16 +736,21 @@ final class ChatMedia {
             (token == 0 ? local : loader).execute(() -> {
                 Bitmap decoded = null;
                 byte[] jpeg = null;
+                boolean asked = false;
                 try {
                     if (current(handle, key)) {
+                        asked = true;
                         jpeg = source.preview(handle, row, token);
                         if (jpeg != null) decoded = WebChatTools.sample(jpeg, token == 0 ? THUMBNAIL_EDGE : PREVIEW_EDGE);
                     }
                 } catch (RuntimeException | UnsatisfiedLinkError | OutOfMemoryError ignored) {
                 } finally { if (jpeg != null) Arrays.fill(jpeg, (byte)0); }
                 Bitmap result = decoded;
+                boolean tried = asked;
                 activity.runOnUiThread(() -> {
                     if (!current(handle, key)) { loadingPreviews.remove(key); return; }
+                    // Skipped while scrolled away, and back since.
+                    if (!tried) { requestThumbnail(handle, row, key, token); return; }
                     if (result != null) deliverPreview(row, key, result, token != 0);
                     boolean held = held(row);
                     if (fetches(row.kind, token, result != null) && (token == 0 || result == null) && !held)
@@ -752,7 +759,17 @@ final class ChatMedia {
                     else finishLoad(handle, row, key, result != null || held);
                 });
             });
-        } catch (RejectedExecutionException full) { finishLoad(handle, row, key, false); }
+        } catch (RejectedExecutionException full) {
+            shortly(handle, key, () -> requestThumbnail(handle, row, key, token));
+        }
+    }
+
+    /** The workers have all they take at once. Asked again while still on screen: that is not a failure. */
+    private void shortly(long handle, String key, Runnable ask) {
+        main.postDelayed(() -> {
+            if (current(handle, key)) ask.run();
+            else loadingPreviews.remove(key);
+        }, CELL_AGAIN_MS);
     }
 
     private void deliverPreview(NativeInbox.Message row, String key, Bitmap bitmap, boolean full) {
@@ -790,7 +807,6 @@ final class ChatMedia {
         for (Map.Entry<ImageView, String> entry : shown.entrySet()) {
             ImageView view = entry.getKey();
             if (view != null && key.equals(entry.getValue()) && key.equals(view.getTag())) {
-                // Posting also handles a full work queue during the bind itself.
                 if (view instanceof NativeInboxAdapter.PreviewImage) view.post(() -> {
                     if (current(handle,key) && key.equals(view.getTag()) && previews.get(key) == null
                             && thumbnails.get(key) == null) {
@@ -842,10 +858,11 @@ final class ChatMedia {
             loader.execute(() -> {
                 Bitmap decoded = null;
                 byte[] data = null;
-                boolean moves = false;
+                boolean moves = false, asked = false;
                 int era = moving.era();
                 try {
                     if (current(handle, key)) {
+                        asked = true;
                         data = fetch(handle, row, key, token);
                         if (data != null) decoded = WebChatTools.sample(data, PREVIEW_EDGE);
                         moves = canMove && decoded != null && data.length <= ChatMotion.MAX_FILE
@@ -856,14 +873,23 @@ final class ChatMedia {
                 } catch (RuntimeException | UnsatisfiedLinkError | OutOfMemoryError ignored) {
                 } finally { if (data != null) Arrays.fill(data, (byte)0); }
                 Bitmap result = decoded;
-                boolean animated = moves;
+                boolean animated = moves, tried = asked;
                 activity.runOnUiThread(() -> {
+                    if (!tried && current(handle, key)) { requestFull(handle, row, key, token); return; }
                     if (result != null && current(handle, key)) deliverPreview(row, key, result, true, animated);
                     finishLoad(handle, row, key, result != null);
                 });
             });
-        } catch (RejectedExecutionException full) { finishLoad(handle, row, key, false); }
+        } catch (RejectedExecutionException full) {
+            shortly(handle, key, () -> requestFull(handle, row, key, token));
+        }
     }
+
+    /**
+     * Encrypted chats are connected again: what could not be fetched before may be asked for at once. True when
+     * there was any, so that its rows are drawn again.
+     */
+    boolean retryPictures() { return failedAt.keySet().removeIf(id -> !id.startsWith("a:")); }
 
     // ---- profile pictures ---------------------------------------------------------------------
 

@@ -5169,6 +5169,7 @@ public final class NativeInboxViewTest {
 
     private static void appearanceRefreshKeepsTheOpenEditor() {
         int[] state = {0xff773366,0};
+        boolean[] failed = {false};
         String[] shown = {null};
         ScriptedSender session = new ScriptedSender();
         java.util.List<String> restrictedAsked = new java.util.ArrayList<>();
@@ -5177,6 +5178,7 @@ public final class NativeInboxViewTest {
             public void avatar(TextView view, String id) {}
             public void headerAvatar(TextView view, String id) { shown[0]=id; }
             public void invalidateAvatars() { state[1]++; }
+            @Override public boolean retryPictures() { boolean had = failed[0]; failed[0] = false; return had; }
             public void openMedia(NativeInbox.Message row) {}
             public void pick(String thread, NativeSendBar bar) {}
             public int accent(String thread) { return state[0]; }
@@ -5209,6 +5211,12 @@ public final class NativeInboxViewTest {
             check(h.reads==reads && h.worker.isEmpty() && session.checks.isEmpty(), "no new history or route check");
             check("local typing".contentEquals(input.getText()) && input.getSelectionStart()==2 && input.getSelectionEnd()==7,
                     "presentation changes preserve text and selection");
+            int drawn = h.adapter.redraws;
+            h.view.refreshPictures();
+            check(h.adapter.redraws == drawn, "nothing failed, nothing is drawn again");
+            failed[0] = true;
+            h.view.refreshPictures();
+            check(h.adapter.redraws == drawn + 1 && h.reads == reads, "pictures that failed are asked for again once connected");
         } finally {
             senderForNext = null;
             featuresForNext = null;

@@ -4,7 +4,7 @@ package org.messengpui.nativeapp;
 final class InboxFollow {
     private String signature = "";
     private long appearance, directory, handle, history;
-    private boolean online;
+    private boolean online, sealed;
 
     /** As a screen is built: its first read already holds what was written up to here. */
     void from(MessengerSyncState.Snapshot snapshot) {
@@ -13,7 +13,7 @@ final class InboxFollow {
         directory = snapshot.directory;
         handle = snapshot.handle;
         history = snapshot.history;
-        online = false;
+        online = sealed = false;
     }
 
     void follow(MessengerSyncState.Snapshot snapshot, NativeInboxView view, String path, String account) {
@@ -39,5 +39,8 @@ final class InboxFollow {
         if (again || history != snapshot.history) view.refreshOlder(again);
         history = snapshot.history;
         online = connected;
+        boolean encrypted = snapshot.canSend(NativeSendFlow.Kind.ENCRYPTED);
+        if (encrypted && (reconnect || !sealed)) view.refreshPictures();
+        sealed = encrypted;
     }
 }
