@@ -26,9 +26,9 @@ use std::collections::{HashMap, HashSet};
 const PAGE: u32 = 50;
 /// Most pages asked for in a row when none of them has anything to show.
 const MAX_PAGES: usize = 6;
-/// Raise this when more kinds of messages can be read than before: the pages already read of
+/// Raise this when more messages can be read than before (4: the one between two pages, which was skipped): the pages already read of
 /// each chat are then read once more, for what was left out of them.
-const COMPARED: u32 = 3;
+const COMPARED: u32 = 4;
 /// Most pages read again of one chat.
 const MAX_COMPARED: usize = 60;
 /// How soon a failed page can be asked for again.
@@ -448,7 +448,7 @@ impl Shared {
                 lock(&self.status).e2ee.note_detail(&format!("restore: storage: {step} {code}"));
                 Some(Trouble::NoAnswer)
             })?;
-            let below = page.before_ms.is_none_or(|next| oldest.is_none_or(|oldest| next <= oldest));
+            let below = page.before_ms.is_none_or(|next| oldest.is_none_or(|oldest| next <= oldest + 1_000));
             match page.before_ms {
                 Some(next) if comparing && !below => (before, read_again) = (next, read_again + 1),
                 next => {

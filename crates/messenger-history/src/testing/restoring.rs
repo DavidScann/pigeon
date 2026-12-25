@@ -334,7 +334,7 @@ fn a_page_gives_its_messages_with_what_was_done_to_them() {
     ];
     let (page, asked) = ask_page(&mut member, Some(answer(records, Some(500))));
     let page = page.ok().unwrap();
-    assert_eq!(page.before_ms, Some(500));
+    assert_eq!(page.before_ms, Some(501), "the message at 500 is on the next page");
     assert!(!page.learned);
     assert_eq!(page.unread, Unread {
         echo: 1, epoch: 1, unsupported: 1, failed: 1, changes: 1, empty: 1, why: Some(("own", Error::Decrypt)),
@@ -369,6 +369,7 @@ fn a_page_says_when_the_storage_is_gone_or_the_answer_makes_no_sense() {
         ("message_range_info", Value::Null, shape),
         // More, but from the same place or later: this would never end.
         ("message_range_info", json!({ "has_more_before": true, "next_message_timestamp_ms_before": "1000000" }), shape),
+        ("message_range_info", json!({ "has_more_before": true, "next_message_timestamp_ms_before": "999999" }), shape),
         ("message_range_info", json!({ "has_more_before": true }), shape),
     ] {
         let mut answer = answer(vec![], None);

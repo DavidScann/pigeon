@@ -342,7 +342,7 @@ pub struct Unread {
 
 pub struct Page {
     pub messages: Vec<Restored>,
-    /// Where the page before this one starts, or `None` at the beginning of the chat.
+    /// What to ask the page before this one with, or `None` at the beginning of the chat.
     pub before_ms: Option<u64>,
     pub unread: Unread,
     /// The member learned an epoch and is to be kept again.
@@ -401,8 +401,10 @@ pub fn page(
     let info = &range["message_range_info"];
     let before_ms = match info["has_more_before"].as_bool().ok_or(shape)? {
         false => None,
-        // The server can claim there is more without moving.
-        true => Some(int(&info["next_message_timestamp_ms_before"]).filter(|next| *next < before_ms).ok_or(shape)?),
+        // This is the time of the newest message not on this page, and a page holds only what is older than the
+        // time asked for: from there, that message would never come. The server can claim more without moving.
+        true => Some(int(&info["next_message_timestamp_ms_before"]).and_then(|next| next.checked_add(1))
+            .filter(|next| *next < before_ms).ok_or(shape)?),
     };
 
     let learned = learn(member, &range["epoch_derivation_set"]["epoch_edges"]);

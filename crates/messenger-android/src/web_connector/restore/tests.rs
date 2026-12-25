@@ -157,7 +157,7 @@ fn a_chat_fills_from_the_storage_and_keeps_what_it_has() {
     fixture.server.answer(answer(vec![record("1", FRIEND, 1_000, &words("first"))], None));
     assert_eq!(fixture.page(), Older::Complete);
     let payload: Value = serde_json::from_str(fixture.asked()["restore_payload_strings"][0].as_str().unwrap()).unwrap();
-    assert_eq!(payload["success"]["reference_timestamp"], "6000");
+    assert_eq!(payload["success"]["reference_timestamp"], "6001", "so that the one at 6000 comes with it");
     assert_eq!(rows(&fixture).len(), 4);
     assert_eq!(fixture.shared.ask_sealed(CHAT, 0, now).0, Older::Complete);
     assert_eq!(fixture.server.asked().len(), 2);
@@ -184,7 +184,7 @@ fn what_an_earlier_version_left_out_comes_back_once() {
     pages();
     assert_eq!(fixture.page(), Older::Loaded);
     assert_eq!(fixture.server.asked().len(), 4);
-    assert_eq!(reference(), 40_000);
+    assert_eq!(reference(), 40_001);
     let ids = fixture.store().history_page(ACCOUNT, CHAT, None, 50).unwrap().messages.into_iter().map(|row| row.id).collect::<HashSet<_>>();
     assert_eq!(ids, ["50", "45", "35", "30"].map(String::from).into());
     // In a later session it goes on from the oldest.
