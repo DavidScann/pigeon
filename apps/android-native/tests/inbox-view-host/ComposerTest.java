@@ -4,7 +4,6 @@ import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 import android.widget.EditText;
-import android.widget.GridView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.ArrayList;
@@ -142,7 +141,7 @@ public final class ComposerTest {
         @Override public void remember(boolean wide, int px) { sizes[wide ? 1 : 0] = px; }
         @Override public List<String> recents() { return new ArrayList<>(recents); }
         @Override public void used(String emoji) { recents.remove(emoji); recents.add(0, emoji); }
-        @Override public void tones(String[] choices, Consumer<String> chosen) { tones = choices; tone = chosen; }
+        @Override public void tones(View cell, String[] choices, Consumer<String> chosen) { tones = choices; tone = chosen; }
         @Override public Runnable stickers(String thread, NativeSendBar bar, long generation, LinearLayout into) {
             stickers.add(thread + " " + generation);
             into.addView(new View(into.getContext()));
@@ -228,15 +227,20 @@ public final class ComposerTest {
 
         ComposerPanel panel() { return (ComposerPanel) root.getChildAt(2); }
         boolean panelShows() { return panel().getVisibility() == View.VISIBLE; }
-        TextView key(int at) { return (TextView) ((LinearLayout) panel().getChildAt(0)).getChildAt(at); }
-        LinearLayout emojiPage() { return (LinearLayout) panel().getChildAt(1); }
-        LinearLayout stickerPage() { return (LinearLayout) panel().getChildAt(2); }
-        GridView grid() { return (GridView) emojiPage().getChildAt(2); }
-        TextView cell(int at) { return (TextView) grid().cellForTest(at); }
-        TextView category(int at) {
-            return (TextView) ((LinearLayout) ((LinearLayout) ((android.view.ViewGroup) emojiPage().getChildAt(0))
-                    .getChildAt(0))).getChildAt(at);
+        /** 0 the search, 1 to 3 the tabs, 4 the delete key. */
+        PanelKey key(int at) {
+            LinearLayout top = (LinearLayout) panel().getChildAt(0);
+            return (PanelKey) (at == 0 ? top.getChildAt(0) : at < 4 ? ((LinearLayout) top.getChildAt(2)).getChildAt(at - 1)
+                    : emojiPage().keys.getChildAt(emojiPage().keys.getChildCount() - 1));
         }
+        EmojiGrid emojiPage() { return (EmojiGrid) panel().getChildAt(1); }
+        LinearLayout stickerPage() { return (LinearLayout) panel().getChildAt(2); }
+        /** The row a section's key goes to; 0 is that of the recents. */
+        int section(int at) {
+            emojiPage().keys.getChildAt(at).performClick();
+            return emojiPage().topForTest();
+        }
+        TextView cell(int row, int at) { return (TextView) ((LinearLayout) emojiPage().viewForTest(row)).getChildAt(at); }
         String text() { return input.getText().toString(); }
     }
 
@@ -313,39 +317,57 @@ public final class ComposerTest {
         c.input.setSelection(1);
         c.attach.performClick();
         c.emojis.performClick();
-        check(c.grid().countForTest() == EmojiCatalog.category(0).length, "smileys first with no recents");
-        String first = c.cell(0).getText().toString();
-        c.cell(0).performClick();
+        EmojiGrid grid = c.emojiPage();
+        check(grid.rowForTest(0).equals("Smileys & people") && grid.keys.getChildAt(0).getVisibility() == View.GONE,
+                "smileys first with no recents, and no key for them");
+        String first = c.cell(1, 0).getText().toString();
+        c.cell(1, 0).performClick();
         check(c.text().equals("a" + first + "b") && c.panelShows(), "inserted at the cursor, and the panel stays");
-        c.cell(1).performClick();
-        check(c.text().equals("a" + first + c.cell(1).getText() + "b"), "several in a row");
+        c.cell(1, 1).performClick();
+        check(c.text().equals("a" + first + c.cell(1, 1).getText() + "b"), "several in a row");
         check(c.screen.recents.size() == 2 && c.screen.recents.get(1).equals(first), "both are remembered");
+        check(grid.rowForTest(0).equals("Smileys & people"), "the cells stay put while they are used");
 
         c.key(4).performClick();
         check(c.text().equals("a" + first + "b"), "delete takes the one before the cursor, got " + c.text());
-
-        c.category(0).performClick();
-        check(c.grid().countForTest() == 2 && c.cell(1).getText().toString().equals(first), "recently used, newest first");
-        c.cell(1).performClick();
-        check(c.cell(1).getText().toString().equals(first), "the cells stay put while they are used");
+        c.input.setText("abcd");
+        c.input.setSelection(4);
+        c.key(4).dispatchTouchEvent(new android.view.MotionEvent(android.view.MotionEvent.ACTION_DOWN));
+        check(c.text().equals("abc") && c.key(4).runDelayed() && c.key(4).runDelayed() && c.text().equals("a"),
+                "held, it goes on, got " + c.text());
+        c.key(4).dispatchTouchEvent(new android.view.MotionEvent(android.view.MotionEvent.ACTION_UP));
+        check(!c.key(4).runDelayed() && c.text().equals("a"), "until it is let go");
 
         c.panel().close();
         c.emojis.performClick();
-        check(c.grid().countForTest() == 2 && c.cell(0).getText().toString().equals(first),
-                "a reopened panel starts on the recents");
+        check(grid.rowForTest(0).equals("Recently used") && ((String[]) grid.rowForTest(1)).length == 2
+                && c.cell(1, 1).getText().toString().equals(first) && c.cell(1, 2).getVisibility() == View.INVISIBLE,
+                "a reopened panel starts on the recents, newest first");
+
+        // One list holds every section, and the keys follow it.
+        int emoji = 0, titles = 0;
+        for (int row = 2; row < grid.rowsForTest(); row++) {
+            if (grid.rowForTest(row) instanceof String) titles++;
+            else emoji += ((String[]) grid.rowForTest(row)).length;
+        }
+        check(emoji == EmojiCatalog.total() && titles == EmojiCatalog.NAMES.length, "every emoji, got " + emoji);
+        for (int i = 1; i <= EmojiCatalog.NAMES.length; i++) {
+            int row = c.section(i);
+            check(grid.rowForTest(row).equals(EmojiCatalog.NAMES[i - 1]) && grid.keys.getChildAt(i).isSelected()
+                    && !grid.keys.getChildAt(i - 1).isSelected(), "the key of " + EmojiCatalog.NAMES[i - 1]);
+        }
+        android.widget.ListView list = (android.widget.ListView) grid.getChildAt(0);
+        list.scrollToForTest(c.section(3) - 1);
+        check(grid.keys.getChildAt(2).isSelected() && !grid.keys.getChildAt(3).isSelected(), "scrolled back into the section before");
 
         // Skin tones come only where the catalogue's emoji has them.
-        c.category(1).performClick();
-        int plain = -1, toned = -1;
-        for (int category = 1; category <= EmojiCatalog.NAMES.length && (plain < 0 || toned < 0); category++) {
-            c.category(category).performClick();
-            plain = toned = -1;
-            for (int i = 0; i < c.grid().countForTest(); i++) {
-                if (EmojiSearch.hasVariants(c.cell(i).getText().toString())) toned = i;
-                else plain = i;
-            }
+        c.input.setText("ab");
+        TextView hand = null, plain = c.cell(3, 0);
+        for (int row = 3; hand == null; row++) {
+            if (!(grid.rowForTest(row) instanceof String[])) continue;
+            for (int i = 0; i < ((String[]) grid.rowForTest(row)).length && hand == null; i++)
+                if (c.cell(row, i).getText().toString().equals("\uD83D\uDC4B")) hand = c.cell(row, i);
         }
-        TextView hand = c.cell(toned);
         check(hand.getContentDescription().toString().endsWith("Hold for skin tones") && hand.performLongClick(),
                 "a long press offers tones");
         check(c.screen.tones.length == EmojiSearch.TONES.length, "all of them");
@@ -353,7 +375,7 @@ public final class ComposerTest {
         c.input.setSelection(before.length());
         c.screen.tone.accept(c.screen.tones[3]);
         check(c.text().equals(before + c.screen.tones[3]), "the chosen tone goes in");
-        check(!c.cell(plain).performLongClick(), "no tones, no long press");
+        check(!plain.performLongClick(), "no tones, no long press");
 
         // The search key opens the pop-up, and what it picks goes into the same box.
         c.key(0).performClick();
@@ -376,8 +398,7 @@ public final class ComposerTest {
         long generation = c.bar.generation();
         check(c.screen.stickers.size() == 1 && c.screen.stickers.get(0).equals("100 " + generation), "read once");
         check(c.emojiPage().getVisibility() == View.GONE && c.stickerPage().getVisibility() == View.VISIBLE
-                && c.key(2).isSelected() && c.key(4).getVisibility() == View.GONE && c.key(3).getVisibility() == View.VISIBLE,
-                "sticker tab, with no delete key and the GIF key still there");
+                && c.key(2).isSelected() && !c.key(1).isSelected(), "sticker tab");
         c.bar.refresh();
         c.input.setText("typing");
         check(c.screen.stickers.size() == 1 && c.screen.stickersClosed == 0, "not read again for the same chat");
@@ -424,7 +445,7 @@ public final class ComposerTest {
         Composer c = new Composer();
         check(c.screen.stickers.isEmpty() && c.gifs.isEmpty(), "nothing is asked before the key is pressed");
         c.emojis.performClick();
-        check("GIF".contentEquals(c.key(3).getText()) && "GIF".contentEquals(c.key(3).getContentDescription()),
+        check("GIFs".contentEquals(c.key(3).getContentDescription()),
                 "a GIF key stands next to stickers");
         c.key(3).performClick();
         long generation = c.bar.generation();

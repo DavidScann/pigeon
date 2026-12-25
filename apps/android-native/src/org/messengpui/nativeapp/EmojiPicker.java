@@ -15,14 +15,12 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.GridView;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Offline emoji search, category tabs, a long-press tone chooser and account-local recents. */
+/** Every emoji by section with an offline search, a long-press tone chooser and account-local recents. */
 final class EmojiPicker {
     interface Listener { void chosen(String emoji); }
     static String storeName(String account) { return "emoji-recent-" + account; }
@@ -33,13 +31,13 @@ final class EmojiPicker {
     private final float density;
     private final Palette palette;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private AlertDialog dialog, tones;
+    private AlertDialog dialog;
+    private android.widget.PopupWindow tones;
     private GridView grid;
-    private LinearLayout tabs;
+    private EmojiGrid sections;
     private EditText query;
     private TextView empty;
     private String[] shown = new String[0];
-    private int selected;
     private boolean closed, chosen;
     private long generation;
     private final Runnable search = () -> search();
@@ -55,15 +53,6 @@ final class EmojiPicker {
     /** With {@code typing} the search box has the cursor and the keyboard from the start. */
     static AlertDialog build(Activity activity, SharedPreferences store, boolean typing, Listener listener) {
         return new EmojiPicker(activity, store, listener).create(typing);
-    }
-
-    /** The skin tones of one emoji, for this pop-up and the panel under the composer. Not yet shown. */
-    static AlertDialog tones(Activity activity, String[] choices, Listener listener) {
-        String[] labels = new String[choices.length];
-        for (int i=0; i<labels.length; ++i) labels[i] = choices[i] + "  " + EmojiSearch.TONES[i];
-        return new AlertDialog.Builder(activity).setTitle("Skin tone")
-                .setItems(labels, (d, which) -> listener.chosen(choices[which]))
-                .setNegativeButton("Cancel", null).create();
     }
 
     private AlertDialog create(boolean typing) {
@@ -83,11 +72,6 @@ final class EmojiPicker {
         query.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(64) });
         ScreenParts.searchBox(column, query, palette, 16);
 
-        HorizontalScrollView scroller = new HorizontalScrollView(activity);
-        scroller.setHorizontalScrollBarEnabled(false);
-        tabs = new LinearLayout(activity);
-        scroller.addView(tabs);
-        column.addView(scroller, new LinearLayout.LayoutParams(-1, -2));
         grid = new GridView(activity);
         grid.setColumnWidth(dp(48));
         grid.setNumColumns(GridView.AUTO_FIT);
@@ -112,23 +96,27 @@ final class EmojiPicker {
         empty = new TextView(activity);
         empty.setGravity(Gravity.CENTER);
         empty.setTextColor(palette.muted);
+        empty.setPadding(dp(16), dp(24), dp(16), dp(24));
         empty.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         column.addView(empty, new LinearLayout.LayoutParams(-1,-2));
-        column.addView(grid, new LinearLayout.LayoutParams(-1,dp(300),1));
-
-        List<String> recent = EmojiText.recents(store.getString(KEY, ""));
-        if (!recent.isEmpty()) tabs.addView(tab("🕘", "Recent", -1));
-        for (int i=0; i<EmojiCatalog.NAMES.length; ++i) tabs.addView(tab(EmojiCatalog.ICONS[i], EmojiCatalog.NAMES[i], i));
-        showCategory(recent.isEmpty() ? 0 : -1);
+        column.addView(grid, new LinearLayout.LayoutParams(-1,dp(320),1));
+        sections = new EmojiGrid(activity, palette, density, new EmojiGrid.Listener() {
+            @Override public void chosen(String emoji) { choose(emoji); }
+            @Override public void tones(View cell, String[] choices) { offer(cell, choices); }
+            @Override public void press(View view) { PressMark.round(view, palette); }
+        });
+        sections.recents(EmojiGlyphs.only(EmojiText.recents(store.getString(KEY, ""))));
+        column.addView(sections, new LinearLayout.LayoutParams(-1,dp(320),1));
+        display(null, "");
         query.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             public void onTextChanged(CharSequence s, int start, int before, int count) {}
             public void afterTextChanged(Editable text) {
                 ++generation;
                 query.removeCallbacks(search);
-                if (text.toString().trim().isEmpty()) showCategory(selected);
+                if (text.toString().trim().isEmpty()) display(null, "");
                 else {
-                    display(new String[0], "Searching…", false);
+                    display(new String[0], "Searching…");
                     query.postDelayed(search, 90);
                 }
             }
@@ -148,8 +136,7 @@ final class EmojiPicker {
             if (!current(view, index)) return true;
             String[] choices = EmojiSearch.variants(shown[index]);
             if (choices == null) return false;
-            tones = tones(activity, choices, this::choose);
-            tones.show();
+            offer(view, choices);
             return true;
         });
         if (typing) {
@@ -180,47 +167,24 @@ final class EmojiPicker {
         worker.execute(() -> {
             String[] matches = EmojiGlyphs.only(EmojiSearch.matches(value));
             activity.runOnUiThread(() -> {
-                if (!closed && generation == version && dialog.isShowing()) display(matches, "No matching emoji", false);
+                if (!closed && generation == version && dialog.isShowing()) display(matches, "No emoji found");
             });
         });
     }
 
-    private TextView tab(String symbol, String name, int category) {
-        TextView tab = new TextView(activity);
-        tab.setText(symbol);
-        tab.setTextSize(22);
-        tab.setTextColor(palette.ink);
-        tab.setGravity(Gravity.CENTER);
-        tab.setLayoutParams(new LinearLayout.LayoutParams(dp(48),dp(48)));
-        tab.setFocusable(true);
-        tab.setContentDescription(name);
-        tab.setTag(category);
-        tab.setOnClickListener(v -> {
-            selected = category;
-            if (query.length()>0) query.setText("");
-            else showCategory(category);
-        });
-        return tab;
+    private void offer(View cell, String[] choices) {
+        tones = TonePopup.show(activity, cell, choices, palette, this::choose);
     }
 
-    private void showCategory(int category) {
-        selected = category;
-        display(category < 0 ? EmojiText.recents(store.getString(KEY, "")).toArray(new String[0])
-                : EmojiGlyphs.section(category), "", true);
-    }
-
-    private void display(String[] values, String message, boolean category) {
-        shown = values;
-        empty.setVisibility(values.length==0 ? View.VISIBLE : View.GONE);
-        empty.setText(values.length==0 ? message : "");
+    /** What a search found, or for null every emoji by section. */
+    private void display(String[] values, String message) {
+        shown = values == null ? new String[0] : values;
+        sections.setVisibility(values == null ? View.VISIBLE : View.GONE);
+        grid.setVisibility(values != null && values.length > 0 ? View.VISIBLE : View.GONE);
+        empty.setVisibility(values != null && values.length == 0 ? View.VISIBLE : View.GONE);
+        empty.setText(values != null && values.length == 0 ? message : "");
         // Back to the top. After a touch, a changed adapter keeps the old place whatever selection is asked for.
         grid.setAdapter(grid.getAdapter());
-        for (int i=0; i<tabs.getChildCount(); ++i) {
-            View tab = tabs.getChildAt(i);
-            boolean open = category && (Integer)tab.getTag() == selected;
-            tab.setSelected(open);
-            tab.setBackgroundColor(open ? palette.chip : android.graphics.Color.TRANSPARENT);
-        }
     }
 
     private int dp(float value) { return Math.round(value * density); }

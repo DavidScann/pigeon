@@ -2754,12 +2754,10 @@ final class WebChatTools implements NativeInboxView.Features {
                 store.edit().putString(EmojiPicker.KEY,
                         EmojiText.pushRecent(store.getString(EmojiPicker.KEY, ""), emoji)).apply();
             }
-            @Override public void tones(String[] choices, Consumer<String> chosen) {
-                show(EmojiPicker.tones(activity, choices, chosen::accept));
+            @Override public void tones(View cell, String[] choices, Consumer<String> chosen) {
+                TonePopup.show(activity, cell, choices, palette, chosen);
             }
-            @Override public void styleSearch(TextView search) {
-                ChatHeaderIcon.apply(search, ChatHeaderIcon.Icon.FIND, dp(48));
-            }
+            @Override public void press(View key) { PressMark.round(key, palette); }
             @Override public Runnable stickers(String thread, NativeSendBar bar, long generation, LinearLayout into) {
                 return WebChatTools.this.stickers(thread, bar, generation, into);
             }

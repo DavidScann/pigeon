@@ -18,6 +18,8 @@ final class EmojiGlyphs {
         return drawn.toArray(new String[0]);
     }
 
+    static List<String> only(List<String> emoji) { return java.util.Arrays.asList(only(emoji.toArray(new String[0]))); }
+
     /** The emoji of one section that can be drawn, worked out once. */
     static synchronized String[] section(int index) {
         if (SECTIONS[index] == null) SECTIONS[index] = only(EmojiCatalog.category(index));

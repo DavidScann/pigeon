@@ -6,6 +6,8 @@ public class Path {
     public void lineTo(float x, float y) {}
     public void quadTo(float x1, float y1, float x2, float y2) {}
     public void close() {}
+    public void cubicTo(float x1, float y1, float x2, float y2, float x3, float y3) {}
+    public void addCircle(float x, float y, float radius, Direction direction) {}
     /** How many were made and built, for the tests of what drawing costs. */
     public static int madeForTest, builtForTest;
     public float offsetForTest;

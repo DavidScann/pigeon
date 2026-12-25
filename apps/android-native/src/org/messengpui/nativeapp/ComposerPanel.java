@@ -1,22 +1,19 @@
 package org.messengpui.nativeapp;
 
 import android.content.Context;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
-import android.widget.BaseAdapter;
-import android.widget.GridView;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import java.util.Collections;
 import java.util.List;
 import java.util.function.Consumer;
 
 /**
  * The emoji and sticker panel under the composer, in the keyboard's place. {@link ComposerPanelState} decides
- * whether it is open and how tall it is; this view draws it. An implementation choice: the panel, its two tabs
- * and its two keys are not taken from a capture of the reference app.
+ * whether it is open and how tall it is; this view draws it. The search key, the tabs in a capsule and the keys of
+ * the page along the bottom stand where Messenger has them.
  */
 final class ComposerPanel extends LinearLayout {
     /** What the panel needs from the screen it is on, kept apart so that its behaviour can be tested. */
@@ -35,10 +32,10 @@ final class ComposerPanel extends LinearLayout {
         /** The account's recently used emoji, newest first. */
         List<String> recents();
         void used(String emoji);
-        /** Offers the skin tones of one emoji and hands back the one picked. */
-        void tones(String[] choices, Consumer<String> chosen);
-        /** Draws the search key, which is on the bar by then. */
-        default void styleSearch(TextView search) {}
+        /** Offers the skin tones of one emoji over its {@code cell} and hands back the one picked. */
+        void tones(View cell, String[] choices, Consumer<String> chosen);
+        /** Marks a key or an emoji while it is pressed. */
+        default void press(View key) {}
         /**
          * Puts the chat's recent and favorite stickers in {@code into}; a pick is confirmed before anything is
          * sent. Returns what stops the loading and lets go of the pictures.
@@ -63,13 +60,9 @@ final class ComposerPanel extends LinearLayout {
     private final Keys keys;
     private final Palette palette;
     private final float density;
-    private TextView emojiTab, stickerTab, gifKey, search, delete;
-    private LinearLayout emojiPage, stickerPage, categories;
-    private GridView grid;
-    private TextView empty;
-    private String[] shown = new String[0];
-    /** The category on show; -1 is the recently used. */
-    private int category;
+    private PanelKey emojiTab, stickerTab, gifTab;
+    private EmojiGrid emojiPage;
+    private LinearLayout stickerPage;
     private Runnable closeStickers;
     /** What the sticker page was filled for, so that it is filled again when that changes. */
     private String stickersFor;
@@ -93,9 +86,12 @@ final class ComposerPanel extends LinearLayout {
     /** Opens on a tab, closing the keyboard. Returns what the caller should ask of the keyboard. */
     ComposerPanelState.Keys show(ComposerPanelState.Tab tab) {
         look();
-        if (!state.open()) pickCategory(host.recents().isEmpty() ? 0 : -1);
+        boolean fresh = !state.open();
         state.show(tab);
         removeCallbacks(waited);
+        build();
+        // Only now: the list keeps its order while it is used, so that the cells stay put.
+        if (fresh) emojiPage.recents(EmojiGlyphs.only(host.recents()));
         sync();
         return ComposerPanelState.Keys.HIDE;
     }
@@ -162,12 +158,10 @@ final class ComposerPanel extends LinearLayout {
         if (state.open()) {
             build();
             boolean stickers = state.tab() == ComposerPanelState.Tab.STICKERS;
-            mark(emojiTab, !stickers);
-            mark(stickerTab, stickers);
+            emojiTab.select(!stickers);
+            stickerTab.select(stickers);
             emojiPage.setVisibility(stickers ? View.GONE : View.VISIBLE);
             stickerPage.setVisibility(stickers ? View.VISIBLE : View.GONE);
-            search.setVisibility(stickers ? View.GONE : View.VISIBLE);
-            delete.setVisibility(stickers ? View.GONE : View.VISIBLE);
             if (!stickers) releaseStickers();
             setVisibility(View.VISIBLE);
             requestLayout();
@@ -208,121 +202,60 @@ final class ComposerPanel extends LinearLayout {
         Context context = getContext();
         LinearLayout top = new LinearLayout(context);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        search = tool("\uD83D\uDD0D", "Search emoji");
+        top.setPadding(dp(4), dp(4), dp(4), dp(4));
+        PanelKey search = EmojiGrid.key(context, PanelKey.Icon.SEARCH, "Search emoji", palette, density);
         search.setOnClickListener(v -> keys.search());
-        top.addView(search, new LayoutParams(dp(56), dp(48)));
-        host.styleSearch(search);
-        emojiTab = tool("Emoji", "Emoji");
-        emojiTab.setOnClickListener(v -> show(ComposerPanelState.Tab.EMOJI));
-        top.addView(emojiTab, new LayoutParams(0, dp(48), 1));
-        stickerTab = tool("Stickers", "Stickers");
-        stickerTab.setOnClickListener(v -> show(ComposerPanelState.Tab.STICKERS));
-        top.addView(stickerTab, new LayoutParams(0, dp(48), 1));
-        gifKey = tool("GIF", "GIF");
-        gifKey.setOnClickListener(v -> keys.gifs());
-        top.addView(gifKey, new LayoutParams(0, dp(48), 1));
-        delete = tool("\u232B", "Delete");
-        delete.setOnClickListener(v -> keys.delete());
-        top.addView(delete, new LayoutParams(dp(56), dp(48)));
+        host.press(search);
+        top.addView(search, new LayoutParams(dp(48), dp(48)));
+        top.addView(new View(context), new LayoutParams(0, 1, 1));
+        LinearLayout tabs = new LinearLayout(context);
+        GradientDrawable capsule = new GradientDrawable();
+        capsule.setColor(palette.surface);
+        capsule.setCornerRadius(dp(20));
+        tabs.setBackground(new InsetDrawable(capsule, 0, dp(4), 0, dp(4)));
+        // The inset would push the keys down as well.
+        tabs.setPadding(0, 0, 0, 0);
+        emojiTab = tab(tabs, PanelKey.Icon.FACE, "Emoji", () -> show(ComposerPanelState.Tab.EMOJI));
+        stickerTab = tab(tabs, PanelKey.Icon.STICKER, "Stickers", () -> show(ComposerPanelState.Tab.STICKERS));
+        gifTab = tab(tabs, PanelKey.Icon.GIF, "GIFs", keys::gifs);
+        top.addView(tabs, new LayoutParams(-2, dp(48)));
+        top.addView(new View(context), new LayoutParams(0, 1, 1));
+        // As wide as the search key, so that the tabs stand in the middle.
+        top.addView(new View(context), new LayoutParams(dp(48), 1));
         addView(top, new LayoutParams(-1, -2));
 
-        emojiPage = new LinearLayout(context);
-        emojiPage.setOrientation(VERTICAL);
-        HorizontalScrollView scroller = new HorizontalScrollView(context);
-        scroller.setHorizontalScrollBarEnabled(false);
-        categories = new LinearLayout(context);
-        categories.addView(category("\uD83D\uDD58", "Recently used", -1));
-        for (int i = 0; i < EmojiCatalog.NAMES.length; i++)
-            categories.addView(category(EmojiCatalog.ICONS[i], EmojiCatalog.NAMES[i], i));
-        scroller.addView(categories);
-        emojiPage.addView(scroller, new LayoutParams(-1, -2));
-        empty = note();
-        emojiPage.addView(empty, new LayoutParams(-1, -2));
-        grid = new GridView(context);
-        grid.setColumnWidth(dp(48));
-        grid.setNumColumns(GridView.AUTO_FIT);
-        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
-        grid.setPadding(dp(8), dp(4), dp(8), dp(4));
-        grid.setAdapter(new BaseAdapter() {
-            @Override public int getCount() { return shown.length; }
-            @Override public Object getItem(int i) { return shown[i]; }
-            @Override public long getItemId(int i) { return i; }
-            @Override public View getView(int i, View recycled, ViewGroup parent) {
-                return cell(shown[i], (TextView) recycled);
+        emojiPage = new EmojiGrid(context, palette, density, new EmojiGrid.Listener() {
+            @Override public void chosen(String emoji) { choose(emoji); }
+            @Override public void tones(View cell, String[] choices) {
+                host.tones(cell, choices, picked -> {
+                    if (state.open()) choose(picked);
+                });
             }
+            @Override public void press(View view) { host.press(view); }
         });
-        emojiPage.addView(grid, new LayoutParams(-1, 0, 1));
+        PanelKey delete = EmojiGrid.key(context, PanelKey.Icon.DELETE, "Delete", palette, density);
+        host.press(delete);
+        delete.setOnClickListener(v -> keys.delete());
+        HeldKey.repeat(delete, keys::delete);
+        emojiPage.keys.addView(delete, new LayoutParams(0, dp(48), 1));
         addView(emojiPage, new LayoutParams(-1, 0, 1));
 
         stickerPage = new LinearLayout(context);
         stickerPage.setOrientation(VERTICAL);
         addView(stickerPage, new LayoutParams(-1, 0, 1));
-        showCategory();
     }
 
-    private TextView cell(String emoji, TextView recycled) {
-        TextView cell = recycled != null ? recycled : new TextView(getContext()) {
-            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
-        };
-        cell.setTextSize(26);
-        // Emoji take the text color's opacity, and the theme's own is half see-through.
-        cell.setTextColor(palette.ink);
-        cell.setGravity(Gravity.CENTER);
-        cell.setMinHeight(dp(48));
-        cell.setText(emoji);
-        boolean tones = EmojiSearch.hasVariants(emoji);
-        cell.setContentDescription(emoji + (tones ? ". Hold for skin tones" : ""));
-        cell.setOnClickListener(v -> choose(emoji));
-        cell.setOnLongClickListener(!tones ? null : v -> {
-            host.tones(EmojiSearch.variants(emoji), picked -> {
-                if (state.open()) choose(picked);
-            });
-            return true;
-        });
-        cell.setLongClickable(tones);
-        return cell;
-    }
-
-    /** One emoji into the box. The panel stays, and the grid keeps its order so that cells stay put. */
-    private void choose(String emoji) {
-        keys.insert(emoji);
-        host.used(emoji);
-    }
-
-    private TextView category(String symbol, String name, int index) {
-        TextView tab = tool(symbol, name);
-        tab.setTextSize(20);
-        tab.setTag(index);
-        tab.setLayoutParams(new LayoutParams(dp(48), dp(48)));
-        tab.setOnClickListener(v -> {
-            pickCategory(index);
-            showCategory();
-        });
+    private PanelKey tab(LinearLayout tabs, PanelKey.Icon icon, String name, Runnable open) {
+        PanelKey tab = new PanelKey(getContext(), icon, name, density, palette.muted, palette.ink, palette.background, 56);
+        tab.setOnClickListener(v -> open.run());
+        tabs.addView(tab, new LayoutParams(dp(64), dp(48)));
         return tab;
     }
 
-    private void pickCategory(int index) {
-        category = index;
-        if (emojiPage != null) showCategory();
-    }
-
-    private void showCategory() {
-        List<String> recent = category < 0 ? host.recents() : Collections.<String>emptyList();
-        shown = category < 0 ? recent.toArray(new String[0]) : EmojiGlyphs.section(category);
-        empty.setText(shown.length == 0 ? "Emoji you use appear here." : "");
-        empty.setVisibility(shown.length == 0 ? View.VISIBLE : View.GONE);
-        for (int i = 0; i < categories.getChildCount(); i++) {
-            TextView tab = (TextView) categories.getChildAt(i);
-            tab.setBackgroundColor(Integer.valueOf(category).equals(tab.getTag()) ? palette.surface : 0);
-        }
-        // Back to the top. After a touch, a changed adapter keeps the old place whatever selection is asked for.
-        grid.setAdapter(grid.getAdapter());
-    }
-
-    private void mark(TextView tab, boolean selected) {
-        tab.setTextColor(selected ? palette.ink : palette.muted);
-        tab.setBackgroundColor(selected ? palette.surface : 0);
-        tab.setSelected(selected);
+    /** One emoji into the box. The panel stays. */
+    private void choose(String emoji) {
+        keys.insert(emoji);
+        host.used(emoji);
     }
 
     private TextView note() {
@@ -332,19 +265,6 @@ final class ComposerPanel extends LinearLayout {
         note.setGravity(Gravity.CENTER);
         note.setPadding(dp(16), dp(12), dp(16), dp(12));
         return note;
-    }
-
-    private TextView tool(String text, String description) {
-        TextView button = new TextView(getContext()) {
-            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
-        };
-        button.setText(text);
-        button.setContentDescription(description);
-        button.setTextSize(16);
-        button.setTextColor(palette.ink);
-        button.setGravity(Gravity.CENTER);
-        button.setFocusable(true);
-        return button;
     }
 
     private int dp(int value) { return Math.round(value * density); }

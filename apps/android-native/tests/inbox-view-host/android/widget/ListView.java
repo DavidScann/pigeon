@@ -33,6 +33,14 @@ public class ListView extends ViewGroup {
     }
     public void setDivider(Drawable divider) {}
     public void setItemsCanFocus(boolean value) {}
+    public void setVerticalScrollBarEnabled(boolean value) {}
+    private AbsListView.OnScrollListener scrolled;
+    public void setOnScrollListener(AbsListView.OnScrollListener value) { scrolled = value; scrollToForTest(firstVisiblePosition); }
+    public void scrollToForTest(int row) {
+        firstVisiblePosition = row;
+        if (scrolled != null) scrolled.onScroll(null, row, 1, getCount());
+    }
+    public void setSelection(int position) { setSelectionFromTop(position, 0); }
     public void setStackFromBottom(boolean value) { bottom = value; }
     public boolean isStackFromBottom() { return bottom; }
     public void setAdapter(BaseAdapter value) { adapter = value; }
