@@ -243,6 +243,8 @@ final class NativeInboxView {
         default boolean connected() { return false; }
         /** Short status under Chats while viewing a saved inbox without a live gateway. */
         default String connectionLine() { return ""; }
+        /** Asks what becomes of a message that never left; {@code again} is null while it cannot be sent. */
+        default void askUnsent(String words, Runnable again, Runnable delete) {}
         /** Ends the wait before a lost connection is tried again. False when nothing is waiting to. */
         default boolean reconnect() { return false; }
         /** The chats last opened from a search, newest first. */
@@ -289,7 +291,7 @@ final class NativeInboxView {
          */
         default Runnable leave(View screen, int from) { return null; }
         /** Has a message that just came to the foot of the chat rise into its place. */
-        default void arrive(View row) {}
+        default void arrive(View row, boolean own) {}
         /** Has the parts of the held message's screen come in: its shade, the reactions, the bar of actions. */
         default void rise(View shade, View pill, View panel) {}
         /** What lies behind the chat, or null for the plain screen. The same object while nothing changes. */
@@ -717,6 +719,7 @@ final class NativeInboxView {
         composition.setVisibility(View.GONE);
         page.addView(composition, new LinearLayout.LayoutParams(-1, -2));
         NativeSendFlow.Sender sender = controller.sender();
+        adapter.onUnsent(this::chooseUnsent);
         adapter.onResize(change -> {
             boolean follow = rows.atEnd();
             change.run();
@@ -1244,7 +1247,7 @@ final class NativeInboxView {
         }
         if (entering != null && pane.loaded) enter();
         if (follow && newest && history && !pane.rows.isEmpty() && !pane.rows.get(0).id.equals(newestBefore)
-                && !controller.fromOwner(pane.rows.get(0))) arrived();
+                && !controller.fromOwner(pane.rows.get(0))) arrived(false);
         if (state != controller.state()) return;
         long ticket = state.server == null ? 0 : state.server.ticket;
         if (ticket != serverTicket) {
@@ -1287,14 +1290,14 @@ final class NativeInboxView {
     }
 
     /** The row at the foot of the chat is new: before it is first drawn, it starts to rise. */
-    private void arrived() {
+    private void arrived(boolean own) {
         if (features == null) return;
         ViewTreeObserver tree = rows.getViewTreeObserver();
         tree.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
             @Override public boolean onPreDraw() {
                 rows.getViewTreeObserver().removeOnPreDrawListener(this);
                 int last = rows.getChildCount() - 1;
-                if (!disposed && last >= 0 && rows.atEnd()) features.arrive(rows.getChildAt(last));
+                if (!disposed && last >= 0 && rows.atEnd()) features.arrive(rows.getChildAt(last), own);
                 return true;
             }
         });
@@ -2626,6 +2629,11 @@ final class NativeInboxView {
         }
         if (pane.loaded && pane.rows.isEmpty()) {
             if (readOnly && state.screen == Screen.HISTORY) return NativeWebInbox.EMPTY + ".";
+            if (!filtering && readOnly && features != null) {
+                String line = features.connectionLine();
+                return line.isEmpty() ? "No chats yet" : line.startsWith("Connecting") ? "Loading your chats…"
+                        : "Your chats show here once you’re connected.";
+            }
             if (!filtering) return "No local messages are available.";
             return pane.nextCursor != null ? "No matches yet. Load older pages to keep searching."
                     : "No matching threads.";
@@ -3185,6 +3193,12 @@ final class NativeInboxView {
         });
     }
 
+    /** A message that never left: only the person sends it again, or lets go of it. */
+    private void chooseUnsent(NativeSendFlow.Waiting row) {
+        if (disposed || sendBar == null || features == null) return;
+        features.askUnsent(row.words, sendBar.canRetry(row) ? () -> sendBar.retry(row) : null, () -> sendBar.discard(row));
+    }
+
     /** A send started, ended or was saved. A reader at the newest end stays there. */
     private void showWaiting() {
         if (disposed || adapter == null || displayed == null) return;
@@ -3192,7 +3206,7 @@ final class NativeInboxView {
         int before = adapter.getCount();
         if (adapter.waiting(waiting(displayed)) && follow) {
             rows.followEnd();
-            if (adapter.getCount() > before) arrived();
+            if (adapter.getCount() > before) arrived(true);
         }
     }
 

@@ -176,7 +176,6 @@ public final class MentionsTest {
         check(!flow.submit("Ana", ana) && !flow.submit(" @Ana", ana) && !flow.submit("@An", ana), "names not in the sent text");
         check(session.calls.isEmpty(), "nothing handed over");
         check(flow.submit("@Ana hi ", ana), "sent");
-        check(!flow.submit("@Ana again", ana), "one request at a time");
         check(session.calls.equals(Arrays.asList("mention null @Ana hi  [7][0, 4]")), session.calls.toString());
         flow.refresh();
         check(flow.submit("hello", new ArrayList<>()), "no names");

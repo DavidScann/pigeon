@@ -94,9 +94,9 @@ final class SwipeRow extends LinearLayout {
         float distance = (event.getX() - startX) * direction;
         float vertical = Math.abs(event.getY() - startY);
         if (!dragging && action == MotionEvent.ACTION_MOVE) {
-            if (distance < -dp(8) || vertical > dp(8) && distance < 2 * vertical) {
+            if (distance < -dp(8) || vertical > dp(8) && vertical >= distance) {
                 reset();
-            } else if (distance >= dp(12) && distance >= 2 * vertical) {
+            } else if (distance >= dp(8) && distance > vertical) {
                 // The press, its long press and its ripple end here.
                 MotionEvent cancel = MotionEvent.obtain(event);
                 cancel.setAction(MotionEvent.ACTION_CANCEL);
@@ -106,7 +106,7 @@ final class SwipeRow extends LinearLayout {
             }
         }
         if (action == MotionEvent.ACTION_UP) {
-            boolean open = dragging && distance >= dp(72) && distance >= 2 * vertical;
+            boolean open = dragging && distance >= dp(72);
             Runnable run = menu;
             reset();
             if (open) run.run();

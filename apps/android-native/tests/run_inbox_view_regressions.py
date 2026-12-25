@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
 """Check the inbox UI against API 35 and run its offline host interactions."""
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 
 sys.dont_write_bytecode = True
 from run_recycling_regressions import SHIMS, run
+
+
+def attempt(path, name, source):
+    arguments = [str(source)] if name == "SettingsViewTest" else []
+    return subprocess.run(["java", "-cp", path, "org.messengpui.nativeapp." + name, *arguments],
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
 
 def cutout(res):
@@ -35,7 +43,7 @@ def main():
         "EmojiCatalog", "EmojiSearch",
         "VoiceBubble", "VoicePlayer", "VoiceRows", "MediaFacts", "TypingDots","ChatMotion",
         "ScreenParts", "PinnedList", "ViewerAnswer", "ReactionSheet", "SettingsRows", "RestoreHistory", "RestoreView", "SettingsList", "DarkMode", "LogOutQuestion", "ActiveStatus", "ActiveStatusQuestion", "MessengerSyncState",
-        "ChatDetails", "CompareKeys", "ExpiryRules", "PersonPage", "DoubleTap", "PullRefresh", "RecentPanel", "SwipeRow", "DataSaver", "PhotoRuns", "PhotoGridRow", "Presence", "PresenceDot", "AgoBadge", "MuteSign", "ReachSign", "ChatStart", "ActiveRow", "TabRules", "MainTabs",
+        "ChatDetails", "CompareKeys", "ExpiryRules", "PersonPage", "DoubleTap", "PullRefresh", "RecentPanel", "SwipeRow", "DataSaver", "PhotoRuns", "PhotoGridRow", "ReplySwipe", "Presence", "PresenceDot", "AgoBadge", "MuteSign", "ReachSign", "ChatStart", "ActiveRow", "TabRules", "MainTabs",
     )]
     sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
     android = Path(sdk or Path.home() / "Android/Sdk").resolve() / "platforms/android-35/android.jar"
@@ -66,32 +74,22 @@ def main():
             host / "PinsAndReactionsViewTest.java", host / "JumpInChatTest.java", host / "InConversationTest.java",
             host / "GesturesTest.java", host / "ReadableRowsViewTest.java", host / "PhotoGridTest.java",
             host / "PhotoGridRowsTest.java", host / "ThemeViewTest.java", host / "PresenceViewTest.java")
-        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
-            "org.messengpui.nativeapp.NativeInboxViewTest")
-        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
-            "org.messengpui.nativeapp.ConversationLookTest")
-        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
-            "org.messengpui.nativeapp.ComposerTest")
-        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
-            "org.messengpui.nativeapp.SettingsViewTest", source)
-        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
-            "org.messengpui.nativeapp.PinsAndReactionsViewTest")
-        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
-            "org.messengpui.nativeapp.JumpInChatTest")
-        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
-            "org.messengpui.nativeapp.InConversationTest")
-        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
-            "org.messengpui.nativeapp.GesturesTest")
-        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
-            "org.messengpui.nativeapp.ReadableRowsViewTest")
-        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
-            "org.messengpui.nativeapp.PhotoGridTest")
-        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
-            "org.messengpui.nativeapp.PhotoGridRowsTest")
-        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
-            "org.messengpui.nativeapp.ThemeViewTest")
-        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
-            "org.messengpui.nativeapp.PresenceViewTest")
+        tests = ["NativeInboxViewTest", "ConversationLookTest", "ComposerTest", "SettingsViewTest",
+                 "PinsAndReactionsViewTest", "JumpInChatTest", "InConversationTest", "GesturesTest",
+                 "ReadableRowsViewTest", "PhotoGridTest", "PhotoGridRowsTest", "ThemeViewTest",
+                 "PresenceViewTest"]
+        path = os.pathsep.join(map(str, (classes, android)))
+        failed = False
+        # Each test is its own Java process, so they run side by side. All of them are reported.
+        with ThreadPoolExecutor(int(os.environ.get("TEST_JOBS", 4))) as pool:
+            for name, done in [(name, pool.submit(attempt, path, name, source)) for name in tests]:
+                result = done.result()
+                print(result.stdout, end="", flush=True)
+                if result.returncode:
+                    failed = True
+                    print("FAIL " + name, flush=True)
+        if failed:
+            raise SystemExit(1)
     print("PASS Android API 35 compile and host inbox interactions. Device layout remains untested.")
 
 

@@ -69,7 +69,8 @@ final class ChatMedia {
     private static final int WHITE = 0xffffffff;
     private static final int PREVIEW_CACHE_BYTES = 12 * 1024 * 1024;
     private static final int THUMBNAIL_CACHE_BYTES = 2 * 1024 * 1024;
-    private static final int AVATAR_CACHE_BYTES = 2 * 1024 * 1024;
+    /** About eighty pictures: a chat list, a group and the way back, without reading any of them twice. */
+    private static final int AVATAR_CACHE_BYTES = 12 * 1024 * 1024;
 
     // ---- rules --------------------------------------------------------------------------------
 
@@ -206,6 +207,8 @@ final class ChatMedia {
             new ArrayBlockingQueue<>(24), new ThreadPoolExecutor.AbortPolicy());
     private final AvatarDisk disk;
     private volatile long appearance;
+    /** Of a picture that stands in for one not read yet. */
+    private static final long UNCHECKED = -1;
     private static final class Avatar {
         final Bitmap bitmap;
         final long version, saved, appearance;
@@ -908,7 +911,8 @@ final class ChatMedia {
         }
         pictures.put(view, thread);
         Avatar saved = avatars.get(thread);
-        if (saved != null && saved.appearance == appearance) paintBackground(view, saved.bitmap);
+        // Also one that is being checked again: the right one takes its place, never the initial.
+        if (saved != null) paintBackground(view, saved.bitmap);
         want(thread, saved);
     }
 
@@ -935,11 +939,12 @@ final class ChatMedia {
                 try {
                     if (currentAvatar(handle, revision)) {
                         // The version is the session's own record of the picture; reading it asks nothing of the server.
-                        AvatarDisk.Entry saved = disk.read(thread, source.avatarVersion(handle, thread));
+                        AvatarDisk.Entry saved = disk.last(thread);
                         Bitmap bitmap = saved == null ? null : WebChatTools.sample(saved.jpeg, AVATAR_EDGE);
                         if (saved != null) Arrays.fill(saved.jpeg, (byte)0);
                         if (bitmap != null) {
-                            try { deliver(thread, round(bitmap), source.avatarVersion(handle, thread), saved.saved, handle, revision); }
+                            try { deliver(thread, round(bitmap), saved.version, saved.saved, handle, revision,
+                                    saved.version == source.avatarVersion(handle, thread) ? revision : UNCHECKED); }
                             finally { bitmap.recycle(); }
                         }
                     }
@@ -958,7 +963,7 @@ final class ChatMedia {
         titles.put(title, thread);
         Avatar saved = avatars.get(thread);
         // Without one, the view's initial stays.
-        if (saved != null && saved.appearance == appearance) paintTitle(title, saved.bitmap);
+        if (saved != null) paintTitle(title, saved.bitmap);
         want(thread, saved);
     }
 
@@ -998,15 +1003,21 @@ final class ChatMedia {
     private boolean loadAvatar(long handle, long revision, String thread, Avatar cached) {
         long version = source.avatarVersion(handle, thread);
         if (!currentAvatar(handle, revision)) return false;
-        if (version == 0) {
-            // Only discard the version we actually observed. Another worker
-            // or a fresh activity may already have published a replacement.
-            if (cached != null) disk.forget(thread, cached.version);
-            activity.runOnUiThread(() -> {
-                if (currentAvatar(handle, revision) && avatars.get(thread) == cached) avatars.remove(thread);
-            });
-            return false;
+        if (cached == null) {
+            // Links change often, the picture behind them seldom: the last one stands in until this one is here.
+            AvatarDisk.Entry last = disk.last(thread);
+            if (last != null && last.version != version) {
+                Bitmap bitmap;
+                try { bitmap = WebChatTools.sample(last.jpeg, AVATAR_EDGE); }
+                finally { Arrays.fill(last.jpeg, (byte)0); }
+                if (bitmap != null) {
+                    try { deliver(thread, round(bitmap), last.version, last.saved, handle, revision, UNCHECKED); }
+                    finally { bitmap.recycle(); }
+                }
+            }
         }
+        // Not known to this session, or not yet: what was shown stays.
+        if (version == 0) return false;
         long now = System.currentTimeMillis();
         if (cached != null && version == cached.version) {
             deliver(thread, cached.bitmap, version, cached.saved, handle, revision);
@@ -1050,9 +1061,14 @@ final class ChatMedia {
     }
 
     private void deliver(String thread, Bitmap bitmap, long version, long saved, long handle, long revision) {
+        deliver(thread, bitmap, version, saved, handle, revision, revision);
+    }
+
+    /** {@code checked} is the appearance the picture is known to be right for. */
+    private void deliver(String thread, Bitmap bitmap, long version, long saved, long handle, long revision, long checked) {
         activity.runOnUiThread(() -> {
             if (!currentAvatar(handle, revision)) return;
-            avatars.put(thread, new Avatar(bitmap, version, saved, revision));
+            avatars.put(thread, new Avatar(bitmap, version, saved, checked));
             for (Map.Entry<TextView, String> entry : pictures.entrySet()) {
                 if (thread.equals(entry.getValue())) paintBackground(entry.getKey(), bitmap);
             }

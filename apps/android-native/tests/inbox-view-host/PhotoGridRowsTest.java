@@ -449,6 +449,7 @@ public final class PhotoGridRowsTest {
                                 check(chat.session.sent.get(0).contains("|p" + target + "|"),
                                         "to the picture dragged: " + chat.session.sent);
                             }
+                            if (toReply) android.animation.ValueAnimator.lastForTest.advanceForTest(1);
                             check(row.strip.getChildAt(target - 1).getTranslationX() == 0, "which goes back");
                         }
                     }

@@ -8,6 +8,14 @@ package org.messengpui.nativeapp;
 final class NativeE2eeText {
     private NativeE2eeText() {}
 
+    /** How often one login registers this phone by itself. */
+    static final int MAX_TRIES = 3;
+
+    static String triesKey(String account) { return "e2ee_tries." + account; }
+
+    /** Whether to register this phone now, without being asked. */
+    static boolean registers(String phase, int tries) { return canEnable(phase) && tries < MAX_TRIES; }
+
     /** The "Enable encrypted chats" button exists only while the device is not registered. */
     static boolean canEnable(String phase) { return "not_registered".equals(phase); }
 
@@ -32,7 +40,7 @@ final class NativeE2eeText {
     }
 
     /**
-     * @param sending whether the person switched "Allow sending (beta)" on, so "online" says it is not read-only
+     * @param sending whether the person switched "Allow sending" on, so "online" says it is not read-only
      * @param sent texts from this phone that Messenger confirmed
      */
     static String summary(String phase, String error, long saved, long decryptFailures, long unmapped, long other,

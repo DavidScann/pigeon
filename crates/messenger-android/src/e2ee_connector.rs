@@ -33,7 +33,7 @@ use messenger_e2ee::{
     send::{NotSentReason, SendOutcome, SendReport},
 };
 use messenger_protocol::{
-    connector::Transport,
+    connector::{Transport, wake::Waker},
     e2ee_message::{Content, ContactDetail, Edit, EphemeralSetting, MediaKind, MediaStub, Point, Reaction, Revoke, SyncAction, Unshown, common::{MessageKey, MessageText}},
     mention::{self, Mention},
     lightspeed::Record,
@@ -60,14 +60,14 @@ const MAX_ERROR_DETAIL_BYTES: usize = 200;
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_ID_BYTES: usize = 512;
 /// Most sends waiting for the client thread at once.
-const MAX_PENDING_SENDS: usize = 4;
+const MAX_PENDING_SENDS: usize = 16;
 const MAX_PENDING_DOWNLOADS: usize = 4;
 const DOWNLOAD_WAIT: Duration = Duration::from_secs(12);
 /// Before a view-once descriptor, as it is kept: a field number of 0, which no reader of
 /// descriptors accepts.
 const ONCE_MARK: &[u8] = &[0];
 /// Sends kept in the status: the newest ones.
-const MAX_TRACKED_SENDS: usize = 32;
+const MAX_TRACKED_SENDS: usize = 64;
 /// How long the client waits for each answer a send needs.
 const SEND_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(250);
@@ -402,6 +402,7 @@ impl Shared {
         queue.retain(|cmd| !matches!(cmd,Command::Activity(job) if job.thread==thread && job.read.is_some()==read.is_some()));
         if queue.iter().filter(|cmd| matches!(cmd, Command::Activity(_))).count() >= MAX_PENDING_SENDS { return; }
         queue.push_back(Command::Activity(ActivityJob {thread,read,typing,expires:std::time::Instant::now()+Duration::from_secs(6)}));
+        self.e2ee.waker.wake();
     }
 }
 
@@ -447,12 +448,14 @@ pub(crate) struct E2eeControl {
     /// Groups whose member list the web session saw change, by thread id; true when
     /// someone was removed. Kept across connections until the client takes them.
     group_notes: Mutex<BTreeMap<String, bool>>,
+    /// Ends the client's wait, for a command just queued.
+    pub(crate) waker: Waker,
 }
 
 impl E2eeControl {
     pub(crate) fn new() -> Self {
         Self { commands: Mutex::new(VecDeque::new()), stop: AtomicBool::new(false), finished: AtomicBool::new(false),
-            store: Mutex::new(None), group_notes: Mutex::default() }
+            store: Mutex::new(None), group_notes: Mutex::default(), waker: Waker::new() }
     }
 
     /// Where the chat keys are kept, once the encrypted client opened it.
@@ -587,6 +590,7 @@ impl Shared {
         queue.insert(at, Command::SendText(SendJob {
             request, thread_id: thread_id.to_owned(), text: text.to_owned(), action,
         }));
+        self.e2ee.waker.wake();
         Some(request)
     }
 
@@ -651,6 +655,7 @@ impl Shared {
         queue.insert(at, Command::SendText(SendJob {
             request, thread_id, text: caption, action: SendAction::Uploaded(Box::new(media)),
         }));
+        self.e2ee.waker.wake();
     }
 
     /// Asks the client thread where an upload may go. Blocks the calling worker.
@@ -663,6 +668,7 @@ impl Shared {
             }
             let expires = std::time::Instant::now() + DOWNLOAD_WAIT;
             lock(&self.e2ee.commands).push_back(Command::MediaConnection { reply, expires });
+            self.e2ee.waker.wake();
         }
         answer.recv_timeout(DOWNLOAD_WAIT).ok()?
     }
@@ -685,6 +691,7 @@ impl Shared {
         }
         let (reply, rx) = mpsc::channel();
         queue.push_back(Command::Download { thread, id, once, reply, expires: now + DOWNLOAD_WAIT });
+        self.e2ee.waker.wake();
         Some(rx)
     }
 
@@ -2320,7 +2327,7 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
         }
         // Active, as the official clients are while open: the server pushes new messages only to an
         // active device and holds them for a passive one until its next connect (seen live).
-        let config = ClientConfig { poll_interval: POLL, activity: Activity::Active, ..ClientConfig::default() };
+        let config = ClientConfig { poll_interval: POLL, activity: Activity::Active, waker: shared.e2ee.waker.clone(), ..ClientConfig::default() };
         let attempt = std::time::Instant::now();
         match Client::connect_websocket(device, Box::new(store.clone()), &cat, config) {
             Err(error) => {
@@ -2517,7 +2524,9 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
         {
             // A device that could not read a message gets it again only while sending is on.
             client.set_resending(shared.sending_allowed());
-            let mut events = client.pump(POLL);
+            // More to do already: only look at what has arrived.
+            let more = !lock(&shared.e2ee.commands).is_empty();
+            let mut events = client.pump(if more { Duration::ZERO } else { POLL });
             // Asked before the status is locked: it may open the inbox.
             if events.iter().any(|event| matches!(event, ClientEvent::Call { offer: true, .. })) {
                 if sink.store.is_none() { sink.store = open_inbox(shared, inbox, account); }

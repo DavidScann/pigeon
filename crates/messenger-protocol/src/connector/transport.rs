@@ -1,6 +1,10 @@
 //! The websocket seam: a binary-message transport.
 
-use std::{fmt, net::TcpStream, time::Duration};
+use std::{
+    fmt,
+    net::TcpStream,
+    time::{Duration, Instant},
+};
 
 use tungstenite::{
     Message, WebSocket,
@@ -9,6 +13,7 @@ use tungstenite::{
     stream::MaybeTlsStream,
 };
 
+use super::wake::{GLANCE, Wait, Waker, wait};
 use crate::gateway::connect::ConnectRequest;
 
 /// Longest run of non-binary websocket messages skipped in one `recv`.
@@ -64,6 +69,7 @@ pub fn build_websocket_request(connect: &ConnectRequest) -> Result<Request<()>, 
 pub struct TungsteniteTransport {
     socket: WebSocket<MaybeTlsStream<TcpStream>>,
     closed: bool,
+    waker: Waker,
 }
 
 impl TungsteniteTransport {
@@ -75,7 +81,13 @@ impl TungsteniteTransport {
         Ok(Self {
             socket,
             closed: false,
+            waker: Waker::default(),
         })
+    }
+
+    /// Lets `waker` end a wait in `recv` early, with nothing received.
+    pub fn wake_with(&mut self, waker: Waker) {
+        self.waker = waker;
     }
 
     fn tcp(&self) -> Option<&TcpStream> {
@@ -101,12 +113,13 @@ impl Transport for TungsteniteTransport {
         if self.closed {
             return Err(TransportError::Closed { code: None });
         }
-        let timeout = timeout.max(Duration::from_millis(1));
+        let until = Instant::now() + timeout;
         self.tcp()
             .ok_or(TransportError::Io)?
-            .set_read_timeout(Some(timeout))
+            .set_read_timeout(Some(GLANCE))
             .map_err(|_| TransportError::Io)?;
-        for _ in 0..MAX_SKIPPED_MESSAGES {
+        let mut skipped = 0;
+        while skipped < MAX_SKIPPED_MESSAGES {
             match self.socket.read() {
                 Ok(Message::Binary(bytes)) => return Ok(Some(bytes.to_vec())),
                 Ok(Message::Close(frame)) => {
@@ -115,14 +128,19 @@ impl Transport for TungsteniteTransport {
                     return Err(TransportError::Closed { code });
                 }
                 // Text, ping, pong and raw frames carry nothing for us.
-                Ok(_) => {}
+                Ok(_) => skipped += 1,
                 Err(tungstenite::Error::Io(error))
                     if matches!(
                         error.kind(),
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) =>
                 {
-                    return Ok(None);
+                    // Nothing is held back in the TLS and websocket layers now.
+                    let tcp = self.tcp().ok_or(TransportError::Io)?;
+                    match wait(tcp, &self.waker, until).map_err(|_| TransportError::Io)? {
+                        Wait::Readable => {}
+                        Wait::Woken | Wait::TimedOut => return Ok(None),
+                    }
                 }
                 Err(error) => {
                     let error = map_error(error);

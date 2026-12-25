@@ -112,87 +112,102 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/GalleryAccess.java" "$web_src/GalleryModel.java" "$web_repo/tests/web-session-host/GalleryTest.java" \
     "$web_src/SearchPause.java" "$web_src/StickerList.java" "$web_repo/tests/web-session-host/StickerPickerTest.java" \
     "$web_src/GifPicker.java" "$web_src/GifShelf.java" "$web_repo/tests/web-session-host/GifPickerTest.java"
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebSessionCookiesTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebInboxTextTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeKeyNamespaceTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeStatusTextTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NotificationPlannerTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ReactionNewsTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.DataSaverTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.GalleryTest
+# Each test is its own Java process, so they run side by side. A failure stops nothing else: all are reported.
+web_queue="$web_build/queue"
+queue() { printf '%s\n' "$*" >> "$web_queue"; }
+run_one() {
+    local name=$1 log="$web_build/$1.log"; shift
+    if java -ea "$@" -cp "$web_build:$web_android_jar" "org.messengpui.nativeapp.$name" > "$log" 2>&1; then
+        cat -- "$log"
+    else
+        printf 'FAIL %s\n%s\n' "$name" "$(cat -- "$log")"
+        return 1
+    fi
+}
+export -f run_one
+export web_build web_android_jar
+queue WebSessionCookiesTest
+queue WebInboxTextTest
+queue E2eeKeyNamespaceTest
+queue E2eeStatusTextTest
+queue NotificationPlannerTest
+queue ReactionNewsTest
+queue DataSaverTest
+queue GalleryTest
 # A heap smaller than the largest file it copies: what grows with the file fails here.
-java -ea -Xmx48m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MediaTransferTest
-java -ea -Xmx16m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.LargeAttachmentTest
-java -ea -Xmx64m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.LargePictureTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MessageGoneTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VideoRulesTest
+queue MediaTransferTest -Xmx48m
+queue LargeAttachmentTest -Xmx16m
+queue LargePictureTest -Xmx64m
+queue MessageGoneTest
+queue VideoRulesTest
 # Holds one made video several times over to look inside it.
-java -ea -Xmx128m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VideoMakerTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VideoShareTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallPlannerTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ExpiryRulesTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.QrCodeTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ComposerRulesTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.LocationShareTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallHandoffTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeSendFlowTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeSendSettingTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PaletteTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PollsTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ServerSearchTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.SearchWordsTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.GifTranscoderTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.StickerRecentsTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatMediaTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.EmojiTextTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MediaCleanerTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.FileBatchTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.HoldToRecordTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.HoldToSizeTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VoiceRecorderTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CameraCaptureTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.SharedMediaTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ServerMediaTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ShareOutTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MediaViewerTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ViewerRegionTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AttachmentInputTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeChatDraftsTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WatchedChatsTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ReminderTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AttachmentExportTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AvatarDiskTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ActiveNoticesTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ReplyOutboxTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatAlertsTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NewMessageFlowTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatManageFlowTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatDetailsTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CompareKeysTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PersonPageTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PhotoSaverTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.StreetAddressesTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.RecentSearchesTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.SettingsTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ActiveStatusTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.TabRulesTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PresenceTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PeopleTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.RowTimeTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatLinksTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ForwardFlowTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ShortcutSyncTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ShareInputTest
-java -ea -Xmx64m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ShareSpoolTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MentionsTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.LinkCardTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MessageActionsTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.IncomingLinkTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.JoinFlowTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ReadableContentTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AppLockTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VoicePlayerTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatMotionTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PhotoEditTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.StickerPickerTest
-java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.GifPickerTest
+queue VideoMakerTest -Xmx128m
+queue VideoShareTest
+queue CallPlannerTest
+queue ExpiryRulesTest
+queue QrCodeTest
+queue ComposerRulesTest
+queue LocationShareTest
+queue CallHandoffTest
+queue NativeSendFlowTest
+queue NativeSendSettingTest
+queue PaletteTest
+queue PollsTest
+queue ServerSearchTest
+queue SearchWordsTest
+queue GifTranscoderTest
+queue StickerRecentsTest
+queue ChatMediaTest
+queue EmojiTextTest
+queue MediaCleanerTest
+queue FileBatchTest
+queue HoldToRecordTest
+queue HoldToSizeTest
+queue VoiceRecorderTest
+queue CameraCaptureTest
+queue SharedMediaTest
+queue ServerMediaTest
+queue ShareOutTest
+queue MediaViewerTest
+queue ViewerRegionTest
+queue AttachmentInputTest
+queue NativeChatDraftsTest
+queue WatchedChatsTest
+queue ReminderTest
+queue AttachmentExportTest
+queue AvatarDiskTest
+queue ActiveNoticesTest
+queue ReplyOutboxTest
+queue ChatAlertsTest
+queue NewMessageFlowTest
+queue ChatManageFlowTest
+queue ChatDetailsTest
+queue CompareKeysTest
+queue PersonPageTest
+queue PhotoSaverTest
+queue StreetAddressesTest
+queue RecentSearchesTest
+queue SettingsTest
+queue ActiveStatusTest
+queue TabRulesTest
+queue PresenceTest
+queue PeopleTest
+queue RowTimeTest
+queue ChatLinksTest
+queue ForwardFlowTest
+queue ShortcutSyncTest
+queue ShareInputTest
+queue ShareSpoolTest -Xmx64m
+queue MentionsTest
+queue LinkCardTest
+queue MessageActionsTest
+queue IncomingLinkTest
+queue JoinFlowTest
+queue ReadableContentTest
+queue AppLockTest
+queue VoicePlayerTest
+queue ChatMotionTest
+queue PhotoEditTest
+queue StickerPickerTest
+queue GifPickerTest
+xargs -a "$web_queue" -P "${TEST_JOBS:-4}" -L 1 bash -c 'run_one "$@"' run_one

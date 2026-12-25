@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
@@ -12,16 +13,18 @@ import java.util.function.Predicate;
  * What the compose bar of a chat is doing, with no Android types so a host test can drive it.
  *
  * <p>The rule that matters: one press of Send is one request, and a request is never repeated by this
- * class. After the press the bar is locked until the connection reports how it ended. Nothing here
- * resends, and a message whose delivery is not known is never offered again; the person is told to look
- * at their phone. Only a request that provably never left (the session refused it, or it was not sent)
- * returns its text to the box so it can be sent again by hand.
+ * class. Several may be on their way at once; the session sends them in the order they were pressed.
+ * Nothing here resends, and a message whose delivery is not known is never offered again; the person is
+ * told to look at their phone. Only text that provably never left (the session refused it, or it was not
+ * sent) can be sent again, by hand: it returns to an empty box, or stays in the chat as an unsent row.
  */
 final class NativeSendFlow {
     /** How long a confirmed row waits for its saved message. An implementation choice. */
     static final long SAVED_WAIT_MS = 6000;
     /** Bounds the rows of chats that were left before their saved messages were read. */
     private static final int MAX_WAITING = 16;
+    /** How many requests may be on their way at once. The session has the same bound. */
+    static final int MAX_JOBS = 16;
 
     /** What can be sent besides text and has a row of its own. */
     enum Thing { PHOTO, VIDEO, GIF, VOICE, AUDIO, FILE, STICKER, LOCATION, ONCE_PHOTO, ONCE_VIDEO }
@@ -46,6 +49,9 @@ final class NativeSendFlow {
         private String savedAs;
         /** Whether the saved message has taken this row's place. */
         private boolean saved;
+        /** Set for text that never left, with the route it was written for and the names in it. */
+        private Kind unsent;
+        private List<Mentions.Span> mentions = Collections.emptyList();
 
         private Waiting(String thread, long session, long request, String words, Thing thing, String reply,
                 long sentAtMs, long confirmedAt, String savedAs, int heldSize) {
@@ -59,7 +65,33 @@ final class NativeSendFlow {
             return new Waiting(thread, session, request, words, thing, reply, sentAtMs, now, savedAs, heldSize);
         }
 
+        private Waiting unsent(Job job) {
+            Waiting row = new Waiting(thread, session, request, words, null, reply, sentAtMs, -1, null, heldSize);
+            row.unsent = job.kind;
+            row.mentions = job.mentions;
+            return row;
+        }
+
         boolean confirmed() { return confirmedAt >= 0; }
+
+        /** Never left this phone. It stays until it is sent again or deleted by hand. */
+        boolean unsent() { return unsent != null; }
+    }
+
+    /** One request that has not ended. */
+    private static final class Job {
+        final long request, session, route;
+        final String thread, text, reply;
+        final Kind kind;
+        List<Mentions.Span> mentions = Collections.emptyList();
+        Waiting row;
+        /** The message this changes, for a reaction, edit, unsend or bump. */
+        String about;
+
+        Job(long request, long session, long route, String thread, Kind kind, String text, String reply) {
+            this.request = request; this.session = session; this.route = route;
+            this.thread = thread; this.kind = kind; this.text = text; this.reply = reply;
+        }
     }
 
     static final class File {
@@ -217,16 +249,19 @@ final class NativeSendFlow {
         }
     }
 
-    /** One account's outstanding request. Retained in memory only, with no Activity,
+    /** One account's outstanding requests. Retained in memory only, with no Activity,
      * callbacks, media, or quoted content. There is deliberately no dispatch method.
      * A terminal result drops the text unless delivery was conclusively ruled out;
      * a confirmed message's words stay in its row until the saved one is shown or given up on. */
     static final class Tracking {
         long sentOn;
-        private long request, route;
-        private String thread, line = "", pendingText, reply;
-        private Kind kind;
-        private boolean unknown, confirmed;
+        /** What has not ended, in the order it was pressed. */
+        private final List<Job> jobs = new ArrayList<>();
+        /** The newest request, which {@code line} is about unless an earlier one of its run failed. */
+        private long newest;
+        private String thread, line = "";
+        /** {@code trouble} keeps a failure written until a press with nothing else on its way. */
+        private boolean unknown, confirmed, trouble;
         /** Rows still waiting for their saved messages, oldest first. */
         private final List<Waiting> waiting = new ArrayList<>();
         /** The row of the request {@code line} is about, or null when it has none. */
@@ -241,6 +276,9 @@ final class NativeSendFlow {
     private final Runnable changed;
     private final Tracking tracked;
     private String threadId, restore, restoreReply;
+    private List<Mentions.Span> restoreMentions = Collections.emptyList();
+    /** The unsent row to draw should {@link #restore} not fit in the box; null when the box still has the text. */
+    private Waiting restoreRow;
     private Kind kind = Kind.READ_ONLY;
     private long generation;
     private long checkedConnection, checkedRoutes;
@@ -295,14 +333,15 @@ final class NativeSendFlow {
     /** Identifies the open conversation, even across a close and reopen with the same ID. */
     long generation() { return generation; }
 
-    /** Whether Send can be pressed. It cannot while any request waits for its result. */
+    /** Whether the open conversation's connection can take a request now. */
     boolean online() {
         return visible() && !checking && sender != null && sender.allowed() && checkedConnection != 0
                 && checkedConnection == sender.connection() && checkedRoutes >= 0
                 && checkedRoutes == sender.routeRevision(threadId) && sender.online(kind);
     }
 
-    boolean canSend() { return !sending() && online(); }
+    /** Whether Send can be pressed. Earlier requests may still be on their way. */
+    boolean canSend() { return tracked.jobs.size() < MAX_JOBS && online(); }
 
     long connection() { return canSend() && sender != null ? sender.connection() : 0; }
 
@@ -312,8 +351,11 @@ final class NativeSendFlow {
                 && (checkedConnection != sender.connection() || checkedRoutes < 0 || checkedRoutes != sender.routeRevision(thread));
     }
 
-    /** The number of the request in flight, or 0. */
-    long request() { return tracked.request; }
+    /** The number of the newest request while it is on its way, or 0. */
+    long request() {
+        for (Job job : tracked.jobs) if (job.request == tracked.newest) return job.request;
+        return 0;
+    }
 
     /** What the session knows of one request, for whoever sends several in turn. */
     Outcome outcome(long request) { return sender == null ? null : sender.outcome(request); }
@@ -321,8 +363,8 @@ final class NativeSendFlow {
     /** Whether the session can still report. */
     boolean live() { return sender != null && sender.live(); }
 
-    /** Whether a request is waiting for the session to say how it ended. */
-    boolean sending() { return tracked.request != 0; }
+    /** Whether any request is waiting for the session to say how it ended. */
+    boolean sending() { return !tracked.jobs.isEmpty(); }
 
     /**
      * The rows to draw at the end of the open chat, oldest first. {@code shows} says whether the chat
@@ -346,7 +388,7 @@ final class NativeSendFlow {
     /** Learns which saved message each row will be, before a page is compared with them. */
     private void name() {
         for (Waiting row : tracked.waiting) {
-            if (row.savedAs == null) row.savedAs = sender.savedAs(row.session, row.request);
+            if (row.savedAs == null && !row.unsent()) row.savedAs = sender.savedAs(row.session, row.request);
         }
     }
 
@@ -414,6 +456,7 @@ final class NativeSendFlow {
     String takeRestore() {
         String text = restore;
         restore = null;
+        restoreRow = null;
         return text;
     }
 
@@ -423,13 +466,62 @@ final class NativeSendFlow {
         return id;
     }
 
+    /** The names in the text of {@link #takeRestore}. Ask before it. */
+    List<Mentions.Span> restoredMentions() { return restoreMentions; }
+
+    /** The box has other text now, so what came back stays in the chat as an unsent row. */
+    void parkRestore() {
+        Waiting row = restoreRow;
+        dropRestore();
+        if (row == null) return;
+        tracked.waiting.add(row);
+        fire();
+    }
+
+    private void dropRestore() {
+        restore = restoreReply = null;
+        restoreMentions = Collections.emptyList();
+        restoreRow = null;
+    }
+
+    /** The chat is left with text on its way back to the box: it waits there as an unsent row instead. */
+    private void leaveRestore() {
+        if (restoreRow != null) tracked.waiting.add(restoreRow);
+        dropRestore();
+    }
+
+    /** Whether this unsent row can be sent now: only over the route it was written for. */
+    boolean canRetry(Waiting row) {
+        return row != null && row.unsent() && tracked.waiting.contains(row) && canSend()
+                && row.thread.equals(threadId) && row.unsent == kind;
+    }
+
+    /** The person asked for an unsent message to be sent again: one new request, on the terms of any press. */
+    boolean retry(Waiting row) {
+        if (!canRetry(row)) return false;
+        List<Mentions.Span> names = row.mentions;
+        long id = !names.isEmpty()
+                ? sender.mention(threadId, kind, row.reply, row.words, Mentions.ids(names), Mentions.pairs(names))
+                : row.reply != null ? sender.reply(threadId, kind, row.reply, row.words)
+                : row.heldSize > 0 ? sender.large(threadId, kind, row.words, row.heldSize)
+                : sender.send(threadId, kind, row.words);
+        // Refused: the row stays, so nothing has to go back to the box.
+        if (id != 0) tracked.waiting.remove(row);
+        return accepted(id, id == 0 ? null : row.words, row.reply, null, null, row.heldSize, names);
+    }
+
+    /** The person gave up on an unsent message. */
+    void discard(Waiting row) {
+        if (row != null && row.unsent() && tracked.waiting.remove(row)) fire();
+    }
+
     /** A conversation was opened. The bar appears only for an allowed conversation the session can send into. */
     void open(String thread) {
         pauseTyping();
+        leaveRestore();
         generation++;
         threadId = thread == null || thread.isEmpty() ? null : thread;
         kind = Kind.READ_ONLY;
-        restore = restoreReply = null;
         checking = false;
         checkedConnection = 0;
         if (threadId == null || sender == null || !sender.allowed()) { threadId = null; fire(); return; }
@@ -438,9 +530,9 @@ final class NativeSendFlow {
 
     void recheck(String thread) {
         pauseTyping();
+        leaveRestore();
         generation++;
         threadId = thread;
-        restore = restoreReply = null;
         checkRoute(thread);
     }
 
@@ -467,7 +559,7 @@ final class NativeSendFlow {
         checking = false;
         threadId = null;
         kind = Kind.READ_ONLY;
-        restore = restoreReply = null;
+        leaveRestore();
         fire();
     }
 
@@ -488,7 +580,7 @@ final class NativeSendFlow {
     boolean submitLarge(String target, String emoji, int size) {
         if (!canSend() || !threadId.equals(target) || kind != Kind.PLAIN || !sender.allowed() || size < 1
                 || size > HoldToSize.LARGEST || emoji == null || emoji.isEmpty()) return false;
-        return accepted(sender.large(target, kind, emoji, size), emoji, null, null, null, size);
+        return accepted(sender.large(target, kind, emoji, size), emoji, null, null, null, size, Collections.emptyList());
     }
 
     /**
@@ -498,14 +590,15 @@ final class NativeSendFlow {
     boolean submit(String text, List<Mentions.Span> mentions) {
         if (mentions.isEmpty()) return submit(text);
         if (!canSend() || !sender.allowed() || !fits(text, mentions)) return false;
-        return accepted(sender.mention(threadId, kind, null, text, Mentions.ids(mentions), Mentions.pairs(mentions)), text);
+        return accepted(sender.mention(threadId, kind, null, text, Mentions.ids(mentions), Mentions.pairs(mentions)),
+                text, null, null, null, 0, mentions);
     }
 
     boolean submitReply(String target, String messageId, String text, List<Mentions.Span> mentions) {
         if (mentions.isEmpty()) return submitReply(target, messageId, text);
         if (!canReact(target) || messageId == null || messageId.isEmpty() || !fits(text, mentions)) return false;
         return accepted(sender.mention(target, kind, messageId, text, Mentions.ids(mentions), Mentions.pairs(mentions)),
-                text, messageId);
+                text, messageId, null, null, 0, mentions);
     }
 
     private static boolean fits(String text, List<Mentions.Span> mentions) {
@@ -553,8 +646,8 @@ final class NativeSendFlow {
 
     /** One bump, one request, on the same terms as a reaction. */
     boolean submitBump(String target, String messageId) {
-        if (!canBump(target) || messageId == null || messageId.isEmpty()) return false;
-        return accepted(sender.bump(target, messageId), null);
+        if (!canBump(target) || messageId == null || messageId.isEmpty() || changing(messageId)) return false;
+        return acceptedFor(messageId, sender.bump(target, messageId));
     }
 
     /** Within what fits in memory, or for one sent from disk within its route's limit. */
@@ -573,24 +666,24 @@ final class NativeSendFlow {
                 : file.mime.startsWith("audio/") ? Thing.AUDIO : Thing.FILE;
     }
 
-    /** Whether a reaction can be sent into the open conversation now: a checked chat with nothing in flight. */
+    /** Whether a reaction can be sent into the open conversation now. */
     boolean canReact(String target) {
-        return !sending() && reaches(target);
+        return canSend() && reaches(target);
     }
 
-    /** Whether {@code target} is the open chat and can be sent into, now or once a send in flight is answered. */
+    /** Whether {@code target} is the open chat and can be sent into, now or once an earlier send is answered. */
     boolean reaches(String target) {
         return online() && threadId.equals(target) && sender != null && sender.allowed();
     }
 
     /**
-     * One reaction, one request, on the same terms as a text: nothing in flight, the switch on, the session
+     * One reaction, one request, on the same terms as a text: the switch on, the session
      * takes it or refuses it, and it is never repeated. An empty
      * {@code emoji} removes the person's reaction.
      */
     boolean submitReaction(String target, String messageId, String emoji) {
-        if (!canReact(target) || messageId == null || messageId.isEmpty() || emoji == null) return false;
-        return accepted(sender.react(target, kind, messageId, emoji), null);
+        if (!canReact(target) || messageId == null || messageId.isEmpty() || emoji == null || changing(messageId)) return false;
+        return acceptedFor(messageId, sender.react(target, kind, messageId, emoji));
     }
 
     /** Whether an edit or an unsend can be requested for this conversation. */
@@ -599,24 +692,36 @@ final class NativeSendFlow {
     }
 
     /**
-     * One edit, one request, on the same terms as a reaction: nothing in flight, the switch on, the
-     * session takes it or refuses it, and it is never repeated. The new text must be usable; its length
-     * bound is the send bound, checked by the session. Whether the target is really the person's own
+     * One edit, one request, on the same terms as a reaction: the switch on, the session takes it
+     * or refuses it, and it is never repeated. The new text must be usable; its length bound is the send bound, checked by the session. Whether the target is really the person's own
      * message in this thread is checked by the session before anything goes out.
      */
     boolean submitEdit(String target, String messageId, String newText) {
-        if (!canModify(target) || messageId == null || messageId.isEmpty() || newText == null || newText.trim().isEmpty()) return false;
-        return accepted(sender.edit(target, kind, messageId, newText), null);
+        if (!canModify(target) || messageId == null || messageId.isEmpty() || newText == null || newText.trim().isEmpty()
+                || changing(messageId)) return false;
+        return acceptedFor(messageId, sender.edit(target, kind, messageId, newText));
     }
 
     /** One unsend, one request, on the same terms as {@link #submitEdit}. Never repeated. */
     boolean submitUnsend(String target, String messageId) {
-        if (!canModify(target) || messageId == null || messageId.isEmpty()) return false;
-        return accepted(sender.unsend(target, kind, messageId), null);
+        if (!canModify(target) || messageId == null || messageId.isEmpty() || changing(messageId)) return false;
+        return acceptedFor(messageId, sender.unsend(target, kind, messageId));
     }
 
     private boolean accepted(long id, String text) {
         return accepted(id, text, null);
+    }
+
+    /** Whether something is on its way for this message already: another tap on it is the same tap. */
+    private boolean changing(String messageId) {
+        for (Job job : tracked.jobs) if (messageId.equals(job.about) && job.thread.equals(threadId)) return true;
+        return false;
+    }
+
+    private boolean acceptedFor(String messageId, long id) {
+        if (!accepted(id, null)) return false;
+        tracked.jobs.get(tracked.jobs.size() - 1).about = messageId;
+        return true;
     }
 
     private boolean accepted(long id, String text, String reply) {
@@ -625,83 +730,137 @@ final class NativeSendFlow {
 
     /** {@code text} goes back to the box if it never left. {@code thing} is what has a row and no text. */
     private boolean accepted(long id, String text, String reply, Thing thing, String caption) {
-        return accepted(id, text, reply, thing, caption, 0);
+        return accepted(id, text, reply, thing, caption, 0, Collections.emptyList());
     }
 
     /** {@code heldSize} is the size of a held quick reaction, which its row is drawn at from the start. */
-    private boolean accepted(long id, String text, String reply, Thing thing, String caption, int heldSize) {
+    private boolean accepted(long id, String text, String reply, Thing thing, String caption, int heldSize,
+            List<Mentions.Span> mentions) {
+        // A failure among messages sent in a row stays written while others are still on their way.
+        if (!sending()) tracked.trouble = false;
+        // Requests of an ended session cannot report any more, and its numbers may come again.
+        for (Job old : new ArrayList<>(tracked.jobs))
+            if (id != 0 && old.session != checkedConnection) finish(old, "unconfirmed", "session_ended", 0);
+        if (!Objects.equals(tracked.thread, threadId)) tracked.trouble = false;
         tracked.thread = threadId;
-        tracked.unknown = tracked.confirmed = tracked.progress = false;
-        tracked.row = null;
-        tracked.heard = null;
         if (id == 0) {
+            leaveRestore();
             restore = text;
             restoreReply = reply;
-            tracked.line = "Not sent. The connection is not ready, or the message was refused.";
+            restoreMentions = mentions;
+            tell("Not sent. The connection is not ready, or the message was refused.", false);
+            tracked.unknown = tracked.confirmed = false;
+            tracked.row = null;
             fire();
             return false;
         }
         pauseTyping();
-        tracked.request = id;
-        tracked.kind = kind;
-        tracked.route = checkedRoutes;
-        tracked.pendingText = text;
-        tracked.reply = reply;
-        restore = restoreReply = null;
-        tracked.line = NativeE2eeText.sendState("queued", null, 0);
-        tracked.progress = true;
+        leaveRestore();
+        Job job = new Job(id, checkedConnection, checkedRoutes, threadId, kind, text, reply);
+        job.mentions = mentions;
+        tracked.jobs.add(job);
+        tracked.newest = id;
         String words = text != null ? text : caption;
         if (words != null) {
-            tracked.row = new Waiting(threadId, checkedConnection, id, words, thing, reply,
+            job.row = new Waiting(threadId, checkedConnection, id, words, thing, reply,
                     System.currentTimeMillis(), -1, null, heldSize);
-            tracked.waiting.add(tracked.row);
-            if (tracked.waiting.size() > MAX_WAITING) tracked.waiting.remove(0);
+            tracked.waiting.add(job.row);
+            trimWaiting();
+        }
+        if (!tracked.trouble) {
+            tracked.unknown = tracked.confirmed = false;
+            tracked.row = job.row;
+            tell(NativeE2eeText.sendState("queued", null, 0), true);
         }
         fire();
         return true;
     }
 
-    /** Looks for news about the request in flight. Call it whenever the session's status may have changed. */
+    /** Writes a line; {@code progress} when it only says how far the newest send got. */
+    private void tell(String line, boolean progress) {
+        tracked.line = line;
+        tracked.progress = progress;
+        tracked.heard = null;
+    }
+
+    /** Forgets the oldest rows of messages that left. Unsent ones are the only copy of their text. */
+    private void trimWaiting() {
+        int over = -MAX_WAITING;
+        for (Waiting row : tracked.waiting) if (!row.unsent()) over++;
+        for (Iterator<Waiting> all = tracked.waiting.iterator(); over > 0 && all.hasNext();) {
+            if (all.next().unsent()) continue;
+            all.remove();
+            over--;
+        }
+    }
+
+    /** Looks for news about the requests in flight. Call it whenever the session's status may have changed. */
     void refresh() {
         if (sender == null) return;
         name();
-        if (!sending()) return;
-        Outcome outcome = sender.outcome(tracked.request);
+        for (Job job : new ArrayList<>(tracked.jobs)) refresh(job);
+    }
+
+    private void refresh(Job job) {
+        Outcome outcome = sender.outcome(job.request);
         if (outcome == null || !sender.live() && !NativeE2eeText.sendIsFinal(outcome.state)) {
-            if (!sender.live()) finish("unconfirmed", "session_ended", 0);
+            if (!sender.live()) finish(job, "unconfirmed", "session_ended", 0);
             return;
         }
         if (NativeE2eeText.sendIsFinal(outcome.state)) {
-            if (NativeE2eeText.sendNotSent(outcome.state) && threadId != null && threadId.equals(tracked.thread)) {
-                // Recreation may race the terminal result. Wait for the new route
-                // check before returning any definitely unsent text.
-                if (checking && sender.live()) return;
-                if (kind == tracked.kind && tracked.route == sender.routeRevision(threadId)) {
-                    restore = tracked.pendingText;
-                    restoreReply = tracked.reply;
-                }
-            }
-            finish(outcome.state, outcome.reason, outcome.code);
-        } else {
+            // Recreation may race the terminal result. Wait for the new route
+            // check before returning any definitely unsent text.
+            if (NativeE2eeText.sendNotSent(outcome.state) && job.thread.equals(threadId) && checking
+                    && sender.live()) return;
+            finish(job, outcome.state, outcome.reason, outcome.code);
+        } else if (job.request == tracked.newest && !tracked.trouble) {
             String next = NativeE2eeText.sendState(outcome.state, outcome.reason, outcome.code);
             if (!next.equals(tracked.line)) { tracked.line = next; fire(); }
         }
     }
 
-    private void finish(String state, String reason, long code) {
-        tracked.line = NativeE2eeText.sendState(state, reason, code);
-        tracked.progress = "confirmed".equals(state);
-        Waiting row = tracked.row;
-        int at = row == null ? -1 : tracked.waiting.indexOf(row);
-        if (tracked.progress && at >= 0) {
-            tracked.row = row.confirmedAt(clock.getAsLong());
-            tracked.waiting.set(at, tracked.row);
-        } else if (!tracked.progress && at >= 0) tracked.waiting.remove(at);
-        tracked.unknown = "unconfirmed".equals(state);
-        tracked.confirmed = "confirmed".equals(state);
-        tracked.request = 0;
-        tracked.pendingText = tracked.reply = null;
+    private void finish(Job job, String state, String reason, long code) {
+        tracked.jobs.remove(job);
+        boolean confirmed = "confirmed".equals(state);
+        int at = job.row == null ? -1 : tracked.waiting.indexOf(job.row);
+        Waiting row = job.row;
+        if (confirmed && at >= 0) {
+            row = job.row.confirmedAt(clock.getAsLong());
+            tracked.waiting.set(at, row);
+        } else if (!confirmed) {
+            if (at >= 0) tracked.waiting.remove(at);
+            if (NativeE2eeText.sendNotSent(state) && job.text != null && job.row != null) giveBack(job, at);
+        }
+        if (!confirmed) {
+            // Written for its own chat, whichever send is the newest.
+            boolean uncertain = "unconfirmed".equals(state);
+            tracked.unknown = uncertain || tracked.trouble && tracked.unknown && job.thread.equals(tracked.thread);
+            tracked.confirmed = false;
+            tracked.trouble = true;
+            tracked.thread = job.thread;
+            tracked.row = null;
+            tell(NativeE2eeText.sendState(state, reason, code), false);
+        } else if (job.request == tracked.newest && !tracked.trouble) {
+            tracked.confirmed = true;
+            tracked.row = row;
+            tracked.line = NativeE2eeText.sendState(state, reason, code);
+            tracked.progress = true;
+        }
         fire();
+    }
+
+    /** Text that never left: to the box when it is the only thing there is, else to a row in its place. */
+    private void giveBack(Job job, int at) {
+        Waiting row = job.row.unsent(job);
+        boolean alone = !sending() && restoreRow == null && job.thread.equals(threadId) && kind == job.kind
+                && job.route == sender.routeRevision(threadId);
+        for (Waiting other : tracked.waiting) alone &= !other.unsent() || !other.thread.equals(threadId);
+        if (alone) {
+            restore = job.text;
+            restoreReply = job.reply;
+            restoreMentions = job.mentions;
+            restoreRow = row;
+        } else tracked.waiting.add(at < 0 ? tracked.waiting.size() : at, row);
     }
 
     private void fire() { changed.run(); }

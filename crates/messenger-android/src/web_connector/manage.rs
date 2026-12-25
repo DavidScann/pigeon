@@ -1209,6 +1209,7 @@ impl Shared {
             doubted: false,
             ask: None,
         });
+        self.waker.wake();
         Some(id)
     }
 

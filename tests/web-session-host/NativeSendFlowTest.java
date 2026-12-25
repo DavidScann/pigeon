@@ -147,7 +147,6 @@ public final class NativeSendFlowTest {
         List<NativeSendFlow.Waiting> rows = flow.waiting(NOTHING);
         check(rows.size() == 1 && rows.get(0).thing == NativeSendFlow.Thing.LOCATION && rows.get(0).words.isEmpty(),
                 "with a row that holds no coordinates");
-        check(!flow.submitLocation("100", 1.5, 2) && fake.sent.size() == 1, "nothing while it is on its way");
         check(flow.shows("100") && !flow.shows("101") && !flow.shows(null), "the chat on screen");
         flow.close();
         check(!flow.shows("100"), "and not once it is left");
@@ -156,6 +155,81 @@ public final class NativeSendFlowTest {
         open.kind = Kind.PLAIN;
         NativeSendFlow plain = ready(open, new int[1]);
         check(!plain.submitLocation("100", 1.5, 2) && open.sent.isEmpty(), "never into a plain chat");
+    }
+
+    /** Several on their way at once: each is one request, and each ends on its own. */
+    private static void severalAtOnce() {
+        long[] now = { 1000 };
+        Fake fake = new Fake();
+        NativeSendFlow flow = drawing(fake, now);
+        check(flow.submit("a") && flow.submitReply("100", "m0", "b") && flow.submit("c")
+                && fake.sent.equals(Arrays.asList("100|a", "100|m0|b", "100|c")), "in the order they were pressed");
+        check(words(flow.waiting(NOTHING)).equals("a?;b?;c?;") && flow.request() == 3, "a row for each");
+        fake.outcomes.put(1L, out("confirmed", null, 0));
+        fake.outcomes.put(3L, out("confirmed", null, 0));
+        flow.refresh();
+        check(words(flow.waiting(NOTHING)).equals("a+;b?;c+;") && flow.sending(), "answered in any order");
+        // The one in the middle never left. The box may have other text, and c is there already: it stays in place.
+        check(flow.submit("d"), "and another");
+        fake.outcomes.put(2L, out("not_sent", "not_connected", 0));
+        flow.refresh();
+        List<NativeSendFlow.Waiting> rows = flow.waiting(NOTHING);
+        check(words(rows).equals("a+;b?;c+;d?;") && rows.get(1).unsent() && flow.takeRestore() == null,
+                "unsent text keeps its place");
+        check(flow.line().startsWith("Not delivered") && !flow.confirmed(), "and it is said");
+        fake.outcomes.put(4L, out("confirmed", null, 0));
+        flow.refresh();
+        check(flow.line().startsWith("Not delivered") && !flow.sending(), "a later success does not hide it");
+        now[0] += 60_000;
+        flow.expire();
+        for (int i = 0; i < 5; i++) flow.refresh();
+        rows = flow.waiting(NOTHING);
+        check(words(rows).equals("b?;") && fake.sent.size() == 4, "it waits as long as it takes, and is never sent by itself");
+
+        fake.refuse = true;
+        check(flow.canRetry(rows.get(0)) && !flow.retry(rows.get(0)) && words(flow.waiting(NOTHING)).equals("b?;")
+                && flow.takeRestore() == null, "a refused retry keeps the row");
+        fake.refuse = false;
+        check(flow.retry(rows.get(0)) && fake.sent.get(4).equals("100|m0|b") && !flow.retry(rows.get(0))
+                && fake.sent.size() == 5, "one tap, one request, still a reply");
+        check(flow.waiting(NOTHING).size() == 1 && !flow.waiting(NOTHING).get(0).unsent(), "on its way now");
+        fake.outcomes.put(5L, out("unconfirmed", "timed_out", 0));
+        flow.refresh();
+        check(flow.waiting(NOTHING).isEmpty() && flow.unknown(), "an unknown one is not offered again");
+
+        // Text that comes back to a box with other text in it stays in the chat; so does one whose chat was left.
+        check(flow.submit("x"), "pressed");
+        fake.outcomes.put(6L, out("not_sent", "not_connected", 0));
+        flow.refresh();
+        flow.parkRestore();
+        check(flow.takeRestore() == null && flow.waiting(NOTHING).get(0).unsent(), "not lost under other text");
+        flow.discard(flow.waiting(NOTHING).get(0));
+        check(flow.waiting(NOTHING).isEmpty(), "until the person lets go of it");
+        check(flow.submit("y"), "pressed");
+        flow.open("200");
+        fake.answerCheck();
+        fake.outcomes.put(7L, out("not_sent", "not_connected", 0));
+        flow.refresh();
+        check(flow.waiting(NOTHING).isEmpty() && flow.takeRestore() == null, "nothing of it in another chat");
+        fake.kind = Kind.PLAIN;
+        flow.open("100");
+        fake.answerCheck();
+        rows = flow.waiting(NOTHING);
+        check(words(rows).equals("y?;") && !flow.canRetry(rows.get(0)) && !flow.retry(rows.get(0)),
+                "back in its chat, but never over another route");
+
+        // The bound of the session, and requests of a session that ended.
+        Fake full = new Fake();
+        flow = ready(full, new int[1]);
+        for (int i = 0; i < NativeSendFlow.MAX_JOBS; i++) check(flow.submit("m" + i), "room for " + i);
+        check(!flow.canSend() && !flow.submit("over") && full.sent.size() == NativeSendFlow.MAX_JOBS, "no more than that");
+        full.outcomes.put(1L, out("confirmed", null, 0));
+        flow.refresh();
+        check(flow.canSend(), "room again after one answer");
+        full.live = false;
+        flow.refresh();
+        check(!flow.sending() && flow.unknown() && flow.waiting(NOTHING).stream().noneMatch(NativeSendFlow.Waiting::unsent),
+                "an ended session leaves none waiting and offers none again");
     }
 
     /** One row from the press until its saved message is on screen, and every other way it ends. */
@@ -230,8 +304,8 @@ public final class NativeSendFlowTest {
             flow.refresh();
             check(flow.waiting(NOTHING).isEmpty() && !flow.line().isEmpty() && !flow.line().equals("Sent")
                     && flow.progress().isEmpty() && !flow.hear(), state + " ends the row and is written");
+            flow.takeRestore();
         }
-        flow.takeRestore();
 
         // The session goes away under a request.
         check(flow.submit("gone"), "pressed");
@@ -387,7 +461,7 @@ public final class NativeSendFlowTest {
                 "a caption keeps what is sent");
         Fake fake = new Fake();
         NativeSendFlow flow = ready(fake, new int[1]);
-        check(flow.submitFile("100", captioned) && !flow.submitFile("100", captioned) && fake.sent.size() == 1,
+        check(flow.submitFile("100", captioned) && fake.sent.size() == 1,
                 "one file, one request");
         fake.outcomes.put(1L, out("unconfirmed", "timed_out", 0));
         flow.refresh();
@@ -407,7 +481,6 @@ public final class NativeSendFlowTest {
             check(took == (kind == Kind.PLAIN) && fake.sent.size() == (took ? 1 : 0), "only a plain chat " + kind);
             if (took) {
                 check(fake.sent.get(0).equals("100|large|2|\uD83D\uDC4D"), "the size and the symbol");
-                check(!flow.submitLarge("100", "\uD83D\uDC4D", 2) && fake.sent.size() == 1, "one at a time");
                 // The row on its way carries the size, so it is drawn at the saved message's size from the start.
                 check(flow.waiting(NOTHING).size() == 1 && flow.waiting(NOTHING).get(0).heldSize == 2,
                         "the row on its way has the held size");
@@ -462,6 +535,7 @@ public final class NativeSendFlowTest {
         largeFiles();
         heldSizeWaits();
         int[] redraws = { 0 };
+        severalAtOnce();
         waitingRows();
         location();
         heldQuickReaction();
@@ -495,14 +569,13 @@ public final class NativeSendFlowTest {
         flow.close();
         check(!flow.visible(), "closed");
 
-        // One press, one request; the button is locked until the outcome is known.
+        // One press, one request.
         Fake fake = new Fake();
         flow = ready(fake, redraws);
         check(!flow.submit("") && !flow.submit("   ") && fake.sent.isEmpty(), "blank text is not sent");
         check(flow.submit("hello"), "pressed");
         check(fake.sent.size() == 1 && fake.sentKind == Kind.ENCRYPTED && fake.sent.get(0).equals("100|hello"), "one encrypted request");
-        check(flow.sending() && !flow.canSend() && flow.line().equals("Sending…"), "locked and sending");
-        check(!flow.submit("again") && fake.sent.size() == 1, "a second press while sending does nothing");
+        check(flow.sending() && flow.canSend() && flow.line().equals("Sending…"), "sending, and free for the next");
         flow.refresh();
         check(flow.sending() && fake.sent.size() == 1, "no news changes nothing and sends nothing");
         fake.outcomes.put(1L, out("sending", null, 0));
@@ -571,18 +644,18 @@ public final class NativeSendFlowTest {
         check(!flow.sending() && flow.line().equals("Not confirmed — check your phone") && flow.unknown(), "session gone");
         check(fake.sent.size() == 1, "one request only");
 
-        // Leaving the chat and coming back keeps the request in flight locked, and shows its outcome there only.
+        // Leaving the chat and coming back keeps following the request in flight, and shows its outcome there only.
         fake = new Fake();
         flow = ready(fake, redraws);
         flow.submit("f");
         flow.close();
         flow.open("100");
         fake.answerCheck();
-        check(flow.sending() && !flow.canSend() && flow.line().equals("Sending…"), "still locked after coming back");
+        check(flow.sending() && flow.canSend() && flow.line().equals("Sending…"), "still followed after coming back");
         flow.close();
         flow.open("200");
         fake.answerCheck();
-        check(!flow.canSend() && flow.line().isEmpty(), "another chat shows nothing of it and cannot send while one is in flight");
+        check(flow.canSend() && flow.line().isEmpty(), "another chat shows nothing of it and need not wait");
         fake.outcomes.put(1L, out("confirmed", null, 0));
         flow.refresh();
         check(flow.canSend() && flow.line().isEmpty(), "the outcome belongs to the other chat's line");
@@ -605,7 +678,7 @@ public final class NativeSendFlowTest {
         fake.allowed = false;
         check(!flow.submitFile("100",file) && fake.sent.isEmpty(), "switch rechecked on confirmation");
         fake.allowed = true;
-        check(flow.submitFile("100",file) && !flow.submitFile("100",file) && !flow.submit("again"), "one request at a time");
+        check(flow.submitFile("100",file) && fake.sent.size() == 1, "one request");
         fake.outcomes.put(1L,out("unconfirmed","timed_out",0));
         flow.refresh();
         check(flow.unknown() && flow.takeRestore() == null && fake.sent.size() == 1, "no automatic attachment retry");
@@ -613,7 +686,6 @@ public final class NativeSendFlowTest {
         flow.open("100");
         fake.answerCheck();
         check(flow.submitFile("100",file) && fake.sent.size()==2 && fake.sentKind == Kind.PLAIN, "plain WebP routes to the plain session");
-        check(!flow.submitFile("100",file), "double press cannot submit twice");
         fake.outcomes.put(2L,out("confirmed",null,0));
         flow.refresh();
         check(flow.submitFile("100",new NativeSendFlow.File("raw.gif","image/gif",new byte[]{1},false,2,2,new byte[0])),
@@ -654,13 +726,13 @@ public final class NativeSendFlowTest {
         fake.allowed = true;
         check(flow.submitFile("100",giphy) && fake.sentKind == Kind.PLAIN && "image/gif".equals(fake.files.get(0).mime)
                 && !fake.files.get(0).gif, "a plain chat takes the GIF as it is, with no looping flag");
-        // Reactions follow the text rules: one request, one at a time, only for an allowed encrypted chat.
+        // Reactions follow the text rules: one press, one request, only for an allowed encrypted chat.
         Fake react = new Fake();
         NativeSendFlow reacting = ready(react, redraws);
         check(reacting.canReact("100") && !reacting.canReact("200"), "a reaction targets the open chat only");
         check(reacting.submitReaction("100", "m1", "\uD83D\uDC4D") && react.sent.get(0).equals("100|react|m1|\uD83D\uDC4D"), "one reaction, one request");
-        check(!reacting.canReact("100") && !reacting.submitReaction("100", "m1", "\uD83D\uDE02") && !reacting.submit("hi") && react.sent.size() == 1,
-                "nothing else goes while a request waits");
+        check(reacting.canReact("100") && react.sent.size() == 1, "the next need not wait for its answer");
+        check(!reacting.submitReaction("100", "m1", "\uD83D\uDE02") && react.sent.size() == 1, "another tap on that message is the same tap");
         react.outcomes.put(1L, out("unconfirmed", "timed_out", 0));
         reacting.refresh();
         check(reacting.unknown() && reacting.line().startsWith("Not confirmed"), "an unknown outcome is shown as such");
@@ -678,7 +750,7 @@ public final class NativeSendFlowTest {
         plain.kind = Kind.PLAIN;
         NativeSendFlow plainFlow = ready(plain, redraws);
         check(plainFlow.canReact("100") && plainFlow.submitReaction("100", "m1", "👍") && plain.sentKind == Kind.PLAIN, "reaction follows the checked plain route");
-        check(!plainFlow.submitReaction("100", "m1", "") && plain.sent.size()==1, "one plain reaction in flight");
+        check(!plainFlow.submitReaction("100", "m1", "") && plain.sent.size()==1, "one reaction to a message in flight");
         plain.outcomes.put(1L,out("confirmed",null,0));
         plainFlow.refresh();
         check(plainFlow.submitReaction("100","m1","") && plain.sent.get(1).endsWith("|"), "plain removal");
@@ -686,13 +758,12 @@ public final class NativeSendFlowTest {
         NativeSendFlow offFlow = ready(switchedOff, redraws);
         switchedOff.allowed = false;
         check(!offFlow.canReact("100") && !offFlow.submitReaction("100", "m1", "x") && switchedOff.sent.isEmpty(), "reactions need the switch on, like text");
-        // Edits and unsends follow the same rules: one request, one at a time, only for an allowed encrypted chat.
+        // Edits and unsends follow the same rules: one press, one request, only for an allowed encrypted chat.
         Fake modifying = new Fake();
         NativeSendFlow editFlow = ready(modifying, redraws);
         check(editFlow.canModify("100") && !editFlow.canModify("200"), "an edit targets the open chat only");
         check(editFlow.submitEdit("100", "m1", "fixed") && modifying.sent.get(0).equals("100|edit|m1|fixed"), "one edit, one request");
-        check(!editFlow.canModify("100") && !editFlow.submitEdit("100", "m2", "x") && modifying.sent.size() == 1,
-                "nothing else goes while a request waits");
+        check(editFlow.canModify("100") && modifying.sent.size() == 1, "the next need not wait for its answer");
         Fake badEdit = new Fake();
         NativeSendFlow badEditFlow = ready(badEdit, redraws);
         check(!badEditFlow.submitEdit("100", "", "x") && !badEditFlow.submitEdit("100", null, "x")
@@ -713,8 +784,8 @@ public final class NativeSendFlowTest {
         Fake editPlain = new Fake();
         editPlain.kind = Kind.PLAIN;
         NativeSendFlow editPlainFlow = ready(editPlain, redraws);
-        check(editPlainFlow.canModify("100") && editPlainFlow.submitEdit("100", "m1", "x") && editPlain.sentKind==Kind.PLAIN
-                && !editPlainFlow.submitUnsend("100", "m1"), "a plain edit locks the composer on its checked route");
+        check(editPlainFlow.canModify("100") && editPlainFlow.submitEdit("100", "m1", "x") && editPlain.sentKind==Kind.PLAIN,
+                "a plain edit goes over its checked route");
         editPlain.outcomes.put(1L,out("confirmed",null,0));
         editPlainFlow.refresh();
         check(editPlainFlow.submitUnsend("100","m1") && editPlain.sentKind==Kind.PLAIN && editPlain.sent.size()==2,
@@ -736,8 +807,7 @@ public final class NativeSendFlowTest {
             quoting.allowed = false;
             check(!quoteFlow.submitReply("100","m","hi"),"switch gates replies");
             quoting.allowed = true;
-            check(quoteFlow.submitReply("100","m","hi") && quoting.sentKind == route
-                    && !quoteFlow.submitReply("100","m","hi"), "one reply on the checked route");
+            check(quoteFlow.submitReply("100","m","hi") && quoting.sentKind == route, "one reply on the checked route");
             quoting.outcomes.put(1L,out("unconfirmed","timed_out",0));
             quoteFlow.refresh();
             check(quoteFlow.unknown() && quoteFlow.takeRestore()==null && quoting.sent.size()==1,"uncertain reply is never retried");
@@ -750,8 +820,7 @@ public final class NativeSendFlowTest {
         catalog.kind = Kind.PLAIN;
         catalog.answerCheck();
         check(!stickers.submitSticker("300","200","m",123) && !stickers.submitSticker("100","200","m",0), "validate destination and sticker ID");
-        check(stickers.submitSticker("100","200","m",123) && !stickers.submitSticker("100","200","m",123)
-                && catalog.sent.get(0).equals("100|catalog|200|m|123") && catalog.files.isEmpty(), "one catalog task with no file upload");
+        check(stickers.submitSticker("100","200","m",123) && catalog.sent.get(0).equals("100|catalog|200|m|123") && catalog.files.isEmpty(), "one catalog task with no file upload");
 
         Fake shelf = new Fake();
         NativeSendFlow picked = ready(shelf, redraws);
@@ -764,7 +833,7 @@ public final class NativeSendFlowTest {
         shelf.allowed = false;
         check(!picked.submitListedSticker("100", 77), "the send switch gates it");
         shelf.allowed = true;
-        check(picked.submitListedSticker("100", 77) && !picked.submitListedSticker("100", 77)
+        check(picked.submitListedSticker("100", 77)
                 && shelf.sent.size() == 1 && shelf.sent.get(0).equals("100|listed|77"), "one tap, one send");
 
         Fake writing = new Fake();

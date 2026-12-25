@@ -340,6 +340,7 @@ impl Shared {
             thread_key,
             action,
         });
+        self.waker.wake();
         Some(request)
     }
 
@@ -707,6 +708,7 @@ impl Outbox {
                         .spawn(move || {
                             if !session.stop.load(Ordering::Acquire) && session.sending_allowed() {
                                 let _ = tx.send(upload(thread_key, file));
+                                session.waker.wake();
                             }
                         });
                     if worker.is_err() {

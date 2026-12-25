@@ -222,6 +222,7 @@ impl Shared {
             task: None,
             before: HashSet::new(),
         });
+        self.waker.wake();
         Some(id)
     }
 

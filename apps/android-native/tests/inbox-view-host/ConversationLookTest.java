@@ -337,6 +337,7 @@ public final class ConversationLookTest {
                 && pill(row).getTranslationX() == body(row).getTranslationX() && face(row).getTranslationX() == 0,
                 "quote and reactions move with the bubble, the picture stays");
         touch(row, MotionEvent.ACTION_UP, 20, 100);
+        android.animation.ValueAnimator.lastForTest.advanceForTest(1);
         check(replied.size() == 1 && quote(row).getTranslationX() == 0 && pill(row).getTranslationX() == 0,
                 "and return with it");
     }

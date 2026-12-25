@@ -1160,6 +1160,13 @@ final class WebChatTools implements NativeInboxView.Features {
         return handle() != 0 && MessengerSyncState.get().canSend(NativeSendFlow.Kind.PLAIN);
     }
 
+    @Override public void askUnsent(String words, Runnable again, Runnable delete) {
+        AlertDialog.Builder question = new ChatQuestion(activity).setTitle("Message not sent").setMessage(words)
+                .setNegativeButton("Delete", (d, which) -> delete.run()).setNeutralButton("Cancel", null);
+        if (again != null) question.setPositiveButton("Try again", (d, which) -> again.run());
+        show(question.create());
+    }
+
     @Override public String connectionLine() { return MessengerSyncState.get().connectionLine(); }
 
     @Override public boolean reconnect() {
@@ -1781,7 +1788,9 @@ final class WebChatTools implements NativeInboxView.Features {
         return PageMotion.leave(screen, palette.background, from);
     }
 
-    @Override public void arrive(View row) { PageMotion.arrive(row); }
+    @Override public void arrive(View row, boolean own) {
+        if (own) PageMotion.sent(row); else PageMotion.arrive(row);
+    }
 
     @Override public void rise(View shade, View pill, View panel) { PageMotion.rise(shade, pill, panel); }
 

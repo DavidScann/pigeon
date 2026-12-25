@@ -116,12 +116,12 @@ public final class SettingsViewTest {
         requests.performClick();
         check(screen.host.events.equals(Arrays.asList("press BLOCKED")), "pressing a row reports it");
 
-        ViewGroup sending = screen.row("Allow sending (beta)");
+        ViewGroup sending = screen.row("Allow sending");
         check("android.widget.Switch".contentEquals(sending.getAccessibilityClassName()), "a switch row is a switch");
         check(node(sending).isCheckable() && node(sending).isChecked(), "its state is on the row");
-        check(screen.toggle("Allow sending (beta)").getImportantForAccessibility()
+        check(screen.toggle("Allow sending").getImportantForAccessibility()
                 == View.IMPORTANT_FOR_ACCESSIBILITY_NO, "the switch is not a second thing to read");
-        check(!screen.toggle("Allow sending (beta)").isFocusable(), "nor a second stop");
+        check(!screen.toggle("Allow sending").isFocusable(), "nor a second stop");
         check("Connected".contentEquals(Screen.words(screen.row("Connection"), 1).getText()), "present value");
         check(Screen.words(screen.row("Log out"), 0).getCurrentTextColor() == Palette.LIGHT.danger,
                 "log out is in the danger color");
@@ -138,7 +138,7 @@ public final class SettingsViewTest {
         check(screen.host.events.isEmpty() && !screen.toggle("Typing and read receipts").isChecked(),
                 "a row that is off cannot be pressed");
 
-        screen.row("Allow sending (beta)").performClick();
+        screen.row("Allow sending").performClick();
         check(screen.host.events.equals(Arrays.asList("set SENDING true")), "a tap chooses once");
         screen.facts.sending = screen.facts.sharing = true;
         screen.show("");
@@ -165,7 +165,7 @@ public final class SettingsViewTest {
         check("On".contentEquals(Screen.words(screen.row("Dark mode"), 1).getText()), "and the new choice");
         screen.facts.switches = false;
         screen.show("Sample Person");
-        check(screen.row("Allow sending (beta)") == null && screen.row("Notification previews") == null,
+        check(screen.row("Allow sending") == null && screen.row("Notification previews") == null,
                 "rows that may not be shown are gone");
         check(screen.row("Connection") != null, "the rest is drawn again");
     }

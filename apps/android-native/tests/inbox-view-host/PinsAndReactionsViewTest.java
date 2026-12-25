@@ -393,7 +393,7 @@ public final class PinsAndReactionsViewTest {
                     && chat.session.sent.get(0).endsWith("|react|m|\uD83D\uDC4D"), "the chat's path: " + chat.session.sent);
             check(!answer.react("\uD83D\uDC4D") && !answer.react("\uD83D\uDE06") && chat.session.sent.size() == 1,
                     "one request while it is unanswered");
-            check(chat.answers.apply(plain) == null, "and no second offer meanwhile");
+            check(chat.answers.apply(plain) != null, "a reply to it can still be written meanwhile");
         }
         try (Chat chat = new Chat(plain, loved)) {
             ViewerAnswer answer = chat.answers.apply(loved);

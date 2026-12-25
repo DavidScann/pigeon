@@ -4,7 +4,7 @@ package org.messengpui.nativeapp;
  * The account's own Active Status on Messenger, as Settings shows and changes it. No Android types,
  * so a host test can drive it. {@link WebSessionStatusActivity} reads it when Settings opens and
  * changes it only after a person chose to; the session does the asking, and refuses a change while
- * "Allow sending (beta)" is off.
+ * "Allow sending" is off.
  *
  * <p>Only the state is kept, in memory, for the session it was read through. Nothing here is logged but
  * a yes or a no and how the change went.

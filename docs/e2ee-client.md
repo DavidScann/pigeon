@@ -350,7 +350,7 @@ The web-session thread starts the client on its own thread once the bootstrap pa
   client and erases the state file; Java then discards the key and clears the web session. The result
   (0 none, 1 removed, 2 not connected, 3 refused, 4 no answer, +16 local erase failed) is shown plainly
   and never blocks the local sign-out.
-- **Sending.** Off by default. The status screen shows "Allow sending (beta)" (saved per account in
+- **Sending.** On until switched off. Settings shows "Allow sending" (saved per account in
   `message_notifications` as `allow_send.<account>`, removed at sign-out). `MessengerSyncService` passes
   the saved value to `startNative(.., allowSend, ..)`, and `setAllowSendNative` changes it live. With it
   on, `sendE2eeTextNative(handle, threadId, text)` queues one text and returns a request number, or 0 when

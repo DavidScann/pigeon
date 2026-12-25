@@ -263,9 +263,9 @@ public final class NativeInboxStateTest {
                 && !NativeWebSession.viewedLocallyNative(database, account, "other", "m5"),
                 "offline reads require the right owner, chat and current head");
         MessengerSyncState.Snapshot offline = new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING,
-                11, account, "{\"phase\":\"failed\",\"error\":\"http\"}", false, true);
+                11, account, "{\"phase\":\"failed\",\"error\":\"http\"}", false);
         MessengerSyncState.Snapshot rejected = new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING,
-                11, account, "{\"phase\":\"failed\",\"permanent\":true}", false, true);
+                11, account, "{\"phase\":\"failed\",\"permanent\":true}", false);
         NativeWebSession.viewed(database, account, thread, "m5", rejected);
         MessengerSyncState.signingOut = true;
         try { NativeWebSession.viewed(database, account, thread, "m5", offline); }

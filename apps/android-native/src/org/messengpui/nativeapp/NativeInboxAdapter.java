@@ -372,6 +372,14 @@ final class NativeInboxAdapter extends BaseAdapter {
         if (features != null) features.avatar(view, id == null ? null : pictureKey(id, thread));
     }
 
+    /** Told of a tap on a message that never left. */
+    void onUnsent(Consumer<NativeSendFlow.Waiting> tapped) { unsent = tapped; }
+
+    private Consumer<NativeSendFlow.Waiting> unsent = row -> { };
+
+    /** Messenger’s words. */
+    static final String UNSENT = "Send failed. Tap to retry or delete.";
+
     /** Runs a change to the height of a row, so that the list can keep a reader at its end there. */
     void onResize(Consumer<Runnable> around) { resizing = around; }
 
@@ -796,88 +804,62 @@ final class NativeInboxAdapter extends BaseAdapter {
         private final class ReplyRow extends LinearLayout {
             private NativeInbox.Message bound, target;
             private long page, opened;
-            private float startX, startY, direction;
-            private boolean dragging;
+            private float startX, startY;
+            private final ReplySwipe swipe = new ReplySwipe(this, density, this::slide);
 
             ReplyRow() { super(NativeInboxAdapter.this.context); }
 
-            private boolean inside(View child, float x, float y) {
-                return child.getVisibility() == View.VISIBLE && x >= child.getLeft() && x < child.getRight()
-                        && y >= child.getTop() && y < child.getBottom();
-            }
-
             void bindTo(NativeInbox.Message message) {
-                if (bound != message || page != generation) reset();
+                if (bound != message || page != generation) {
+                    swipe.reset();
+                    target = null;
+                }
                 bound = message;
                 page = generation;
-            }
-
-            private void reset() {
-                if (dragging) slide(0);
-                dragging = false;
-                target = null;
             }
 
             @Override public boolean dispatchTouchEvent(MotionEvent event) {
                 int action = event.getActionMasked();
                 if (action == MotionEvent.ACTION_DOWN) {
-                    reset();
+                    swipe.reset();
+                    target = null;
                     startX = event.getX();
                     startY = event.getY();
+                    // Anywhere beside the message too, which a short one leaves most of. The bar of a voice
+                    // message is dragged for its own sake.
                     if (replyGeneration != null && page == generation && bound != null && !body.hasSelection()
-                            && (inside(body,startX,startY) || inside(preview,startX,startY)
-                            || card != null && inside(card,startX,startY)
-                            || voice != null && inside(voice,startX,startY)
-                                    && !voice.onBar(startX - voice.getLeft(), startY - voice.getTop()))) {
+                            && !(voice != null && voice.getVisibility() == View.VISIBLE
+                                    && voice.onBar(startX - voice.getLeft(), startY - voice.getTop()))) {
                         opened = replyGeneration.applyAsLong(bound);
                         if (opened >= 0) {
                             target = bound;
-                            direction = mine(bound) ? -1 : 1;
-                            if (getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) direction = -direction;
+                            swipe.arm(event, mine(bound));
                         }
                     }
                     return super.dispatchTouchEvent(event);
                 }
+                NativeInbox.Message message = target;
+                ReplySwipe.Turn turn = swipe.turn(event, page == generation && !body.hasSelection());
+                switch (turn) {
+                    case CLAIM: cancelParts(event); return true;
+                    case REPLY:
+                        if (message != null && replyGeneration.applyAsLong(message) == opened) reply.accept(message);
+                        return true;
+                    case DRAG: case END: return true;
+                    default: break;
+                }
                 // A flick so quick that no movement was reported before it ended is not a tap: two of them would
                 // send a heart.
                 float up = Math.abs(event.getY() - startY);
-                if (action == MotionEvent.ACTION_UP && !dragging && up > dp(16)
-                        && up > Math.abs(event.getX() - startX) && !body.hasSelection()) {
-                    reset();
-                    MotionEvent cancel = MotionEvent.obtain(event);
-                    cancel.setAction(MotionEvent.ACTION_CANCEL);
-                    try { return super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
-                }
-                if (target == null) return super.dispatchTouchEvent(event);
-                boolean consumed = dragging;
-                if (page != generation || action == MotionEvent.ACTION_CANCEL || event.getPointerCount() != 1
-                        || body.hasSelection() || !dragging && event.getEventTime() - event.getDownTime() > 320) {
-                    reset();
-                    return consumed || super.dispatchTouchEvent(event);
-                }
-                float distance = (event.getX()-startX)*direction;
-                float vertical = Math.abs(event.getY()-startY);
-                if (!dragging && action == MotionEvent.ACTION_MOVE) {
-                    if (distance < -dp(8) || vertical > dp(8) && distance < 2*vertical) {
-                        reset();
-                    } else if (distance >= dp(12) && distance >= 2*vertical) {
-                        MotionEvent cancel = MotionEvent.obtain(event);
-                        cancel.setAction(MotionEvent.ACTION_CANCEL);
-                        try { super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
-                        dragging = true;
-                    }
-                }
-                if (action == MotionEvent.ACTION_UP) {
-                    NativeInbox.Message message = target;
-                    boolean trigger = dragging && distance >= dp(56) && distance >= 2*vertical
-                            && replyGeneration.applyAsLong(message) == opened;
-                    reset();
-                    if (trigger) reply.accept(message);
-                    return consumed || super.dispatchTouchEvent(event);
-                }
-                if (!dragging) return super.dispatchTouchEvent(event);
-                slide(direction * Math.max(0, Math.min(dp(72), distance)));
-                return true;
+                if (action == MotionEvent.ACTION_UP && up > dp(16)
+                        && up > Math.abs(event.getX() - startX) && !body.hasSelection()) return cancelParts(event);
+                return super.dispatchTouchEvent(event);
+            }
+
+            private boolean cancelParts(MotionEvent event) {
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                try { return super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
             }
 
             /** The whole message moves: what it quotes and the reactions on it stay with the bubble. */
@@ -1697,7 +1679,7 @@ final class NativeInboxAdapter extends BaseAdapter {
     /**
      * A new message of ours whose saved row is not shown yet: its words or what it is, and the ring of
      * how far it got. Laid out as the saved message will be, so that taking its place moves as little as
-     * possible. It opens nothing and offers no actions.
+     * possible. It opens nothing; only one that never left offers anything.
      */
     private final class WaitingRow {
         final LinearLayout container = new LinearLayout(context);
@@ -1707,6 +1689,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         final TextView body = new TextView(context);
         final ThemedBubble bubble = new ThemedBubble();
         final StateMark mark = new StateMark(context);
+        final TextView failed = new TextView(context);
 
         WaitingRow() {
             container.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
@@ -1747,6 +1730,11 @@ final class NativeInboxAdapter extends BaseAdapter {
             beside.topMargin = -dp(StateMark.SIZE_DP);
             beside.setMarginEnd(-dp(STATE_GUTTER_DP - STATE_EDGE_DP));
             container.addView(mark, beside);
+            failed.setText(UNSENT);
+            failed.setTextSize(13);
+            failed.setTextColor(palette.danger);
+            failed.setPadding(0, dp(3), dp(4), dp(5));
+            container.addView(failed, new LinearLayout.LayoutParams(-2, -2));
             container.setTag(this);
         }
 
@@ -1780,8 +1768,16 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setTextSize(big ? 16 * EmojiText.bigScale(row.heldSize) : 16);
             body.setTextColor(big ? onGround(palette.ink) : look == null ? inkOnAccent() : look.own.ink);
             body.setText(said);
-            body.setContentDescription("You. " + said + (row.confirmed() ? ". Sent" : ". Sending"));
+            body.setContentDescription("You. " + said + (row.unsent() ? ". " + UNSENT
+                    : row.confirmed() ? ". Sent" : ". Sending"));
             showMark(mark, row.confirmed() ? StateMark.SENT : StateMark.SENDING);
+            mark.setVisibility(row.unsent() ? View.GONE : View.VISIBLE);
+            failed.setVisibility(row.unsent() ? View.VISIBLE : View.GONE);
+            View.OnClickListener choose = row.unsent() ? view -> unsent.accept(row) : null;
+            for (View part : new View[] {body, failed}) {
+                part.setOnClickListener(choose);
+                part.setClickable(choose != null);
+            }
             date.setTextColor(onGround(palette.subtle));
             identity.setTextColor(onGround(palette.muted));
             dressQuote(quote);

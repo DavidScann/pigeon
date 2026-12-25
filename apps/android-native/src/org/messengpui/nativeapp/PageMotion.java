@@ -17,7 +17,7 @@ import android.view.animation.PathInterpolator;
  * then fades. In Messenger a chat fades in over the list; the small step sideways is this client's own.
  */
 final class PageMotion {
-    static final int PAGE_MS = 220, TAB_MS = 140, ROW_MS = 200, SHEET_MS = 200;
+    static final int PAGE_MS = 220, TAB_MS = 140, ROW_MS = 200, SHEET_MS = 200, SENT_MS = 120;
     private static final Interpolator SETTLE = new PathInterpolator(0.2f, 0, 0, 1);
 
     private PageMotion() {}
@@ -86,6 +86,15 @@ final class PageMotion {
             still.setBounds(0, 0, width, height);
             return still;
         } catch (RuntimeException | OutOfMemoryError refused) { return null; }
+    }
+
+    /** A message just sent is there at once, from its first frame; it only settles the last few steps. */
+    static void sent(View row) {
+        if (!allowed()) return;
+        row.setTranslationY(10 * row.getResources().getDisplayMetrics().density);
+        row.animate().translationY(0).setDuration(SENT_MS)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                .withEndAction(() -> row.setTranslationY(0));
     }
 
     /** A message rises a little into its place. */

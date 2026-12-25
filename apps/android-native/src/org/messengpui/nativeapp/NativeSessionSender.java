@@ -87,7 +87,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         } else {
             return 0;
         }
-        if (request != 0) tracked.sentOn = snapshot.handle;
+        sent(snapshot, request);
         return request;
     }
 
@@ -98,8 +98,15 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         try { key = Long.parseLong(thread); } catch (NumberFormatException e) { return 0; }
         if (key <= 0) return 0;
         long request = NativeWebSession.sendLargeEmojiNative(snapshot.handle, key, emoji, size);
-        if (request != 0) tracked.sentOn = snapshot.handle;
+        sent(snapshot, request);
         return request;
+    }
+
+    /** Queued by {@code snapshot}'s session, whose answer is looked for at once. */
+    private void sent(MessengerSyncState.Snapshot snapshot, long request) {
+        if (request == 0) return;
+        tracked.sentOn = snapshot.handle;
+        MessengerSyncState.nudge();
     }
 
     static Kind kind(int route) {
@@ -130,7 +137,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(kind) || route(kind) == 0) return 0;
         long request = NativeWebSession.replyNative(snapshot.handle, route(kind), thread, messageId, text);
-        if (request != 0) tracked.sentOn = snapshot.handle;
+        sent(snapshot, request);
         return request;
     }
 
@@ -138,7 +145,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(kind) || route(kind) == 0) return 0;
         long request = NativeWebSession.sendMentionNative(snapshot.handle, route(kind), thread, target, text, ids, spans);
-        if (request != 0) tracked.sentOn = snapshot.handle;
+        sent(snapshot, request);
         return request;
     }
 
@@ -146,7 +153,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(Kind.PLAIN)) return 0;
         long request = NativeWebSession.sendStickerNative(snapshot.handle, thread, source, id, expected);
-        if (request != 0) tracked.sentOn = snapshot.handle;
+        sent(snapshot, request);
         return request;
     }
 
@@ -154,7 +161,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(Kind.PLAIN)) return 0;
         long request = NativeCatalog.sendStickerNative(snapshot.handle, thread, sticker);
-        if (request != 0) tracked.sentOn = snapshot.handle;
+        sent(snapshot, request);
         return request;
     }
 
@@ -167,7 +174,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
                 : NativeWebSession.sendMediaNative(snapshot.handle, route(kind), thread, file.name, file.mime, file.bytes,
                         file.sticker, file.gif, file.voiceNote, file.width, file.height, file.thumbnail, file.caption,
                         file.once);
-        if (request != 0) tracked.sentOn = snapshot.handle;
+        sent(snapshot, request);
         return request;
     }
 
@@ -175,7 +182,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(Kind.ENCRYPTED)) return 0;
         long request = NativeWebSession.sendE2eeLocationNative(snapshot.handle, thread, latitude, longitude);
-        if (request != 0) tracked.sentOn = snapshot.handle;
+        sent(snapshot, request);
         return request;
     }
 
@@ -183,7 +190,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(Kind.ENCRYPTED)) return 0;
         long request = NativeWebSession.bumpE2eeNative(snapshot.handle, thread, messageId);
-        if (request != 0) tracked.sentOn = snapshot.handle;
+        sent(snapshot, request);
         return request;
     }
 
@@ -193,7 +200,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(kind) || route(kind) == 0) return 0;
         long request = NativeWebSession.reactNative(snapshot.handle, route(kind), thread, messageId, emoji);
-        if (request != 0) tracked.sentOn = snapshot.handle;
+        sent(snapshot, request);
         return request;
     }
 
@@ -201,7 +208,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(kind) || route(kind) == 0) return 0;
         long request = NativeWebSession.editNative(snapshot.handle, route(kind), thread, messageId, newText);
-        if (request != 0) tracked.sentOn = snapshot.handle;
+        sent(snapshot, request);
         return request;
     }
 
@@ -209,7 +216,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(kind) || route(kind) == 0) return 0;
         long request = NativeWebSession.unsendNative(snapshot.handle, route(kind), thread, messageId);
-        if (request != 0) tracked.sentOn = snapshot.handle;
+        sent(snapshot, request);
         return request;
     }
 

@@ -34,6 +34,7 @@ public final class BubbleActivity extends Activity {
     private final InboxFollow follow = new InboxFollow();
     private final LockGate gate = new LockGate(this, this::hideChat, this::showChat, () -> moveTaskToBack(true));
     private final Runnable poll = this::poll;
+    private final Runnable news = this::news;
     private Palette palette;
     private TextView line;
     private NativeInboxView view;
@@ -69,11 +70,19 @@ public final class BubbleActivity extends Activity {
             try { MessengerSyncService.start(getApplicationContext()); }
             catch (RuntimeException refused) { end("The connection service could not start."); return; }
         }
+        MessengerSyncState.listen(news);
+        main.post(poll);
+    }
+
+    /** The service has news: look now. */
+    private void news() {
+        main.removeCallbacks(poll);
         main.post(poll);
     }
 
     private void poll() {
         if (isDestroyed() || over) return;
+        main.removeCallbacks(poll);
         apply(MessengerSyncState.get());
         track();
         main.postDelayed(poll, POLL_MS);
@@ -175,6 +184,7 @@ public final class BubbleActivity extends Activity {
 
     private void end(String why) {
         over = true;
+        MessengerSyncState.unlisten(news);
         main.removeCallbacks(poll);
         detach();
         line.setText(why);
@@ -236,6 +246,7 @@ public final class BubbleActivity extends Activity {
 
     @Override protected void onDestroy() {
         over = true;
+        MessengerSyncState.unlisten(news);
         main.removeCallbacks(poll);
         gate.destroy();
         detach();

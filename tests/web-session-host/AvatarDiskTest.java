@@ -38,11 +38,9 @@ public final class AvatarDiskTest {
             check(disk.write(key,2,new byte[]{6}) && disk.read(key,1)==null, "atomic replacement");
             AvatarDisk reopened = new AvatarDisk(root,"7");
             check(Arrays.equals(reopened.read(key,2).jpeg,new byte[]{6}), "same link after restart");
-            disk.forget(key,1);
-            check(reopened.read(key,2)!=null,"late clear keeps a newer version");
-            reopened.forget(key,2);
-            check(disk.read(key,2)==null,"exact clear removes the old file");
-            check(reopened.write(key,2,new byte[]{6}),"republish after clear");
+            AvatarDisk.Entry last = reopened.last(key);
+            check(last.version == 2 && Arrays.equals(last.jpeg,new byte[]{6}), "the last one, whichever link it had");
+            check(reopened.last("other") == null, "and nobody else's");
             AvatarDisk other = new AvatarDisk(root,"11");
             check(other.read(key,2)==null && other.write(key,2,payload), "different account");
             File saved = new File(dir,ChatMedia.avatarKey(key));

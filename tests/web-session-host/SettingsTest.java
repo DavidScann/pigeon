@@ -80,14 +80,14 @@ public final class SettingsTest {
         SettingsRows.Facts live = facts(Connection.LIVE, true, true);
         live.sending = live.sharing = true;
         expect(live, PLAIN + " [Notification previews on] [Data saver off] [Save photos off disabled]\n"
-                + "Privacy & safety: [Typing and read receipts on] [Allow sending (beta) on]\n"
+                + "Privacy & safety: [Typing and read receipts on] [Allow sending on]\n"
                 + "Account: [Connection = Connected] [Log out]", "live");
 
         live.sending = false;
         live.sharing = false;
         live.previews = false;
         expect(live, PLAIN + " [Notification previews off] [Data saver off] [Save photos off disabled]\n"
-                + "Privacy & safety: [Typing and read receipts off disabled] [Allow sending (beta) off]\n"
+                + "Privacy & safety: [Typing and read receipts off disabled] [Allow sending off]\n"
                 + "Account: [Connection = Connected] [Log out]", "sending off");
 
         expect(facts(Connection.CONNECTING, false, false),

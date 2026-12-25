@@ -35,7 +35,7 @@ import org.json.JSONObject;
  * session. The screen reads the service's content-free status from {@link MessengerSyncState}. If no
  * session is saved, this opens {@link WebSessionLoginActivity} first. The connection page shows only
  * counts and states. Threads and plain-text messages go into a per-account inbox database. The per-account
- * "Allow sending (beta)" in Settings enables outgoing messages, reactions and plain read marks.
+ * "Allow sending" in Settings enables outgoing messages, reactions and plain read marks.
  * See {@link NativeSendBar}. A tap on a message notification opens
  * this screen on that conversation. With app lock on ({@link LockGate}), nothing of a chat is built until
  * the phone's check passed. A chat can also be in a bubble ({@link BubbleActivity}).
@@ -125,9 +125,16 @@ public final class WebSessionStatusActivity extends Activity {
         }
     }
 
+    /** The service has news: look now. The slower poll covers what changes without any. */
+    private final Runnable news = () -> {
+        main.removeCallbacks(this.poll);
+        main.post(this.poll);
+    };
+
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             if (isDestroyed() || signedOut) return;
+            main.removeCallbacks(this);
             apply(MessengerSyncState.get());
             trackOpenThread();
             main.postDelayed(this, POLL_MS);
@@ -181,7 +188,7 @@ public final class WebSessionStatusActivity extends Activity {
         openInbox = action("Open inbox", this::showInbox);
         openInbox.setVisibility(View.GONE);
         actions.addView(openInbox);
-        // Shown only while the device is not registered. Registration happens on this tap and nowhere else.
+        // For a device that could not be registered by itself after the login, or was removed since.
         enableE2ee = action("Enable encrypted chats", this::enableEncryptedChats);
         enableE2ee.setVisibility(View.GONE);
         actions.addView(enableE2ee);
@@ -222,6 +229,7 @@ public final class WebSessionStatusActivity extends Activity {
             signOutWatch.run();
         } else {
             startService();
+            MessengerSyncState.listen(news);
             main.post(poll);
         }
         if (state != null && state.getBoolean(STATE_SETTINGS)) openSettings();
@@ -428,15 +436,23 @@ public final class WebSessionStatusActivity extends Activity {
                 }
                 if (!ready) break;
                 openPendingThread();
-                if (openChatsWhenReady && pendingThread == null) showInbox();
-                // An open viewer or inbox comes back at once, also while the session is still catching up.
-                if (retainedViewer != null || retainedPhoto != null || retainedDetails != null || reopenInbox)
-                    showInbox();
+                // The chats are what this screen is for, also while the session is still catching up. The page
+                // under them stays only for someone who came to it from Settings.
+                if (pendingThread == null && (!backToSettings || openChatsWhenReady || reopenInbox)) showInbox();
                 break;
         }
         if (snapshot.phase != MessengerSyncState.Phase.RUNNING) dropRetainedViewer();
         if (settings != null) settings.refresh();
+        // On the way to the chats there is nothing to read or press here.
+        boolean passing = !backToSettings && (snapshot.phase == MessengerSyncState.Phase.STARTING
+                || snapshot.phase == MessengerSyncState.Phase.IDLE && connect.getVisibility() != View.VISIBLE
+                || snapshot.phase == MessengerSyncState.Phase.NO_SESSION && !signInReturned
+                || snapshot.phase == MessengerSyncState.Phase.RUNNING && !snapshot.rejected());
+        statusRoot.setVisibility(passing ? View.INVISIBLE : View.VISIBLE);
     }
+
+    /** Whether the login page came back without a session. */
+    private boolean signInReturned;
 
     private void dropRetainedViewer() {
         if (retainedViewer != null) retainedViewer.release();
@@ -731,7 +747,8 @@ public final class WebSessionStatusActivity extends Activity {
         }
         if (chatTools != null && chatTools.result(request, result, data)) return;
         if (request != SIGN_IN_REQUEST) return;
-        if (result == RESULT_OK) { status.setText("Logged in. Starting…"); startService(); }
+        signInReturned = result != RESULT_OK;
+        if (result == RESULT_OK) startService();
         else if (result == WebSessionLoginActivity.RESULT_STORAGE_FAILED)
             status.setText("The session could not be saved on this device. If another account is saved, log out first.");
         else finish();
@@ -787,7 +804,9 @@ public final class WebSessionStatusActivity extends Activity {
     private void signOut() {
         closeSettings();
         // Take the session over from the poll loop and keep the service from reconnecting under it.
+        MessengerSyncState.unlisten(news);
         main.removeCallbacks(poll);
+        statusRoot.setVisibility(View.VISIBLE);
         signedOut = true;
         loggedOut = false;
         signOutCleared = null;
@@ -859,9 +878,10 @@ public final class WebSessionStatusActivity extends Activity {
                     SavePhotos.forget(app);
                     SharedPreferences.Editor forget = app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE).edit()
                             .remove(MessengerSyncService.cursorKey(owner)).remove(SyncRestart.KEY);
-                    // The choice to send belongs to the account that is leaving; the next one starts with sending off.
+                    // The choice to send belongs to the account that is leaving; the next one starts afresh.
                     String sendKey = NativeSendSetting.key(owner);
-                    if (sendKey != null) forget.remove(sendKey).remove(NativeSendSetting.activityKey(owner));
+                    if (sendKey != null) forget.remove(sendKey).remove(NativeSendSetting.activityKey(owner))
+                            .remove(NativeE2eeText.triesKey(owner));
                     forget.apply();
                     if (!NativeChatDrafts.eraseStateFiles(dir, owner)) removal |= 16;
                     if (!NativeInbox.forgetEarlier(dir, owner)) removal |= 16;
@@ -1073,6 +1093,7 @@ public final class WebSessionStatusActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        MessengerSyncState.unlisten(news);
         main.removeCallbacks(poll);
         main.removeCallbacks(signOutWatch);
         gate.destroy();

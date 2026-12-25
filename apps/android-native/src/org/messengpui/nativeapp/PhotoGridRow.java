@@ -292,14 +292,12 @@ final class PhotoGridRow {
     private final class Strip extends LinearLayout {
         private Tile target;
         private long page, opened;
-        private float startX, startY, direction;
-        private boolean dragging;
+        private final ReplySwipe swipe = new ReplySwipe(this, density, this::slide);
 
         Strip() { super(context); }
 
         void reset() {
-            if (dragging) slide(0);
-            dragging = false;
+            swipe.reset();
             target = null;
         }
 
@@ -310,57 +308,37 @@ final class PhotoGridRow {
         }
 
         @Override public boolean dispatchTouchEvent(MotionEvent event) {
-            int action = event.getActionMasked();
-            if (action == MotionEvent.ACTION_DOWN) {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                 reset();
-                startX = event.getX();
-                startY = event.getY();
+                float x = event.getX(), y = event.getY();
                 for (Tile tile : tiles) {
                     View frame = tile.frame;
-                    if (tile.message == null || tile.message.unsent || startX < frame.getLeft()
-                            || startX >= frame.getRight() || startY < frame.getTop() || startY >= frame.getBottom()) {
+                    if (tile.message == null || tile.message.unsent || x < frame.getLeft()
+                            || x >= frame.getRight() || y < frame.getTop() || y >= frame.getBottom()) {
                         continue;
                     }
                     opened = host.replyGeneration(tile.message);
                     if (opened < 0) break;
                     target = tile;
                     page = host.generation();
-                    direction = own ? -1 : 1;
-                    if (getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) direction = -direction;
+                    swipe.arm(event, own);
                     break;
                 }
                 return super.dispatchTouchEvent(event);
             }
-            if (target == null) return super.dispatchTouchEvent(event);
-            boolean consumed = dragging;
-            if (page != host.generation() || action == MotionEvent.ACTION_CANCEL || event.getPointerCount() != 1
-                    || !dragging && event.getEventTime() - event.getDownTime() > 320) {
-                reset();
-                return consumed || super.dispatchTouchEvent(event);
-            }
-            float distance = (event.getX() - startX) * direction;
-            float vertical = Math.abs(event.getY() - startY);
-            if (!dragging && action == MotionEvent.ACTION_MOVE) {
-                if (distance < -dp(8) || vertical > dp(8) && distance < 2 * vertical) {
-                    reset();
-                } else if (distance >= dp(12) && distance >= 2 * vertical) {
+            NativeInbox.Message message = target == null ? null : target.message;
+            switch (swipe.turn(event, page == host.generation())) {
+                case CLAIM:
                     MotionEvent cancel = MotionEvent.obtain(event);
                     cancel.setAction(MotionEvent.ACTION_CANCEL);
                     try { super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
-                    dragging = true;
-                }
+                    return true;
+                case REPLY:
+                    if (message != null && host.replyGeneration(message) == opened) host.reply(message);
+                    return true;
+                case DRAG: case END: return true;
+                default: return super.dispatchTouchEvent(event);
             }
-            if (action == MotionEvent.ACTION_UP && target != null) {
-                NativeInbox.Message message = target.message;
-                boolean trigger = dragging && distance >= dp(56) && distance >= 2 * vertical
-                        && host.replyGeneration(message) == opened;
-                reset();
-                if (trigger) host.reply(message);
-                return consumed || super.dispatchTouchEvent(event);
-            }
-            if (!dragging) return super.dispatchTouchEvent(event);
-            slide(direction * Math.max(0, Math.min(dp(72), distance)));
-            return true;
         }
     }
 

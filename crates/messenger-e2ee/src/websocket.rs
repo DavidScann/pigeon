@@ -5,8 +5,14 @@
 //! carries `Origin` and a browser `User-Agent` and no cookies; authorisation
 //! travels in the Noise payload.
 
-use messenger_protocol::connector::{Transport, TransportError};
-use std::{net::TcpStream, time::Duration};
+use messenger_protocol::connector::{
+    Transport, TransportError,
+    wake::{GLANCE, Wait, Waker, wait},
+};
+use std::{
+    net::TcpStream,
+    time::{Duration, Instant},
+};
 use tungstenite::{
     Message, WebSocket,
     client::IntoClientRequest,
@@ -38,6 +44,7 @@ pub fn build_request(url: &str, user_agent: &str) -> Result<Request<()>, Transpo
 pub struct E2eeWebSocket {
     socket: WebSocket<MaybeTlsStream<TcpStream>>,
     closed: bool,
+    waker: Waker,
 }
 
 impl E2eeWebSocket {
@@ -49,7 +56,13 @@ impl E2eeWebSocket {
         Ok(Self {
             socket,
             closed: false,
+            waker: Waker::default(),
         })
+    }
+
+    /// Lets `waker` end a wait in `recv` early, with nothing received.
+    pub fn wake_with(&mut self, waker: Waker) {
+        self.waker = waker;
     }
 
     fn tcp(&self) -> Option<&TcpStream> {
@@ -85,12 +98,13 @@ impl Transport for E2eeWebSocket {
         if self.closed {
             return Err(TransportError::Closed { code: None });
         }
-        let timeout = timeout.max(Duration::from_millis(1));
+        let until = Instant::now() + timeout;
         self.tcp()
             .ok_or(TransportError::Io)?
-            .set_read_timeout(Some(timeout))
+            .set_read_timeout(Some(GLANCE))
             .map_err(|_| TransportError::Io)?;
-        for _ in 0..MAX_SKIPPED_MESSAGES {
+        let mut skipped = 0;
+        while skipped < MAX_SKIPPED_MESSAGES {
             match self.socket.read() {
                 Ok(Message::Binary(bytes)) => return Ok(Some(bytes.to_vec())),
                 Ok(Message::Close(frame)) => {
@@ -99,14 +113,19 @@ impl Transport for E2eeWebSocket {
                         code: frame.map(|frame| u16::from(frame.code)),
                     });
                 }
-                Ok(_) => {}
+                Ok(_) => skipped += 1,
                 Err(tungstenite::Error::Io(error))
                     if matches!(
                         error.kind(),
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) =>
                 {
-                    return Ok(None);
+                    // Nothing is held back in the TLS and websocket layers now.
+                    let tcp = self.tcp().ok_or(TransportError::Io)?;
+                    match wait(tcp, &self.waker, until).map_err(|_| TransportError::Io)? {
+                        Wait::Readable => {}
+                        Wait::Woken | Wait::TimedOut => return Ok(None),
+                    }
                 }
                 Err(error) => {
                     self.closed = true;

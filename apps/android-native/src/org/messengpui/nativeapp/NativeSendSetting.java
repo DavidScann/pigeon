@@ -3,7 +3,7 @@ package org.messengpui.nativeapp;
 import android.content.SharedPreferences;
 
 /**
- * The per-account "Allow sending (beta)" choice. It is off until the person turns it on, it is kept
+ * The per-account "Allow sending" choice. It is on until the person turns it off, it is kept
  * per account and gates outgoing messages, reactions and plain read marks.
  */
 final class NativeSendSetting {
@@ -29,10 +29,10 @@ final class NativeSendSetting {
         return "allow_send." + account;
     }
 
-    /** False unless this account was switched on. An unknown account is never allowed. */
+    /** True unless this account was switched off. An unknown account is never allowed. */
     static boolean allowed(Store store, String account) {
         String key = key(account);
-        return store != null && key != null && store.getBoolean(key, false);
+        return store != null && key != null && store.getBoolean(key, true);
     }
 
     static String activityKey(String account) {

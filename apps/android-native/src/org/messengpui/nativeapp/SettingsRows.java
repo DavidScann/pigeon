@@ -184,7 +184,7 @@ final class SettingsRows {
             privacy.add(toggle(Id.ACTIVITY, "Typing and read receipts",
                     facts.sending ? ACTIVITY_NOTE : ACTIVITY_NOTE + ". Needs Allow sending.",
                     facts.sharing, facts.sending));
-            privacy.add(toggle(Id.SENDING, "Allow sending (beta)", SENDING_NOTE, facts.sending, true));
+            privacy.add(toggle(Id.SENDING, "Allow sending", SENDING_NOTE, facts.sending, true));
         }
         if (!privacy.isEmpty()) sections.add(new Section(PRIVACY, privacy));
         List<Row> account = new ArrayList<>();

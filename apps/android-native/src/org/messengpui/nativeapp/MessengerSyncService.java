@@ -32,7 +32,7 @@ public final class MessengerSyncService extends Service {
     static final String ACTION_DISCONNECT = "org.messengpui.nativeapp.DISCONNECT";
     static final String ACTION_DISMISS_CALL = "org.messengpui.nativeapp.DISMISS_CALL";
     static final String PREFERENCES = "message_notifications";
-    private static final long TICK_WATCHED_MS = 1_000, TICK_BACKGROUND_MS = 3_000, SAFETY_POLL_MS = 15_000;
+    private static final long TICK_SENDING_MS = 80, TICK_WATCHED_MS = 250, TICK_BACKGROUND_MS = 3_000, SAFETY_POLL_MS = 15_000, WHOLE_TURN_MS = 1_000;
     private static final long RETRY_FIRST_MS = 10_000, RETRY_MAX_MS = 300_000, STOP_GRACE_MS = 3_000;
     private static final int QUERY_LIMIT = 20;
     /** Failures that waiting can fix. The others (signed out, checkpoint, changed page) need the person. */
@@ -40,7 +40,7 @@ public final class MessengerSyncService extends Service {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private HandlerThread thread;
-    private Handler worker;
+    private volatile Handler worker;
     private boolean begun;
     private volatile boolean stopped;
     private volatile long handle;
@@ -52,7 +52,7 @@ public final class MessengerSyncService extends Service {
     private boolean notificationsAllowed;
     private final CallPlanner calls = new CallPlanner();
     private static volatile CallPlanner activeCalls;
-    private boolean keyUnavailable, everLive, announcedPermanent, savedInbox;
+    private boolean keyUnavailable, everLive, announcedPermanent;
     private NotificationPlanner planner;
     private ReactionNews reactions;
     private ChatAlerts alerts;
@@ -83,6 +83,7 @@ public final class MessengerSyncService extends Service {
         super.onCreate();
         MessageNotifier.ensureChannels(this);
         activeCalls = calls;
+        MessengerSyncState.nudge = nudged;
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -150,6 +151,7 @@ public final class MessengerSyncService extends Service {
                 MessageNotifier.cancelCall(this);
             }
         }
+        if (MessengerSyncState.nudge == nudged) MessengerSyncState.nudge = () -> { };
         if (worker != null) worker.removeCallbacksAndMessages(null);
         NotificationReplies.abandon(this, MessengerSyncState.get().account);
         long session = handle;
@@ -194,9 +196,7 @@ public final class MessengerSyncService extends Service {
                     // The account is a validated decimal ID, so it is safe in a file name.
                     File inbox = new File(dir, "web-inbox-" + owner + ".sqlite");
                     inboxPath = inbox.getAbsolutePath();
-                    // Check once, off the UI thread, before a first sync could create an empty file.
-                    savedInbox = inbox.isFile() && inbox.length() > 0;
-                    // Sending starts as the person last left the switch for this account, off until they turn it on.
+                    // Sending starts as the person last left the switch for this account, on until they turn it off.
                     boolean allowSend = NativeSendSetting.allowed(NativeSendSetting.of(preferences()), owner);
                     started = NativeWebSession.startNative(bytes, inboxPath, allowSend, e2eeKey);
                     if (started != 0) NativeWebSession.setActivityNative(started,
@@ -238,16 +238,41 @@ public final class MessengerSyncService extends Service {
         keyUnavailable = keyFailed;
         handle = started;
         MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING, started,
-                owner, null, keyFailed, savedInbox));
+                owner, null, keyFailed));
         return true;
+    }
+
+    private final Runnable turn = this::tick;
+    private final Runnable nudged = () -> {
+        Handler to = worker;
+        if (to == null || stopped) return;
+        to.removeCallbacks(turn);
+        to.post(turn);
+    };
+    /** What the last whole turn saw, and when it ran. */
+    private String seen;
+    private long wholeAt;
+
+    private void later(MessengerSyncState.Snapshot snapshot) {
+        worker.removeCallbacks(turn);
+        worker.postDelayed(turn, snapshot.sending ? TICK_SENDING_MS
+                : MessengerSyncState.watched() ? TICK_WATCHED_MS : TICK_BACKGROUND_MS);
     }
 
     private void tick() {
         if (stopped || handle == 0) return;
         String status = NativeWebSession.statusNative(handle);
+        // Most looks between two seconds find nothing new, and cost no more than this.
+        MessengerSyncState.Snapshot last = MessengerSyncState.get();
+        if (status != null && status.equals(seen) && last.handle == handle && !hurried
+                && SystemClock.elapsedRealtime() - wholeAt < WHOLE_TURN_MS) {
+            later(last);
+            return;
+        }
+        seen = status;
+        wholeAt = SystemClock.elapsedRealtime();
         MessengerSyncState.Snapshot snapshot = new MessengerSyncState.Snapshot(
-                MessengerSyncState.Phase.RUNNING, handle, account, status, keyUnavailable, savedInbox);
-        if (snapshot.live()) savedInbox = true;
+                MessengerSyncState.Phase.RUNNING, handle, account, status, keyUnavailable);
         MessengerSyncState.set(snapshot);
         refreshNotification(status);
         NotificationReplies.tick();
@@ -270,8 +295,35 @@ public final class MessengerSyncService extends Service {
             reconnect();
             return;
         }
-        worker.postDelayed(this::tick, MessengerSyncState.watched() ? TICK_WATCHED_MS : TICK_BACKGROUND_MS);
+        registerOnce(status);
+        later(snapshot);
     }
+
+    /**
+     * Encrypted chats are part of the app, so a new login registers this phone for them by itself. Tried a few
+     * times for each login at most, and never again once it worked: a phone that is then removed from the
+     * account's devices stays removed until the person asks, on the Connection page.
+     */
+    private void registerOnce(String status) {
+        if (keyUnavailable || MessengerSyncState.signingOut) return;
+        String phase = "";
+        try {
+            JSONObject sealed = new JSONObject(status).optJSONObject("e2ee");
+            if (sealed != null) phase = sealed.optString("phase");
+        } catch (Exception ignored) { }
+        String key = NativeE2eeText.triesKey(account);
+        int tries = preferences().getInt(key, 0);
+        if (phase.equals("online")) {
+            if (tries < NativeE2eeText.MAX_TRIES)
+                preferences().edit().putInt(key, NativeE2eeText.MAX_TRIES).apply();
+        } else if (NativeE2eeText.registers(phase, tries) && triedOn != handle) {
+            triedOn = handle;
+            preferences().edit().putInt(key, tries + 1).apply();
+            NativeWebSession.registerE2eeNative(handle);
+        }
+    }
+
+    private long triedOn;
 
     private void refreshNotification(String status) {
         String phase = "", error = "";

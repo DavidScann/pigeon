@@ -137,6 +137,7 @@ impl Shared {
             task: None,
             results: Results::Pending,
         });
+        self.waker.wake();
         Some(id)
     }
 

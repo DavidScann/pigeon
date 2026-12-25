@@ -25,6 +25,7 @@ mod polls;
 mod presence;
 mod search;
 mod transport;
+pub mod wake;
 
 /// The variant of an envelope error, for the shape recorder.
 #[cfg(feature = "shape-recorder")]

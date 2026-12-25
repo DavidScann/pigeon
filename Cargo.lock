@@ -3417,6 +3417,7 @@ dependencies = [
  "rand 0.8.8",
  "reqwest",
  "rsa",
+ "rustix",
  "serde",
  "serde_json",
  "tungstenite",

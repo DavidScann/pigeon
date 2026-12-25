@@ -39,7 +39,7 @@ use messenger_core::sqlite::inbox::{
 };
 use messenger_protocol::{
     web_session::GraphqlSession,
-    connector::{Connector, ConnectorError, ConnectorEvent, Http, ReqwestHttp, TungsteniteTransport, fetch_bootstrap},
+    connector::{Connector, ConnectorError, ConnectorEvent, Http, ReqwestHttp, TungsteniteTransport, fetch_bootstrap, wake::Waker},
     lightspeed::{ContactSource, Record, ThreadSource, ThreadUpdate},
     mention::{MAX_MENTIONS, Mention},
     web_session::{WebHost, WebSessionCookies},
@@ -491,6 +491,8 @@ pub(crate) struct Shared {
     allow_send: AtomicBool,
     pub(crate) next_request: AtomicU64,
     pub(crate) uploads: transfers::Uploads,
+    /// Ends the web connection's wait, for something just queued.
+    waker: Waker,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) }
@@ -499,7 +501,7 @@ impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
             stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), restore: Mutex::default(), unlinked: Mutex::default(), unlinked_cards: Mutex::new(messenger_e2ee::unlinked::Stock::for_cards()), restore_ids: OnceLock::new(), message_search: Mutex::default(), shared_media: Mutex::default(), join: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(), chat_pins: Mutex::default(), presence: Mutex::default(), full_contacts: Mutex::default(),
-            e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), reads: OnceLock::new(), catalog: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default() }
+            e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), reads: OnceLock::new(), catalog: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default(), waker: Waker::new() }
     }
 
     pub(crate) fn status_json(&self) -> String { lock(&self.status).to_json() }
@@ -904,11 +906,12 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
         e2ee_connector::spawn(E2eeStart { account: account.clone(), cookies: e2ee_cookies, page: bootstrap.page, key,
             directory: directory.to_path_buf(), inbox: inbox.clone() }, Arc::clone(&shared));
     }
-    let transport = match connector.connect_request().and_then(|request|
+    let mut transport = match connector.connect_request().and_then(|request|
         TungsteniteTransport::connect(&request).map_err(ConnectorError::Transport)) {
         Ok(transport) => transport,
         Err(error) => { let (code, permanent) = connector_code(&error); return fail(code, permanent); }
     };
+    transport.wake_with(shared.waker.clone());
     connector.connect(transport);
     if let Err(error) = connector.request_initial_sync() {
         let (code, permanent) = connector_code(&error); connector.disconnect(); return fail(code, permanent);
@@ -1116,6 +1119,11 @@ pub(crate) fn start(record: &[u8], inbox: PathBuf, allow_send: bool, e2ee_key: O
         }
         all.insert(handle, Arc::clone(&shared));
     }
+    // A first login has a list to show, empty until the chats arrive. The session reports a store that fails.
+    if !inbox.exists() {
+        let _writer = inbox_write_lock();
+        let _ = InboxStore::open(&inbox, cookies.c_user());
+    }
     let worker = Arc::clone(&shared);
     // The cookie type is deliberately not Clone; the encrypted client parses its own copy.
     let key = e2ee_key.and_then(|key| Some((Zeroizing::new(key.to_vec()), WebSessionCookies::from_android_record(record).ok()?)));
@@ -1131,6 +1139,8 @@ pub(crate) fn stop(handle: u64) {
     if let Some(shared) = sessions().remove(&handle) {
         shared.stop.store(true, Ordering::Release);
         shared.stop_uploads(&mut lock(&shared.status), None, crate::e2ee_connector::NOT_CONNECTED);
+        shared.waker.wake();
+        shared.e2ee.waker.wake();
     }
 }
 

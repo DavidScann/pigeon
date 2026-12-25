@@ -2133,15 +2133,15 @@ public final class NativeInboxViewTest {
             check(send.getText().toString().equals("Send"), "typing turns the like back into Send");
             check(send.performClick(), "pressed");
             check(session.sent.size() == 1 && session.sent.get(0).equals(SECOND.threadId + "|hello"), "one request for that thread");
-            check(input.getText().length() == 0 && !send.isEnabled() && line.getVisibility() == View.GONE,
-                    "box emptied, button locked, nothing written that would move the list");
+            check(input.getText().length() == 0 && input.isEnabled() && line.getVisibility() == View.GONE,
+                    "box emptied and free, nothing written that would move the list");
             int waiting = h.adapter.getCount() - 1;
             check(h.adapter.getItemViewType(waiting) == 4 && h.adapter.waiting().get(0).words.equals("hello"),
                     "the text waits as the last message");
             input.setText("typed while waiting");
-            check(!send.performClick() && session.sent.size() == 1, "the locked button does nothing");
+            check(send.isEnabled(), "the next can go before the first is answered");
             h.view.refreshSend();
-            check(session.sent.size() == 1 && !send.isEnabled(), "no news, nothing sent");
+            check(session.sent.size() == 1, "no news, nothing sent");
             session.outcomes.put(1L, new NativeSendFlow.Outcome("unconfirmed", "timed_out", 0));
             h.view.refreshSend();
             check(line.getText().toString().equals("Not confirmed — check your phone") && send.isEnabled(), "unknown outcome shown");
@@ -2152,9 +2152,11 @@ public final class NativeInboxViewTest {
             // The like is one ordinary text request, once, through the same path.
             input.setText("");
             check(send.getText().toString().equals(NativeSendBar.LIKE) && send.isEnabled(), "empty again: like offered");
+            send.performClick();
+            check(session.sent.size() == 1, "a tap right after a send is still that tap");
+            try { Thread.sleep(520); } catch (InterruptedException never) { throw new AssertionError(never); }
             check(send.performClick() && session.sent.size() == 2 && session.sent.get(1).equals(SECOND.threadId + "|" + NativeSendBar.LIKE),
                     "the like goes as one text");
-            check(!send.performClick() && session.sent.size() == 2, "and the locked button does not repeat it");
             check(h.adapter.waiting().get(0).words.equals(NativeSendBar.LIKE), "the like waits too");
             // Back out of the chat: the bar goes away.
             h.view.back();
@@ -2192,7 +2194,10 @@ public final class NativeInboxViewTest {
             check(reacting.sent.size() == 1 && reacting.sent.get(0).startsWith(SECOND.threadId + "|react|")
                     && reacting.sent.get(0).endsWith("|\u2764\uFE0F") && h.overlay() == null, "one reaction request, closed");
             body.performLongClick();
-            check(h.overlay() == null, "nothing more while it is in flight");
+            check(h.overlay() != null, "the message still opens while it is in flight");
+            ((TextView) h.pill().getChildAt(1)).performClick();
+            check(reacting.sent.size() == 1, "no second reaction on it until the first is answered");
+            if (h.overlay() != null) h.view.back();
             reacting.outcomes.put(1L, new NativeSendFlow.Outcome("confirmed", null, 0));
             h.view.refreshSend();
             body.performLongClick();
@@ -2328,7 +2333,7 @@ public final class NativeInboxViewTest {
                 TextView body=(TextView)row.getChildAt(4);
                 dragReply(row,25,0,80);
                 dragReply(row,-80,0,80);
-                dragReply(row,80,55,80);
+                dragReply(row,55,80,80);
                 dragReply(row,85,1,500);
                 body.setHasSelectionForTest(true);
                 dragReply(row,85,1,100);
@@ -2338,13 +2343,15 @@ public final class NativeInboxViewTest {
                 check(touch(row,MotionEvent.ACTION_MOVE,90,0,100) && body.getTranslationX()==72,"drag is visibly bounded");
                 row.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE,190,40,120,2));
                 touch(row,MotionEvent.ACTION_UP,90,0,142);
+                android.animation.ValueAnimator.lastForTest.advanceForTest(1);
                 check(body.getTranslationX()==0 && panel.getVisibility()==View.GONE,"multi-touch cancels");
                 touch(row, MotionEvent.ACTION_DOWN,0,0,0);
                 touch(row, MotionEvent.ACTION_MOVE,70,0,90);
                 h.row(1,row);
                 touch(row, MotionEvent.ACTION_UP,70,0,100);
                 check(panel.getVisibility()==View.GONE && body.getTranslationX()==0,"recycled gesture cannot choose another message");
-                dragReply(row,-80,0,80);
+                // A finger's arc: more sideways than down is still a reply.
+                dragReply(row,-80,55,80);
                 check(panel.getVisibility()==View.VISIBLE && quote.getText().toString().contains("own text"),"drag own bubble inward to reply");
                 h.view.back();
                 row=h.row(0,row);
@@ -4208,7 +4215,8 @@ public final class NativeInboxViewTest {
                     if (i == 0) context.getChildAt(1).performClick();
                     else if (i == 1) h.view.back();
                     else {
-                        check(send.performClick() && !send.performClick(), "one press queues a single reply");
+                        check(send.performClick(), "one press queues a single reply");
+                        send.performClick();
                         check(session.sent.size()==1 && session.sent.get(0).equals(SECOND.threadId+"|reply|"+route+"|"+OLDER.id+"|draft"),
                                 "correct route, thread, target and draft");
                         check(context.getVisibility()==View.GONE && input.getText().length()==0, "quote consumed with draft");
@@ -4742,7 +4750,7 @@ public final class NativeInboxViewTest {
         app.bar.reclaim();
         check(drafts.disk.jobs.isEmpty(), "a screen that owns its draft reads nothing again");
 
-        // Send waits for the saved draft to be erased; losing the window then must not write it back.
+        // The saved draft is erased right after Send; losing the window then must not write it back.
         app.input.setText("saved once");
         app.bar.flushDraft();
         drafts.disk.drain();
@@ -4906,8 +4914,8 @@ public final class NativeInboxViewTest {
             chat.bar.startReply(OLDER);
             chat.bar.pauseTyping();
             disk.drain();
-            check("👍🏽".contentEquals(chat.send.getText()) && chat.send.performClick() && chat.sender.sent.isEmpty(),
-                    "a quoted shortcut waits for durable erase");
+            check("👍🏽".contentEquals(chat.send.getText()) && chat.send.performClick() && chat.sender.sent.size()==1,
+                    "a quoted shortcut leaves at the tap");
             chat.bar.setQuickEmoji("🍋");
             disk.drain();
             check(chat.sender.sent.size()==1 && chat.sender.sent.get(0).equals(OLDER.threadId+"|reply|"+route+"|"+OLDER.id+"|👍🏽"),
@@ -4939,43 +4947,32 @@ public final class NativeInboxViewTest {
             check("latest 🍎".contentEquals(second.input.getText()) && second.mode.getVisibility()==View.VISIBLE
                     && second.quote.getText().toString().contains(OLDER.body) && second.sender.sent.isEmpty(),
                     "reopen restores latest text and quote, never edit mode or a send");
-            check(second.send.performClick() && !second.send.performClick() && !second.input.isEnabled()
-                    && second.sender.sent.isEmpty(), "one erase before one request");
+            check(second.send.performClick() && second.send.performClick() && second.input.isEnabled()
+                    && second.sender.sent.size()==1
+                    && second.sender.sent.get(0).endsWith("|reply|"+route+"|"+OLDER.id+"|latest 🍎")
+                    && second.input.getText().length()==0 && second.mode.getVisibility()==View.GONE,
+                    "one tap is one request at once, a second tap on it no reaction, and the box is free");
             disk.fail=true;
             disk.run();
-            check(second.sender.sent.isEmpty() && "latest 🍎".contentEquals(second.input.getText())
-                    && second.send.isEnabled() && second.status.getText().toString().contains("Nothing was sent"),
-                    "failed erase keeps draft and cannot dispatch");
+            check(second.sender.sent.size()==1 && second.input.getText().length()==0 && disk.saved.size()==1
+                    && second.input.runDelayed(), "a failed erase is tried again and sends nothing");
             disk.fail=false;
-            second.send.performClick();
+            disk.drain();
+            check(disk.saved.isEmpty(), "the submitted text is off the disk");
+            second.input.setText("final body");
+            check(second.input.runDelayed() && second.send.performClick() && second.sender.sent.size()==2,
+                    "a press during a pending save, while the first is on its way");
+            disk.drain();
+            check(disk.saved.isEmpty() && !second.input.runDelayed(), "the erase comes after the older save");
             second.sender.connection++;
-            disk.run();
-            check(second.sender.sent.isEmpty() && second.input.runDelayed(),"connection change cancels send and preserves input");
-            check(!second.send.isEnabled(), "sending waits for a new route check");
+            second.input.setText("kept");
+            second.send.performClick();
+            check(second.sender.sent.size()==2 && "kept".contentEquals(second.input.getText()),"a new connection waits for its route check");
+            second.input.setText("");
             second.bar.refresh();
             second.sender.checks.remove(0).accept(route);
-            second.send.performClick();
-            second.bar.pauseTyping();
             disk.drain();
-            check(second.sender.sent.isEmpty() && disk.saved.size()==1 && second.send.isEnabled(),
-                    "pause while clearing preserves text without a late send");
-            second.send.performClick();
-            second.bar.close();
-            second.open(route);
-            disk.drain();
-            check(second.sender.sent.isEmpty() && "latest 🍎".contentEquals(second.input.getText()),
-                    "closing during erase cancels delivery and restores draft");
-            second.input.setText("final body");
-            check(second.input.runDelayed() && second.send.performClick(), "press during a pending save");
-            second.sender.routeChanges.put("other", 2L);
-            second.bar.refresh();
-            check(second.sender.checks.isEmpty() && !second.input.isEnabled(),
-                    "updates to another chat never cancel an ordered erase");
-            disk.run();
-            check(second.sender.sent.isEmpty() && disk.saved.size()==1, "save callback cannot authorize");
-            disk.run();
-            check(second.sender.sent.size()==1 && second.sender.sent.get(0).endsWith("|reply|"+route+"|"+OLDER.id+"|final body")
-                    && disk.saved.isEmpty() && !second.input.runDelayed(),"one handoff only after disk clear");
+            second.sender.outcomes.put(2L,new NativeSendFlow.Outcome("unconfirmed","timed_out",0));
             second.sender.outcomes.put(1L,new NativeSendFlow.Outcome("unconfirmed","timed_out",0));
             second.bar.refresh();
             second.bar.dispose();
@@ -5041,8 +5038,8 @@ public final class NativeInboxViewTest {
                 if (safe) next.bar.refresh();
                 next.sender.checks.remove(0).accept(route);
                 disk.drain();
-                check(!next.send.performClick() && next.status.getText().toString().contains("Sending"),
-                        "recreated screen waits for outcome and retains the lock");
+                check(next.sender.sent.size()==1 && next.status.getText().toString().contains("Sending"),
+                        "recreated screen waits for outcome");
                 next.bar.refresh();
                 next.bar.refresh();
                 check(next.sender.sent.size()==1 && next.send.isEnabled(), "the replacement screen never repeats the request");

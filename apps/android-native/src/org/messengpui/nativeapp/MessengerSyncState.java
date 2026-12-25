@@ -36,17 +36,14 @@ final class MessengerSyncState {
         final long appearance, directory;
         /** Moves when a request for older messages or chats ends. */
         final long history;
-        private final boolean gatewayLive, encryptedOnline, savedInbox, permanent;
+        private final boolean gatewayLive, encryptedOnline, permanent;
         private final String connection;
+        /** Whether something being sent has not ended. */
+        final boolean sending;
         /** True when this phone's key for encrypted chats could not be opened. */
         final boolean e2eeKeyUnavailable;
 
         Snapshot(Phase phase, long handle, String account, String status, boolean e2eeKeyUnavailable) {
-            this(phase, handle, account, status, e2eeKeyUnavailable, false);
-        }
-
-        Snapshot(Phase phase, long handle, String account, String status, boolean e2eeKeyUnavailable,
-                boolean savedInbox) {
             this.phase = phase;
             this.handle = handle;
             this.account = account;
@@ -57,22 +54,33 @@ final class MessengerSyncState {
             this.appearance = parsed == null ? 0 : parsed.optLong("appearance");
             this.directory = parsed == null ? 0 : parsed.optLong("directory");
             this.history = parsed == null ? 0 : parsed.optLong("history");
+            this.sending = busy(parsed) || busy(sealed);
             this.connection = parsed == null ? "" : parsed.optString("phase");
             this.gatewayLive = "live".equals(connection);
             this.permanent = parsed != null && parsed.optBoolean("permanent");
-            this.savedInbox = savedInbox;
             this.encryptedOnline = sealed != null && "online".equals(sealed.optString("phase"));
             this.e2eeKeyUnavailable = e2eeKeyUnavailable;
+        }
+
+        private static boolean busy(JSONObject part) {
+            org.json.JSONArray sends = part == null ? null : part.optJSONArray("sends");
+            for (int i = sends == null ? 0 : sends.length(); i-- > 0;) {
+                JSONObject one = sends.optJSONObject(i);
+                String state = one == null ? "" : one.optString("state");
+                if (state.equals("queued") || state.equals("sent") || state.equals("sending") || state.equals("uploading"))
+                    return true;
+            }
+            return false;
         }
 
         /** The gateway is connected and synced, whatever may be sent over it. */
         boolean live() { return gatewayLive; }
 
-        /** A local session can open its own saved rows before the network answers.
+        /** A local session can open its own saved rows before the network answers, also when there are none yet.
          * The reader still checks the database owner, integrity and expiry on every read. */
         boolean canOpenInbox(String owner) {
             return phase == Phase.RUNNING && handle != 0 && account != null && account.equals(owner)
-                    && !permanent && (gatewayLive || savedInbox);
+                    && !permanent;
         }
 
         boolean rejected() { return phase == Phase.RUNNING && permanent; }
@@ -110,7 +118,24 @@ final class MessengerSyncState {
     private MessengerSyncState() {}
 
     /** A resumed chat screen and what it shows. The service polls faster while there is one. */
-    static synchronized void watch(Screen screen, String thread) { WATCHING.put(screen, thread); }
+    static synchronized void watch(Screen screen, String thread) {
+        boolean first = WATCHING.isEmpty();
+        WATCHING.put(screen, thread);
+        if (first) nudge();
+    }
+
+    /** What the service does to look at its session now instead of at its next turn. */
+    static volatile Runnable nudge = () -> { };
+
+    static void nudge() { nudge.run(); }
+
+    private static final java.util.concurrent.CopyOnWriteArraySet<Runnable> LISTENERS =
+            new java.util.concurrent.CopyOnWriteArraySet<>();
+
+    /** Told on any thread, right after {@link #get} has something new to say. Ends with {@link #unlisten}. */
+    static void listen(Runnable changed) { LISTENERS.add(changed); }
+
+    static void unlisten(Runnable changed) { LISTENERS.remove(changed); }
 
     static synchronized void leave(Screen screen) { WATCHING.remove(screen); }
 
@@ -137,7 +162,13 @@ final class MessengerSyncState {
 
     static Snapshot get() { return current; }
 
-    static void set(Snapshot next) { current = next; }
+    static void set(Snapshot next) {
+        Snapshot before = current;
+        current = next;
+        if (before.phase != next.phase || before.handle != next.handle
+                || !java.util.Objects.equals(before.status, next.status))
+            for (Runnable changed : LISTENERS) changed.run();
+    }
 
     /** The screen asked for the service: show "loading" until the service reports in. No-op when it already has. */
     static void requested() {

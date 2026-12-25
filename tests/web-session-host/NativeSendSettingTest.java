@@ -20,12 +20,10 @@ public final class NativeSendSettingTest {
 
     public static void main(String[] args) {
         Memory store = new Memory();
-        check(!NativeSendSetting.allowed(store, "100000000000001"), "off by default");
-        NativeSendSetting.set(store, "100000000000001", true);
-        check(NativeSendSetting.allowed(store, "100000000000001"), "on after turning on");
-        check(!NativeSendSetting.allowed(store, "100000000000002"), "another account stays off");
+        check(NativeSendSetting.allowed(store, "100000000000001"), "on by default");
         NativeSendSetting.set(store, "100000000000001", false);
-        check(!NativeSendSetting.allowed(store, "100000000000001"), "off again");
+        check(!NativeSendSetting.allowed(store, "100000000000001"), "off after turning off");
+        check(NativeSendSetting.allowed(store, "100000000000002"), "another account stays on");
         for (String bad : new String[] { null, "", "abc", "12 3", "1/2", "../1", "123456789012345678901234567890123" }) {
             NativeSendSetting.set(store, bad, true);
             check(!NativeSendSetting.allowed(store, bad), "never allowed for " + bad);

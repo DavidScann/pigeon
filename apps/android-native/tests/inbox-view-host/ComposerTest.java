@@ -302,8 +302,8 @@ public final class ComposerTest {
         ((TextView) c.entry.getChildAt(7)).performClick();
         check(c.sender.sent.size() == 1 && c.screen.stickers.size() == 1 && c.screen.stickersClosed == 0
                 && c.panelShows(), "a send in flight keeps the tray up");
-        check(!c.bar.acceptsFile("100", generation) && c.bar.offersStickers("100", generation),
-                "though nothing more goes out until it is answered");
+        check(c.bar.acceptsFile("100", generation) && c.bar.offersStickers("100", generation),
+                "and more can follow before it is answered");
         c.sender.answered = true;
         c.bar.refresh();
         check(c.bar.acceptsFile("100", generation) && c.screen.stickers.size() == 1, "answered, with the same tray");

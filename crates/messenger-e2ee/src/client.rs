@@ -39,7 +39,7 @@ use crate::{
     websocket::{E2EE_WEBSOCKET_URL, E2eeWebSocket},
 };
 use messenger_protocol::{
-    connector::{Transport, TransportError},
+    connector::{Transport, TransportError, wake::Waker},
     web_session::request::BROWSER_USER_AGENT,
 };
 use rand::{RngCore, rngs::OsRng};
@@ -61,6 +61,8 @@ pub struct ClientConfig {
     pub setup_timeout: Duration,
     /// The longest [`Client::run`] blocks in one `recv`.
     pub poll_interval: Duration,
+    /// Woken when something was queued for the client, so that a wait ends at once.
+    pub waker: Waker,
 }
 
 impl Default for ClientConfig {
@@ -71,6 +73,7 @@ impl Default for ClientConfig {
             connection: ConnectionConfig::default(),
             setup_timeout: Duration::from_secs(20),
             poll_interval: Duration::from_secs(1),
+            waker: Waker::default(),
         }
     }
 }
@@ -183,8 +186,9 @@ impl Client<E2eeWebSocket> {
         cat: &str,
         config: ClientConfig,
     ) -> Result<Self, ClientError> {
-        let socket = E2eeWebSocket::connect(E2EE_WEBSOCKET_URL, &config.user_agent)
+        let mut socket = E2eeWebSocket::connect(E2EE_WEBSOCKET_URL, &config.user_agent)
             .map_err(ClientError::Transport)?;
+        socket.wake_with(config.waker.clone());
         Self::connect(device, store, cat, socket, config)
     }
 }

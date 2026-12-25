@@ -11,7 +11,7 @@ final class LogOutQuestion {
     static final String TITLE = "Log out?";
     static final String MESSAGE = "Removed from this phone: your sign-in, unsent drafts, the keys for encrypted "
             + "chats, chat colors, quick reactions, recent emoji and stickers, mutes, notification choices and "
-            + "saved pictures. Allow sending and read receipts go back to off.\n\n"
+            + "saved pictures. Allow sending goes back to on, and read receipts to off.\n\n"
             + "Saved messages stay on this phone and show again if you log in to the same account. Photos, "
             + "videos, voice messages and files in end-to-end encrypted chats will no longer open.\n\n"
             + "If encrypted chats are on, this phone is also removed from your Messenger devices when "

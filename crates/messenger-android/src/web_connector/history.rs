@@ -272,6 +272,7 @@ impl Shared {
             stage: Stage::Queued,
             gap,
         });
+        self.waker.wake();
         Progress(Older::Loading, 0)
     }
 
@@ -297,6 +298,7 @@ impl Shared {
             |(older, at): (Older, Instant)| older == Older::Failed && now < at + COOL_DOWN;
         if list.state() != Older::Loading && !list.done.is_some_and(cooling) {
             list.wanted = Some(shown_ms.max(0));
+            self.waker.wake();
         }
         list.state()
     }

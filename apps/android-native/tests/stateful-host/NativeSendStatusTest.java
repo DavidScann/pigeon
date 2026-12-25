@@ -22,22 +22,20 @@ public final class NativeSendStatusTest {
                 "{\"phase\":\"syncing\"}", "{\"phase\":\"failed\",\"error\":\"http\"}",
                 "{\"phase\":\"disconnected\",\"permanent\":false}"}) {
             MessengerSyncState.Snapshot cached = new MessengerSyncState.Snapshot(
-                    MessengerSyncState.Phase.RUNNING, 11, "7", status, false, true);
+                    MessengerSyncState.Phase.RUNNING, 11, "7", status, false);
             check(cached.canOpenInbox("7") && !cached.canOpenInbox("8") && !cached.canOpenInbox(null),
                     "offline reads are bound to the session owner");
             check(!cached.canSend(NativeSendFlow.Kind.PLAIN) && !cached.canSend(NativeSendFlow.Kind.ENCRYPTED),
                     "saved rows grant no network access");
-            check(!new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING, 11, "7", status, false)
-                    .canOpenInbox("7"), "a new account waits for a real inbox");
             boolean failed = status != null && (status.contains("failed") || status.contains("disconnected"));
             check((failed ? "Offline" : "Connecting…").equals(cached.connectionLine()), "temporary state");
         }
         for (MessengerSyncState.Phase phase : MessengerSyncState.Phase.values()) {
-            check(!new MessengerSyncState.Snapshot(phase, 0, "7", null, false, true).canOpenInbox("7"),
+            check(!new MessengerSyncState.Snapshot(phase, 0, "7", null, false).canOpenInbox("7"),
                     "a file alone never opens Chats");
         }
         MessengerSyncState.Snapshot ended = new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING,
-                11, "7", "{\"phase\":\"failed\",\"error\":\"account_mismatch\",\"permanent\":true}", false, true);
+                11, "7", "{\"phase\":\"failed\",\"error\":\"account_mismatch\",\"permanent\":true}", false);
         check(ended.rejected() && !ended.canOpenInbox("7"), "a rejected session no longer has offline access");
     }
 
@@ -95,6 +93,20 @@ public final class NativeSendStatusTest {
                 "separate encrypted readiness");
         check(!MessengerSyncState.IDLE.canSend(NativeSendFlow.Kind.PLAIN)
                 && !sealedOnly.canSend(NativeSendFlow.Kind.READ_ONLY), "no sender for idle or read-only");
+        int[] told = {0};
+        Runnable listener = () -> told[0]++;
+        MessengerSyncState.listen(listener);
+        MessengerSyncState.set(plainOnly);
+        MessengerSyncState.set(plainOnly);
+        MessengerSyncState.unlisten(listener);
+        MessengerSyncState.set(sealedOnly);
+        check(told[0] == 1, "a screen is told once of what is new, and not after it left");
+        for (String state : new String[] {"queued", "sent", "confirmed", "failed"})
+            check(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING, 11, "7", plain(state, null), false)
+                    .sending == (state.equals("queued") || state.equals("sent")), "on its way: " + state);
+        check(NativeE2eeText.registers("not_registered", 0) && !NativeE2eeText.registers("not_registered", NativeE2eeText.MAX_TRIES)
+                && !NativeE2eeText.registers("online", 0) && !NativeE2eeText.registers("off", 0),
+                "a new login registers this phone by itself, a few times at most");
         NativeSendFlow.Tracking tracking = new NativeSendFlow.Tracking();
         tracking.sentOn = 11;
         NativeSessionSender resumed = new NativeSessionSender(null, "7", new java.io.File("fixture"),

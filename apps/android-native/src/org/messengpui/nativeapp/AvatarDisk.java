@@ -29,8 +29,8 @@ final class AvatarDisk {
 
     static final class Entry {
         final byte[] jpeg;
-        final long saved;
-        Entry(byte[] jpeg, long saved) { this.jpeg = jpeg; this.saved = saved; }
+        final long saved, version;
+        Entry(byte[] jpeg, long saved, long version) { this.jpeg = jpeg; this.saved = saved; this.version = version; }
     }
 
     AvatarDisk(File root, String account) {
@@ -50,32 +50,26 @@ final class AvatarDisk {
         }
     }
 
-    Entry read(String thread, long version) {
-        if (dir == null || version <= 0) return null;
+    Entry read(String thread, long version) { return version <= 0 ? null : read(thread, version, false); }
+
+    /** The newest picture kept, whichever version it is: something to show until the right one is here. */
+    Entry last(String thread) { return read(thread, 0, true); }
+
+    private Entry read(String thread, long version, boolean any) {
+        if (dir == null) return null;
         File file = new File(dir, ChatMedia.avatarKey(thread));
         synchronized (LOCK) {
             if (!current() || !file.isFile()) return null;
             try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
-                if (in.readInt() != MAGIC || in.readLong() != version) return null;
+                if (in.readInt() != MAGIC) return null;
+                long kept = in.readLong();
+                if (!any && kept != version) return null;
                 int length = in.readInt();
                 if (length <= 0 || length > MAX_IMAGE_BYTES || file.length() != length + HEADER_BYTES) return null;
                 byte[] jpeg = new byte[length];
                 in.readFully(jpeg);
-                return new Entry(jpeg, file.lastModified());
+                return new Entry(jpeg, file.lastModified(), kept);
             } catch (IOException ignored) { return null; }
-        }
-    }
-
-    /** Clear a retired version only. No old callback can erase a newer file. */
-    void forget(String thread, long version) {
-        if (dir == null || version <= 0) return;
-        File file = new File(dir,ChatMedia.avatarKey(thread));
-        synchronized (LOCK) {
-            if (!current() || !file.isFile()) return;
-            try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
-                if (in.readInt()!=MAGIC || in.readLong()!=version) return;
-            } catch (IOException missing) { return; }
-            if (file.delete()) ++written;
         }
     }
 
