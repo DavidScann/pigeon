@@ -116,18 +116,22 @@ impl Memory {
 }
 
 impl Memory {
-    /// Remembers what can be shown and sent, and says it as a line each: a number, then the title.
+    /// Remembers what can be shown and sent, and says it as a line each: a number, the size of the
+    /// picture shown for it (0x0 when the answer named none), then the title.
     /// Links the GIF downloader would refuse are left out first.
     pub(super) fn learn_gifs(&mut self, found: Vec<Gif>) -> Vec<String> {
         let mut lines = Vec::new();
         for mut gif in found {
             gif.files.retain(|file| messenger_e2ee::media::gif_url(&file.url).is_some());
-            if gif.preview().is_none() || gif.for_sending(true).is_none() {
+            let Some((width, height)) = gif.preview().map(|file| (file.width, file.height)) else {
+                continue;
+            };
+            if gif.for_sending(true).is_none() {
                 continue;
             }
             self.next_gif += 1;
             let token = self.next_gif;
-            lines.push(format!("{token}\t{}", gif.title));
+            lines.push(format!("{token}\t{width}x{height}\t{}", gif.title));
             self.gifs.insert(token, gif);
             self.gif_order.push_back(token);
             while self.gif_order.len() > MAX_GIFS_KNOWN {
@@ -426,7 +430,8 @@ impl Shared {
         Some(lock(&self.catalog).learn(&found))
     }
 
-    /// The GIFs for some words, or the trending ones for none: a number and a title each. A read,
+    /// The GIFs for some words, or the trending ones for none: a number, a size and a title
+    /// each. A read,
     /// allowed whether or not sending is. Only a number this session was given can be asked for.
     pub(super) fn search_gifs(&self, text: &str) -> Option<Vec<String>> {
         let Some(query) = gif_search::gif_search(text) else {

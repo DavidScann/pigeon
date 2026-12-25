@@ -29,9 +29,22 @@ final class GifPicker {
     private GifPicker() {}
 
     /** What a screen reader says of one GIF: its title, else "GIF". */
-    static String label(String title) {
-        String text = title == null ? "" : title.trim();
+    static String label(String listed) {
+        String text = listed == null ? "" : listed.substring(listed.indexOf('\t') + 1).trim();
         return text.isEmpty() ? UNTITLED : text;
+    }
+
+    /**
+     * How tall a listed GIF is for its width, from the "200x150" before its title. One that names no size, or
+     * an odd one, is held between a flat strip and a tall column so that no cell runs away.
+     */
+    static float shape(String listed) {
+        int cross = listed == null ? -1 : listed.indexOf('x'), end = listed == null ? -1 : listed.indexOf('\t');
+        if (cross < 1 || end < cross) return 1;
+        try {
+            int width = Integer.parseInt(listed.substring(0, cross)), height = Integer.parseInt(listed.substring(cross + 1, end));
+            return width <= 0 || height <= 0 ? 1 : Math.max(.5f, Math.min(2, (float) height / width));
+        } catch (NumberFormatException none) { return 1; }
     }
 
     /**

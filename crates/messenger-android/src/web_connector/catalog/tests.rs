@@ -757,7 +757,7 @@ fn a_gif_search_lists_numbers_and_titles_and_no_link_crosses() {
     fixture(|shared, server, _| {
         server.answer(cats());
         let lines = shared.search_gifs(" cat ").unwrap();
-        assert_eq!(lines, ["1\tCat loaf", "2\t"]);
+        assert_eq!(lines, ["1\t200x100\tCat loaf", "2\t200x100\t"]);
         let asked = &server.asked()[0];
         assert!(asked.contains("doc_id=23910503388569859"));
         assert!(asked.contains("search_query%22%3A%22cat%22"));
@@ -775,7 +775,7 @@ fn a_gif_search_lists_numbers_and_titles_and_no_link_crosses() {
         }
         // A new search gives new numbers.
         server.answer(cats());
-        assert_eq!(shared.search_gifs("cat").unwrap(), ["3\tCat loaf", "4\t"]);
+        assert_eq!(shared.search_gifs("cat").unwrap(), ["3\t200x100\tCat loaf", "4\t200x100\t"]);
     });
 }
 

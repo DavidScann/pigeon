@@ -40,7 +40,7 @@ final class NativeCatalog {
     /** Lines of ID and label. Null when the search could not be read. */
     static native String[] searchStickersNative(long handle, String text);
     /**
-     * Lines of number and title: the GIFs for some words, or the trending ones for none. Null when the search
+     * Lines of number, size ("200x150") and title: the GIFs for some words, or the trending ones for none. Null when the search
      * could not be read. A read, one request, and allowed whether or not sending is. No link reaches Java; a
      * GIF is named by its number.
      */

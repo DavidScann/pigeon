@@ -32,6 +32,12 @@ public final class GifPickerTest {
         check("Cat loaf".equals(GifPicker.label("  Cat loaf ")), "a title is the label");
         check("GIF".equals(GifPicker.label("")) && "GIF".equals(GifPicker.label("  \n")) && "GIF".equals(GifPicker.label(null)),
                 "no title, no more than GIF");
+        check("Cat loaf".equals(GifPicker.label("200x100\tCat loaf")) && "GIF".equals(GifPicker.label("200x100\t")),
+                "a listed size is not read out");
+        check(GifPicker.shape("200x100\tCat") == .5f && GifPicker.shape("200x300\t") == 1.5f, "as tall as it is");
+        check(GifPicker.shape("10x900\t") == 2 && GifPicker.shape("900x10\t") == .5f, "within bounds");
+        for (String odd : new String[]{null, "", "Cat", "0x0\tCat", "axb\tCat", "x\t", "tax\tCat x"})
+            check(GifPicker.shape(odd) == 1, "square when no size is named: " + odd);
         check("Search GIPHY".equals(GifPicker.HINT) && "Powered by GIPHY".equals(GifPicker.ATTRIBUTION)
                 && "No GIFs found".equals(GifPicker.NO_RESULTS) && GifPicker.COLUMNS == 2, "the words and the two columns");
 
