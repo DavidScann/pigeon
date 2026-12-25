@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * A grid of the account's recent stickers. Each one is fetched through the session off the main thread and kept
  * in a small memory cache only; nothing is written to disk. Tapping one hands its bytes to {@link Host#picked},
- * which asks for confirmation before anything is sent.
+ * which sends it.
  */
 final class StickerTray {
     interface Host {
@@ -50,7 +50,7 @@ final class StickerTray {
     private final ThreadPoolExecutor loader = new ThreadPoolExecutor(2, 2, 5, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(48), new ThreadPoolExecutor.AbortPolicy());
     // At most 24 first frames at <=192px. Only a few small animated sources stay
-    // live. A selected sticker can still play in the larger confirmation dialog.
+    // live. A selected sticker may still be larger than its cell.
     static final int CACHE_BYTES = 4 * 1024 * 1024;
     private static final int ANIMATIONS = 4;
     static int gridEdge(int pixels) { return Math.max(1, Math.min(192, pixels)); }

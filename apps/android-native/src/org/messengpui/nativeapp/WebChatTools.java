@@ -2475,14 +2475,21 @@ final class WebChatTools implements NativeInboxView.Features {
     private StickerShelf.Host shelfHost(String thread, NativeSendBar bar, long generation) {
         return new StickerShelf.Host() {
             public long handle() { return WebChatTools.this.handle(); }
-            public void chosen(long sticker, Drawable preview) {
-                confirmListedSticker(thread, bar, generation, sticker, preview);
-            }
+            public void chosen(long sticker) { if (firstTap()) sendListed(thread, bar, generation, sticker); }
         };
     }
 
-    private void confirmListedSticker(String thread, NativeSendBar bar, long opened, long sticker,
-            Drawable preview) {
+    private long tappedAt;
+
+    /** A tap on a sticker or a GIF sends it at once, as in Messenger, so the second of a double tap is dropped. */
+    private boolean firstTap() {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - tappedAt < 500) return false;
+        tappedAt = now;
+        return true;
+    }
+
+    private void sendListed(String thread, NativeSendBar bar, long opened, long sticker) {
         if (disposed || !bar.acceptsFile(thread, opened)) {
             if (!disposed) note(bar.offersStickers(thread, opened)
                     ? "Wait for the last send to finish" : "That sticker can\u2019t be sent here now");
@@ -2492,15 +2499,8 @@ final class WebChatTools implements NativeInboxView.Features {
             readListedSticker(thread, bar, opened, sticker);
             return;
         }
-        ImageView image = new ImageView(activity);
-        image.setAdjustViewBounds(true);
-        image.setMaxHeight(dp(180));
-        image.setImageDrawable(preview);
-        show(new ChatQuestion(activity).setTitle("Send sticker without end-to-end encryption?").setView(image)
-                .setNegativeButton("Cancel",null).setPositiveButton("Send", (d,w) -> {
-                    if (bar.sendListedSticker(thread, opened, sticker)) closeMediaSearch();
-                    else note("Sticker was not queued");
-                }).create());
+        if (bar.sendListedSticker(thread, opened, sticker)) closeMediaSearch();
+        else note("Sticker was not queued");
     }
 
     /** An encrypted chat takes no sticker by its number: its picture is fetched and goes out sealed, as one of one's own does. */
@@ -2517,7 +2517,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     if (disposed || activity.isFinishing() || activity.isDestroyed() || !bar.encrypted()) {
                         if (ready != null) ready.clear();
                     } else if (ready == null) note("That sticker is not available");
-                    else confirmSticker(thread, bar, opened, null, null, ready);
+                    else sendSticker(thread, bar, opened, null, null, ready);
                 });
             });
         } catch (RejectedExecutionException busy) { note("Try again in a moment"); }
@@ -2533,34 +2533,8 @@ final class WebChatTools implements NativeInboxView.Features {
     private GifShelf.Host gifHost(String thread, NativeSendBar bar, long generation) {
         return new GifShelf.Host() {
             public long handle() { return WebChatTools.this.handle(); }
-            public void chosen(long gif, byte[] preview) { confirmGif(thread, bar, generation, gif, preview); }
+            public void chosen(long gif) { if (firstTap()) sendGif(thread, bar, generation, gif); }
         };
-    }
-
-    /** Asks as a sticker does, with the moving preview, and then sends the file as an ordinary attachment. */
-    private void confirmGif(String thread, NativeSendBar bar, long opened, long gif, byte[] preview) {
-        if (disposed || !bar.acceptsFile(thread, opened)) {
-            if (!disposed) note(bar.offersStickers(thread, opened) ? "Wait for the last send to finish"
-                    : "That GIF can\u2019t be sent here now");
-            return;
-        }
-        boolean encrypted = bar.encrypted();
-        ImageView image = new ImageView(activity);
-        image.setAdjustViewBounds(true);
-        image.setMaxHeight(dp(180));
-        Drawable moving = GifShelf.drawable(activity, preview, 480, new DataSaver(activity).sparing());
-        image.setImageDrawable(moving);
-        if (moving instanceof Animatable) ((Animatable) moving).start();
-        AlertDialog choice = new ChatQuestion(activity)
-                .setTitle(encrypted ? "Send this GIF?" : "Send GIF without end-to-end encryption?").setView(image)
-                .setNegativeButton("Cancel", null).setPositiveButton("Send", (d, w) -> sendGif(thread, bar, opened, gif))
-                .create();
-        playback = choice;
-        choice.setOnDismissListener(d -> {
-            if (dialog == choice) dialog = null;
-            if (playback == choice) playback = null;
-        });
-        show(choice);
     }
 
     /**
@@ -2571,8 +2545,10 @@ final class WebChatTools implements NativeInboxView.Features {
     private void sendGif(String thread, NativeSendBar bar, long opened, long gif) {
         long session = handle();
         boolean encrypted = bar.encrypted();
+        if (disposed) return;
         if (session == 0 || !bar.acceptsFile(thread, opened)) {
-            note("GIF was not sent");
+            note(session == 0 ? "Reconnect to send GIFs" : bar.offersStickers(thread, opened)
+                    ? "Wait for the last send to finish" : "That GIF can\u2019t be sent here now");
             return;
         }
         note("Getting the GIF\u2026");
@@ -2680,7 +2656,8 @@ final class WebChatTools implements NativeInboxView.Features {
                 return source.sticker(expected, entry);
             }
             public void picked(StickerRecents.Entry entry, StickerTray.Selection selection) {
-                confirmSticker(thread, bar, generation, entry, eligible.get(entry), selection);
+                if (!firstTap()) selection.clear();
+                else sendSticker(thread, bar, generation, entry, eligible.get(entry), selection);
             }
         });
         tray = opened;
@@ -2740,7 +2717,7 @@ final class WebChatTools implements NativeInboxView.Features {
         ChatHeaderIcon.apply(key, ChatHeaderIcon.Icon.KEYBOARD, dp(48));
     }
 
-    private void confirmSticker(String thread, NativeSendBar bar, long opened, StickerRecents.Entry entry,
+    private void sendSticker(String thread, NativeSendBar bar, long opened, StickerRecents.Entry entry,
             Long catalog, StickerTray.Selection selection) {
         if (disposed || !bar.acceptsFile(thread, opened) || (!bar.encrypted() && catalog == null)) {
             selection.clear();
@@ -2750,25 +2727,11 @@ final class WebChatTools implements NativeInboxView.Features {
         }
         NativeSendFlow.File file = new NativeSendFlow.File("sticker.webp","image/webp",selection.data,true,
                 selection.width,selection.height,new byte[0]);
-        ImageView image = new ImageView(activity);
-        image.setAdjustViewBounds(true);
-        image.setMaxHeight(dp(180));
-        image.setImageDrawable(selection.preview);
-        if (selection.preview instanceof Animatable) ((Animatable)selection.preview).start();
-        AlertDialog choice = new ChatQuestion(activity).setTitle(bar.encrypted() ? "Send this sticker?" : "Send sticker without end-to-end encryption?").setView(image)
-                .setNegativeButton("Cancel",null).setPositiveButton("Send", (d,w) -> {
-                    boolean accepted = catalog != null ? bar.sendSticker(thread, opened, entry.thread, entry.id, catalog)
-                            : bar.sendFile(thread, opened, file);
-                    if (!accepted) note("Sticker was not queued");
-                    else closeMediaSearch();
-                }).create();
-        playback = choice;
-        choice.setOnDismissListener(d -> {
-            selection.clear();
-            if (dialog == choice) dialog = null;
-            if (playback == choice) playback = null;
-        });
-        show(choice);
+        boolean accepted = catalog != null ? bar.sendSticker(thread, opened, entry.thread, entry.id, catalog)
+                : bar.sendFile(thread, opened, file);
+        selection.clear();
+        if (accepted) closeMediaSearch();
+        else note("Sticker was not queued");
     }
 
     @Override public boolean pictures(String thread, NativeSendBar bar, List<Uri> from, Runnable release) {

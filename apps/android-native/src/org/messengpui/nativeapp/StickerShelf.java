@@ -2,8 +2,6 @@ package org.messengpui.nativeapp;
 
 import android.app.Activity;
 import android.graphics.Bitmap;
-import android.graphics.drawable.BitmapDrawable;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.StateListDrawable;
@@ -34,14 +32,14 @@ import java.util.function.Consumer;
 /**
  * Messenger's stickers beyond one's own: the packs of the account's tray, and a search. Both only read, and
  * each request is made by opening or tapping something, or by stopping typing in the search. Pictures are
- * kept in memory only. Choosing a sticker hands it to the host, which asks before anything is sent.
+ * kept in memory only. Choosing a sticker hands it to the host, which sends it.
  */
 final class StickerShelf {
     interface Host {
         /** The running session for this account, or 0. */
         long handle();
-        /** The chosen sticker, with the picture shown for it. */
-        void chosen(long sticker, Drawable preview);
+        /** A sticker whose picture is on show was tapped. */
+        void chosen(long sticker);
     }
 
     private static final int EDGE_DP = 76;
@@ -334,8 +332,7 @@ final class StickerShelf {
 
     private void tap(long sticker, Runnable again) {
         if (closed) return;
-        Bitmap held = cache.get(sticker);
-        if (held != null) host.chosen(sticker, new BitmapDrawable(activity.getResources(), held));
+        if (cache.get(sticker) != null) host.chosen(sticker);
         else {
             // Held back, or failed: a tap fetches it. Sending takes a second tap, on the picture.
             tapped.add(sticker);

@@ -41,8 +41,8 @@ final class GifShelf {
     interface Host {
         /** The running session for this account, or 0. */
         long handle();
-        /** The chosen GIF and the bytes of the preview shown for it. */
-        void chosen(long gif, byte[] preview);
+        /** A GIF whose preview is on show was tapped. */
+        void chosen(long gif);
     }
 
     /** Previews are decoded no larger than this on a side. */
@@ -282,8 +282,7 @@ final class GifShelf {
         cell.setContentDescription(GifPicker.label(item.name));
         cell.setOnClickListener(view -> {
             if (closed) return;
-            byte[] held = files.get(item.id);
-            if (held != null) host.chosen(item.id, held);
+            if (files.get(item.id) != null) host.chosen(item.id);
             else {
                 // Held back, or failed: a tap fetches it. Sending takes a second tap, on the picture.
                 tapped.add(item.id);
