@@ -37,10 +37,10 @@ final class ComposerPanel extends LinearLayout {
         /** Marks a key or an emoji while it is pressed. */
         default void press(View key) {}
         /**
-         * Puts the chat's recent and favorite stickers in {@code into}; a pick is confirmed before anything is
-         * sent. Returns what stops the loading and lets go of the pictures.
+         * Fills {@code into} with the stickers or the GIFs that can go into this chat. Returns what stops the
+         * loading and lets go of the pictures.
          */
-        Runnable stickers(String thread, NativeSendBar bar, long generation, LinearLayout into);
+        Runnable media(ComposerPanelState.Tab tab, String thread, NativeSendBar bar, long generation, LinearLayout into);
     }
 
     /** What the panel asks of the composer above it. */
@@ -49,8 +49,6 @@ final class ComposerPanel extends LinearLayout {
         /** One press of the keyboard's delete key in the box. */
         void delete();
         void search();
-        /** The GIF key: the search for a GIF to send. It opens a window of its own and leaves the panel as it is. */
-        default void gifs() {}
         /** The panel opened, changed tab or closed. */
         void changed();
     }
@@ -62,10 +60,11 @@ final class ComposerPanel extends LinearLayout {
     private final float density;
     private PanelKey emojiTab, stickerTab, gifTab;
     private EmojiGrid emojiPage;
-    private LinearLayout stickerPage;
-    private Runnable closeStickers;
-    /** What the sticker page was filled for, so that it is filled again when that changes. */
-    private String stickersFor;
+    /** The stickers or the GIFs. */
+    private LinearLayout mediaPage;
+    private Runnable closeMedia;
+    /** What the media page was filled for, so that it is filled again when that changes. */
+    private String mediaFor;
     private final Runnable waited = () -> {
         if (state.gaveUp()) sync();
     };
@@ -157,44 +156,48 @@ final class ComposerPanel extends LinearLayout {
     private void sync() {
         if (state.open()) {
             build();
-            boolean stickers = state.tab() == ComposerPanelState.Tab.STICKERS;
-            emojiTab.select(!stickers);
-            stickerTab.select(stickers);
-            emojiPage.setVisibility(stickers ? View.GONE : View.VISIBLE);
-            stickerPage.setVisibility(stickers ? View.VISIBLE : View.GONE);
-            if (!stickers) releaseStickers();
+            boolean emoji = state.tab() == ComposerPanelState.Tab.EMOJI;
+            emojiTab.select(emoji);
+            stickerTab.select(state.tab() == ComposerPanelState.Tab.STICKERS);
+            gifTab.select(state.tab() == ComposerPanelState.Tab.GIFS);
+            emojiPage.setVisibility(emoji ? View.VISIBLE : View.GONE);
+            mediaPage.setVisibility(emoji ? View.GONE : View.VISIBLE);
+            if (emoji) releaseMedia();
             setVisibility(View.VISIBLE);
             requestLayout();
         } else {
-            releaseStickers();
+            releaseMedia();
             setVisibility(View.GONE);
         }
         keys.changed();
     }
 
+    /** The tab on show, or null while the panel is closed. */
+    ComposerPanelState.Tab tab() { return state.open() ? state.tab() : null; }
+
     /**
-     * Fills the sticker page for this chat and composer generation, or says why it cannot. Stickers are only read
-     * once their tab is opened, and are read again when the chat or its route changes.
+     * Fills the sticker or GIF page for this chat and composer generation, or says why it cannot. Nothing is read
+     * before its tab is opened, and it is read again when the chat or its route changes.
      */
-    void stickers(String thread, NativeSendBar bar, long generation, String refusal) {
-        if (!state.open() || state.tab() != ComposerPanelState.Tab.STICKERS) return;
-        String wanted = thread + "\n" + generation + "\n" + refusal;
-        if (wanted.equals(stickersFor)) return;
-        releaseStickers();
-        stickersFor = wanted;
-        if (refusal == null) closeStickers = host.stickers(thread, bar, generation, stickerPage);
+    void media(String thread, NativeSendBar bar, long generation, String refusal) {
+        if (!state.open() || state.tab() == ComposerPanelState.Tab.EMOJI) return;
+        String wanted = state.tab() + "\n" + thread + "\n" + generation + "\n" + refusal;
+        if (wanted.equals(mediaFor)) return;
+        releaseMedia();
+        mediaFor = wanted;
+        if (refusal == null) closeMedia = host.media(state.tab(), thread, bar, generation, mediaPage);
         else {
             TextView note = note();
             note.setText(refusal);
-            stickerPage.addView(note, new LayoutParams(-1, -2));
+            mediaPage.addView(note, new LayoutParams(-1, -2));
         }
     }
 
-    private void releaseStickers() {
-        if (closeStickers != null) closeStickers.run();
-        closeStickers = null;
-        stickersFor = null;
-        if (stickerPage != null) stickerPage.removeAllViews();
+    private void releaseMedia() {
+        if (closeMedia != null) closeMedia.run();
+        closeMedia = null;
+        mediaFor = null;
+        if (mediaPage != null) mediaPage.removeAllViews();
     }
 
     private void build() {
@@ -217,7 +220,7 @@ final class ComposerPanel extends LinearLayout {
         tabs.setPadding(0, 0, 0, 0);
         emojiTab = tab(tabs, PanelKey.Icon.FACE, "Emoji", () -> show(ComposerPanelState.Tab.EMOJI));
         stickerTab = tab(tabs, PanelKey.Icon.STICKER, "Stickers", () -> show(ComposerPanelState.Tab.STICKERS));
-        gifTab = tab(tabs, PanelKey.Icon.GIF, "GIFs", keys::gifs);
+        gifTab = tab(tabs, PanelKey.Icon.GIF, "GIFs", () -> show(ComposerPanelState.Tab.GIFS));
         top.addView(tabs, new LayoutParams(-2, dp(48)));
         top.addView(new View(context), new LayoutParams(0, 1, 1));
         // As wide as the search key, so that the tabs stand in the middle.
@@ -240,9 +243,9 @@ final class ComposerPanel extends LinearLayout {
         emojiPage.keys.addView(delete, new LayoutParams(0, dp(48), 1));
         addView(emojiPage, new LayoutParams(-1, 0, 1));
 
-        stickerPage = new LinearLayout(context);
-        stickerPage.setOrientation(VERTICAL);
-        addView(stickerPage, new LayoutParams(-1, 0, 1));
+        mediaPage = new LinearLayout(context);
+        mediaPage.setOrientation(VERTICAL);
+        addView(mediaPage, new LayoutParams(-1, 0, 1));
     }
 
     private PanelKey tab(LinearLayout tabs, PanelKey.Icon icon, String name, Runnable open) {

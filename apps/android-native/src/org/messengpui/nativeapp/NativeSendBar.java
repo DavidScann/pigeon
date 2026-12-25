@@ -495,7 +495,6 @@ final class NativeSendBar {
                 input.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL));
             }
             @Override public void search() { pickEmoji(true); }
-            @Override public void gifs() { if (ready()) features.gifs(thread, NativeSendBar.this, generation()); }
             @Override public void changed() {
                 arrange();
                 styleComposer();
@@ -589,13 +588,13 @@ final class NativeSendBar {
         input.setLayoutParams(box);
     }
 
-    /** Keeps the sticker tab on the chat and composer generation that is open now. */
+    /** Keeps the sticker or GIF tab on the chat and composer generation that is open now. */
     private void refreshPanel() {
         if (panel == null || !panel.open()) return;
-        String refusal = editing() || recording
-                ? "Stickers can’t be sent while editing or recording."
-                : offersStickers(thread, generation()) ? null : "Stickers can’t be sent right now.";
-        panel.stickers(thread, this, generation(), refusal);
+        String what = panel.tab() == ComposerPanelState.Tab.GIFS ? "GIFs" : "Stickers";
+        String refusal = editing() || recording ? what + " can’t be sent while editing or recording."
+                : offersStickers(thread, generation()) ? null : what + " can’t be sent right now.";
+        panel.media(thread, this, generation(), refusal);
     }
 
     /** Back closes the panel before it leaves the chat. Returns whether there was one. */

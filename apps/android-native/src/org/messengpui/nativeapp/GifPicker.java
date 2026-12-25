@@ -22,7 +22,6 @@ final class GifPicker {
     static final String FAILED = "Couldn\u2019t search GIPHY";
     static final String BUSY = "Searching\u2026";
     static final String NOTICE = "What you type here is sent to Messenger to search GIPHY for GIFs.";
-    static final int COLUMNS = 2;
     /** What a GIF is called when it has no title, to a screen reader and in a sent file's name. */
     static final String UNTITLED = "GIF";
 

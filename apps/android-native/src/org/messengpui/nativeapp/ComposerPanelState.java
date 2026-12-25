@@ -1,13 +1,13 @@
 package org.messengpui.nativeapp;
 
 /**
- * Which of the keyboard and the emoji and sticker panel has the space under the composer. No Android types.
+ * Which of the keyboard and the emoji, sticker and GIF panel has the space under the composer. No Android types.
  *
  * <p>The panel never takes the space beside the keyboard: its height is what the keyboard leaves of one target
  * height. So while one goes away and the other arrives, the composer stays where it is.
  */
 final class ComposerPanelState {
-    enum Tab { EMOJI, STICKERS }
+    enum Tab { EMOJI, STICKERS, GIFS }
 
     /** What the host should now ask of the keyboard. */
     enum Keys { NONE, HIDE, SHOW }

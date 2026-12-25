@@ -2512,28 +2512,18 @@ final class WebChatTools implements NativeInboxView.Features {
         gifShelf = null;
     }
 
-    /**
-     * The composer's GIF key: the GIF search, in a window of its own. Searching only reads and needs no
-     * permission to send; a GIF goes out only after a question and only where an attachment could be sent.
-     */
-    @Override public void gifs(String thread, NativeSendBar bar, long generation) {
-        if (disposed) return;
-        if (!bar.offersStickers(thread, generation)) {
-            note("GIFs can\u2019t be sent right now");
-            return;
-        }
-        closeGifSearch();
-        GifShelf opened = new GifShelf(activity, palette, new GifShelf.Host() {
+    /** Fills the panel's GIF tab. Returns what stops the loading and drops the previews. */
+    private Runnable gifs(String thread, NativeSendBar bar, long generation, LinearLayout into) {
+        GifShelf opened = new GifShelf(activity, palette, gifHost(thread, bar, generation));
+        opened.page(into);
+        return opened::close;
+    }
+
+    private GifShelf.Host gifHost(String thread, NativeSendBar bar, long generation) {
+        return new GifShelf.Host() {
             public long handle() { return WebChatTools.this.handle(); }
             public void chosen(long gif, byte[] preview) { confirmGif(thread, bar, generation, gif, preview); }
-        });
-        gifShelf = opened;
-        Dialog window = opened.search(() -> {
-            opened.close();
-            if (gifShelf == opened) gifShelf = null;
-        });
-        gifSearch = window;
-        window.show();
+        };
     }
 
     /** Asks as a sticker does, with the moving preview, and then sends the file as an ordinary attachment. */
@@ -2723,8 +2713,10 @@ final class WebChatTools implements NativeInboxView.Features {
                 TonePopup.show(activity, cell, choices, palette, chosen);
             }
             @Override public void press(View key) { PressMark.round(key, palette); }
-            @Override public Runnable stickers(String thread, NativeSendBar bar, long generation, LinearLayout into) {
-                return WebChatTools.this.stickers(thread, bar, generation, into);
+            @Override public Runnable media(ComposerPanelState.Tab tab, String thread, NativeSendBar bar, long generation,
+                    LinearLayout into) {
+                return tab == ComposerPanelState.Tab.GIFS ? gifs(thread, bar, generation, into)
+                        : stickers(thread, bar, generation, into);
             }
         };
     }

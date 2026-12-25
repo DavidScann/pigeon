@@ -1,34 +1,23 @@
 package org.messengpui.nativeapp;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.Dialog;
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.drawable.AnimatedImageDrawable;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.ImageDecoder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.Editable;
-import android.text.InputFilter;
-import android.text.InputType;
-import android.text.TextWatcher;
 import android.util.Log;
 import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
-import android.view.WindowManager;
-import android.view.inputmethod.EditorInfo;
-import android.widget.BaseAdapter;
-import android.widget.EditText;
-import android.widget.GridView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -43,10 +32,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
- * The composer's GIF search: a field ("Search GIPHY"), a grid of two columns of moving previews, and GIPHY's
- * attribution. Searching only reads, and each request is made by opening the window, by submitting, or by
- * stopping typing. Previews are held in memory only; with the network spared they wait for a tap and then show
- * a still frame, as stickers do. Choosing a GIF hands it to the host, which asks before anything is sent.
+ * GIPHY's GIFs in the panel: a wall of moving previews and the moods to choose from. Looking only reads, and
+ * each request is made by opening the page or a mood. Previews are held in memory only; with the network spared
+ * they wait for a tap and then show a still frame, as stickers do. Choosing a GIF hands it to the host.
  */
 final class GifShelf {
     interface Host {
@@ -56,12 +44,10 @@ final class GifShelf {
         void chosen(long gif, byte[] preview);
     }
 
-    private static final int HEIGHT_DP = 112;
-    private static final int GAP_DP = 4;
     /** Previews are decoded no larger than this on a side. */
-    private static final int EDGE_PX = 360;
+    private static final int EDGE_PX = 400;
     private static final int CACHE_BYTES = 8 * 1024 * 1024;
-    private static final int MOVING_CELLS = 30;
+    private static final int MOVING_CELLS = 40;
 
     private final Activity activity;
     private final Palette palette;
@@ -78,6 +64,7 @@ final class GifShelf {
     /** Tapped while previews were held back, being fetched, and fetched in vain. */
     private final Set<Long> tapped = new HashSet<>(), loading = new HashSet<>(), broken = new HashSet<>();
     private final Set<Long> seen = new HashSet<>();
+    private final java.util.List<LazyCells> listings = new java.util.ArrayList<>();
     private boolean closed;
 
     GifShelf(Activity activity, Palette palette, Host host) {
@@ -165,222 +152,170 @@ final class GifShelf {
         if (drawable instanceof AnimatedImageDrawable) ((AnimatedImageDrawable) drawable).start();
     }
 
-    /** The grid of one list of GIFs. */
-    private final class Grid {
-        final StickerList list = new StickerList();
-        final GridView view = new GridView(activity);
-        final BaseAdapter adapter = new BaseAdapter() {
-            @Override public int getCount() { return list.items.size(); }
-            @Override public Object getItem(int i) { return list.items.get(i); }
-            @Override public long getItemId(int i) { return list.items.get(i).id; }
-            @Override public View getView(int i, View recycled, ViewGroup parent) {
-                ImageView cell = (ImageView) recycled;
-                if (cell == null) {
-                    cell = new ImageView(activity);
-                    cell.setLayoutParams(new GridView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(HEIGHT_DP)));
-                    cell.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                    cell.setBackgroundColor(palette.surface);
-                }
-                bind(cell, list.items.get(i));
-                return cell;
-            }
-        };
+    /** The moods under the wall, as Messenger has them: the key, its name, and the words it searches for. */
+    private static final PanelKey.Icon[] MOODS = {PanelKey.Icon.TREND, PanelKey.Icon.FACE, PanelKey.Icon.HEART,
+            PanelKey.Icon.SAD, PanelKey.Icon.WAVE, PanelKey.Icon.THUMB, PanelKey.Icon.CAKE};
+    private static final String[] MOOD_NAMES = {"Trending", "Happy", "Love", "Sad", "Bye", "Thumbs up", "Celebrate"};
 
-        Grid() {
-            view.setNumColumns(GifPicker.COLUMNS);
-            view.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
-            view.setHorizontalSpacing(dp(GAP_DP));
-            view.setVerticalSpacing(dp(GAP_DP));
-            view.setPadding(dp(4), dp(4), dp(4), dp(4));
-            view.setAdapter(adapter);
-            view.setOnItemClickListener((parent, cell, index, id) -> {
-                if (closed || index < 0 || index >= list.items.size()) return;
-                long gif = list.items.get(index).id;
-                byte[] held = files.get(gif);
-                if (held != null) host.chosen(gif, held);
-                else {
-                    // Held back, or failed: a tap fetches it. Sending takes a second tap, on the picture.
-                    tapped.add(gif);
-                    broken.remove(gif);
-                    adapter.notifyDataSetChanged();
-                }
-            });
-        }
-
-        private void bind(ImageView cell, StickerList.Item item) {
-            long gif = item.id;
-            String name = GifPicker.label(item.name);
-            Drawable held = shown.get(gif);
-            if (held != null) {
-                cell.setImageDrawable(held);
-                cell.setContentDescription(name);
-                if (!saver.sparing()) play(held);
-                return;
-            }
-            if (files.get(gif) != null) {
-                // Its bytes are here and its picture was let go: made again, without asking the network.
-                cell.setImageResource(android.R.drawable.ic_menu_gallery);
-                cell.setContentDescription(name + ". Loading");
-                decode(gif);
-                return;
-            }
-            if (broken.contains(gif)) {
-                cell.setImageResource(android.R.drawable.ic_menu_report_image);
-                cell.setContentDescription(name + ". Unavailable");
-                return;
-            }
-            if (GifPicker.waits(saver.sparing(), false, tapped.contains(gif))) {
-                cell.setImageDrawable(new LoadMark(palette.muted, dp(12)));
-                cell.setContentDescription(name + ". " + LoadMark.WORDS);
-                return;
-            }
-            cell.setImageResource(android.R.drawable.ic_menu_gallery);
-            cell.setContentDescription(name + ". Loading");
-            fetch(gif);
-        }
-
-        private void fetch(long gif) {
-            long session = host.handle();
-            if (closed || session == 0 || !loading.add(gif)) return;
-            try {
-                pictures.execute(() -> {
-                    byte[] data = null;
-                    Drawable made = null;
-                    try {
-                        data = NativeCatalog.gifPreviewNative(session, gif);
-                        if (data != null) made = GifShelf.drawable(activity, data, EDGE_PX, saver.sparing());
-                    } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) { made = null; }
-                    byte[] bytes = data;
-                    Drawable picture = made;
-                    main.post(() -> {
-                        loading.remove(gif);
-                        if (closed) return;
-                        if (picture != null && bytes != null) {
-                            files.put(gif, bytes);
-                            shown.put(gif, picture);
-                            seen.add(gif);
-                        } else broken.add(gif);
-                        adapter.notifyDataSetChanged();
-                    });
-                });
-            } catch (RejectedExecutionException full) {
-                // Bound again, and asked for again, when it next comes into view.
-                loading.remove(gif);
-            }
-        }
-
-        /** Makes the picture again from bytes that are still held. */
-        private void decode(long gif) {
-            byte[] bytes = files.get(gif);
-            if (closed || bytes == null || !loading.add(gif)) return;
-            try {
-                pictures.execute(() -> {
-                    Drawable made = null;
-                    try { made = GifShelf.drawable(activity, bytes, EDGE_PX, saver.sparing()); }
-                    catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) { made = null; }
-                    Drawable picture = made;
-                    main.post(() -> {
-                        loading.remove(gif);
-                        if (closed) return;
-                        if (picture != null) shown.put(gif, picture);
-                        else { files.remove(gif); broken.add(gif); }
-                        adapter.notifyDataSetChanged();
-                    });
-                });
-            } catch (RejectedExecutionException full) {
-                loading.remove(gif);
-            }
-        }
-    }
-
-    /** The search, in a window of its own: a field inside the panel would close it under the keyboard. */
-    Dialog search(Runnable dismissed) {
-        LinearLayout column = new LinearLayout(activity);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(dp(16), dp(12), dp(16), 0);
-        SharedPreferences told = activity.getSharedPreferences("gif-search", Context.MODE_PRIVATE);
-        if (!told.getBoolean("told", false)) {
-            TextView notice = line();
-            notice.setText(GifPicker.NOTICE);
-            column.addView(notice);
-            told.edit().putBoolean("told", true).apply();
-        }
-        EditText field = new EditText(activity);
-        field.setHint(GifPicker.HINT);
-        field.setContentDescription(GifPicker.HINT);
-        field.setSingleLine(true);
-        field.setInputType(InputType.TYPE_CLASS_TEXT);
-        field.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
-        field.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(100) });
-        ScreenParts.searchBox(column, field, palette, 0);
+    /** The panel's GIF page: a wall of moving previews over the keys of the moods. */
+    void page(LinearLayout into) {
         TextView status = line();
-        status.setVisibility(View.GONE);
-        column.addView(status);
-        Grid grid = new Grid();
-        column.addView(grid.view, new LinearLayout.LayoutParams(-1,
-                activity.getResources().getDisplayMetrics().heightPixels * 2 / 5));
-        TextView attribution = line();
-        attribution.setText(GifPicker.ATTRIBUTION);
-        attribution.setTextSize(12);
-        column.addView(attribution);
-        SearchPause[] pause = new SearchPause[1];
-        String[] current = {null};
-        Consumer<String> ask = words -> {
-            // Newer words replace a search still out, and its answer is then dropped.
-            boolean trending = GifPicker.trending(words);
-            current[0] = trending ? "" : words;
-            lastTrending = trending;
-            grid.list.reset();
-            int ticket = grid.list.ask(false);
-            grid.adapter.notifyDataSetChanged();
-            showStatus(status, GifPicker.status(true, false, false, trending));
-            read(session -> NativeCatalog.searchGifsNative(session, trending ? "" : words), lines -> {
-                if (!grid.list.answer(ticket, lines, false)) return;
-                if (grid.list.failed() && !trending) pause[0].failed(words);
-                showStatus(status, GifPicker.status(false, grid.list.failed(), grid.list.items.isEmpty(), trending));
-                grid.adapter.notifyDataSetChanged();
-            });
-        };
-        pause[0] = new SearchPause(new SearchPause.Clock() {
-            @Override public void later(Runnable task, long delay) { main.postDelayed(task, delay); }
-            @Override public void cancel(Runnable task) { main.removeCallbacks(task); }
-        }, ask);
-        field.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
-                String words = text.toString();
-                if (GifPicker.trending(words)) {
-                    // Emptied: back to the trending list, and the same words may be searched again.
-                    pause[0].typed("");
-                    if (current[0] != null && !current[0].isEmpty()) {
-                        pause[0].failed(current[0]);
-                        ask.accept("");
-                    }
-                } else pause[0].typed(words);
+        into.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        ScrollView scroll = new ScrollView(activity);
+        scroll.setVerticalScrollBarEnabled(false);
+        GifWall wall = new GifWall(activity, dp(112), dp(4));
+        scroll.addView(wall, new ScrollView.LayoutParams(-1, -2));
+        into.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        Listing listing = new Listing(new LazyCells(scroll, true, this::bind)) {
+            @Override void place(ImageView cell, StickerList.Item item) { wall.add(cell, GifPicker.shape(item.name)); }
+            @Override void changed(boolean trending) {
+                if (list.items.isEmpty()) {
+                    wall.removeAllViews();
+                    scroll.scrollTo(0, 0);
+                }
+                String words = list.busy() ? "" : list.failed() ? "Couldn\u2019t load GIFs. Tap to try again."
+                        : list.items.isEmpty() ? "No GIFs to show" : "";
+                status.setText(words);
+                status.setVisibility(words.isEmpty() ? View.GONE : View.VISIBLE);
             }
-            @Override public void afterTextChanged(Editable text) {}
-        });
-        field.setOnEditorActionListener((view, action, event) -> {
-            if (GifPicker.trending(field.getText().toString())) return true;
-            pause[0].submitted(field.getText().toString());
-            return true;
-        });
-        AlertDialog window = new ChatQuestion(activity).setView(column).setNegativeButton("Close", null).create();
-        window.setOnDismissListener(d -> {
-            pause[0].close();
-            dismissed.run();
-        });
-        window.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
-                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        field.requestFocus();
-        // What the person sees before typing: the trending GIFs, if they can be read.
-        main.post(() -> { if (!closed) ask.accept(""); });
-        return window;
+        };
+        LinearLayout moods = new LinearLayout(activity);
+        moods.setPadding(dp(4), 0, dp(4), 0);
+        float density = activity.getResources().getDisplayMetrics().density;
+        String[] shownWords = {""};
+        for (int i = 0; i < MOODS.length; i++) {
+            PanelKey key = EmojiGrid.key(activity, MOODS[i], MOOD_NAMES[i], palette, density);
+            String words = i == 0 ? "" : MOOD_NAMES[i].toLowerCase(java.util.Locale.ROOT);
+            PressMark.round(key, palette);
+            key.setOnClickListener(view -> {
+                if (closed || view.isSelected()) return;
+                for (int k = 0; k < moods.getChildCount(); k++) ((PanelKey) moods.getChildAt(k)).select(moods.getChildAt(k) == view);
+                shownWords[0] = words;
+                listing.ask(words);
+            });
+            key.select(i == 0);
+            moods.addView(key, new LinearLayout.LayoutParams(0, dp(48), 1));
+        }
+        into.addView(moods, new LinearLayout.LayoutParams(-1, dp(48)));
+        status.setOnClickListener(view -> { if (listing.list.failed()) listing.ask(shownWords[0]); });
+        listing.ask("");
     }
 
-    private static void showStatus(TextView status, String text) {
-        status.setText(text);
-        status.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+    /** One list of GIFs on screen: asked for, laid out, and given its previews as they come into view. */
+    private abstract class Listing {
+        final StickerList list = new StickerList();
+        private final LazyCells cells;
+
+        Listing(LazyCells cells) {
+            this.cells = cells;
+            listings.add(cells);
+        }
+
+        /** Puts one more cell where it belongs. */
+        abstract void place(ImageView cell, StickerList.Item item);
+        /** The list was emptied for another one, filled, or failed. */
+        abstract void changed(boolean trending);
+
+        /** Newer words replace a search still out, and its answer is then dropped. */
+        void ask(String words) {
+            boolean trending = GifPicker.trending(words);
+            lastTrending = trending;
+            cells.clear();
+            list.reset();
+            int ticket = list.ask(false);
+            changed(trending);
+            read(session -> NativeCatalog.searchGifsNative(session, trending ? "" : words), lines -> {
+                if (!list.answer(ticket, lines, false)) return;
+                for (StickerList.Item item : list.items) {
+                    ImageView cell = cell(item);
+                    cells.add(cell, item);
+                    place(cell, item);
+                }
+                changed(trending);
+                cells.later();
+            });
+        }
+    }
+
+    private ImageView cell(StickerList.Item item) {
+        ImageView cell = new ImageView(activity) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+        };
+        cell.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        GradientDrawable ground = new GradientDrawable();
+        ground.setColor(palette.surface);
+        ground.setCornerRadius(dp(12));
+        cell.setBackground(ground);
+        cell.setClipToOutline(true);
+        cell.setContentDescription(GifPicker.label(item.name));
+        cell.setOnClickListener(view -> {
+            if (closed) return;
+            byte[] held = files.get(item.id);
+            if (held != null) host.chosen(item.id, held);
+            else {
+                // Held back, or failed: a tap fetches it. Sending takes a second tap, on the picture.
+                tapped.add(item.id);
+                broken.remove(item.id);
+                bind(cell, item);
+            }
+        });
+        return cell;
+    }
+
+    private void bind(ImageView cell, StickerList.Item item) {
+        long gif = item.id;
+        String name = GifPicker.label(item.name);
+        Drawable held = shown.get(gif);
+        if (held != null) {
+            cell.setImageDrawable(held);
+            cell.setContentDescription(name);
+            if (!saver.sparing()) play(held);
+        } else if (files.get(gif) != null) {
+            // Its bytes are here and its picture was let go: made again, without asking the network.
+            make(gif);
+        } else if (broken.contains(gif) || GifPicker.waits(saver.sparing(), false, tapped.contains(gif))) {
+            cell.setImageDrawable(new LoadMark(palette.muted, dp(12)));
+            cell.setContentDescription(name + ". " + LoadMark.WORDS);
+        } else {
+            cell.setImageDrawable(null);
+            cell.setContentDescription(name + ". Loading");
+            make(gif);
+        }
+    }
+
+    /** Fetches a preview, or makes its picture again from bytes that are still held. */
+    private void make(long gif) {
+        long session = host.handle();
+        byte[] kept = files.get(gif);
+        if (closed || kept == null && session == 0 || !loading.add(gif)) return;
+        try {
+            pictures.execute(() -> {
+                byte[] data = kept;
+                Drawable made = null;
+                try {
+                    if (data == null) data = NativeCatalog.gifPreviewNative(session, gif);
+                    if (data != null) made = GifShelf.drawable(activity, data, EDGE_PX, saver.sparing());
+                } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) { made = null; }
+                byte[] bytes = data;
+                Drawable picture = made;
+                main.post(() -> {
+                    loading.remove(gif);
+                    if (closed) return;
+                    if (picture != null) {
+                        files.put(gif, bytes);
+                        shown.put(gif, picture);
+                        seen.add(gif);
+                    } else {
+                        files.remove(gif);
+                        broken.add(gif);
+                    }
+                    for (LazyCells cells : listings) cells.look(false);
+                });
+            });
+        } catch (RejectedExecutionException full) {
+            // Asked for again when the list next moves.
+            loading.remove(gif);
+        }
     }
 
     /** Drops the previews and whatever is still on its way. */

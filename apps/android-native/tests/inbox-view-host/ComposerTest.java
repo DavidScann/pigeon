@@ -142,8 +142,10 @@ public final class ComposerTest {
         @Override public List<String> recents() { return new ArrayList<>(recents); }
         @Override public void used(String emoji) { recents.remove(emoji); recents.add(0, emoji); }
         @Override public void tones(View cell, String[] choices, Consumer<String> chosen) { tones = choices; tone = chosen; }
-        @Override public Runnable stickers(String thread, NativeSendBar bar, long generation, LinearLayout into) {
-            stickers.add(thread + " " + generation);
+        final List<String> gifs = new ArrayList<>();
+        @Override public Runnable media(ComposerPanelState.Tab tab, String thread, NativeSendBar bar, long generation,
+                LinearLayout into) {
+            (tab == ComposerPanelState.Tab.GIFS ? gifs : stickers).add(thread + " " + generation);
             into.addView(new View(into.getContext()));
             return () -> stickersClosed++;
         }
@@ -197,9 +199,6 @@ public final class ComposerTest {
         }
 
         @Override public ComposerPanel.Host panelHost() { return screen; }
-        /** What the GIF key asked of the screen: the chat and the composer generation. */
-        final List<String> gifs = new ArrayList<>();
-        @Override public void gifs(String thread, NativeSendBar from, long generation) { gifs.add(thread + " " + generation); }
         @Override public void avatar(TextView view, String key) {}
         @Override public void openMedia(NativeInbox.Message row) {}
         @Override public void pick(String thread, NativeSendBar from) { picks.add(thread); }
@@ -440,21 +439,22 @@ public final class ComposerTest {
         check(!c.panelShows(), "and does nothing where a sticker could not be sent");
     }
 
-    /** The GIF key opens the search for this chat, on either tab, and a picked GIF is an ordinary attachment. */
+    /** The GIF tab is filled for this chat, and a picked GIF is an ordinary attachment. */
     private static void gifKey() {
         Composer c = new Composer();
-        check(c.screen.stickers.isEmpty() && c.gifs.isEmpty(), "nothing is asked before the key is pressed");
         c.emojis.performClick();
-        check("GIFs".contentEquals(c.key(3).getContentDescription()),
-                "a GIF key stands next to stickers");
+        check("GIFs".contentEquals(c.key(3).getContentDescription()) && c.screen.gifs.isEmpty(),
+                "nothing is asked before the tab is opened");
         c.key(3).performClick();
         long generation = c.bar.generation();
-        check(c.gifs.size() == 1 && c.gifs.get(0).equals("100 " + generation), "the search is for this chat");
-        check(c.panelShows() && !c.key(2).isSelected() && c.screen.stickers.isEmpty(),
-                "the panel stays as it was, and no sticker is read for it");
+        check(c.screen.gifs.size() == 1 && c.screen.gifs.get(0).equals("100 " + generation) && c.screen.stickers.isEmpty(),
+                "the GIFs are for this chat, and no sticker is read for them");
+        check(c.panelShows() && c.key(3).isSelected() && !c.key(2).isSelected() && c.stickerPage().getChildCount() == 1, "GIF tab");
         c.key(2).performClick();
+        check(c.screen.stickersClosed == 1 && c.screen.stickers.size() == 1 && c.stickerPage().getChildCount() == 1,
+                "the stickers take the place of the GIFs, which are let go");
         c.key(3).performClick();
-        check(c.gifs.size() == 2 && c.key(2).isSelected(), "from the sticker tab too");
+        check(c.screen.gifs.size() == 2 && c.key(3).isSelected(), "and back");
 
         // A GIF the search picked goes through the route of any picked video: the composer's own file send.
         NativeSendFlow.File video = new NativeSendFlow.File("giphy.mp4", "video/mp4", new byte[]{1, 2}, false, true, 2, 2,
