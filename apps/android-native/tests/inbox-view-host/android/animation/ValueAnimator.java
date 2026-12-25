@@ -10,7 +10,7 @@ public class ValueAnimator {
     public static ValueAnimator lastForTest;
 
     private final float from, to;
-    private float value;
+    private float value, fraction;
     private long delay, duration;
     private boolean running;
     private AnimatorUpdateListener listener;
@@ -35,8 +35,11 @@ public class ValueAnimator {
     public void cancel() { running = false; }
     public boolean isRunning() { return running; }
     public Object getAnimatedValue() { return value; }
+    public float getAnimatedFraction() { return fraction; }
+    public void setInterpolator(TimeInterpolator value) {}
     public void advanceForTest(float fraction) {
         if (!running) return;
+        this.fraction = fraction;
         value = from + (to - from) * fraction;
         if (listener != null) listener.onAnimationUpdate(this);
     }

@@ -10,6 +10,7 @@ public class Canvas {
     public void translate(float x, float y) { shiftedForTest = y; drawn.append("translate ").append((int) x).append(',').append((int) y).append(';'); }
     public void scale(float x, float y) {}
     public void scale(float x, float y, float px, float py) { if (x < 0) drawn.append("mirror;"); }
+    public void rotate(float degrees, float px, float py) {}
     public boolean clipPath(Path path) { drawn.append("clip;"); return true; }
     public void drawLine(float x1, float y1, float x2, float y2, Paint paint) {
         drawn.append("line ").append(Integer.toHexString(paint.getColor())).append(';');

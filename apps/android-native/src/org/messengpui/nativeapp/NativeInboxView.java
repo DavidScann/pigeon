@@ -362,6 +362,8 @@ final class NativeInboxView {
     private final TextView back, heading, messages, latest, banner, submit, status, retry;
     private final TextView newer, match, more, find;
     private final LinearLayout header, editor;
+    /** The app's mark and name, in the heading's place over the signed-in chat list. */
+    private final LinearLayout brand;
     /** The heading over the status line, between the header's buttons. */
     private final LinearLayout titles;
     /** Offered while the chat list is filtered: search the text of all messages for the same words. */
@@ -509,7 +511,7 @@ final class NativeInboxView {
                 return isClickable() ? getText() + ", chat info" : super.getContentDescription();
             }
         };
-        heading.setText(readOnly ? "Chats" : "Local inbox");
+        heading.setText(readOnly ? "Pigeon" : "Local inbox");
         heading.setTextColor(palette.ink);
         heading.setTextSize(22);
         ScreenParts.fromStart(heading);
@@ -521,6 +523,21 @@ final class NativeInboxView {
         titles = new LinearLayout(context);
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+        brand = new LinearLayout(context);
+        brand.setGravity(Gravity.CENTER_VERTICAL);
+        brand.setVisibility(readOnly ? View.VISIBLE : View.GONE);
+        if (readOnly) heading.setVisibility(View.GONE);
+        PigeonView bird = new PigeonView(context, palette.dark);
+        // Only for fun, so a screen reader hears the name alone.
+        bird.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        bird.setOnClickListener(view -> bird.flap());
+        brand.addView(bird, new LinearLayout.LayoutParams(dp(40), dp(44)));
+        PigeonName name = new PigeonName(context, palette.dark);
+        ScreenParts.heading(name);
+        LinearLayout.LayoutParams named = new LinearLayout.LayoutParams(dp(80), dp(32));
+        named.setMarginStart(dp(8));
+        brand.addView(name, named);
+        titles.addView(brand, new LinearLayout.LayoutParams(-1, -2));
         // The chat's picture stands beside both lines. Its name is what a screen reader hears.
         face = new TextView(context);
         face.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -1142,7 +1159,9 @@ final class NativeInboxView {
             readOnlyLabel = thread != null && thread.encrypted ? "End-to-end encrypted · Read-only"
                     : NativeWebInbox.READ_ONLY_NOTICE;
             heading.setText(scoped || history ? chatTitle : searching ? "Messages"
-                    : folder ? state.list.title : readOnly ? "Chats" : "Local inbox");
+                    : folder ? state.list.title : readOnly ? "Pigeon" : "Local inbox");
+            heading.setVisibility(chats && readOnly ? View.GONE : View.VISIBLE);
+            brand.setVisibility(chats && readOnly ? View.VISIBLE : View.GONE);
             showHeaderPicture(history && !scoped ? state.selectedThreadId : null);
             ++headingGeneration;
             if (readOnly && (history || scoped)) refreshHeading();

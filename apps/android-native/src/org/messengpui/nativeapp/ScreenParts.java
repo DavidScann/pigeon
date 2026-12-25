@@ -43,7 +43,7 @@ final class ScreenParts {
         view.setGravity(Gravity.CENTER);
     }
 
-    static void heading(TextView view) {
+    static void heading(View view) {
         if (Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true);
     }
 

@@ -3,7 +3,7 @@ package android.graphics;
 public class Paint {
     public static final int ANTI_ALIAS_FLAG = 1;
     public enum Align { LEFT, CENTER, RIGHT }
-    public enum Style { FILL, STROKE }
+    public enum Style { FILL, STROKE, FILL_AND_STROKE }
     public enum Cap { ROUND }
     public enum Join { ROUND }
     public void setStyle(Style value) {}

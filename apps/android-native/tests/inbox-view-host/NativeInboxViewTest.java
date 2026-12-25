@@ -166,7 +166,7 @@ public final class NativeInboxViewTest {
             find = (TextView) header.getChildAt(5);
             LinearLayout titles = (LinearLayout) header.getChildAt(2);
             title = (TextView) titles.getChildAt(0);
-            banner = (TextView) (titles.getChildCount() > 1 ? titles : bar).getChildAt(1);
+            banner = (TextView) (titles.getChildCount() > 2 ? titles.getChildAt(2) : bar.getChildAt(1));
             LinearLayout searching = (LinearLayout) root.getChildAt(1);
             LinearLayout editor = (LinearLayout) searching.getChildAt(0);
             searchMessages = (TextView) searching.getChildAt(1);
@@ -4078,9 +4078,22 @@ public final class NativeInboxViewTest {
                 else h.back.performClick();
                 h.drain();
                 check(h.exits == 0 && h.worker.isEmpty(), "Back returns to the cached Chats list");
-                check("Chats".contentEquals(h.title.getText()) && h.search.getVisibility() == View.VISIBLE
+                check("Pigeon".contentEquals(h.title.getText()) && h.search.getVisibility() == View.VISIBLE
                         && h.search.getText().length() == 0, "Chats is back as it was");
                 check(h.adapter.getCount() == 4, "with its rows");
+                android.widget.LinearLayout brand = (android.widget.LinearLayout) ((ViewGroup) h.title.getParent()).getChildAt(1);
+                check(brand.getVisibility() == View.VISIBLE && h.title.getVisibility() == View.GONE,
+                        "the mark and the drawn name stand for the title");
+                android.animation.ValueAnimator.lastForTest = null;
+                brand.getChildAt(0).performClick();
+                android.animation.ValueAnimator flap = android.animation.ValueAnimator.lastForTest;
+                check(flap != null, "a tap makes the bird flap");
+                brand.getChildAt(0).performClick();
+                check(flap == android.animation.ValueAnimator.lastForTest, "one flap at a time");
+                flap.advanceForTest(1);
+                brand.getChildAt(0).performClick();
+                check(flap != android.animation.ValueAnimator.lastForTest, "and again once it is done");
+                android.animation.ValueAnimator.lastForTest.advanceForTest(1);
                 h.anchor(1, -12);
                 action(compose, true);
                 check(bar(h).getVisibility() == View.VISIBLE, "the tabs are back on Chats");
@@ -4142,7 +4155,7 @@ public final class NativeInboxViewTest {
             h.view.back();
             h.drain();
             // Chats was saved too. It reads again only because rows arrived meanwhile.
-            check("Chats".contentEquals(h.title.getText()) && h.exits == 0 && h.adapter.getCount() == 4,
+            check("Pigeon".contentEquals(h.title.getText()) && h.exits == 0 && h.adapter.getCount() == 4,
                     "Chats kept its rows across recreation");
             if (!h.worker.isEmpty()) h.complete(null, null, page(null, SECOND));
             h.view.back();
