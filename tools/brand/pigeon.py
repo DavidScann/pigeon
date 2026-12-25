@@ -1,6 +1,6 @@
 """Write every version of the Pigeon mark from one set of shapes. Run it after changing a shape.
 
-Android's launcher icons, PigeonView's table, SVGs, and an Icon Composer folder for iOS. Needs shapely
+Android's launcher icons, PigeonView, the lettering in PigeonName, SVGs, and an Icon Composer folder for iOS. Needs shapely
 (pip install shapely) to round the corners and cut the gaps; what it writes is checked in, so a build does not.
 
 Every edge is straight or at 45 degrees on a 48 unit grid, in the middle of Android's 108 unit icon. The bird is 43 units
@@ -114,6 +114,40 @@ def outline(color, size=108):
     return (f'<g fill="none" stroke="{color}" stroke-width="{WIDTH * size / 108:g}" stroke-linejoin="round" '
             f'stroke-linecap="round">{lines}</g><path fill="{color}" d="{dot((35, 20.4, 2.1), size)}"/>')
 
+# The name, folded as the bird is: every outline straight or at 45 degrees, one baseline, y up. A letter is 5 wide and 5 high,
+# its strokes 1.6. Each face is a shade, 0 the lightest, and its corners; the dot on the i is the beak.
+LEFT = (1, [(0, 2), (0, 5), (1.6, 3.4), (1.6, 2.66), (2.66, 1.6), (2, 0)])
+TOP = (0, [(0, 5), (3, 5), (5, 3), (3.4, 2.34), (2.34, 3.4), (1.6, 3.4)])
+NAME = [
+    (5, [(1, [(0, 0), (0, 7.4), (1.6, 5.8), (1.6, 0)]), (0, [(0, 7.4), (3, 7.4), (5, 5.4), (3.4, 4.74), (2.34, 5.8), (1.6, 5.8)]),
+         (2, [(5, 5.4), (5, 4.4), (3, 2.4), (1.6, 2.4), (1.6, 4), (2.66, 4), (3.4, 4.74)])]),
+    (1.6, [(2, [(0, 0), (0, 5), (1.6, 3.4), (1.6, 0)]), (0, [(0, 5), (1.6, 5), (1.6, 3.4)]), (3, [(0, 7.9), (1.7, 6.2), (0, 6.2)])]),
+    (5, [LEFT, TOP, (2, [(5, 3), (3.4, 2.34), (3.4, 1.6), (2.66, 1.6), (2, 0), (3.4, 0), (3.4, -1), (5, -1)]),
+         (1, [(5, -1), (3.4, -2.6), (.9, -2.6), (2.5, -1)])]),
+    (5, [(1, [(0, 2), (0, 5), (1.5, 3.5), (1.5, 1.85), (2.1, 1.25), (2, 0)]),
+         (0, [(0, 5), (3, 5), (5, 3), (5, 2.75), (3.35, 2.75), (2.6, 3.5), (1.5, 3.5)]),
+         (2, [(1.5, 2.75), (5, 2.75), (5, 1.85), (1.5, 1.85)]), (2, [(2, 0), (2.1, 1.25), (4.9, 1.25), (3.65, 0)])]),
+    (5, [(1, [(.75, 4.25), (0, 3.5), (0, 1.5), (1.5, 0), (2.16, 1.6), (1.6, 2.16), (1.6, 2.84), (1.88, 3.12)]),
+         (0, [(.75, 4.25), (1.5, 5), (3.5, 5), (5, 3.5), (3.4, 2.84), (2.84, 3.4), (2.16, 3.4), (1.88, 3.12)]),
+         (2, [(5, 3.5), (5, 1.5), (3.5, 0), (1.5, 0), (2.16, 1.6), (2.84, 1.6), (3.4, 2.16), (3.4, 2.84)])]),
+    (5, [(1, [(0, 0), (0, 5), (1.6, 3.4), (1.6, 0)]), TOP, (2, [(5, 3), (5, 0), (3.4, 0), (3.4, 2.34)])]),
+]
+APART, NAME_ROUND = .75, .1  # between letters; the corners' radius
+NAME_TOP, NAME_HIGH = 9.5, 12.2  # its box reaches as far over the middle of the letters as under it
+NAME_ON_BLACK, NAME_ON_WHITE = ("#FFFFFF", "#DCE7F1", "#B5CCE0", "#F2A65A"), ("#8FB0CE", "#6A90B5", "#48709A", "#EC9A45")
+
+
+def lettering():
+    """The width of the name, and each face's shade and corners in its box, y down. Drawn with a line that rounds the corners."""
+    x, faces = 0, []
+    for width, letter in NAME:
+        for shade, points in letter:
+            inner = list(Polygon(points).buffer(-NAME_ROUND, join_style="mitre").exterior.coords)[:-1]
+            faces.append((shade, [(round(a + x, 2), round(NAME_TOP - b, 2)) for a, b in inner]))
+        x += width + APART
+    return round(x - APART, 2), faces
+
+
 
 def main():
     res = ROOT / "apps/android-native/res"
@@ -221,6 +255,59 @@ final class PigeonView extends View {{
     }}
 }}
 ''')
+    wide, faces = lettering()
+    table = lambda colors: ", ".join(f"0xFF{c[1:]}" for c in colors)
+    rows = "\n".join("        {%d, %s}," % (shade, ", ".join("%gf" % v for p in points for v in p)) for shade, points in faces)
+    java.with_name("PigeonName.java").write_text(f'''package org.messengpui.nativeapp;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.view.View;
+
+/** The app's name in the folded paper of its mark. Written by tools/brand/pigeon.py. */
+final class PigeonName extends View {{
+    /** Its box, in the units of the faces. The letters' middle is the box's middle. */
+    static final float WIDE = {wide:g}f, HIGH = {NAME_HIGH:g}f;
+    private static final int[] ON_BLACK = {{{table(NAME_ON_BLACK)}}};
+    private static final int[] ON_WHITE = {{{table(NAME_ON_WHITE)}}};
+    /** The shade, then the corners of one face. */
+    private static final float[][] FACES = {{
+{rows}
+    }};
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path[] faces = new Path[FACES.length];
+    private final int[] shades;
+
+    PigeonName(Context context, boolean dark) {{
+        super(context);
+        shades = dark ? ON_BLACK : ON_WHITE;
+        paint.setStyle(Paint.Style.FILL_AND_STROKE);
+        paint.setStrokeWidth({NAME_ROUND * 2:g}f);
+        paint.setStrokeJoin(Paint.Join.ROUND);
+        for (int i = 0; i < faces.length; i++) {{
+            Path path = faces[i] = new Path();
+            path.moveTo(FACES[i][1], FACES[i][2]);
+            for (int at = 3; at < FACES[i].length; at += 2) path.lineTo(FACES[i][at], FACES[i][at + 1]);
+            path.close();
+        }}
+        setContentDescription("Pigeon");
+    }}
+
+    @Override protected void onDraw(Canvas canvas) {{
+        float scale = Math.min(getWidth() / WIDE, getHeight() / HIGH);
+        canvas.save();
+        canvas.translate((getWidth() - WIDE * scale) / 2, (getHeight() - HIGH * scale) / 2);
+        canvas.scale(scale, scale);
+        for (int i = 0; i < faces.length; i++) {{
+            paint.setColor(shades[(int) FACES[i][0]]);
+            canvas.drawPath(faces[i], paint);
+        }}
+        canvas.restore();
+    }}
+}}
+''')
     # The same bird for the iOS login screen, in two layers so that the wing can move.
     catalog = ROOT / "apps/ios/Pigeon/Assets.xcassets"
     catalog.mkdir(parents=True, exist_ok=True)
@@ -254,6 +341,12 @@ final class PigeonView extends View {{
         f'<path fill="#FFFFFF" fill-opacity="{a}" fill-rule="evenodd" d="{path}"/>' for a, path in tones())))
     (brand / "pigeon-outline-black.svg").write_text(svg(outline("#000000")))
     (brand / "pigeon-outline-white.svg").write_text(svg(outline("#FFFFFF")))
+    for title, colors in (("on-white", NAME_ON_WHITE), ("on-black", NAME_ON_BLACK)):
+        (brand / f"pigeon-name-{title}.svg").write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {wide:g} {NAME_HIGH:g}">' + "".join(
+                '<polygon points="%s" fill="%s" stroke="%s" stroke-width="%g" stroke-linejoin="round"/>' % (
+                    " ".join(f"{x:g},{y:g}" for x, y in points), colors[shade], colors[shade], NAME_ROUND * 2)
+                for shade, points in faces) + "</svg>\n")
     # iOS shows the whole square, where Android cuts to the middle 72 of 108: hence the larger canvas, moved back.
     side, off = 1536, -256
     for name, names in LAYERS.items():
