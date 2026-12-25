@@ -26,4 +26,5 @@ public class Paint {
     public float descent() { return 2; }
     public void setAlpha(int value) {}
     public ColorFilter setColorFilter(ColorFilter filter) { return filter; }
+    public boolean hasGlyph(String value) { return true; }
 }

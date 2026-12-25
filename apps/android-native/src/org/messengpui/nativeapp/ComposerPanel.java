@@ -308,7 +308,7 @@ final class ComposerPanel extends LinearLayout {
 
     private void showCategory() {
         List<String> recent = category < 0 ? host.recents() : Collections.<String>emptyList();
-        shown = category < 0 ? recent.toArray(new String[0]) : EmojiCatalog.category(category);
+        shown = category < 0 ? recent.toArray(new String[0]) : EmojiGlyphs.section(category);
         empty.setText(shown.length == 0 ? "Emoji you use appear here." : "");
         empty.setVisibility(shown.length == 0 ? View.VISIBLE : View.GONE);
         for (int i = 0; i < categories.getChildCount(); i++) {

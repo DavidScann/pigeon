@@ -75,9 +75,9 @@ public final class EmojiTextTest {
         check(EmojiText.recents(null).isEmpty() && EmojiText.recents("x  y").isEmpty(), "junk in storage is dropped");
         check(EmojiText.pushRecent("", family).equals(family) && EmojiText.recents(family + " " + flag).size() == 2, "sequences are kept whole");
 
-        // The catalog: at least 600, every entry exactly one emoji, no repeats, nine categories.
-        check(EmojiCatalog.NAMES.length == 9 && EmojiCatalog.ICONS.length == 9, "nine categories");
-        check(EmojiCatalog.total() >= 600, "at least 600 emoji, got " + EmojiCatalog.total());
+        // The catalog: the whole of Unicode, every entry exactly one emoji, no repeats, Messenger's eight sections.
+        check(EmojiCatalog.NAMES.length == 8 && EmojiCatalog.ICONS.length == 8, "eight sections");
+        check(EmojiCatalog.total() >= 1900, "at least 1900 emoji, got " + EmojiCatalog.total());
         Set<String> seen = new HashSet<>();
         for (int c = 0; c < EmojiCatalog.NAMES.length; c++) {
             String[] list = EmojiCatalog.category(c);
@@ -91,11 +91,15 @@ public final class EmojiTextTest {
         for (String[] pair : new String[][]{
                 {"THUMBS up","👍"}, {"red heart","❤️"}, {"party", "🎉"}, {"coder", "👩‍💻"},
                 {"united states", "🇺🇸"}, {"uk", "🇬🇧"}, {"vietnam","🇻🇳"}, {"😀","😀"}, {"thank you", "🙏"},
-                {"bike", "🚲"}, {"laugh", "😂"}, {"smile", "😊"}}) {
+                {"bike", "🚲"}, {"laugh", "😂"}, {"smile", "😊"}, {"lol", "😂"}, {"1", "1️⃣"},
+                {"red hair", "👩‍🦰"}, {"wales", "🏴󠁧󠁢󠁷󠁬󠁳󠁿"}}) {
             String[] found = EmojiSearch.matches(pair[0]);
             check(java.util.Arrays.asList(found).contains(pair[1]), "offline search " + pair[0]);
             check(new HashSet<>(java.util.Arrays.asList(found)).size()==found.length, "no duplicated results");
         }
+        List<String> cats = java.util.Arrays.asList(EmojiSearch.matches("cat"));
+        check(cats.get(0).equals("😺") && cats.contains("🐈") && !cats.contains("🎓"), "words are found by their start: " + cats);
+        check(cats.indexOf("🐱") < cats.indexOf("🏰") || !cats.contains("🏰"), "a name before a further word");
         check(java.util.Arrays.equals(EmojiSearch.matches("👍🏿"),new String[]{"👍🏿"}), "pasted tone remains intact");
         for (String no : new String[]{null, " ", " --- ", "no such emoji xxyy", new String(new char[65])})
             check(EmojiSearch.matches(no).length==0,"empty or unmatched search");
@@ -103,7 +107,7 @@ public final class EmojiTextTest {
                 "replace a tone on a joined sequence");
         check(EmojiSearch.variants("✌️")[2].equals("✌🏼") && EmojiSearch.variants("✌🏼")[0].equals("✌️"),
                 "restore emoji presentation selector for the default");
-        for (String no : new String[]{null, "", "👨‍👩‍👧", "🧑‍🤝‍🧑", "👋👋", "💻","🇺🇸","🙂","abc"})
+        for (String no : new String[]{null, "", "👨‍👩‍👧", "🧑‍🤝‍🧑", "👩‍❤️‍👨", "🤝🏻🤝", "👋👋", "💻","🇺🇸","🙂","abc"})
             check(!EmojiSearch.hasVariants(no) && EmojiSearch.variants(no)==null,"no unsupported tone");
         for (String value : seen) {
             String[] variants = EmojiSearch.variants(value);

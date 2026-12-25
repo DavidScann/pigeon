@@ -178,7 +178,7 @@ final class EmojiPicker {
         String value = query.getText().toString();
         long version = generation;
         worker.execute(() -> {
-            String[] matches = EmojiSearch.matches(value);
+            String[] matches = EmojiGlyphs.only(EmojiSearch.matches(value));
             activity.runOnUiThread(() -> {
                 if (!closed && generation == version && dialog.isShowing()) display(matches, "No matching emoji", false);
             });
@@ -206,7 +206,7 @@ final class EmojiPicker {
     private void showCategory(int category) {
         selected = category;
         display(category < 0 ? EmojiText.recents(store.getString(KEY, "")).toArray(new String[0])
-                : EmojiCatalog.category(category), "", true);
+                : EmojiGlyphs.section(category), "", true);
     }
 
     private void display(String[] values, String message, boolean category) {
