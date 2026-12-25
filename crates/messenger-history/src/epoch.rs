@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use messenger_signal::PrivateKey;
 use messenger_signal::kdf::hkdf_sha256;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -100,8 +101,65 @@ impl Epochs {
         Ok(())
     }
 
+    /// Add the epoch before the oldest one from an edge that states its number openly.
+    pub fn add_older_edge(
+        &mut self,
+        from_epoch_id: &str,
+        epoch_id: &str,
+        sequence: u64,
+        encrypted_root_key: &[u8],
+        root_fingerprint: &str,
+    ) -> Result<(), Error> {
+        let from = self.chain.front().ok_or(Error::UnknownEpoch)?;
+        self.check_step(from, from_epoch_id, epoch_id)?;
+        if from.sequence.checked_sub(1) != Some(sequence) {
+            return Err(Error::Mismatch);
+        }
+        let key = name_key(&from.root, "epoch_data_storage", from.sequence)?;
+        let root = key_bytes(&decode_base64(&envelope::open(&key, b"epoch_data_metadata", encrypted_root_key)?)?)?;
+        check_fingerprint(&root, ROOT_KEY, Some(root_fingerprint))?;
+        self.chain.push_front(Epoch { id: epoch_id.to_owned(), sequence, root: Box::new(root) });
+        Ok(())
+    }
+
+    /// Whether this epoch is known.
+    pub fn knows(&self, id: &str) -> bool {
+        self.chain.iter().any(|epoch| epoch.id == id)
+    }
+
+    /// The server's names of the known epochs, oldest first.
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.chain.iter().map(|epoch| epoch.id.as_str())
+    }
+
+    pub(crate) fn newest(&self) -> Option<(&str, u64, &[u8; 32])> {
+        self.chain.back().map(|epoch| (epoch.id.as_str(), epoch.sequence, &**epoch.root))
+    }
+
+    /// For keeping: every epoch's name, number and root, oldest first.
+    pub(crate) fn parts(&self) -> impl Iterator<Item = (&str, u64, &[u8; 32])> {
+        self.chain.iter().map(|epoch| (epoch.id.as_str(), epoch.sequence, &**epoch.root))
+    }
+
+    /// From what [`Self::parts`] gave.
+    pub(crate) fn from_parts(parts: Vec<(String, u64, Zeroizing<[u8; 32]>)>) -> Result<Self, Error> {
+        let mut chain: VecDeque<Epoch> = VecDeque::new();
+        for (id, sequence, root) in parts {
+            check_id(&id)?;
+            if chain.back().is_some_and(|last| last.sequence.checked_add(1) != Some(sequence)) {
+                return Err(Error::Mismatch);
+            }
+            chain.push_back(Epoch { id, sequence, root: Box::new(root) });
+        }
+        if chain.is_empty() || chain.len() > MAX_EPOCHS { Err(Error::Malformed) } else { Ok(Self { chain }) }
+    }
+
     /// Add the epoch after the newest one, with the virtual device's storage key.
     pub fn add_newer(&mut self, device: &VirtualDevice, step: &NewerEpoch<'_>) -> Result<(), Error> {
+        self.add_newer_with(device.storage_key(), step)
+    }
+
+    pub(crate) fn add_newer_with(&mut self, storage: &PrivateKey, step: &NewerEpoch<'_>) -> Result<(), Error> {
         let from = self.chain.back().ok_or(Error::UnknownEpoch)?;
         self.check_step(from, step.from_epoch_id, step.epoch_id)?;
         check_fingerprint(&from.root, ROOT_KEY, step.from_root_fingerprint)?;
@@ -118,7 +176,7 @@ impl Epochs {
 
         let aad = format!("epoch__{}", step.sequence);
         let entropy = envelope::open_entropy(
-            device.storage_key(),
+            storage,
             step.sender_auth_public,
             &psk,
             aad.as_bytes(),
@@ -179,7 +237,7 @@ pub(crate) fn fingerprint(key: &[u8; 32], name: &str) -> Result<String, Error> {
     Ok(STANDARD.encode(short))
 }
 
-fn check_fingerprint(key: &[u8; 32], name: &str, expected: Option<&str>) -> Result<(), Error> {
+pub(crate) fn check_fingerprint(key: &[u8; 32], name: &str, expected: Option<&str>) -> Result<(), Error> {
     let Some(expected) = expected else { return Ok(()) };
     let actual = fingerprint(key, name)?;
     if bool::from(actual.as_bytes().ct_eq(expected.as_bytes())) { Ok(()) } else { Err(Error::Mismatch) }

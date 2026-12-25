@@ -1,8 +1,8 @@
 //! Messages the owner's own devices wrote to the mailbox, with their reactions, edits and
 //! unsends.
 //!
-//! Not read: sender-written copies (version 1.1 "sender backups"), the older MIME-like echo
-//! documents, and records stored unencrypted.
+//! Sender-written copies are opened in [`crate::copies`]. Not read: the older MIME-like echo
+//! documents.
 
 use core::fmt;
 
@@ -103,14 +103,14 @@ impl fmt::Debug for Message {
     }
 }
 
-/// A decrypted `BackupMessage`.
-struct Backup {
-    sender_id: String,
-    message_id: String,
-    timestamp_ms: u64,
+/// A decrypted `BackupMessage`, whichever way it was stored.
+pub struct Opened {
+    pub(crate) sender_id: String,
+    pub(crate) message_id: String,
+    pub(crate) timestamp_ms: u64,
     /// The `MessageApplication` bytes. `None` for an event, an admin note or a transformed
     /// message, which are not read.
-    application: Option<Zeroizing<Vec<u8>>>,
+    pub(crate) application: Option<Zeroizing<Vec<u8>>>,
 }
 
 impl Epochs {
@@ -152,21 +152,33 @@ pub(crate) fn message_key(
     Ok(key)
 }
 
+impl Opened {
+    /// What is inside must fit the record and the chat.
+    pub(crate) fn check(&self, thread: &Thread<'_>, timestamp_ms: u64) -> Result<(), Error> {
+        // In a one-to-one chat only its two people can have written.
+        let stranger = !thread.is_group && self.sender_id != thread.owner_id && self.sender_id != thread.id;
+        if stranger || self.timestamp_ms != timestamp_ms { Err(Error::Mismatch) } else { Ok(()) }
+    }
+}
+
+/// A record the mailbox holds unencrypted.
+pub fn open_unencrypted(thread: &Thread<'_>, timestamp_ms: u64, bytes: &[u8]) -> Result<Opened, Error> {
+    let backup = parse_backup(bytes)?;
+    backup.check(thread, timestamp_ms)?;
+    Ok(backup)
+}
+
 /// Decrypt one stanza and check that what is inside fits the record and the chat.
-fn open_stanza(epochs: &Epochs, thread: &Thread<'_>, stanza: &Stanza<'_>) -> Result<Backup, Error> {
+pub fn open_stanza(epochs: &Epochs, thread: &Thread<'_>, stanza: &Stanza<'_>) -> Result<Opened, Error> {
     let root = epochs.root(stanza.epoch_id, stanza.sequence)?;
     let key = message_key(root, stanza.sequence, stanza.version, thread.id)?;
     let aad = format!("message_thread_{}", thread.id);
     let backup = parse_backup(&envelope::open(&key, aad.as_bytes(), stanza.ciphertext)?)?;
-    // In a one-to-one chat only its two people can have written.
-    let stranger = !thread.is_group && backup.sender_id != thread.owner_id && backup.sender_id != thread.id;
-    if stranger || backup.timestamp_ms != stanza.timestamp_ms {
-        return Err(Error::Mismatch);
-    }
+    backup.check(thread, stanza.timestamp_ms)?;
     Ok(backup)
 }
 
-fn parse_backup(bytes: &[u8]) -> Result<Backup, Error> {
+pub(crate) fn parse_backup(bytes: &[u8]) -> Result<Opened, Error> {
     let bad = |_| Error::Malformed;
     let mut reader = Reader::new(bytes, Limits::default()).map_err(bad)?;
     let (mut metadata, mut payload) = (None, None);
@@ -195,7 +207,7 @@ fn parse_backup(bytes: &[u8]) -> Result<Backup, Error> {
     if message_id.is_empty() || message_id.len() > MAX_MESSAGE_ID {
         return Err(Error::Malformed);
     }
-    Ok(Backup {
+    Ok(Opened {
         sender_id: sender_id.to_owned(),
         message_id: message_id.to_owned(),
         timestamp_ms: timestamp.and_then(|t| u64::try_from(t).ok()).ok_or(Error::Malformed)?,
@@ -227,6 +239,14 @@ pub fn open_record(epochs: &Epochs, thread: &Thread<'_>, record: &Record<'_>) ->
         return Err(Error::Malformed);
     }
     let parent = open_stanza(epochs, thread, &record.message)?;
+    assemble(parent, record.supplements.iter().map(|stanza| open_stanza(epochs, thread, stanza)))
+}
+
+/// A message from its opened parts, by the rules of [`open_record`].
+pub fn assemble(
+    parent: Opened,
+    supplements: impl IntoIterator<Item = Result<Opened, Error>>,
+) -> Result<Message, Error> {
     let (application, content) = match &parent.application {
         Some(bytes) => decode(bytes)?,
         None => (ApplicationMeta::default(), Content::Unsupported("backup")),
@@ -243,8 +263,8 @@ pub fn open_record(epochs: &Epochs, thread: &Thread<'_>, record: &Record<'_>) ->
     };
 
     let mut changes = Vec::new();
-    for stanza in record.supplements {
-        let opened = open_stanza(epochs, thread, stanza).and_then(|backup| {
+    for opened in supplements {
+        let opened = opened.and_then(|backup| {
             let content = backup.application.as_ref().map(|bytes| decode(bytes)).transpose()?;
             Ok((backup.timestamp_ms, backup.sender_id, content))
         });

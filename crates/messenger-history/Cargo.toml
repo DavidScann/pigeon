@@ -11,9 +11,15 @@ messenger-signal = { path = "../messenger-signal" }
 messenger-protocol = { path = "../messenger-protocol" }
 aes-gcm = "=0.10.3"
 base64 = "=0.22.1"
+curve25519-dalek = { version = "=5.0.0", features = ["zeroize"] }
+hkdf = "=0.13.0"
+hmac = "=0.13.0"
+# The receiving half of the post-quantum key agreement in sender-written copies.
+ml-kem = { version = "=0.3.8", default-features = false, features = ["zeroize"] }
+rand = "=0.8.8"
+# Signature checks and PBKDF2. Already built for the app through rustls.
+ring = "0.17"
+sha2 = "=0.11.3"
+serde_json = "1.0"
 subtle = "2.6"
 zeroize = "=1.9.2"
-
-[dev-dependencies]
-rand = "=0.8.8"
-sha2 = "=0.11.3"

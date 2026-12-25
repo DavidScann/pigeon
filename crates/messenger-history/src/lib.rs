@@ -19,19 +19,30 @@
 use core::fmt;
 
 mod code;
+mod copies;
 mod device;
+mod enrol;
 mod envelope;
 mod epoch;
 mod message;
+mod pin;
+mod vault;
 #[cfg(test)]
 mod testing;
+#[cfg(test)]
+mod vector_tests;
 
 pub use code::RecoveryKey;
+pub use copies::{Copy, KeyMaker, MessageKey, SealedKey, open_copy};
 pub use device::{EncryptedSecrets, VirtualDevice};
+pub use enrol::{Enrolment, Member};
 pub use epoch::{Epochs, MAX_EPOCHS, NewerEpoch, OlderEpoch};
 pub use message::{
-    EncryptionVersion, MAX_SUPPLEMENTS, Message, PersonReaction, Record, Stanza, Thread, open_record,
+    EncryptionVersion, MAX_SUPPLEMENTS, Message, PersonReaction, Record, Stanza, Opened, Thread, assemble, open_record, open_stanza,
+    open_unencrypted,
 };
+pub use pin::{PinKeys, PinLogin};
+pub use vault::{answer_is_signed, recovery_code, vouched_for};
 
 /// Why something could not be read. No variant carries any input, key or identifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +55,8 @@ pub enum Error {
     Mismatch,
     /// A version this crate does not read.
     Unsupported,
+    /// The PIN is not the one the vault was set with.
+    WrongPin,
     /// The epoch is not among those known so far.
     UnknownEpoch,
 }
@@ -55,6 +68,7 @@ impl fmt::Display for Error {
             Self::Decrypt => "history data did not decrypt",
             Self::Mismatch => "history data does not agree with itself",
             Self::Unsupported => "unsupported history version",
+            Self::WrongPin => "wrong PIN",
             Self::UnknownEpoch => "unknown history epoch",
         })
     }
