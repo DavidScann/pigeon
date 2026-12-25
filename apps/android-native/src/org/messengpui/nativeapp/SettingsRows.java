@@ -17,7 +17,7 @@ import java.util.List;
 final class SettingsRows {
     enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, SOUNDS, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
             CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, BLOCKED, RESTRICTED, DELIVERY, OWN_LINK,
-            OWN_ACTIVE, SEE_ACTIVE, VERSION, SETTINGS }
+            OWN_ACTIVE, SEE_ACTIVE, RESTORE, VERSION, SETTINGS }
 
     /** Also the titles of the screens these two rows open. */
     static final String BLOCKED_ROW = "Blocked", RESTRICTED_ROW = "Restricted profiles",
@@ -159,6 +159,7 @@ final class SettingsRows {
         if (facts.account && facts.lists && open) {
             privacy.add(row(Id.BLOCKED, BLOCKED_ROW, "", true));
             privacy.add(row(Id.RESTRICTED, RESTRICTED_ROW, "", true));
+            privacy.add(row(Id.RESTORE, RestoreHistory.TITLE, RestoreHistory.ROW_NOTE, true));
         }
         if (facts.account && open) {
             privacy.add(row(Id.DELIVERY, DELIVERY_ROW, DELIVERY_NOTE, true));

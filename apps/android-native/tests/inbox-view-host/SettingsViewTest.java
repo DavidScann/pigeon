@@ -41,6 +41,8 @@ public final class SettingsViewTest {
         logOutAsksFirst();
         theAccountsActiveStatus();
         turningActiveStatusOffAsksFirst();
+        restoreShowsEachStage();
+        thePinIsAskedAboutAndCleared();
         darkModeIsPutOverTheActivity();
         wiring(Paths.get(args[0]));
         System.out.println("PASS " + assertions + " settings view assertions.");
@@ -250,6 +252,91 @@ public final class SettingsViewTest {
         check(asked[0] == 0 && !question.isShowing(), "Cancel does nothing");
         ActiveStatusQuestion.show(new AlertDialog.Builder(new Context()), () -> asked[0]++).answerForTest(true);
         check(asked[0] == 1, "Turn off changes once");
+    }
+
+    private static final class Storage implements RestoreView.Host {
+        String[] state = {"0", "", ""};
+        boolean starts = true;
+        final List<String> events = new ArrayList<>();
+        byte[] given;
+        Runnable confirmed;
+        String message;
+        @Override public String[] state() { return state; }
+        @Override public boolean start(int step, byte[] pin) {
+            events.add(step + ":" + new String(pin, StandardCharsets.US_ASCII));
+            given = pin;
+            if (starts) state = new String[] {"1", "", ""};
+            return starts;
+        }
+        @Override public void ask(String title, String message, Runnable confirmed) {
+            this.message = title + " " + message;
+            this.confirmed = confirmed;
+        }
+        void is(int stage, String tries, String why) { state = new String[] {"" + stage, tries, why}; }
+    }
+
+    private static void restoreShowsEachStage() {
+        Storage storage = new Storage();
+        RestoreView view = new RestoreView(new LinearLayout(new Context()), Palette.LIGHT, storage);
+        view.open();
+        check(storage.events.equals(Arrays.asList("0:")), "opening only looks the storage up");
+        check(view.line.getText().toString().startsWith("Checking"), "it says so");
+        check(view.pin.getVisibility() == View.GONE && view.button.getVisibility() == View.GONE, "nothing to press");
+        String[][] stages = {
+            {"2", "9", "9 PIN tries are left.", "Restore now"}, {"3", "", "Chat history can be restored", ""},
+            {"4", "", "This account has no secure storage", ""}, {"5", "", "Your secure storage has no PIN", ""},
+            {"6", "3", "3 PIN tries are left. This app stops here", ""}, {"7", "8", "Incorrect PIN. 8", "Restore now"},
+            {"8", "", "Messenger did not confirm", "Try again"}, {"9", "", "Couldn\u2019t restore your chats.", "Try again"}};
+        for (String[] stage : stages) {
+            storage.is(Integer.parseInt(stage[0]), stage[1], "");
+            check(!view.refresh(), "no step is running");
+            check(view.line.getText().toString().startsWith(stage[2]), stage[0] + ": " + view.line.getText());
+            check(stage[3].contentEquals(view.button.getText()), "its button");
+            check((view.pin.getVisibility() == View.VISIBLE) == (stage[0].equals("2") || stage[0].equals("7")), "the PIN");
+        }
+        storage.is(8, "", "no answer");
+        view.refresh();
+        view.button.performClick();
+        check(storage.events.get(1).equals("2:") && storage.confirmed == null, "a kept request is sent again as it was");
+        check(view.refresh() && view.line.getText().toString().startsWith("Restoring"), "a change is running");
+        storage.state = null;
+        view.refresh();
+        check(RestoreHistory.OFFLINE.contentEquals(view.line.getText()), "no session");
+        check(RestoreHistory.read(new String[] {"12", "", ""}) == null && RestoreHistory.read(new String[] {"x", "", ""}) == null,
+                "an unknown stage offers nothing");
+    }
+
+    private static void thePinIsAskedAboutAndCleared() {
+        Storage storage = new Storage();
+        storage.is(2, "9", "");
+        RestoreView view = new RestoreView(new LinearLayout(new Context()), Palette.LIGHT, storage);
+        view.open();
+        check(storage.events.isEmpty() && !view.button.isEnabled(), "a PIN is needed");
+        for (String bad : new String[] {"12345", "1234567", "12345a"}) {
+            view.pin.setText(bad);
+            check(!view.button.isEnabled(), "not a PIN");
+        }
+        view.pin.setText("123457");
+        check(view.button.isEnabled(), "six digits");
+        view.button.performClick();
+        check(storage.events.isEmpty() && storage.message.contains("one of your 9 PIN tries")
+                && storage.message.contains("remove it again"), "it asks and names both costs");
+        storage.confirmed.run();
+        check(storage.events.equals(Arrays.asList("1:123457")), "sent once");
+        check(view.pin.getText().length() == 0 && Arrays.equals(storage.given, new byte[6]), "and cleared");
+        storage.confirmed.run();
+        check(storage.events.size() == 1, "an old answer sends nothing");
+
+        storage.is(7, "8", "");
+        view.refresh();
+        view.pin.setText("123457");
+        storage.starts = false;
+        view.button.performClick();
+        storage.confirmed.run();
+        check(RestoreHistory.NOT_STARTED.contentEquals(view.line.getText()), "a refused PIN is not tried twice");
+        view.pin.setText("765432");
+        view.clear();
+        check(view.pin.getText().length() == 0 && !view.pin.isSaveEnabled(), "leaving clears it");
     }
 
     private static void darkModeIsPutOverTheActivity() {

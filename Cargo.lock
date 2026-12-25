@@ -3316,10 +3316,12 @@ name = "messenger-android"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "base64 0.22.1",
  "flate2",
  "jni",
  "messenger-core",
  "messenger-e2ee",
+ "messenger-history",
  "messenger-protocol",
  "rand 0.8.8",
  "serde",

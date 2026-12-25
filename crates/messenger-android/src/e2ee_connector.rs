@@ -452,6 +452,12 @@ impl E2eeControl {
         Self { commands: Mutex::new(VecDeque::new()), stop: AtomicBool::new(false), finished: AtomicBool::new(false),
             store: Mutex::new(None), group_notes: Mutex::default() }
     }
+
+    /// Where the chat keys are kept, once the encrypted client opened it.
+    pub(crate) fn chat_store(&self) -> Option<EncryptedFileStore> { lock(&self.store).clone() }
+
+    #[cfg(test)]
+    pub(crate) fn set_chat_store(&self, store: EncryptedFileStore) { *lock(&self.store) = Some(store); }
 }
 
 impl Shared {
@@ -2077,6 +2083,7 @@ fn run(start: E2eeStart, shared: &Shared) {
     };
     drop(key);
     *lock(&shared.e2ee.store) = Some(store.clone());
+    shared.load_restore();
     // A wrong key or a damaged file stops here. Nothing is regenerated and nothing is saved.
     let mut state = match load_state(&store, account_id) {
         Ok(Some(state)) => state,
@@ -2334,6 +2341,36 @@ fn descriptor_of(message: &IncomingMessage) -> Option<Zeroizing<Vec<u8>>> {
     let payload = &media.transport_payload;
     (usable_id(&message.message_id) && !payload.is_empty() && payload.len() <= media::MAX_DESCRIPTOR)
         .then(|| Zeroizing::new([mark, payload].concat()))
+}
+
+/// What is kept beside a message's row to fetch its file or its card's picture.
+pub(crate) fn files_of(message: &IncomingMessage) -> Option<(String, Zeroizing<Vec<u8>>)> {
+    let file = descriptor_of(message).or_else(|| match web_connector::cards::sealed(&message.content) {
+        Some((_, Some(preview))) if usable_id(&message.message_id) => Some(Zeroizing::new(preview.to_vec())),
+        _ => None,
+    })?;
+    Some((message.message_id.clone(), file))
+}
+
+/// Saves messages from the account's secure storage and returns how many are new. An old
+/// message says nothing about what the chat's disappearing setting is now.
+pub(crate) fn persist_restored(shared: &Shared, store: &mut InboxStore, account: &str, mut incoming: Incoming,
+    files: &std::collections::HashMap<String, Zeroizing<Vec<u8>>>) -> Result<usize, (&'static str, &'static str)> {
+    incoming.chat_timers.clear();
+    if incoming.is_empty() { return Ok(0); }
+    let saved = save_incoming(store, account, &mut 0, incoming)?;
+    for (id, file) in files {
+        // Erased again inside when the row is gone or was unsent.
+        let row = store.message(id).ok().flatten().is_some();
+        if row && shared.save_descriptor(store, id, file).is_err() {
+            lock(&shared.status).e2ee.note_detail("storage: attachment unavailable");
+        }
+    }
+    e2ee_poll_votes::count(shared, store, account, &saved.polls, &saved.votes, &saved.changes, &saved.outcomes);
+    lock(&shared.status).redraw();
+    let attached = saved.changes.iter().zip(&saved.outcomes)
+        .filter(|(change, outcome)| **outcome == ChangeOutcome::Applied && matches!(change, InboxChange::Attachment { .. })).count();
+    Ok(saved.inserted + attached + usize::from(saved.lined))
 }
 
 /// Pumps one connection until it closes, saving what arrives.

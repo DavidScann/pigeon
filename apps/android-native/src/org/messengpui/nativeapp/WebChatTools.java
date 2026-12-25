@@ -1175,6 +1175,16 @@ final class WebChatTools implements NativeInboxView.Features {
                 : NativeHistory.askNative(session, thread, shownMs);
     }
 
+    @Override public long askSealed(String thread, long shownMs) {
+        long session = handle();
+        return session == 0 ? NativeHistory.UNAVAILABLE : NativeRestore.askNative(session, thread, shownMs);
+    }
+
+    @Override public long sealedState(String thread) {
+        long session = handle();
+        return session == 0 ? NativeHistory.UNAVAILABLE : NativeRestore.olderNative(session, thread);
+    }
+
     /** The session of the last server search made here, or 0 before one. */
     private long searchedOn;
 

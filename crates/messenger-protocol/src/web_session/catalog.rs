@@ -240,6 +240,11 @@ pub(super) fn data(body: &[u8]) -> Option<Scrubbed> {
     data.is_object().then(|| Scrubbed(data))
 }
 
+/// The `data` of an answer whose reader is elsewhere.
+pub fn answer_data(body: &[u8]) -> Option<Value> {
+    data(body).map(|mut data| std::mem::take(&mut data.0))
+}
+
 /// What kind of answer a read got, for a log line: never a value of it.
 pub fn answer_kind(body: &[u8]) -> &'static str {
     if body.len() > MAX_ANSWER_BYTES {

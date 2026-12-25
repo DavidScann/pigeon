@@ -5,7 +5,7 @@ use base64::{Engine, engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD}};
 use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use messenger_protocol::e2ee_message::{
     MediaKind, MediaStub,
-    wire::{Limits, Reader, Writer},
+    wire::{self, Limits, Reader, Writer},
 };
 use messenger_signal::kdf::{hkdf_sha256, hmac_sha256};
 use rand::{RngCore, rngs::OsRng};
@@ -181,6 +181,34 @@ fn poster(payload: &[u8]) -> Option<Descriptor<'_>> {
         return None;
     }
     Some(Descriptor { key, hash, encrypted_hash, path })
+}
+
+/// The same descriptor with the path of a newer address of its file. `None` when the
+/// descriptor or the address is not one that could be fetched.
+pub fn with_address(payload: &[u8], address: &str) -> Option<Vec<u8>> {
+    let url = Url::parse(address).ok().filter(|url| url.scheme() == "https" && url.host_str().is_some_and(cdn))?;
+    let path = &match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_owned(),
+    };
+    descriptor(payload)?;
+    fn put(data: &[u8], way: &[u32], path: &str) -> Option<Vec<u8>> {
+        let mut reader = Reader::new(data, Limits::default()).ok()?;
+        let mut out = Writer::new();
+        while let Some(f) = reader.next_field().ok()? {
+            match (f.value, way) {
+                (wire::Value::Bytes(_), [last]) if f.number == *last => { out.string(f.number, path); }
+                (wire::Value::Bytes(inner), [first, rest @ ..]) if f.number == *first => { out.bytes(f.number, &put(inner, rest, path)?); }
+                (wire::Value::Bytes(bytes), _) => { out.bytes(f.number, bytes); }
+                (wire::Value::Varint(v), _) => { out.uint64(f.number, v); }
+                (wire::Value::Fixed64(v), _) => { out.fixed64(f.number, v); }
+                (wire::Value::Fixed32(v), _) => { out.fixed32(f.number, v); }
+            }
+        }
+        Some(out.finish())
+    }
+    let fresh = put(payload, &[1, 1, 1, 4], path)?;
+    descriptor(&fresh).is_some().then_some(fresh)
 }
 
 /// Whether a saved video descriptor points at a still that can be fetched.
@@ -1278,6 +1306,35 @@ mod tests {
         let Content::Media(decoded) = decoded.content else { panic!("expected audio message") };
         assert_eq!(decoded.kind, Some(MediaKind::Audio));
         assert_eq!(decoded.voice_note, Some(true));
+    }
+
+    #[test]
+    fn a_newer_address_replaces_only_the_path() {
+        let wrap = |integral: &[u8]| {
+            let mut payload = integral.to_vec();
+            for _ in 0..3 {
+                let mut outer = Writer::new();
+                outer.bytes(1, &payload);
+                payload = outer.finish();
+            }
+            payload
+        };
+        let made = |path: &str| {
+            let mut integral = Writer::new();
+            integral.bytes(1, &[1; 32]);
+            integral.bytes(2, &[2; 32]);
+            integral.bytes(3, &[3; 32]);
+            integral.string(4, path);
+            integral.uint64(5, 1_700_000_000);
+            wrap(&integral.finish())
+        };
+        let old = made("/v/old.enc?oh=1");
+        assert_eq!(with_address(&old, "https://a.fbcdn.net/v/new.enc?oh=2&oe=3"), Some(made("/v/new.enc?oh=2&oe=3")));
+        assert_eq!(with_address(&old, "https://a.fbcdn.net/v/new.enc"), Some(made("/v/new.enc")));
+        for bad in ["", "/v/new.enc", "http://a.fbcdn.net/v/new.enc", "https://a.fbcdn.net.evil.test/v/new.enc"] {
+            assert_eq!(with_address(&old, bad), None, "{bad}");
+        }
+        assert_eq!(with_address(b"not a descriptor", "https://a.fbcdn.net/v/new.enc"), None);
     }
 
     #[test]

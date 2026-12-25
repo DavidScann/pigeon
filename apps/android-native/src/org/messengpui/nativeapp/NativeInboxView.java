@@ -234,6 +234,9 @@ final class NativeInboxView {
          */
         default long askOlder(String thread, long shownMs) { return NativeHistory.UNAVAILABLE; }
         default long olderState(String thread) { return NativeHistory.UNAVAILABLE; }
+        /** As the two above, for an encrypted chat, whose older messages are in the account's secure storage. */
+        default long askSealed(String thread, long shownMs) { return NativeHistory.UNAVAILABLE; }
+        default long sealedState(String thread) { return NativeHistory.UNAVAILABLE; }
         /** Whether the connection that brings new messages is up. */
         default boolean connected() { return false; }
         /** Short status under Chats while viewing a saved inbox without a live gateway. */
@@ -1279,8 +1282,16 @@ final class NativeInboxView {
         // The unread chats are the saved ones: opening that list asks Messenger for nothing.
         if (displayed.screen == Screen.THREADS)
             return displayed.list != ThreadList.UNREAD && !NativeInboxController.hasQueryText(query(displayed));
-        NativeInbox.Message thread = threadRow(displayed);
-        return thread == null || !thread.encrypted;
+        return true;
+    }
+
+    private boolean sealedOpen() {
+        NativeInbox.Message thread = displayed.screen == Screen.HISTORY ? threadRow(displayed) : null;
+        return thread != null && thread.encrypted;
+    }
+
+    private long askOlder(long shownMs) {
+        return sealedOpen() ? features.askSealed(olderThread(), shownMs) : features.askOlder(olderThread(), shownMs);
     }
 
     private String olderThread() {
@@ -1332,7 +1343,7 @@ final class NativeInboxView {
         if (!olderAsked && (gap || displayed.screen == Screen.HISTORY)
                 || gap && (state == NativeHistory.STORED || state == NativeHistory.LOADED)) {
             olderAsked = true;
-            older = features.askOlder(olderThread(), gap ? 0 : Long.MAX_VALUE);
+            older = askOlder(gap ? 0 : Long.MAX_VALUE);
         } else if (!gap && state == NativeHistory.FAILED) {
             olderAsked = false; // Coming back asks again.
         }
@@ -1342,12 +1353,16 @@ final class NativeInboxView {
 
     private ChatStart chatStart;
 
-    /** The head of a chat, once nothing older is saved or, in a plain chat, on the server. */
+    /**
+     * The head of a chat, once nothing older is saved or on the server. An encrypted chat of a phone that has
+     * not joined the secure storage has nothing more to show, so its head is there at once.
+     */
     private void showStart() {
         NativeInboxController.Pane pane = displayed.active();
         NativeInbox.Message row = readOnly && features != null && displayed.screen == Screen.HISTORY ? threadRow(displayed) : null;
         if (row == null || !pane.loaded || pane.nextCursor != null || pane.rows.isEmpty()
-                || !row.encrypted && (older & 7) != NativeHistory.COMPLETE) {
+                || (older & 7) != NativeHistory.COMPLETE
+                        && !(row.encrypted && (older & 7) == NativeHistory.UNAVAILABLE)) {
             adapter.start(null);
             return;
         }
@@ -1368,7 +1383,7 @@ final class NativeInboxView {
         if (again) olderAsked = false;
         else if (olderAsked && serverHasOlder()) {
             boolean waiting = (older & 7) == NativeHistory.LOADING;
-            older = features.olderState(olderThread());
+            older = sealedOpen() ? features.sealedState(olderThread()) : features.olderState(olderThread());
             growing |= waiting && (older & 7) == NativeHistory.LOADED;
         }
         showNotice();
@@ -2818,7 +2833,7 @@ final class NativeInboxView {
         else if (displayed.screen == Screen.SEARCH && displayed.server != null
                 && displayed.server.status == ServerSearch.Status.FAILED) askServer();
         else if (olderRefused()) {
-            older = features.askOlder(olderThread(), 0);
+            older = askOlder(0);
             showNotice();
         }
         else controller.refreshUpdates(displayed, null);

@@ -285,6 +285,16 @@ impl InboxStore {
         name_of(&self.connection, account, thread)
     }
 
+    /// The time of the oldest saved message of a chat.
+    pub fn oldest_message_ms(&self, account: &str, thread: &str) -> Result<Option<u64>, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        valid_id(thread)?;
+        let oldest: Option<i64> = self.connection
+            .prepare_cached("SELECT min(timestamp_ms) FROM inbox_messages WHERE thread_id=?1 AND timestamp_ms>0")?
+            .query_row([thread], |r| r.get(0))?;
+        Ok(oldest.and_then(|ms| u64::try_from(ms).ok()))
+    }
+
     /// The person deletes the encrypted chat `thread` from this device, up to its newest message.
     /// `None`, with nothing changed, where [`InboxStore::sealed_name`] is.
     pub fn delete_sealed_thread(&mut self, account: &str, thread: &str)

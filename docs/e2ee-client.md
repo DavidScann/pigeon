@@ -386,15 +386,38 @@ The web-session thread starts the client on its own thread once the bootstrap pa
 
 ## Restored history (`messenger-history`)
 
-An offline library for reading the owner's own encrypted history with the
-owner's own recovery code. **Nothing uses it:** the app does not link it, and it
-has no networking, storage, device registration or PIN handling. It has only
-been tested against a sealer of our own, never against Messenger.
+Reads the owner's own encrypted history from the account's secure storage.
+**Unverified live:** only the first lookup (a backup exists, with a PIN) was
+seen on a real account. The rest was tested against a made-up server and a
+sealer of our own.
+
+**Settings → Restore chat history** (`RestoreScreen.java`, `RestoreView.java`,
+`RestoreHistory.java`; `web_connector/restore.rs`) goes through these steps:
+
+1. Opening the screen looks up the backup and the PIN tries left. Changes nothing.
+2. The person enters the six-digit PIN and agrees to a question that names both
+   costs. The vault counts a try as a login starts, so the app refuses with three
+   or fewer left, or when the number is not given, and never sends a refused PIN
+   again. The PIN is cleared from the box and the buffers after use; it is not
+   saved, and the screen is kept out of screenshots.
+3. The app makes the keys of a new device, seals them on the phone
+   (`media-<account>-history-device-v1`, erased on sign-out) and only then asks to
+   join. **This adds a device to the secure storage, and the app cannot remove it.**
+   Without an answer the same request can be sent again; it is never repeated by itself.
+4. From then on, scrolling to the oldest saved message of an encrypted chat asks for
+   pages of 50 (up to six in a row until one brings something new). Restored messages
+   are saved like received ones, without a notification or read mark. A message already
+   here keeps what it has, and one whose disappearing time has passed is skipped.
+
+It never resets a PIN, deletes a code, turns secure storage off or uploads a backup.
+Whether old attachments still download is unknown. "Echo" records, an older text form,
+are counted in the status detail and not shown.
 
 It reads version 2 recovery codes, the virtual device's sealed secrets, the
 epoch chain in both directions, and messages the owner's devices wrote
 (encryption versions 0, 2, 3 and 4) with their reactions, edits and unsends.
-It does not read sender backups, echo documents, unencrypted records or media.
+It also reads the copies a sender's own device wrote. It does not read echo
+documents or unencrypted records.
 Sources and gaps are listed in
 `orchestration/2026-12-20-daily-driver/reports/N28.md`.
 

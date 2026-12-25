@@ -214,7 +214,7 @@ pub(super) fn new_heads(store: &InboxStore, account: &str, records: &[Record], i
 }
 
 impl Shared {
-    fn history_changed(&self) {
+    pub(super) fn history_changed(&self) {
         lock(&self.status).history += 1;
     }
 

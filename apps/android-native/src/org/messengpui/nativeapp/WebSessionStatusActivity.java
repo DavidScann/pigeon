@@ -71,6 +71,7 @@ public final class WebSessionStatusActivity extends Activity {
     /** This account's switches are offered in Settings. See {@link #showSwitch}. */
     private boolean switchesShown;
     private SettingsScreen settings;
+    private RestoreScreen restoring;
     private AlertDialog logOutQuestion, activeQuestion;
     /** A change of the account's Active Status is on its way. */
     private boolean activeBusy;
@@ -519,6 +520,7 @@ public final class WebSessionStatusActivity extends Activity {
     }
 
     private void closeSettings() {
+        if (restoring != null) restoring.dismiss();
         if (settings != null) settings.dismiss();
     }
 
@@ -588,6 +590,7 @@ public final class WebSessionStatusActivity extends Activity {
                 case SOUNDS: openNotificationSettings(); break;
                 case BLOCKED: if (openChatTools()) chatTools.showBlocked(); break;
                 case RESTRICTED: if (openChatTools()) chatTools.showRestricted(thread -> openFromSettings(thread)); break;
+                case RESTORE: openRestore(); break;
                 case DELIVERY: ChatLinks.open(WebSessionStatusActivity.this, SettingsRows.DELIVERY_PAGE); break;
                 case OWN_LINK: if (openChatTools()) chatTools.showOwnLink(); break;
                 case CONNECTION: showConnection(); break;
@@ -632,6 +635,12 @@ public final class WebSessionStatusActivity extends Activity {
         }
 
         @Override public void dark(DarkMode.Choice choice) { DarkMode.apply(WebSessionStatusActivity.this, choice); }
+    }
+
+    private void openRestore() {
+        if (restoring != null || signedOut || accountId == null || MessengerSyncState.signingOut) return;
+        restoring = new RestoreScreen(this, palette, () -> restoring = null);
+        restoring.show();
     }
 
     /** Settings can be over the connection page, where no chat list is up: these rows need its tools. */

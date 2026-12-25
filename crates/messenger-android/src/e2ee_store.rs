@@ -110,6 +110,13 @@ impl EncryptedFileStore {
         Self {path:self.path.with_file_name(&name),account:name,key:self.key.clone()}
     }
 
+    /// This phone's place in the account's secure storage, or the request to get one. Named so
+    /// that signing out erases it with the media.
+    pub(crate) fn history_device(&self) -> Self {
+        let name = format!("media-{}-history-device-v1", self.account);
+        Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone() }
+    }
+
     /// Neither a thread ID nor the route becomes a path component. The name also
     /// binds the sealed contents to this specific account, route and conversation.
     #[cfg(any(target_os = "android", feature = "host-jni", test))]

@@ -923,4 +923,4 @@ mod jni_boundary {
 
 #[cfg(test)]
 #[path = "catalog/tests.rs"]
-mod tests;
+pub(super) mod tests;

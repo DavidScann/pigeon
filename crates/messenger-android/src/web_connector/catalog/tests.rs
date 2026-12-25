@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 const ACCOUNT: &str = "100000000000001";
 
-fn session() -> GraphqlSession {
+pub(in crate::web_connector) fn session() -> GraphqlSession {
     let cookies = WebSessionCookies::from_cookie_header(&format!(
         "c_user={ACCOUNT}; xs=synthetic-xs; datr=synthetic-datr"
     ))
@@ -26,23 +26,23 @@ fn session() -> GraphqlSession {
 
 /// Answers from a queue and keeps the body of each request.
 #[derive(Clone, Default)]
-struct Server {
+pub(in crate::web_connector) struct Server {
     answers: Arc<Mutex<VecDeque<(u16, Value)>>>,
     asked: Arc<Mutex<Vec<String>>>,
 }
 
 impl Server {
-    fn answer(&self, data: Value) {
+    pub(in crate::web_connector) fn answer(&self, data: Value) {
         lock(&self.answers).push_back((200, json!({"data": data})));
     }
 
-    fn asked(&self) -> Vec<String> {
+    pub(in crate::web_connector) fn asked(&self) -> Vec<String> {
         lock(&self.asked).clone()
     }
 }
 
 impl Server {
-    fn post(&self, request: &GraphqlRequest) -> Option<HttpResponse> {
+    pub(in crate::web_connector) fn post(&self, request: &GraphqlRequest) -> Option<HttpResponse> {
         lock(&self.asked).push(String::from_utf8(request.body().to_vec()).unwrap());
         let (status, body) = lock(&self.answers).pop_front()?;
         Some(HttpResponse {

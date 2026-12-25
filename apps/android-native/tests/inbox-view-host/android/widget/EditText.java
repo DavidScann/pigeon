@@ -23,6 +23,7 @@ public class EditText extends TextView {
     }
 
     public void setInputType(int type) {}
+    public void setFilters(android.text.InputFilter[] filters) {}
     public android.view.inputmethod.InputConnection onCreateInputConnection(
             android.view.inputmethod.EditorInfo info) { return null; }
     /** The last menu item that reached the box itself. */

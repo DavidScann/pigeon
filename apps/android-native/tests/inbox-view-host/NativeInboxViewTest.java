@@ -3150,6 +3150,11 @@ public final class NativeInboxViewTest {
             return answer;
         }
         public long olderState(String thread) { return answer; }
+        public long askSealed(String thread, long shownMs) {
+            asked.add("sealed " + thread + "|" + (shownMs == Long.MAX_VALUE ? "look" : "" + shownMs));
+            return answer;
+        }
+        public long sealedState(String thread) { return answer; }
         void expect(String... calls) {
             check(Arrays.asList(calls).equals(new java.util.ArrayList<>(asked)), "asked " + asked);
             asked.clear();
@@ -3463,6 +3468,50 @@ public final class NativeInboxViewTest {
         }
     }
 
+    private static void restoredMessagesLoadInAnEncryptedChat() {
+        OlderFeatures server = new OlderFeatures();
+        NativeInbox.Message chat = new NativeInbox.Message("s1", "sealed", "peer", "sample", 100,
+                null, NativeInbox.Activity.EMPTY, "Synthetic chat", true, 0);
+        try (Inbox h = signedIn(server)) {
+            h.complete(null, null, page(null, chat, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            // Not joined: nothing older can come, and it is not asked again.
+            server.answer = NativeHistory.UNAVAILABLE;
+            h.complete("sealed", null, page(null, sequence("sealed", 100, 40)));
+            scroll(h, 0, 0);
+            check(!server.asked.isEmpty() && server.asked.stream().allMatch(call -> call.startsWith("sealed ")),
+                    "an encrypted chat is never asked for on the plain way: " + server.asked);
+            server.asked.clear();
+            scroll(h, 1, 0);
+            scroll(h, 0, 0);
+            server.expect();
+            check(h.status.getVisibility() == View.GONE, "and says nothing");
+
+            // The phone joins while the chat is open.
+            server.answer = NativeHistory.STORED;
+            h.view.refreshOlder(false);
+            server.answer = NativeHistory.LOADING;
+            scroll(h, 0, 0);
+            server.expect("sealed sealed|0");
+            h.notice("Loading older messages\u2026");
+            server.answer = NativeHistory.LOADED;
+            h.view.refreshOlder(false);
+            h.rows.runPosted();
+            h.drain();
+            h.complete("sealed", null, page(null, sequence("sealed", 100, 60)));
+            check(h.adapter.getCount() >= 60, "restored messages join the list");
+            server.asked.clear();
+            server.answer = NativeHistory.FAILED;
+            scroll(h, 0, 0);
+            action(h.retry, true);
+            server.asked.clear();
+            server.answer = NativeHistory.LOADING;
+            h.retry.performClick();
+            server.expect("sealed sealed|0");
+        } finally { senderForNext = null; featuresForNext = null; }
+    }
+
     private static void holesFillBeforeTheyAreReached() {
         OlderFeatures server = new OlderFeatures();
         String chat = SECOND.threadId;
@@ -3618,18 +3667,6 @@ public final class NativeInboxViewTest {
             scroll(h, 19, 0);
             h.rows.runPosted();
             server.expect();
-        }
-        // An encrypted chat has no older messages on the server.
-        try (Inbox h = signedIn(server)) {
-            NativeInbox.Message sealed = new NativeInbox.Message("s", "77", "peer", "sample", 5, null,
-                    NativeInbox.Activity.EMPTY, "Name", true, -1);
-            h.complete(null, null, page(null, sealed));
-            h.row(0, null).performClick();
-            h.drain();
-            h.complete("77", null, page(null, sequence("77", 9, 3)));
-            scroll(h, 0, 0);
-            server.expect();
-            check(h.status.getVisibility() == View.GONE, "and says nothing about it");
         }
     }
 
@@ -5348,6 +5385,7 @@ public final class NativeInboxViewTest {
         backClosesThePanelFirst();
         linkCards();
         olderMessagesLoadWhileScrolling();
+        restoredMessagesLoadInAnEncryptedChat();
         holesFillBeforeTheyAreReached();
         newMessagesKeepTheReadersPlace();
         olderChatsLoadWhileScrolling();

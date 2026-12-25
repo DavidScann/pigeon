@@ -18,6 +18,7 @@ pub(crate) mod expiry;
 mod people;
 pub(crate) mod cards;
 mod history;
+pub(crate) mod restore;
 mod join;
 mod message_search;
 mod shared_media;
@@ -464,6 +465,8 @@ pub(crate) struct Shared {
     routes: Mutex<routes::Watches>,
     people: Mutex<people::Requests>,
     history: Mutex<history::Requests>,
+    restore: Mutex<restore::Restore>,
+    restore_ids: OnceLock<restore::Ids>,
     message_search: Mutex<message_search::Requests>,
     shared_media: Mutex<shared_media::Requests>,
     join: Mutex<join::Requests>,
@@ -492,7 +495,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwr
 impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
-            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), message_search: Mutex::default(), shared_media: Mutex::default(), join: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(), chat_pins: Mutex::default(), presence: Mutex::default(), full_contacts: Mutex::default(),
+            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), restore: Mutex::default(), restore_ids: OnceLock::new(), message_search: Mutex::default(), shared_media: Mutex::default(), join: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(), chat_pins: Mutex::default(), presence: Mutex::default(), full_contacts: Mutex::default(),
             e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), reads: OnceLock::new(), catalog: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default() }
     }
 
@@ -886,6 +889,10 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
         })));
     }
     let _ = shared.inbox.set((inbox.clone(),account.clone()));
+    if let Some(session) = bootstrap.page.messenger_web_init().and_then(|init| init.session_id()) {
+        let _ = shared.restore_ids.set(restore::Ids { session: Zeroizing::new(session.to_owned()),
+            app: bootstrap.page.current_user().app_id().to_owned() });
+    }
     let media_index = e2ee.as_ref().and_then(|(key,_)| {
         crate::e2ee_store::EncryptedFileStore::new(inbox.parent()?,&account,key).ok().map(|store|store.plain_links())
     });

@@ -265,6 +265,11 @@ impl DeviceState {
             .map(|device| Jid::messenger(self.account_id.to_string(), device))
     }
 
+    /// For joining the account's secure storage, where it vouches for the new device.
+    pub fn identity(&self) -> &IdentityKeyPair {
+        &self.identity
+    }
+
     pub fn identity_public(&self) -> &PublicKey {
         self.identity.public()
     }
