@@ -3,6 +3,7 @@ package org.messengpui.nativeapp;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
+import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -10,6 +11,8 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
@@ -56,7 +59,7 @@ final class EmojiPicker {
     private AlertDialog create() {
         LinearLayout column = new LinearLayout(activity);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setBackgroundColor(palette.background);
+        column.setPadding(0, dp(16), 0, dp(8));
         column.setFocusableInTouchMode(true);
         column.requestFocus();
         query = new EditText(activity);
@@ -97,14 +100,14 @@ final class EmojiPicker {
         empty.setPadding(dp(16), dp(24), dp(16), dp(24));
         empty.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         column.addView(empty, new LinearLayout.LayoutParams(-1,-2));
-        column.addView(grid, new LinearLayout.LayoutParams(-1,dp(320),1));
+        column.addView(grid, new LinearLayout.LayoutParams(-1,dp(400),1));
         sections = new EmojiGrid(activity, palette, density, new EmojiGrid.Listener() {
             @Override public void chosen(String emoji) { choose(emoji); }
             @Override public void tones(View cell, String[] choices) { offer(cell, choices); }
             @Override public void press(View view) { PressMark.round(view, palette); }
         });
         sections.recents(EmojiGlyphs.only(EmojiText.recents(store.getString(KEY, ""))));
-        column.addView(sections, new LinearLayout.LayoutParams(-1,dp(320),1));
+        column.addView(sections, new LinearLayout.LayoutParams(-1,dp(400),1));
         display(null, "");
         query.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -119,7 +122,8 @@ final class EmojiPicker {
                 }
             }
         });
-        dialog = new AlertDialog.Builder(activity).setView(column).setNegativeButton("Close", null).create();
+        dialog = new AlertDialog.Builder(activity).setView(column).create();
+        toBottom();
         dialog.setOnDismissListener(d -> {
             closed = true;
             ++generation;
@@ -138,6 +142,22 @@ final class EmojiPicker {
             return true;
         });
         return dialog;
+    }
+
+    /** A sheet from the bottom edge, as the attachment choices are: a tap beside it or Back closes it. */
+    private void toBottom() {
+        // Made first: making it sets the window's own size, over any asked for before.
+        dialog.create();
+        GradientDrawable ground = new GradientDrawable();
+        ground.setColor(palette.background);
+        float corner = dp(28);
+        ground.setCornerRadii(new float[]{corner, corner, corner, corner, 0, 0, 0, 0});
+        Window window = dialog.getWindow();
+        window.setBackgroundDrawable(ground);
+        window.setGravity(Gravity.BOTTOM);
+        window.setWindowAnimations(android.R.style.Animation_InputMethod);
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 
     private boolean current(View cell, int index) {
