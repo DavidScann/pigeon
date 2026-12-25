@@ -318,7 +318,7 @@ public final class PinsAndReactionsViewTest {
 
         String mark(int position) {
             LinearLayout row = h.row(position, null);
-            TextView mark = (TextView) row.getChildAt(row.getChildCount() - 2);
+            TextView mark = (TextView) row.getChildAt(row.getChildCount() - 3);
             return mark.getVisibility() == View.VISIBLE ? mark.getText().toString() : "";
         }
 

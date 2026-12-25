@@ -51,8 +51,8 @@ final class NativeInboxAdapter extends BaseAdapter {
     private static final long TIME_GAP_MS = 10 * 60 * 1000;
     /** A sender's picture beside their run of messages, and the room kept for it beside the others. */
     private static final int PICTURE_DP = 28, GUTTER_DP = 36;
-    /** The room at the end of our own rows for the state mark, and what is left between it and the edge. */
-    private static final int STATE_GUTTER_DP = 28, STATE_EDGE_DP = 8;
+    /** What is left at the end of our own rows, as in Messenger. The state stands under the bubble. */
+    private static final int OWN_END_DP = 8;
     /** A reader's picture under the last message of ours they read. */
     private static final int READER_DP = 14, FORWARD_DP = 44;
     /** Past the states a mark is drawn for: a read message carries pictures instead. */
@@ -138,6 +138,23 @@ final class NativeInboxAdapter extends BaseAdapter {
         mark.show(state, ink, backdrop && look != null ? ThemeLook.veilOf(ink) : palette.background);
     }
 
+    /** The place of the state under our bubble, at its end. */
+    private LinearLayout.LayoutParams underneath() {
+        LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(dp(StateMark.SIZE_DP), dp(StateMark.SIZE_DP));
+        place.topMargin = dp(2);
+        place.setMarginEnd(dp(4));
+        return place;
+    }
+
+    /** Whether nothing newer is on its way. */
+    private boolean last(NativeSendFlow.Waiting row) {
+        for (int at = waiting.size() - 1; at >= 0; at--) {
+            if (waiting.get(at) == row) return true;
+            if (!waiting.get(at).unsent()) return false;
+        }
+        return false;
+    }
+
     private int inkOnAccent() { return look == null ? palette.inkOn(accent) : look.accentInk; }
     private long generation;
     /** The message the reader was just taken to, lit at this strength from 1 down to 0. */
@@ -192,15 +209,15 @@ final class NativeInboxAdapter extends BaseAdapter {
 
     /**
      * The newest of our messages shows how far it got, until someone has read it. An older one shows it
-     * only where it differs from everything newer, so no message looks further along than it is known to be.
+     * only where it got less far than something newer, so no message looks further along than it is known to be.
      * Below the oldest message with a receipt nothing is known, which is not the same as "only sent": those
      * were often sent before this app kept receipts.
      */
     private Map<String, Integer> marks() {
         if (screen != Screen.HISTORY || fromOwner == null) return Collections.emptyMap();
         Map<String, Integer> found = new HashMap<>();
-        // A confirmed row below them is a sent message like any other.
-        int newer = waiting.stream().anyMatch(NativeSendFlow.Waiting::confirmed) ? StateMark.SENT : 0;
+        // A row on its way below them has the only mark at once, so that none moves when it is confirmed.
+        int newer = waiting.stream().anyMatch(row -> !row.unsent()) ? StateMark.SENT : 0;
         int known = messages.size();
         while (known > 0 && !messages.get(known - 1).delivered && !messages.get(known - 1).seen) known--;
         for (int i = 0; i < messages.size(); i++) { // Newest first.
@@ -208,7 +225,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             if (message.unsent || message.event() || !mine(message)) continue;
             if (newer != 0 && i >= known) break;
             int reached = message.seen ? SEEN : message.delivered ? StateMark.DELIVERED : StateMark.SENT;
-            if (reached < SEEN && (newer == 0 || reached != newer)) found.put(message.id, reached);
+            if (reached < SEEN && (newer == 0 || reached < newer)) found.put(message.id, reached);
             newer = Math.max(newer, reached);
         }
         return found;
@@ -317,7 +334,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         info.start = startsRun(first, previous);
         boolean theirs = !info.own;
         info.side = theirs ? dp(16) + dp(GUTTER_DP) : dp(16);
-        info.end = info.own ? dp(STATE_GUTTER_DP) : dp(16);
+        info.end = info.own ? dp(OWN_END_DP) : dp(16);
         info.date = previous == null || first.timestampMs - previous.timestampMs >= TIME_GAP_MS
                 ? headingTime(first.timestampMs) : null;
         if (first.id.equals(firstUnread)) info.date = unreadLine(info.date);
@@ -1008,8 +1025,6 @@ final class NativeInboxAdapter extends BaseAdapter {
             gutter.topMargin = -dp(PICTURE_DP);
             gutter.setMarginStart(-dp(GUTTER_DP));
             mark.setVisibility(View.GONE);
-            // Takes no height either: it sits in the end padding of our own rows.
-            container.addView(mark, beside(StateMark.SIZE_DP));
             container.addView(avatar, gutter);
             // A small pill over the bubble's lower edge. The insets leave more to tap than is drawn.
             pill.setCornerRadius(dp(12));
@@ -1029,20 +1044,14 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.addView(reaction, new LinearLayout.LayoutParams(-2, -2));
             edited.setTextSize(12);
             edited.setTextColor(palette.subtle);
-            edited.setPadding(dp(12), dp(2), dp(16), 0);
+            edited.setPadding(dp(12), dp(2), dp(12), 0);
             container.addView(edited, new LinearLayout.LayoutParams(-2, -2));
             seen.setTextSize(12);
             seen.setTextColor(palette.muted);
-            seen.setPadding(dp(12), dp(2), dp(16), 0);
+            seen.setPadding(dp(12), dp(2), dp(12), 0);
+            container.addView(mark, underneath());
             container.addView(seen, new LinearLayout.LayoutParams(-2, -2));
             container.setTag(this);
-        }
-
-        private LinearLayout.LayoutParams beside(int size) {
-            LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(dp(size), dp(size));
-            place.topMargin = -dp(size);
-            place.setMarginEnd(-dp(STATE_GUTTER_DP - STATE_EDGE_DP));
-            return place;
         }
 
         /** A recycled row lets go of every picture it no longer shows. */
@@ -1063,7 +1072,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                 readers.addView(more, new LinearLayout.LayoutParams(-2, -2));
                 LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(-2, -2);
                 under.topMargin = dp(2);
-                under.setMarginEnd(-dp(STATE_GUTTER_DP - STATE_EDGE_DP));
+                under.setMarginEnd(dp(4));
                 container.addView(readers, container.indexOfChild(seen), under);
             }
             readers.setVisibility(count == 0 ? View.GONE : View.VISIBLE);
@@ -1141,7 +1150,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             // Received messages of the signed-in chat keep room for the sender's picture.
             boolean theirs = fromOwner != null && !own;
             int side = theirs ? dp(16) + dp(GUTTER_DP) : dp(16);
-            int end = own ? dp(STATE_GUTTER_DP) : dp(16);
+            int end = own ? dp(OWN_END_DP) : dp(16);
             container.setPaddingRelative(side, dp(start ? 6 : 0), end, dp(2));
             // The time stays in the middle of the screen.
             date.setPaddingRelative(Math.max(0, end - side), dp(8), Math.max(0, side - end), dp(8));
@@ -1703,7 +1712,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             date.setTextColor(palette.subtle);
             date.setTextSize(12);
             // The time stays in the middle of the screen.
-            date.setPaddingRelative(dp(STATE_GUTTER_DP - 16), dp(8), 0, dp(8));
+            date.setPaddingRelative(0, dp(8), dp(16 - OWN_END_DP), dp(8));
             container.addView(date, new LinearLayout.LayoutParams(-1, -2));
             identity.setTextSize(12);
             identity.setPadding(dp(12), dp(4), dp(12), dp(4));
@@ -1728,11 +1737,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setPadding(dp(12), dp(8), dp(12), dp(8));
             body.setMaxWidth(dp(304));
             container.addView(body, new LinearLayout.LayoutParams(-2, -2));
-            LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(dp(StateMark.SIZE_DP),
-                    dp(StateMark.SIZE_DP));
-            beside.topMargin = -dp(StateMark.SIZE_DP);
-            beside.setMarginEnd(-dp(STATE_GUTTER_DP - STATE_EDGE_DP));
-            container.addView(mark, beside);
+            container.addView(mark, underneath());
             failed.setText(UNSENT);
             failed.setTextSize(14);
             failed.setTextColor(palette.danger);
@@ -1752,7 +1757,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean stamp = gap >= TIME_GAP_MS;
             date.setVisibility(stamp ? View.VISIBLE : View.GONE);
             date.setText(stamp ? headingTime(row.sentAtMs) : "");
-            container.setPaddingRelative(dp(16), dp(start ? 6 : 0), dp(STATE_GUTTER_DP), dp(2));
+            container.setPaddingRelative(dp(16), dp(start ? 6 : 0), dp(OWN_END_DP), dp(2));
             NativeInbox.Message answered = null;
             for (NativeInbox.Message message : messages) {
                 if (message.id.equals(row.reply)) answered = message;
@@ -1774,7 +1779,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setContentDescription("You. " + said + (row.unsent() ? ". " + UNSENT
                     : row.confirmed() ? ". Sent" : ". Sending"));
             showMark(mark, row.confirmed() ? StateMark.SENT : StateMark.SENDING);
-            mark.setVisibility(row.unsent() ? View.GONE : View.VISIBLE);
+            // One line for a run on its way: it stands under the last.
+            mark.setVisibility(row.unsent() || !last(row) ? View.GONE : View.VISIBLE);
             failed.setVisibility(row.unsent() ? View.VISIBLE : View.GONE);
             View.OnClickListener choose = row.unsent() ? view -> unsent.accept(row) : null;
             for (View part : new View[] {body, failed}) {

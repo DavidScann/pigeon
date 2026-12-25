@@ -92,10 +92,10 @@ public final class NativeInboxViewTest {
      * read line. A card sits between the body and these, so they are found from the end.
      */
     private static TextView last(LinearLayout row, int back) { return (TextView) row.getChildAt(row.getChildCount() - back); }
-    private static TextView face(LinearLayout row) { return last(row, 5); }
-    private static TextView pill(LinearLayout row) { return last(row, 4); }
-    private static TextView local(LinearLayout row) { return last(row, 3); }
-    private static TextView edited(LinearLayout row) { return last(row, 2); }
+    private static TextView face(LinearLayout row) { return last(row, 6); }
+    private static TextView pill(LinearLayout row) { return last(row, 5); }
+    private static TextView local(LinearLayout row) { return last(row, 4); }
+    private static TextView edited(LinearLayout row) { return last(row, 3); }
     private static TextView seenLine(LinearLayout row) { return last(row, 1); }
 
     /** Set before building an Inbox to give its reader a way to send; null for a plain read-only source. */

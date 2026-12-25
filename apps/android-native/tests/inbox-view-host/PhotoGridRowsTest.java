@@ -394,8 +394,7 @@ public final class PhotoGridRowsTest {
         try (Chat chat = new Chat(PhotoGridTest.page(null, rows))) {
             shape(chat, "our own", "p1 p2 p3");
             check(Integer.valueOf(StateMark.SENT).equals(mark(tile(chat, "p3"))), "the newest is only sent");
-            check(Integer.valueOf(StateMark.DELIVERED).equals(mark(tile(chat, "p2"))), "the one before was delivered");
-            check(mark(tile(chat, "p1")) == null, "and the first needs no mark");
+            check(mark(tile(chat, "p2")) == null && mark(tile(chat, "p1")) == null, "and speaks for them all");
             check(told(chat, "p2").startsWith("Photo 2 of 3. You") && told(chat, "p2").endsWith("Delivered"),
                     told(chat, "p2"));
             check(!told(chat, "p3").contains("Delivered"), told(chat, "p3"));

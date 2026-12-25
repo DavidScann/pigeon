@@ -101,8 +101,8 @@ public final class ConversationLookTest {
     private static TextView quote(LinearLayout row) { return (TextView) row.getChildAt(2); }
     private static TextView body(LinearLayout row) { return (TextView) row.getChildAt(4); }
     private static TextView last(LinearLayout row, int back) { return (TextView) row.getChildAt(row.getChildCount() - back); }
-    private static TextView face(LinearLayout row) { return last(row, 5); }
-    private static TextView pill(LinearLayout row) { return last(row, 4); }
+    private static TextView face(LinearLayout row) { return last(row, 6); }
+    private static TextView pill(LinearLayout row) { return last(row, 5); }
     private static LinearLayout.LayoutParams place(View view) { return (LinearLayout.LayoutParams) view.getLayoutParams(); }
     private static GradientDrawable shape(View view) { return (GradientDrawable) view.getBackground(); }
 
@@ -142,8 +142,8 @@ public final class ConversationLookTest {
             boolean expected = Arrays.binarySearch(shown, position) >= 0;
             check((face(row).getVisibility() == View.VISIBLE) == expected, "picture ends a run, row " + position);
             boolean own = position == 3;
-            // Our own rows keep room at the end for the state mark.
-            check(row.getPaddingStart() == (own ? 16 : 52) && row.getPaddingEnd() == (own ? 28 : 16),
+            // Our own end close to the edge, as in Messenger.
+            check(row.getPaddingStart() == (own ? 16 : 52) && row.getPaddingEnd() == (own ? 8 : 16),
                     "received rows keep the picture's room, row " + position);
         }
         TextView face = face(chat.row(1));
@@ -155,7 +155,7 @@ public final class ConversationLookTest {
                 && place(face).getMarginStart() == -36, "it sits in the start padding and adds no height");
         check("c:ada".equals(chat.look.waiting.get(face)), "asked by the sender's ID");
         LinearLayout stamped = chat.row(0);
-        check(((TextView) stamped.getChildAt(0)).getPaddingEnd() == 36, "the time stays centred beside the gutter");
+        check(((TextView) stamped.getChildAt(0)).getPaddingEnd() == 36, "the time stays centred");
 
         // A one-to-one chat shows the other person's picture too, the header's one where the ID is the chat's.
         NativeInbox.Message direct = new NativeInbox.Message("d", "mai", "mai", "hi", 0, null, null, null, false,
@@ -533,6 +533,7 @@ public final class ConversationLookTest {
         // Only the newest of a run in one state carries it.
         marks(new Chat(ours("a", 1, false, false), ours("b", 2, false, false)), no, sent);
         marks(new Chat(ours("a", 1, true, false), ours("b", 2, true, false)), no, got);
+        // The other way round the newest speaks for itself, as in Messenger.
         // A newer message further along than an older one leaves the older one its own mark.
         marks(new Chat(ours("a", 1, true, false), ours("b", 2, false, false), ours("c", 3, true, false)),
                 no, sent, got);
@@ -540,7 +541,7 @@ public final class ConversationLookTest {
         marks(new Chat(ours("a", 1, false, false), ours("b", 2, false, false), ours("c", 3, true, false)),
                 no, no, got);
         marks(new Chat(ours("a", 1, true, false), ours("b", 2, true, false), ours("c", 3, false, false)),
-                no, got, sent);
+                no, no, sent);
         // Read messages carry pictures, not marks; what is not read behind a read one keeps its mark.
         marks(new Chat(ours("a", 1, true, false), ours("b", 2, true, true), ours("c", 3, true, false)),
                 got, no, got);
@@ -555,12 +556,12 @@ public final class ConversationLookTest {
         check(mark((LinearLayout) local.getView(0, null, null)).getVisibility() == View.GONE, "no account, no mark");
     }
 
-    private static void theMarkIsDrawnInTheChatsColorBesideTheBubble() {
+    private static void theMarkIsDrawnInTheChatsColorUnderTheBubble() {
         Chat chat = new Chat(ours("a", 1, false, false));
         chat.adapter.accent = 0xff112233;
         StateMark mark = mark(chat.row(0));
-        check(place(mark).width == 14 && place(mark).height == 14 && place(mark).topMargin == -14
-                && place(mark).getMarginEnd() == -20, "in the end padding, adding no height");
+        check(place(mark).width == 14 && place(mark).height == 14 && place(mark).topMargin == 2
+                && place(mark).getMarginEnd() == 4, "under the bubble, at its end");
         check(mark.getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 && mark.getContentDescription() == null && !mark.isClickable(), "the picture says nothing by itself");
         mark.layout(0, 0, 14, 14);
@@ -644,7 +645,7 @@ public final class ConversationLookTest {
             check(place(face).width == 14 && place(face).height == 14 && face.getContentDescription() == null
                     && face.getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO, "small and silent");
         }
-        check(place(readers(row)).getMarginEnd() == -20, "in the mark's column");
+        check(place(readers(row)).getMarginEnd() == 4, "in the mark's place");
 
         // A recycled row lets go of the pictures it no longer shows.
         chat.row(1, row);
@@ -676,8 +677,8 @@ public final class ConversationLookTest {
         TextView body = (TextView) row.getChildAt(3);
         check("on its way".contentEquals(body.getText())
                 && "You. on its way. Sending".contentEquals(body.getContentDescription())
-                && mark(row).state() == StateMark.SENDING && row.getPaddingEnd() == 28, "an empty ring beside it");
-        check(marked(chat, 0) == StateMark.DELIVERED, "the saved message keeps its mark");
+                && mark(row).state() == StateMark.SENDING && row.getPaddingEnd() == 8, "an empty ring under it");
+        check(marked(chat, 0) == -1, "the only mark is the newest one's");
         // A new page of rows keeps it last, and it goes when the send ends.
         chat.adapter.submit(NativeInboxController.Screen.HISTORY,
                 Arrays.asList(ours("b", 2, false, false), ours("a", 1, true, false)), null,
@@ -773,7 +774,7 @@ public final class ConversationLookTest {
 
     public static void main(String[] args) {
         theMarkSaysNoMoreThanIsKnown();
-        theMarkIsDrawnInTheChatsColorBesideTheBubble();
+        theMarkIsDrawnInTheChatsColorUnderTheBubble();
         aTapAndTalkBackSayHowFarAMessageGot();
         readersArePicturesUnderTheMessage();
         aMessageOnItsWayHasAnEmptyRing();
