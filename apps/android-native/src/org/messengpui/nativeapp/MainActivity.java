@@ -232,13 +232,12 @@ public final class MainActivity extends Activity {
     private void buildLogin() {
         loginRoot.removeAllViews();
         float fullHeight = NativeAuthLayoutPolicy.loginCanvasHeight(viewportHeight, Math.round(1080 * scale));
-        int ink = night() ? Color.rgb(228, 230, 235) : INK, quiet = night() ? Color.rgb(176, 179, 184) : QUIET;
+        int quiet = night() ? Color.rgb(176, 179, 184) : QUIET;
         PigeonView logo = new PigeonView(this, night());
         logo.setContentDescription("Pigeon logo. Long press for local offline demo.");
         logo.setOnClickListener(v -> logo.flap());
         logo.setOnLongClickListener(v -> { new AlertDialog.Builder(this).setTitle("Local offline demo").setMessage("Open sample chats backed by Rust on this device. This does not sign in and cannot send messages to Messenger.").setNegativeButton("Cancel", null).setPositiveButton("Open local demo", (dialog, which) -> enterDemo()).show(); return true; });
-        TextView name = loginText("Pigeon", 90, ink);
-        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        PigeonName name = new PigeonName(this, night());
         name.setAccessibilityHeading(true);
         TextView about = loginText("As light as an avian messenger. Get it?", 44, quiet);
         loginSubmit = loginButton(LOG_IN);
@@ -247,8 +246,8 @@ public final class MainActivity extends Activity {
         if (!SOURCE_CODE.isEmpty()) linkSource(note);
         View[] rows = {logo, name, about, loginSubmit, note};
         float logoTop = fullHeight * .24f, buttonTop = fullHeight - 400;
-        float[] tops = {logoTop, logoTop + 336, logoTop + 470, buttonTop, buttonTop + 170};
-        float[] heights = {276, 116, 64, 132, 110};
+        float[] tops = {logoTop, logoTop + 316, logoTop + 500, buttonTop, buttonTop + 170};
+        float[] heights = {276, 160, 64, 132, 110};
         for (int i = 0; i < rows.length; i++) place(loginRoot, rows[i], i == 0 ? 402 : 72, tops[i], i == 0 ? 276 : 936, heights[i]);
         attachLogin();
         if (largeAuthText()) {
