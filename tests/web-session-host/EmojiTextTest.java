@@ -97,6 +97,11 @@ public final class EmojiTextTest {
             check(java.util.Arrays.asList(found).contains(pair[1]), "offline search " + pair[0]);
             check(new HashSet<>(java.util.Arrays.asList(found)).size()==found.length, "no duplicated results");
         }
+        for (String[] pair : new String[][]{{"heart","❤️"},{"Love","❤️"},{"lol","😂"},{"cry","😭"},{"sad","😢"},{"kiss","😘"}}) {
+            List<String> found = java.util.Arrays.asList(EmojiSearch.matches(pair[0]));
+            check(found.get(0).equals(pair[1]) && found.indexOf(pair[1]) == found.lastIndexOf(pair[1]), "meant first: " + pair[0]);
+            check(EmojiSearch.matches(pair[1]).length == 1, "listed: " + pair[1]);
+        }
         List<String> cats = java.util.Arrays.asList(EmojiSearch.matches("cat"));
         check(cats.get(0).equals("😺") && cats.contains("🐈") && !cats.contains("🎓"), "words are found by their start: " + cats);
         check(cats.indexOf("🐱") < cats.indexOf("🏰") || !cats.contains("🏰"), "a name before a further word");

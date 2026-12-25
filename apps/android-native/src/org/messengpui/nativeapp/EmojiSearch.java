@@ -78,6 +78,11 @@ final class EmojiSearch {
         }
         List<String> result = new ArrayList<>();
         for (List<String> rank : ranks) result.addAll(rank);
+        String meant = meant(asked.trim());
+        if (meant != null) {
+            result.remove(meant);
+            result.add(0, meant);
+        }
         return result.toArray(new String[0]);
     }
 
@@ -112,6 +117,18 @@ final class EmojiSearch {
         for (int i = 1; i < values.length; ++i)
             values[i] = bare.substring(0, first) + new String(Character.toChars(0x1f3fa + i)) + bare.substring(first);
         return values;
+    }
+
+    /** The one emoji that is mostly meant by a much used word, where the list's own order puts others before it. */
+    private static String meant(String word) {
+        switch (word) {
+            case "heart": case "love": return "❤️";
+            case "laugh": case "laughing": case "lol": case "haha": return "😂";
+            case "cry": case "crying": return "😭";
+            case "sad": return "😢";
+            case "kiss": return "😘";
+            default: return null;
+        }
     }
 
     /** What people type that Unicode's own words lack. */
