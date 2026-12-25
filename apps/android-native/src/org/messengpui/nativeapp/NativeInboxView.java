@@ -1362,8 +1362,12 @@ final class NativeInboxView {
         });
     }
 
+    /** The next frame shows what moved. Until then the rows still stand where the first change found them. */
+    private boolean reordering;
+
     /** The rows of the chat list are about to change: those that move are seen to. */
     private void reorder() {
+        if (reordering) return;
         Map<String, Integer> stood = new HashMap<>();
         int first = rows.getFirstVisiblePosition();
         for (int i = 0; i < rows.getChildCount(); i++) {
@@ -1371,10 +1375,12 @@ final class NativeInboxView {
             if (key != null) stood.put(key, rows.getChildAt(i).getTop());
         }
         if (stood.isEmpty()) return;
+        reordering = true;
         ViewTreeObserver tree = rows.getViewTreeObserver();
         tree.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
             @Override public boolean onPreDraw() {
                 rows.getViewTreeObserver().removeOnPreDrawListener(this);
+                reordering = false;
                 if (disposed || displayed == null || displayed.screen != Screen.THREADS) return true;
                 Map<View, Integer> moves = new HashMap<>();
                 boolean moved = false;

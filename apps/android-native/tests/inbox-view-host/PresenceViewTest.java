@@ -30,6 +30,7 @@ public final class PresenceViewTest {
         theActiveRowIsThereOnlyWithSomebody();
         theOpenChatSaysItUnderTheName();
         theRowOfNotesAndStoriesTakesItsPlace();
+        aChatThatMovesIsSeenToMove();
         System.out.println("PASS " + assertions + " presence view assertions.");
     }
 
@@ -42,6 +43,8 @@ public final class PresenceViewTest {
         @Override public List<Stories.Person> stories() { return stories; }
         @Override public void openStory(Stories.Person person, List<Stories.Person> row,
                 java.util.function.Consumer<String> message) { opened.add(person.id + " of " + row.size()); }
+        final List<java.util.Map<View, Integer>> moves = new ArrayList<>();
+        @Override public void reorder(java.util.Map<View, Integer> rows) { moves.add(rows); }
         int minutes = -1;
         List<String> asked;
         @Override public void avatar(TextView view, String thread) {}
@@ -113,6 +116,27 @@ public final class PresenceViewTest {
     private static Drawable dot(LinearLayout row) { return row.getChildAt(0).getForeground(); }
 
     private static String said(View row) { return row.getContentDescription().toString(); }
+
+    private static void aChatThatMovesIsSeenToMove() {
+        try (Screen s = new Screen(new String[0], ONE, TWO)) {
+            LinearLayout second = s.onScreen(1);
+            View first = s.h.rows.getChildAt(0);
+            second.setTop(first.getTop() + 90);
+            android.view.ViewTreeObserver tree = s.h.rows.getViewTreeObserver();
+            s.h.controller.refreshInPlace(s.h.controller.state(), NativeInboxController.DEFAULT_PAGE_SIZE);
+            s.h.complete(null, null, NativeInboxViewTest.page(null, ONE, TWO));
+            tree.preDrawForTest();
+            check(s.seen.moves.isEmpty(), "chats that stay where they are do not move");
+            s.h.controller.refreshInPlace(s.h.controller.state(), NativeInboxController.DEFAULT_PAGE_SIZE);
+            s.h.complete(null, null, NativeInboxViewTest.page(null, TWO, ONE));
+            tree.preDrawForTest();
+            check(s.seen.moves.size() == 1, "a new order is one movement: " + s.seen.moves.size());
+            check(s.seen.moves.get(0).get(first) == 90 && s.seen.moves.get(0).get(second) == -90,
+                    "each from where it stood: " + s.seen.moves);
+            tree.preDrawForTest();
+            check(s.seen.moves.size() == 1, "and the next frame starts none");
+        }
+    }
 
     private static void aDotChangeTouchesItsRowAlone() {
         try (Screen s = new Screen(new String[0], ONE, TWO)) {
