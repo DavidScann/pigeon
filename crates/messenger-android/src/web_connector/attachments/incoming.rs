@@ -156,6 +156,7 @@ impl Group {
             index: a.index,
             attachment_id: a.attachment_id.clone(),
             filename: a.filename.clone().filter(|s| valid_id(s)),
+            playable_ms: a.playable_ms.filter(|_| kind == MessageKind::Video),
             ..Link::default()
         };
         if part.valid() {
@@ -701,7 +702,7 @@ mod tests {
     }
 
     fn part(id: &str, thread: i64, index: u32, mime: &str) -> Record {
-        Record::Attachment(AttachmentRef { card: None, timestamp_ms: None,
+        Record::Attachment(AttachmentRef { card: None, timestamp_ms: None, playable_ms: None,
             kind: AttachmentKind::Blob,
             preview_url: Some(format!("https://example.fbcdn.net/preview-{index}")),
             thread_key: Some(thread),

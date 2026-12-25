@@ -129,6 +129,7 @@ mod tests {
             folders: vec![],
             blocks: vec![],
             usernames: vec![],
+            first_names: vec![],
             block_flags: vec![],
             participants: vec![
                 ParticipantChange::Clear {

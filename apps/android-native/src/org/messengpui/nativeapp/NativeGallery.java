@@ -35,6 +35,6 @@ final class NativeGallery {
     static native long sizeNative(long handle, String thread, String messageId);
     /** Worker only. The still a received encrypted video points at, from Meta's media host, or null. */
     static native byte[] posterNative(long handle, String thread, String messageId);
-    /** The stated length in seconds of a received encrypted video, or 0 when unknown. No network request. */
+    /** The stated length in seconds of a received video, or 0 when unknown. No network request. */
     static native int secondsNative(long handle, String thread, String messageId);
 }

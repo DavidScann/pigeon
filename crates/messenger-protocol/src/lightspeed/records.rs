@@ -465,6 +465,8 @@ pub struct AttachmentRef {
     /// The message's time, from the column before the message ID. `None` unless it looks like
     /// a time in milliseconds. Only the list of a chat's attachments reads it.
     pub timestamp_ms: Option<i64>,
+    /// How long a video or sound plays. Position from public definitions.
+    pub playable_ms: Option<u32>,
     /// What an `insertXmaAttachment` row says to show. `None` for every other attachment.
     pub card: Option<Box<XmaCard>>,
 }
@@ -544,6 +546,8 @@ pub struct Contact {
     /// The person's username, from a full contact row. Absent when the row holds none, or it is
     /// not text. The position is taken from public definitions and is unverified.
     pub username: Option<String>,
+    /// What the web client shows where a whole name is too long. Position from public definitions.
+    pub first_name: Option<String>,
     /// Whether the account blocked this person, from the row's blocked-by-viewer column: 1 and 2
     /// yes, 0 no, and `None` for anything else, which says nothing. The reference app's own
     /// queries take these three values (report R46); how 1 and 2 differ is not known. **The
@@ -1055,6 +1059,7 @@ impl Record {
                     profile_picture_url: a.opt_string(2)?,
                     name: a.opt_string(3)?,
                     username: None,
+                    first_name: a.opt_string(21).unwrap_or(None),
                     blocked: blocked_flag(a.opt_i64(11).unwrap_or(None)),
                 })
             }
@@ -1069,6 +1074,7 @@ impl Record {
                     name: a.opt_string(9)?,
                     // A tail column we only match links against never stops a sync.
                     username: a.opt_string(43).unwrap_or(None),
+                    first_name: a.opt_string(18).unwrap_or(None),
                     blocked: blocked_flag(a.opt_i64(14).unwrap_or(None)),
                 })
             }
@@ -1580,6 +1586,11 @@ fn attachment(
         kind, url, mime, attachment_id, preview_url, index, filename,
         thread_key: a.opt_i64(thread_at)?,
         message_id: a.string(message_at)?,
+        playable_ms: match kind {
+            AttachmentKind::Generic => Some(25),
+            AttachmentKind::Blob => Some(22),
+            AttachmentKind::Sticker | AttachmentKind::Xma => None,
+        }.and_then(|at| a.opt_i64(at).ok().flatten()).and_then(|ms| ms.try_into().ok()).filter(|ms| *ms > 0),
         timestamp_ms: a.opt_i64(message_at - 1).ok().flatten()
             .filter(|ms| (1_000_000_000_000..crate::gateway::media::FIRST_PAGE_TIMESTAMP_MS).contains(ms)),
     }))
@@ -1827,6 +1838,7 @@ impl fmt::Debug for Contact {
             .field("name", &text(&self.name))
             .field("profile_picture_url", &text(&self.profile_picture_url))
             .field("username", &text(&self.username))
+            .field("first_name", &text(&self.first_name))
             .finish()
     }
 }

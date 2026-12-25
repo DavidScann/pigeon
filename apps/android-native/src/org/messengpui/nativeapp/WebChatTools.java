@@ -1331,8 +1331,11 @@ final class WebChatTools implements NativeInboxView.Features {
             private Boolean receiptsOff;
             private Boolean pinnedHere;
             private Long timer;
+            private boolean itself;
 
             public void chat(java.util.function.Consumer<ChatManageFlow.Chat> done) {
+                // Asked first, on the one thread that also reads the chat: known before its rows are made.
+                ownChat(thread, () -> itself = true);
                 manager.load(thread, chat -> readReceiptsOff(thread, off -> readPin(thread, pin ->
                         readTimer(thread, setting -> {
                     receiptsOff = off;
@@ -1345,10 +1348,11 @@ final class WebChatTools implements NativeInboxView.Features {
             public ChatDetails details(ChatManageFlow.Chat chat) {
                 NativeSendSetting.Store switches = NativeSendSetting.of(activity.getSharedPreferences(
                         MessengerSyncService.PREFERENCES, Context.MODE_PRIVATE));
-                return ChatDetails.of(chat, alerts.muted(thread), quickEmoji(thread), System.currentTimeMillis(),
-                        new ChatDetails.Local(receiptsOff, NativeSendSetting.allowed(switches, account),
+                ChatDetails.Local local = new ChatDetails.Local(receiptsOff, NativeSendSetting.allowed(switches, account),
                                 NativeSendSetting.sharesActivity(switches, account), alerts.mentionsWhenMuted(thread),
-                                pinnedHere, timer));
+                                pinnedHere, timer);
+                local.itself = itself;
+                return ChatDetails.of(chat, alerts.muted(thread), quickEmoji(thread), System.currentTimeMillis(), local);
             }
             public void avatar(TextView view) { media.avatar(view, thread); }
             public int pictureColor() { return NativeInboxAdapter.avatarColor(thread); }

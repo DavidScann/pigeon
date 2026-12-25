@@ -762,12 +762,8 @@ final class NativeInboxAdapter extends BaseAdapter {
     /** The callback belongs to the current binding only. A failed worker
      * must check the view tag before invoking it. */
     static final class PreviewImage extends ImageView {
-        private Runnable fallback, resized;
+        private Runnable fallback;
         PreviewImage(Context context) { super(context); }
-        @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
-            super.onSizeChanged(width, height, oldWidth, oldHeight);
-            if (resized != null) resized.run();
-        }
         void unavailable() {
             Runnable show = fallback;
             fallback = null;
@@ -865,6 +861,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                 placeForward();
                 reactions.setTranslationX(offset);
                 if (card != null) card.setTranslationX(offset);
+                if (readable != null) readable.setTranslationX(offset);
                 if (voice != null) voice.setTranslationX(offset);
                 for (int i = 0; i < getChildCount(); i++) {
                     View child = getChildAt(i);
@@ -907,8 +904,11 @@ final class NativeInboxAdapter extends BaseAdapter {
         private ColorStateList links;
         /** Inline picture of an attachment. Hidden for text and for kinds without a preview. */
         final PreviewImage preview = new PreviewImage(context);
-        /** The round key beside a picture. Made when a row first shows one. */
+        /** The round key beside a picture or card, and what it stands beside. Made when a row first shows one. */
         private TextView forward;
+        private View beside;
+        private final View.OnLayoutChangeListener moved =
+                (view, l, t, r, b, wasL, wasT, wasR, wasB) -> { if (view == beside || view == forward) placeForward(); };
         private float slid;
         private boolean ours;
         final TextView edited = new TextView(context);
@@ -1280,7 +1280,6 @@ final class NativeInboxAdapter extends BaseAdapter {
                 actions.accept(message);
                 return true;
             });
-            bindForward(message, own, previewed);
             preview.setOnClickListener(!previewed ? null : view -> {
                 if (bound != generation) return;
                 if (!features.waitsForTap(preview)) {
@@ -1303,11 +1302,13 @@ final class NativeInboxAdapter extends BaseAdapter {
             bindCard(message, own, selected, showName ? "" : author + ". ", told);
             bindReadable(message, shared, asked, person, filed ? named ? message.body.trim() : "" : null, available, selected,
                     showName ? "" : author + ". ", told);
+            bindForward(message, own, previewed ? preview : filed ? readable
+                    : message.card != null && !message.unsent ? card : null);
         }
 
-        /** Beside a picture, on the side where its row has room, as in Messenger. */
-        private void bindForward(NativeInbox.Message message, boolean own, boolean previewed) {
-            boolean shown = previewed && features.canForward(message);
+        /** Beside a picture, a file or a link's card, on the side where its row has room, as in Messenger. */
+        private void bindForward(NativeInbox.Message message, boolean own, View at) {
+            boolean shown = at != null && features != null && features.canForward(message);
             if (forward == null) {
                 if (!shown) return;
                 forward = new TextView(context) {
@@ -1324,23 +1325,28 @@ final class NativeInboxAdapter extends BaseAdapter {
                 // Takes no height of its own.
                 LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(dp(FORWARD_DP), dp(FORWARD_DP));
                 place.topMargin = -dp(FORWARD_DP);
-                container.addView(forward, container.indexOfChild(preview) + 1, place);
-                preview.resized = this::placeForward;
+                container.addView(forward, place);
+                forward.addOnLayoutChangeListener(moved);
             }
             ours = own;
+            if (shown && at != beside) {
+                if (beside != null) beside.removeOnLayoutChangeListener(moved);
+                at.addOnLayoutChangeListener(moved);
+                beside = at;
+            }
             forward.setVisibility(shown ? View.VISIBLE : View.GONE);
             long bound = generation;
             forward.setOnClickListener(!shown ? null : view -> { if (bound == generation) features.forward(message); });
             placeForward();
         }
 
-        /** Level with the picture's middle, just past its inner edge. */
+        /** Level with the middle of what it stands beside, just past its inner edge. */
         private void placeForward() {
-            if (forward == null) return;
+            if (forward == null || beside == null) return;
             boolean left = ours != (container.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL);
-            float past = preview.getWidth() + dp(4);
+            float past = beside.getWidth() + dp(4);
             forward.setTranslationX(slid + (left ? -past : past));
-            forward.setTranslationY((dp(FORWARD_DP) - preview.getHeight()) / 2f);
+            forward.setTranslationY(beside.getTop() + (beside.getHeight() - forward.getHeight()) / 2f - forward.getTop());
         }
 
         /** "Edited" opens the earlier texts where this phone has any. A recycled label is reset either way. */

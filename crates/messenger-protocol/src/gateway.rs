@@ -18,6 +18,7 @@ pub mod media;
 pub mod people;
 pub mod pin_chat;
 pub mod polls;
+pub mod contact;
 pub mod presence;
 pub mod request;
 pub mod response;

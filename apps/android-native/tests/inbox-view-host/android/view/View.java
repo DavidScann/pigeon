@@ -51,6 +51,12 @@ public class View implements Drawable.Callback {
     public static final int IMPORTANT_FOR_AUTOFILL_NO = 2;
     public static final int ACCESSIBILITY_LIVE_REGION_NONE = 0, ACCESSIBILITY_LIVE_REGION_POLITE = 1;
 
+    public interface OnLayoutChangeListener {
+        void onLayoutChange(View v, int l, int t, int r, int b, int oldL, int oldT, int oldR, int oldB);
+    }
+    private final java.util.List<OnLayoutChangeListener> layouts = new java.util.ArrayList<>();
+    public void addOnLayoutChangeListener(OnLayoutChangeListener value) { if (!layouts.contains(value)) layouts.add(value); }
+    public void removeOnLayoutChangeListener(OnLayoutChangeListener value) { layouts.remove(value); }
     public interface OnClickListener { void onClick(View view); }
     public interface OnTouchListener { boolean onTouch(View view, MotionEvent event); }
     private OnTouchListener touch;

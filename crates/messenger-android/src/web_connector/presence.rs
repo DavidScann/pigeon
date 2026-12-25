@@ -116,6 +116,11 @@ impl Presence {
         Some(self.wanted.clone())
     }
 
+    /// Whether Java lately said that a list or chat is in front and that questions may leave.
+    pub(super) fn in_front(&self, now: Instant) -> bool {
+        self.enabled && self.wanted_at.is_some_and(|at| now.saturating_duration_since(at) <= WANTED_FOR)
+    }
+
     fn forget(&mut self, contact: i64) {
         if self.people.remove(&contact).is_some() {
             self.version += 1;

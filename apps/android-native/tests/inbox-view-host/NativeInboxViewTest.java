@@ -5266,13 +5266,23 @@ public final class NativeInboxViewTest {
         adapter.submit(NativeInboxController.Screen.HISTORY, Arrays.asList(keyed, rows.get(4)), null,
                 java.util.Collections.<NativeInboxCompose.Pending>emptyList());
         LinearLayout beside = (LinearLayout) adapter.getView(1, null, null);
-        TextView key = (TextView) beside.getChildAt(4);
+        TextView key = (TextView) beside.getChildAt(beside.getChildCount() - 1);
         check("Forward".contentEquals(key.getContentDescription()) && key.getVisibility() == View.VISIBLE, "a forward key");
         opened.clear();
         key.performClick();
         check(opened.equals(java.util.Collections.singletonList("forward-keyed")), "forwards that picture " + opened);
         adapter.getView(0, beside, null);
         check(key.getVisibility() == View.GONE, "text has none");
+        // A link's card has it as well.
+        NativeInbox.Message link = new NativeInbox.Message("keyed", "t", "s", "", 100L,
+                null, null, null, false, -1, null, false, NativeInbox.KIND_TEXT, false, false, null);
+        link.card = new LinkCard("t", "", "https://example.org/", "example.org", false, 1, false);
+        adapter.submit(NativeInboxController.Screen.HISTORY, Arrays.asList(link, rows.get(4)), null,
+                java.util.Collections.<NativeInboxCompose.Pending>emptyList());
+        adapter.getView(1, beside, null);
+        check(key.getVisibility() == View.VISIBLE, "a card's forward key");
+        adapter.getView(0, beside, null);
+        check(key.getVisibility() == View.GONE, "and text again none");
         opened.set(0, "m0");
         NativeInbox.Message multiple = new NativeInbox.Message("album", "t", "s", "A day out", 100L,
                 null, null, null, false, -1, null, false, NativeInbox.KIND_IMAGE, false, false, null);

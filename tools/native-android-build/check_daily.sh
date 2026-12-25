@@ -41,9 +41,9 @@ grep -E 'ViewTest:|StateTest:|ControllerTest:' "$gate"
 echo "All suites passed"
 for abi in x86_64 arm64-v8a armeabi-v7a; do
     mkdir "$out/$abi"
-    # Optional copy-on-write seed. Cargo still rebuilds and relinks the current checkout.
+    # Optional seed, moved to save room. Cargo still rebuilds and relinks the current checkout.
     if [[ -n $previous && -d "$previous/$abi/cargo" ]]; then
-        cp --archive --reflink=auto "$previous/$abi/cargo" "$out/$abi/"
+        mv "$previous/$abi/cargo" "$out/$abi/"
     fi
     python3 tools/native-android-build/build.py --abi "$abi" --output "$out/$abi" >"$out/$abi.log" 2>&1 \
         || { tail -n 25 "$out/$abi.log" | cut -c1-240; exit 1; }
@@ -54,3 +54,11 @@ python3 apps/android-native/tests/build_inbox_demo.py --production "$out/x86_64"
     >"$out/fixture.log" 2>&1 || { tail -n 25 "$out/fixture.log" | cut -c1-240; exit 1; }
 tail -n 1 "$out/fixture.log"
 test "$(cat "$out/revision")" = "$(git rev-parse HEAD)"
+# Only the newest checked build is kept. The logs, manifests and revision of the one before stay.
+if [[ $previous =~ ^artifacts/[a-zA-Z0-9][a-zA-Z0-9._-]*/?$ && -f $previous/gate.log && ! $previous -ef $out ]]; then
+    for abi in x86_64 arm64-v8a armeabi-v7a; do
+        rm -rf -- "$previous/$abi/build" "$previous/$abi/lib" "$previous/$abi"/messenger-native.apk{,.idsig}
+    done
+    rm -rf -- "$previous/fixture"
+    echo "Removed the previous build in $previous"
+fi

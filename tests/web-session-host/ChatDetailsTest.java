@@ -371,6 +371,12 @@ public final class ChatDetailsTest {
     }
 
     private static void muteSaysWhereItIsOn() {
+        ChatDetails.Local own = new ChatDetails.Local(false, true, false, false);
+        own.itself = true;
+        ChatDetails alone = ChatDetails.of(direct(), false, THUMB, NOW, own);
+        check(row(alone, ChatDetails.Id.AUDIO_CALL) == null && row(alone, ChatDetails.Id.VIDEO_CALL) == null
+                && row(alone, ChatDetails.Id.MESSENGER) == null && row(alone, ChatDetails.Id.SEARCH) != null
+                && row(of(direct()), ChatDetails.Id.AUDIO_CALL) != null, "nobody to call in the chat with yourself");
         ChatDetails.Item mute = row(of(direct()), ChatDetails.Id.MUTE);
         check("Mute".equals(mute.label) && of(direct()).muted.isEmpty(), "not muted");
 

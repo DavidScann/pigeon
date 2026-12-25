@@ -24,6 +24,7 @@ mod shared_media;
 mod manage;
 mod polls;
 mod pinned_chats;
+mod full_contacts;
 mod presence;
 #[cfg(feature = "shape-recorder")]
 mod shape_file;
@@ -469,6 +470,7 @@ pub(crate) struct Shared {
     manage: Mutex<manage::Requests>,
     chat_pins: Mutex<pinned_chats::Requests>,
     presence: Mutex<presence::Presence>,
+    full_contacts: Mutex<full_contacts::FullContacts>,
     polls: Mutex<polls::Requests>,
     share_activity: AtomicBool,
     pub(crate) stop: AtomicBool,
@@ -490,7 +492,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwr
 impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
-            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), message_search: Mutex::default(), shared_media: Mutex::default(), join: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(), chat_pins: Mutex::default(), presence: Mutex::default(),
+            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), message_search: Mutex::default(), shared_media: Mutex::default(), join: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(), chat_pins: Mutex::default(), presence: Mutex::default(), full_contacts: Mutex::default(),
             e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), reads: OnceLock::new(), catalog: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default() }
     }
 
@@ -690,6 +692,7 @@ pub(crate) fn inbox_write_lock() -> MutexGuard<'static, ()> { lock(&INBOX_WRITE)
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Directory { contacts: Vec<ContactName>, participants: Vec<ParticipantChange>,
     folders: Vec<(String, ThreadFolder)>, blocks: Vec<(String, bool)>, usernames: Vec<(String, Option<String>)>,
+    first_names: Vec<(String, String)>,
     block_flags: Vec<(String, bool)> }
 
 /// The folder change one record carries. A row without a folder value changes nothing.
@@ -718,6 +721,13 @@ pub(crate) fn map_directory(records: &[Record]) -> Directory {
                     contact_id: contact.contact_id.to_string(),
                     name: contact.name.clone().filter(|name| !name.trim().is_empty() && name.len() <= MAX_NAME_BYTES),
                 });
+                let filled = |name: &Option<String>| name.clone().filter(|name| !name.trim().is_empty());
+                // A whole row without a first name says that there is none: then the name itself is used.
+                let first = filled(&contact.first_name).or_else(|| filled(&contact.name)
+                    .filter(|_| contact.source == ContactSource::DeleteThenInsert));
+                if let Some(first) = first {
+                    directory.first_names.push((contact.contact_id.to_string(), first));
+                }
                 // Only a full row says what the username is now; a row that merely exists says nothing.
                 if contact.source == ContactSource::DeleteThenInsert {
                     directory.usernames.push((contact.contact_id.to_string(), contact.username.clone()));
@@ -761,6 +771,9 @@ fn persist_metadata(store: &mut InboxStore, account: &str, directory: &Directory
     let mut names = 0;
     for chunk in directory.contacts.chunks(MAX_DIRECTORY_UPDATES) {
         names += store.upsert_contacts(account, chunk).map_err(|e| ("contacts", e.code()))?;
+    }
+    for chunk in directory.first_names.chunks(MAX_DIRECTORY_UPDATES) {
+        names += store.apply_first_names(account, chunk).map_err(|e| ("first names", e.code()))?;
     }
     // Nothing listed shows a username, so these do not count as a change to redraw for.
     for chunk in directory.usernames.chunks(MAX_DIRECTORY_UPDATES) {
@@ -936,6 +949,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
             shared.drain_activity(&mut store,&account,&mut connector);
             // Last, so that everything being sent has left first.
             shared.drain_presence(&mut connector,&store,&account,Instant::now());
+            shared.drain_full_contacts(&mut connector,&store,&account,Instant::now());
         }
         // The first poll also returns the prefetched inbox without its SyncStart markers.
         let initial = !sequence_started;
@@ -1312,7 +1326,7 @@ mod jni_boundary {
         })).ok().flatten().unwrap_or(std::ptr::null_mut())
     }
 
-    /// The stated length in seconds of a received encrypted video, or 0 when unknown. No network request.
+    /// The stated length in seconds of a received video, or 0 when unknown. No network request.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeGallery_secondsNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, id: JString<'_>,
@@ -1322,8 +1336,11 @@ mod jni_boundary {
             let shared = super::session(handle as u64)?;
             let thread = crate::inbox_jni::identifier(&mut env, &thread).ok()?;
             let id = crate::inbox_jni::identifier(&mut env, &id).ok()?;
-            if shared.attachment_kind(&thread, &id)? != (MessageKind::Video, true) { return None; }
-            shared.video_seconds(&id)
+            match shared.attachment_kind(&thread, &id)? {
+                (MessageKind::Video, true) => shared.video_seconds(&id),
+                (MessageKind::Video, false) => super::lock(&shared.pictures).attachments.video_seconds(&thread, &id),
+                _ => None,
+            }
         })).ok().flatten().unwrap_or(0) as jint
     }
 
@@ -2156,13 +2173,13 @@ mod tests {
 
     fn contact(id: i64, name: Option<&str>) -> Record {
         Record::Contact(Contact { source: ContactSource::VerifyRowExists, contact_id: id, name: name.map(Into::into),
-            profile_picture_url: Some("https://example.invalid/p.jpg".into()), username: None, blocked: None })
+            profile_picture_url: Some("https://example.invalid/p.jpg".into()), username: None, first_name: None, blocked: None })
     }
 
     #[test]
     fn only_a_full_contact_row_says_what_a_username_is() {
         let full = |username: Option<&str>| Record::Contact(Contact { source: ContactSource::DeleteThenInsert,
-            contact_id: 8, name: Some("Sample".into()), profile_picture_url: None, username: username.map(Into::into),
+            contact_id: 8, name: Some("Sample".into()), profile_picture_url: None, username: username.map(Into::into), first_name: None,
             blocked: None });
         assert_eq!(map_directory(&[full(Some("sample.one")), contact(8, Some("Sample")), full(None)]).usernames,
             [("8".into(), Some("sample.one".into())), ("8".into(), None)]);
@@ -2529,7 +2546,7 @@ mod tests {
             (42,"https://example.fbcdn.net/a",0),
             (42,"https://example.fbcdn.net/a",0),
         ] {
-            let records = [Record::Message(message("m",42,None)),Record::Attachment(AttachmentRef { card: None, timestamp_ms: None,
+            let records = [Record::Message(message("m",42,None)),Record::Attachment(AttachmentRef { card: None, timestamp_ms: None, playable_ms: None,
                 kind:AttachmentKind::Sticker,thread_key:Some(thread), message_id:"m".into(),
                 url:Some(url.into()), mime:Some("image/webp".into()),
                 index:None, attachment_id:None, filename:None, preview_url:None,

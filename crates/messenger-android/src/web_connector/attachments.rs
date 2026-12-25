@@ -35,6 +35,9 @@ pub(super) struct Link {
     pub attachment_id: Option<String>,
     #[serde(default)]
     pub filename: Option<String>,
+    /// How long a video plays, as its row said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playable_ms: Option<u32>,
     /// Local selection token. Replacing a link invalidates stale UI choices.
     #[serde(skip)]
     pub token: i64,
@@ -87,6 +90,7 @@ fn merge(parts: &mut Vec<Link>, mut part: Link) {
             .attachment_id
             .or_else(|| existing.attachment_id.clone());
         part.index = part.index.or(existing.index);
+        part.playable_ms = part.playable_ms.or(existing.playable_ms);
         part.filename = part.filename.or_else(|| existing.filename.clone());
         if part.kind == Some(MessageKind::Sticker.code()) {
             part.sticker = part.sticker.or(existing.sticker);
@@ -121,6 +125,14 @@ impl Links {
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.size
+    }
+
+    /// The length of a message that is one video, in seconds. One shorter than that counts as one.
+    pub(super) fn video_seconds(&self, thread: &str, id: &str) -> Option<u32> {
+        match self.parts(thread, id) {
+            [only] => only.playable_ms.map(|ms| (ms / 1000).max(1)),
+            _ => None,
+        }
     }
 
     pub(super) fn parts(&self, thread: &str, id: &str) -> &[Link] {
@@ -369,6 +381,23 @@ mod tests {
             sticker: Some(123),
             ..Link::default()
         }
+    }
+
+    #[test]
+    fn a_video_keeps_its_length_through_a_new_link_and_a_save() {
+        let part = |playable_ms| Link { url: URL.into(), kind: Some(MessageKind::Video.code()), playable_ms, ..Link::default() };
+        let mut links = Links::default();
+        let key = || ("42".to_owned(), "v".to_owned());
+        links.remember(key(), part(Some(65_400)));
+        links.remember(key(), part(None));
+        assert_eq!(links.video_seconds("42", "v"), Some(65));
+        links.remember(("42".into(), "short".into()), part(Some(300)));
+        links.remember(("42".into(), "unsaid".into()), part(None));
+        assert_eq!((links.video_seconds("42", "short"), links.video_seconds("42", "unsaid")), (Some(1), None));
+        let saved: Link = serde_json::from_str(&serde_json::to_string(&part(Some(7))).unwrap()).unwrap();
+        assert_eq!(saved.playable_ms, Some(7));
+        // Files saved before this have no such field.
+        assert_eq!(serde_json::from_str::<Link>(&format!(r#"{{"url":"{URL}","sticker":null}}"#)).unwrap().playable_ms, None);
     }
 
     #[test]

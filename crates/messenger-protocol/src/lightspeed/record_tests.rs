@@ -679,6 +679,19 @@ fn media_parts_keep_position_and_filename_without_logging_either_identity_or_lin
 }
 
 #[test]
+fn a_media_row_says_how_long_it_plays_and_an_odd_one_does_not_stop_it() {
+    for (name, thread, parent, position) in [("insertAttachment", 32, 37, 25), ("insertBlobAttachment", 27, 32, 22)] {
+        let read = |value| {
+            let args = row(45, &[(thread, int(THREAD)), (parent, json!(MID)), (position, value)]);
+            let Record::Attachment(part) = one(name, args).unwrap() else { panic!() };
+            part.playable_ms
+        };
+        assert_eq!(read(int(65_400)), Some(65_400));
+        for odd in [int(0), int(-1), int(1 << 40), json!("5"), json!(true), Json::Null] { assert_eq!(read(odd), None); }
+    }
+}
+
+#[test]
 fn attachment_procedures_flag_their_message() {
     let cases = [
         ("insertAttachment", AttachmentKind::Generic, 32, 37, 45),
@@ -761,6 +774,21 @@ fn a_full_contact_row_carries_the_username_and_an_odd_one_does_not_stop_it() {
     let verify = row(50, &[(0, int(PEER)), (43, json!("alex.example"))]);
     let Record::Contact(verified) = one("verifyContactRowExists", verify).unwrap() else { panic!() };
     assert_eq!(verified.username, None);
+}
+
+#[test]
+fn both_contact_rows_carry_the_first_name_and_an_odd_one_does_not_stop_them() {
+    for (name, position) in [("deleteThenInsertContact", 18), ("verifyContactRowExists", 21)] {
+        let read = |value| {
+            let args = row(50, &[(0, int(PEER)), (position, value)]);
+            let Record::Contact(contact) = one(name, args).unwrap() else { panic!() };
+            contact.first_name
+        };
+        assert_eq!(read(json!("Alex")).as_deref(), Some("Alex"));
+        assert_eq!(read(json!(true)), None);
+        let Record::Contact(short) = one(name, row(10, &[(0, int(PEER))])).unwrap() else { panic!() };
+        assert_eq!(short.first_name, None);
+    }
 }
 
 #[test]

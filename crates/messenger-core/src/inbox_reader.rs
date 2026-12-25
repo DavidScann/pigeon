@@ -51,6 +51,7 @@ pub struct NewestReaction {
 struct Head {
     id: String,
     thread: String,
+    title: Option<String>,
     at: i64,
     row: usize,
 }
@@ -110,11 +111,12 @@ fn newest_reactions(tx: &rusqlite::Transaction<'_>, account: &str, heads: &[Head
         (true, false) => ("c.name", "LEFT JOIN inbox_contacts c ON c.contact_id=r.sender_id"),
         _ => ("NULL", ""),
     };
+    let (first, firsts) = first_name_sql(tx, "r.sender_id")?;
     let by_thread: HashMap<&str, &Head> = heads.iter().map(|head| (head.thread.as_str(), head)).collect();
     let mut query = tx.prepare(&format!(
-        "SELECT m.thread_id,m.id,r.timestamp_ms,r.emoji,{name},coalesce(s.kind,0)
+        "SELECT m.thread_id,m.id,r.timestamp_ms,r.emoji,{name},coalesce(s.kind,0),{first}
          FROM inbox_reactions r JOIN inbox_messages m ON m.id=r.message_id
-         LEFT JOIN inbox_message_state s ON s.message_id=m.id {names}
+         LEFT JOIN inbox_message_state s ON s.message_id=m.id {names} {firsts}
          WHERE r.timestamp_ms>=?2 AND m.sender_id=?1 AND r.sender_id<>?1 AND r.emoji<>'' AND coalesce(s.unsent,0)=0
          ORDER BY r.timestamp_ms,r.sender_id"))?;
     let mut rows = query.query(rusqlite::params![account, oldest])?;
@@ -125,11 +127,29 @@ fn newest_reactions(tx: &rusqlite::Transaction<'_>, account: &str, heads: &[Head
         }
         found.insert(head.row, NewestReaction {
             emoji: row.get(3)?,
-            sender_name: row.get::<_, Option<String>>(4)?.filter(|s| !s.is_empty() && s.len() <= super::MAX_NAME_BYTES),
+            sender_name: match row.get::<_, Option<String>>(4)?.filter(|s| !s.is_empty() && s.len() <= super::MAX_NAME_BYTES) {
+                Some(full) => Some(called(full, row.get(6)?, head.title.as_deref())),
+                None => None,
+            },
             kind: MessageKind::from_code(row.get(5)?).unwrap_or_default(),
         });
     }
     Ok(found)
+}
+
+/// The first name of a person without a nickname in this chat, and the join it needs beside the names'.
+fn first_name_sql(tx: &rusqlite::Transaction<'_>, person: &str) -> Result<(&'static str, String), StorageError> {
+    if !super::directory::available(tx)? || !super::first_names::available(tx)? {
+        return Ok(("NULL", String::new()));
+    }
+    let field = if super::nicknames::available(tx)? { "CASE WHEN n.name IS NULL THEN f.name END" } else { "f.name" };
+    Ok((field, format!("LEFT JOIN inbox_first_names f ON f.contact_id={person}")))
+}
+
+/// Who a line of the list names. The person a chat is titled after keeps the whole name, by which the list
+/// knows not to repeat it.
+fn called(full: String, first: Option<String>, title: Option<&str>) -> String {
+    if title.is_some_and(|title| title.trim() == full.trim()) { full } else { super::first_names::shorter(full, first) }
 }
 
 struct CheckedRead<T> {
@@ -416,8 +436,9 @@ impl InboxReader {
         } else {
             ("NULL", "")
         };
+        let (first, firsts) = first_name_sql(tx, "m.sender_id")?;
         let mut head = tx.prepare(&format!(
-            "SELECT m.sender_id,substr(m.body,1,161),{fields},{name},m.id,m.timestamp_ms FROM inbox_messages m {join} {contacts}
+            "SELECT m.sender_id,substr(m.body,1,161),{fields},{name},m.id,m.timestamp_ms,{first} FROM inbox_messages m {join} {contacts} {firsts}
              WHERE m.thread_id=?1 ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT 1"
         ))?;
         let mut members = if directory && filter.is_some() {
@@ -452,9 +473,11 @@ impl InboxReader {
         } else { None };
         let next_cursor = InboxStore::visit_thread_metas(tx, account, list, cursor, limit, true, filter, true, |mut thread| {
             let mut newest = None;
-            let latest = if thread.has_messages {
+            let mut first = None;
+            let mut latest = if thread.has_messages {
                 let latest = head.query_row([&thread.thread_id], |row| {
                     let unsent = row.get(4)?;
+                    first = row.get(8)?;
                     let excerpt = if unsent { String::new() } else { row.get(1)? };
                     Ok((row.get::<_, String>(6)?, row.get::<_, i64>(7)?, ThreadPreview {
                         sender_id: row.get(0)?,
@@ -511,6 +534,11 @@ impl InboxReader {
                 if !found { return Ok(false); }
             }
             if rows.len() < limit {
+                // Only now: a search looks through the whole name.
+                if let Some(latest) = &mut latest {
+                    latest.sender_name = latest.sender_name.take()
+                        .map(|full| called(full, first, thread.name.as_deref()));
+                }
                 if thread.has_messages && let Some(count) = &mut incoming {
                     // A server count can include rows that have not reached this phone.
                     // Never add the same incoming message to both counters.
@@ -530,7 +558,7 @@ impl InboxReader {
                     _ => None,
                 };
                 let muted = super::manage::muted_at(super::manage::mute_of(tx, &thread.thread_id)?, now_ms);
-                heads.extend(newest.map(|(id, at)| Head { id, thread: thread.thread_id.clone(), at, row: rows.len() }));
+                heads.extend(newest.map(|(id, at)| Head { id, thread: thread.thread_id.clone(), title: thread.name.clone(), at, row: rows.len() }));
                 rows.push(ThreadSummary { thread, latest, first_unread, marked, pinned, muted });
             }
             Ok(true)

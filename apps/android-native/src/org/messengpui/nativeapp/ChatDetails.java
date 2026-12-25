@@ -80,6 +80,8 @@ final class ChatDetails {
         final boolean mentions;
         /** Whether this chat is pinned, or null when that cannot be read, which offers neither. */
         final Boolean pinned;
+        /** The account's chat with itself, where nobody can be called. */
+        boolean itself;
         /** The chat's disappearing setting as {@link #timer} reads it, or null to leave its row out. */
         final Long timer;
 
@@ -213,8 +215,11 @@ final class ChatDetails {
         boolean accountMute = options.contains(ChatManageFlow.Option.MUTE) && chat.mutedAt(now);
 
         List<Item> buttons = new ArrayList<>();
-        buttons.add(Item.of(Id.AUDIO_CALL, "Audio call", Action.AUDIO_CALL));
-        buttons.add(Item.of(Id.VIDEO_CALL, "Video call", Action.VIDEO_CALL));
+        boolean itself = local != null && local.itself;
+        if (!itself) {
+            buttons.add(Item.of(Id.AUDIO_CALL, "Audio call", Action.AUDIO_CALL));
+            buttons.add(Item.of(Id.VIDEO_CALL, "Video call", Action.VIDEO_CALL));
+        }
         buttons.add(mute(chat, options, deviceMuted, accountMute));
         buttons.add(Item.of(Id.SEARCH, "Search", Action.SEARCH));
 
@@ -279,7 +284,7 @@ final class ChatDetails {
                     Collections.<Item>emptyList()));
         if (options.contains(ChatManageFlow.Option.ACCEPT))
             support.add(manage(ChatManageFlow.Option.ACCEPT));
-        support.add(Item.of(Id.MESSENGER, "Open Meta\u2019s Messenger for calls", Action.MESSENGER));
+        if (!itself) support.add(Item.of(Id.MESSENGER, "Open Meta\u2019s Messenger for calls", Action.MESSENGER));
         Item pin = local == null ? null : pin(chat, local.pinned);
         if (pin != null) support.add(pin);
         for (ChatManageFlow.Option option : new ChatManageFlow.Option[] {ChatManageFlow.Option.ARCHIVE,
