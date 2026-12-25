@@ -158,6 +158,8 @@ final class StickerTray {
             if (extra == same) first.put(hash, entry);
             if (entries.remove(extra)) display.run();
         };
+        // The stock mark stayed on a sticker after it had gone out.
+        grid.setSelector(android.R.color.transparent);
         grid.setOnItemClickListener((parent, view, index, id) -> {
             if (closed || index<0 || index>=entries.size() || !key(entries.get(index)).equals(bound.get(view))) return;
             if (held(key(entries.get(index)))) {

@@ -2,6 +2,7 @@ package org.messengpui.nativeapp;
 
 import android.app.Activity;
 import android.graphics.Bitmap;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.StateListDrawable;
@@ -139,9 +140,10 @@ final class StickerShelf {
             view.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
             view.setPadding(dp(8), dp(4), dp(8), dp(8));
             view.setVerticalScrollBarEnabled(false);
+            view.setSelector(android.R.color.transparent);
             view.setAdapter(adapter);
             view.setOnItemClickListener((parent, cell, index, id) -> {
-                if (index >= 0 && index < list.items.size()) tap(list.items.get(index).id, adapter::notifyDataSetChanged);
+                if (index >= 0 && index < list.items.size()) tap(cell, list.items.get(index).id, adapter::notifyDataSetChanged);
             });
         }
     }
@@ -330,9 +332,11 @@ final class StickerShelf {
         show.run();
     }
 
-    private void tap(long sticker, Runnable again) {
+    private void tap(View cell, long sticker, Runnable again) {
         if (closed) return;
-        if (cache.get(sticker) != null) host.chosen(sticker);
+        // What is on show decides, not the kept pictures: a long pack pushes those out of memory.
+        Drawable on = ((ImageView) cell).getDrawable();
+        if (on != null && !(on instanceof LoadMark) && !broken.contains(sticker)) host.chosen(sticker);
         else {
             // Held back, or failed: a tap fetches it. Sending takes a second tap, on the picture.
             tapped.add(sticker);
@@ -371,7 +375,7 @@ final class StickerShelf {
                         };
                         cell.setScaleType(ImageView.ScaleType.FIT_CENTER);
                         cell.setPadding(dp(4), dp(4), dp(4), dp(4));
-                        cell.setOnClickListener(view -> tap(item.id, () -> cells[0].look(true)));
+                        cell.setOnClickListener(view -> tap(cell, item.id, () -> cells[0].look(true)));
                         cells[0].add(cell, item);
                         line.addView(cell, new LinearLayout.LayoutParams(dp(EDGE_DP + 8), dp(EDGE_DP + 8)));
                     }

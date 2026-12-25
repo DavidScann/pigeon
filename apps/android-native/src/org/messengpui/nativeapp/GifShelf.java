@@ -282,7 +282,8 @@ final class GifShelf {
         cell.setContentDescription(GifPicker.label(item.name));
         cell.setOnClickListener(view -> {
             if (closed) return;
-            if (files.get(item.id) != null) host.chosen(item.id);
+            // What is on show decides, not the kept bytes: a wall of large GIFs pushes those out of memory.
+            if (cell.getDrawable() != null && !(cell.getDrawable() instanceof LoadMark)) host.chosen(item.id);
             else {
                 // Held back, or failed: a tap fetches it. Sending takes a second tap, on the picture.
                 tapped.add(item.id);
