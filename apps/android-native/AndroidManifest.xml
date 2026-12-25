@@ -43,7 +43,9 @@
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity-alias>
-        <activity android:name=".WebSessionLoginActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <!-- A rotation or dark mode must not start a half-finished login over. -->
+        <activity android:name=".WebSessionLoginActivity" android:exported="false" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection" />
         <activity android:name=".WebSessionStatusActivity" android:exported="false" android:launchMode="singleTop" android:theme="@style/SessionTheme" />
         <!-- Android's Share. Nothing leaves until Send is pressed for a chat. It stays through a rotation, so a
              file another app lent it is read once. -->

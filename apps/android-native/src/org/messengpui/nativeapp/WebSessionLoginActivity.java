@@ -12,6 +12,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebStorage;
@@ -44,6 +45,11 @@ public final class WebSessionLoginActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private WebView web;
     private ProgressBar progress;
+    private FrameLayout frame;
+    /** The page in front, to come back to after Android ended the page or this screen. */
+    private String page;
+    private int crashes;
+    private static final String STATE_PAGE = "page";
     private boolean captured;
 
     @Override protected void onCreate(Bundle state) {
@@ -76,12 +82,25 @@ public final class WebSessionLoginActivity extends Activity {
         progress.setIndeterminate(true);
         root.addView(progress, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.round(4 * getResources().getDisplayMetrics().density)));
 
-        FrameLayout frame = new FrameLayout(this);
-        web = new WebView(this);
-        frame.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        frame = new FrameLayout(this);
         root.addView(frame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
+        openBrowser();
 
+        String before = state == null ? null : state.getString(STATE_PAGE);
+        if (before != null && allowedNavigation(Uri.parse(before))) {
+            // Android ended the app in the middle of a login, as while a code is read elsewhere. It goes on there.
+            page = before;
+            web.loadUrl(before);
+            return;
+        }
+        // Start from a clean jar so a previous, uncaptured session can never be adopted.
+        wipeBrowserState(() -> { if (web != null) web.loadUrl(START_URL); });
+    }
+
+    private void openBrowser() {
+        web = new WebView(this);
+        frame.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true); // Meta's login page requires script.
         settings.setDomStorageEnabled(true);
@@ -95,9 +114,23 @@ public final class WebSessionLoginActivity extends Activity {
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(web, false);
         web.setWebViewClient(new Client());
+    }
 
-        // Start from a clean jar so a previous, uncaptured session can never be adopted.
-        wipeBrowserState(() -> { if (web != null) web.loadUrl(START_URL); });
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (!captured && page != null) state.putString(STATE_PAGE, page);
+    }
+
+    /** The page's own process ended, for want of memory or by a fault. The app goes on, and so does the login. */
+    private void browserGone(WebView gone) {
+        if (gone != web) return;
+        frame.removeView(gone);
+        gone.destroy();
+        web = null;
+        if (captured) return; // The cookies are read already, or the screen is closing.
+        if (++crashes > 2) { cancel(); return; }
+        openBrowser();
+        web.loadUrl(page == null ? START_URL : page);
     }
 
     @Override public void onBackPressed() {
@@ -216,7 +249,12 @@ public final class WebSessionLoginActivity extends Activity {
         }
         @Override public void onPageStarted(WebView view, String url, Bitmap favicon) {
             if (!captured) progress.setVisibility(View.VISIBLE);
+            if (url != null && allowedNavigation(Uri.parse(url))) page = url;
             checkSignedIn(url);
+        }
+        @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            browserGone(view);
+            return true;
         }
         @Override public void onPageFinished(WebView view, String url) {
             if (!captured) progress.setVisibility(View.GONE);
