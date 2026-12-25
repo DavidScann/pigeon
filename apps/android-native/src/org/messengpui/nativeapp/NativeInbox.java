@@ -481,6 +481,8 @@ final class NativeInbox {
                 case KIND_DOCUMENT: thing = "a file"; break;
                 case KIND_STICKER: thing = "a sticker"; break;
                 case KIND_OTHER: thing = "an attachment"; break;
+                case KIND_LOCATION: thing = "a location"; break;
+                case KIND_LIVE_LOCATION: thing = "a live location"; break;
                 case KIND_BUMPED: return (who == null ? "Bumped" : who + " bumped") + " a message.";
                 default: return null;
             }

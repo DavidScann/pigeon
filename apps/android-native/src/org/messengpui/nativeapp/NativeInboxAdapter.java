@@ -1310,7 +1310,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             bindCard(said, own, selected, showName ? "" : author + ". ", told);
             bindReadable(said, shared, asked, person, filed ? named ? said.body.trim() : "" : null, available, selected,
                     showName ? "" : author + ". ", told);
-            bindForward(said, own, previewed ? preview : filed ? readable
+            // Messenger puts none beside a bump.
+            bindForward(said, own, brought ? null : previewed ? preview : filed ? readable
                     : said.card != null && !said.unsent ? card : null);
         }
 
@@ -1647,7 +1648,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             case VOICE: kind = NativeInbox.KIND_VOICE; break;
             case AUDIO: kind = NativeInbox.KIND_AUDIO; break;
             case STICKER: kind = NativeInbox.KIND_STICKER; break;
-            case LOCATION: return NativeInbox.Message.shownLine(NativeInbox.KIND_LOCATION);
+            case LOCATION: kind = NativeInbox.KIND_LOCATION; break;
             case ONCE_PHOTO: return NativeInbox.Message.placeholder(NativeInbox.KIND_ONCE_PHOTO);
             case ONCE_VIDEO: return NativeInbox.Message.placeholder(NativeInbox.KIND_ONCE_VIDEO);
             default: kind = NativeInbox.KIND_DOCUMENT;

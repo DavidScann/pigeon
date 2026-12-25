@@ -405,6 +405,8 @@ public final class ConversationLookTest {
                 && "You bumped a message.".equals(NativeInbox.Message.sentLine(NativeInbox.KIND_BUMPED, "You"))
                 && "Ada bumped a message.".equals(NativeInbox.Message.sentLine(NativeInbox.KIND_BUMPED, "Ada"))
                 && "Bumped a message.".equals(NativeInbox.Message.sentLine(NativeInbox.KIND_BUMPED, null))
+                && "You sent a location.".equals(NativeInbox.Message.sentLine(NativeInbox.KIND_LOCATION, "You"))
+                && "Ada sent a live location.".equals(NativeInbox.Message.sentLine(NativeInbox.KIND_LIVE_LOCATION, "Ada"))
                 && "Bumped a message.".equals(NativeInbox.Message.noticeText(NativeInbox.KIND_BUMPED, "Bumped a message.")),
                 "the words for a bump");
     }

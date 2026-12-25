@@ -1,5 +1,5 @@
 use super::*;
-use crate::sqlite::inbox::{ContactName, InboxBatch, InboxMessage, InboxReader, ParticipantChange, ThreadMeta};
+use crate::sqlite::inbox::{ContactName, InboxBatch, InboxMessage, InboxReader, MessageKind, ParticipantChange, ThreadMeta};
 
 const ME: &str = "7";
 
@@ -40,6 +40,11 @@ fn the_list_names_a_member_by_first_name_and_search_keeps_the_whole_one() {
     assert_eq!(store.apply_first_names(ME, &[("8".into(), "Alex".into()), ("9".into(), " ".into())]).unwrap(), 1);
     assert_eq!(store.apply_first_names(ME, &[("8".into(), "Alex".into())]).unwrap(), 0);
     assert_eq!((listed("10").as_str(), listed("8").as_str()), ("Alex", "Alex Sample"));
+    // A photo is told with the name, in a chat of two as well.
+    store.connection.execute("UPDATE inbox_messages SET body='' WHERE id='m1'", []).unwrap();
+    store.connection.execute("INSERT INTO inbox_message_state(message_id,kind,unsent) VALUES('m1',?1,0)
+        ON CONFLICT(message_id) DO UPDATE SET kind=?1", [MessageKind::Image.code()]).unwrap();
+    assert_eq!(listed("8"), "Alex");
     let found = InboxReader::default().search_chats(&path, ME, "sample", None, 10).unwrap();
     assert_eq!(found.rows.len(), 2);
     store.apply_participants(ME, &[ParticipantChange::Nickname { thread_id: "10".into(), contact_id: "8".into(),

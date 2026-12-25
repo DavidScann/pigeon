@@ -146,8 +146,8 @@ fn first_name_sql(tx: &rusqlite::Transaction<'_>, person: &str) -> Result<(&'sta
     Ok((field, format!("LEFT JOIN inbox_first_names f ON f.contact_id={person}")))
 }
 
-/// Who a line of the list names. The person a chat is titled after keeps the whole name, by which the list
-/// knows not to repeat it.
+/// Who a line of the list names. Beside typed words the person a chat is titled after keeps the whole name, by
+/// which the list knows not to repeat it.
 fn called(full: String, first: Option<String>, title: Option<&str>) -> String {
     if title.is_some_and(|title| title.trim() == full.trim()) { full } else { super::first_names::shorter(full, first) }
 }
@@ -536,8 +536,12 @@ impl InboxReader {
             if rows.len() < limit {
                 // Only now: a search looks through the whole name.
                 if let Some(latest) = &mut latest {
-                    latest.sender_name = latest.sender_name.take()
-                        .map(|full| called(full, first, thread.name.as_deref()));
+                    // "Alex sent a photo." names the person in a chat of two as well; typed words do not.
+                    let told = latest.unsent || latest.card || latest.excerpt.is_empty() && !matches!(latest.kind,
+                        MessageKind::Text | MessageKind::Audio | MessageKind::Poll | MessageKind::Contact
+                        | MessageKind::Invite | MessageKind::Camera | MessageKind::ViewOnce);
+                    let title = thread.name.as_deref().filter(|_| !told);
+                    latest.sender_name = latest.sender_name.take().map(|full| called(full, first, title));
                 }
                 if thread.has_messages && let Some(count) = &mut incoming {
                     // A server count can include rows that have not reached this phone.
