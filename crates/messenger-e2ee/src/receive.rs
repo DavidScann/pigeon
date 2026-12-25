@@ -20,7 +20,7 @@
 //! carries `error=…`. Nothing here logs, and no error carries message bytes.
 
 use crate::{
-    device::{DeviceState, address_of},
+    device::{DeviceState, Unsaved, address_of},
     events::{ClientEvent, DecryptFailed, DecryptFailureKind, IncomingMessage},
     jid::{DEFAULT_USER_SERVER, GROUP_SERVER, Jid, MESSENGER_SERVER},
     node::Node,
@@ -41,6 +41,7 @@ use messenger_signal::{
     wire::CiphertextMessage,
 };
 use rand::{CryptoRng, RngCore};
+use zeroize::Zeroizing;
 
 /// The `error` attribute of the nack for an unreadable message. The notes
 /// do not give the number the server expects; 487 is the code the reference
@@ -150,7 +151,7 @@ fn group_key(raw: &str) -> String {
 /// What an `<enc>` yielded.
 enum Decrypted {
     /// A message to show.
-    Message(Box<DecodedMessage>),
+    Message(Box<DecodedMessage>, Zeroizing<Vec<u8>>),
     /// Decrypted, but nothing to show (a bare sender-key distribution).
     Silent,
 }
@@ -187,7 +188,7 @@ fn decode_plaintext(
         return Ok(Decrypted::Silent);
     }
     decode_message(plaintext)
-        .map(|decoded| Decrypted::Message(Box::new(decoded)))
+        .map(|decoded| Decrypted::Message(Box::new(decoded), Zeroizing::new(plaintext.to_vec())))
         .map_err(|_| K::UndecodablePlaintext)
 }
 
@@ -353,6 +354,41 @@ fn failed(
     })
 }
 
+fn message_event(route: &Route, decoded: DecodedMessage, id: &str, timestamp: Option<u64>, own_user: &str) -> ClientEvent {
+    let chat = chat_of(route, &decoded, own_user);
+    ClientEvent::Message(Box::new(IncomingMessage {
+        thread_key: thread_key(&chat),
+        chat,
+        sender: route.sender.clone(),
+        message_id: id.to_owned(),
+        timestamp,
+        from_me: route.from_me,
+        is_group: route.is_group,
+        forwarded: decoded.application.is_forwarded == Some(true),
+        reply_to: decoded.application.quoted.and_then(|q| q.stanza_id),
+        ephemeral: decoded.application.ephemeral,
+        content: decoded.content,
+    }))
+}
+
+/// What was opened before and never said to be saved, to be told again.
+pub(crate) fn unsaved_events(device: &DeviceState) -> Vec<ClientEvent> {
+    let own_user = device.account_id().to_string();
+    device
+        .unsaved()
+        .filter_map(|kept| {
+            let route = Route {
+                chat: Jid::parse(&kept.chat).ok()?,
+                sender: Jid::parse(&kept.sender).ok()?,
+                from_me: kept.from_me,
+                is_group: kept.is_group,
+            };
+            let decoded = decode_message(&kept.plaintext).ok()?;
+            Some(message_event(&route, decoded, &kept.id, kept.timestamp, &own_user))
+        })
+        .collect()
+}
+
 /// Processes one `<message>` stanza.
 pub(crate) fn process_message<R: RngCore + CryptoRng>(
     device: &mut DeviceState,
@@ -403,22 +439,19 @@ pub(crate) fn process_message<R: RngCore + CryptoRng>(
         let outcome = decrypt_enc(device, enc, &route, rng);
         out.dirty |= outcome.state_changed;
         match outcome.result {
-            Ok(Decrypted::Message(decoded)) => {
+            Ok(Decrypted::Message(decoded, plaintext)) => {
                 shown = true;
-                let chat = chat_of(&route, &decoded, &own_user);
-                out.events.push(ClientEvent::Message(Box::new(IncomingMessage {
-                    thread_key: thread_key(&chat),
-                    chat,
-                    sender: route.sender.clone(),
-                    message_id: id.to_owned(),
-                    timestamp: node.attr_string("t").and_then(|t| t.parse().ok()),
+                let timestamp = node.attr_string("t").and_then(|t| t.parse().ok());
+                device.keep_unsaved(Unsaved {
+                    chat: route.chat.to_string(),
+                    sender: route.sender.to_string(),
                     from_me: route.from_me,
                     is_group: route.is_group,
-                    forwarded: decoded.application.is_forwarded == Some(true),
-                    reply_to: decoded.application.quoted.and_then(|q| q.stanza_id),
-                    ephemeral: decoded.application.ephemeral,
-                    content: decoded.content,
-                })));
+                    id: id.to_owned(),
+                    timestamp,
+                    plaintext: plaintext.to_vec(),
+                });
+                out.events.push(message_event(&route, *decoded, id, timestamp, &own_user));
             }
             Ok(Decrypted::Silent) => {}
             // An old copy says nothing about the rest of the stanza.

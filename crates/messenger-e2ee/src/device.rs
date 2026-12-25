@@ -45,6 +45,8 @@ pub const TOP_UP_PREKEYS: u32 = 50;
 pub const MAX_PREKEY_ID: u32 = 0x00FF_FFFF;
 /// Processed message ids remembered for de-duplication.
 pub const SEEN_MESSAGES_LIMIT: usize = 4096;
+/// Opened messages kept until the owner has saved them: a backlog arrives one message at a time.
+const UNSAVED_LIMIT: usize = 512;
 /// Unused prekeys kept that were handed out in retry receipts.
 const RETRY_PREKEYS_LIMIT: usize = 100;
 
@@ -134,6 +136,10 @@ pub struct DeviceState {
     group_messages: u64,
     identities: BTreeMap<String, PublicKey>,
     seen_messages: VecDeque<String>,
+    /// Decrypted messages the owner has not said are saved. The server never sends them again once their
+    /// receipt is out, so they are kept with the ratchet step that opened them.
+    #[serde(default)]
+    unsaved: VecDeque<Unsaved>,
     /// One-time prekeys given to single devices in retry receipts, oldest first.
     /// They must never be uploaded as well.
     #[serde(default)]
@@ -222,6 +228,7 @@ impl DeviceState {
             group_messages: 0,
             identities: BTreeMap::new(),
             seen_messages: VecDeque::new(),
+            unsaved: VecDeque::new(),
             retry_prekeys: VecDeque::new(),
             sent_messages: SentMessages::default(),
         };
@@ -470,6 +477,41 @@ impl DeviceState {
         while self.seen_messages.len() > SEEN_MESSAGES_LIMIT {
             self.seen_messages.pop_front();
         }
+    }
+
+    // --- opened, not yet saved by the owner --------------------------------
+
+    pub(crate) fn keep_unsaved(&mut self, message: Unsaved) {
+        self.unsaved.push_back(message);
+        while self.unsaved.len() > UNSAVED_LIMIT {
+            self.unsaved.pop_front();
+        }
+    }
+
+    pub(crate) fn unsaved(&self) -> impl Iterator<Item = &Unsaved> {
+        self.unsaved.iter()
+    }
+
+    pub(crate) fn forget_unsaved(&mut self) {
+        self.unsaved.clear();
+    }
+}
+
+/// A message that was opened, as its stanza gave it.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Unsaved {
+    pub(crate) chat: String,
+    pub(crate) sender: String,
+    pub(crate) from_me: bool,
+    pub(crate) is_group: bool,
+    pub(crate) id: String,
+    pub(crate) timestamp: Option<u64>,
+    pub(crate) plaintext: Vec<u8>,
+}
+
+impl Drop for Unsaved {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.plaintext);
     }
 }
 

@@ -269,6 +269,8 @@ impl<T: Transport> Client<T> {
         let mut diag = Diagnostics::default();
         diag.set_phase(Phase::Handshaking);
         diag.connects += 1;
+        let mut out = VecDeque::from([ClientEvent::Phase(Phase::Handshaking)]);
+        out.extend(receive::unsaved_events(&device));
         let mut client = Self {
             conn,
             transport,
@@ -279,7 +281,7 @@ impl<T: Transport> Client<T> {
             setup: Setup::NotStarted,
             setup_deadline: None,
             next_iq: 0,
-            out: VecDeque::from([ClientEvent::Phase(Phase::Handshaking)]),
+            out,
             transport_closed: false,
             close_override: None,
             sign_out: None,
@@ -315,6 +317,16 @@ impl<T: Transport> Client<T> {
     /// that matters; do not mutate it from outside.
     pub fn device(&self) -> &DeviceState {
         &self.device
+    }
+
+    /// The owner has saved every message returned so far. Until it says so they are kept with the device's
+    /// state and told again by the next connection, so the owner must take a message twice. This is written
+    /// with the next change: a crash before that only tells the last ones again.
+    pub fn saved(&mut self) {
+        // One that arrived meanwhile and was not returned yet is not saved.
+        if !self.out.iter().any(|event| matches!(event, ClientEvent::Message(_))) {
+            self.device.forget_unsaved();
+        }
     }
 
     /// Runs one step: waits up to `wait` for a websocket message, feeds the

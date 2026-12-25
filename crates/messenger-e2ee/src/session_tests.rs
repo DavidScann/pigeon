@@ -697,6 +697,31 @@ pub(crate) mod receiving {
     }
 
     #[test]
+    fn a_message_is_told_again_until_the_owner_says_it_is_saved() {
+        let (mut h, upload) = online();
+        let mut bob = contact(CONTACT, 3);
+        bob.start_session(&upload, 0);
+        let first = bob.seal(&text_plaintext("one"));
+        let second = bob.seal(&text_plaintext("two"));
+        deliver(&mut h, stanza("M1", bob.jid(), vec![enc_of(&first)]));
+        let told = |device: &DeviceState| -> Vec<String> {
+            let kept = DeviceState::from_bytes(&device.to_bytes()).unwrap();
+            crate::receive::unsaved_events(&kept).iter().map(|event| match event {
+                ClientEvent::Message(m) => format!("{} {}", m.message_id, m.content.plain_text().unwrap()),
+                other => panic!("{other:?}"),
+            }).collect()
+        };
+        assert_eq!(told(h.client.device()), ["M1 one"]);
+        let original = messages(&h)[0].clone();
+        assert_eq!(crate::receive::unsaved_events(h.client.device()), [ClientEvent::Message(Box::new(original))]);
+        h.client.saved();
+        deliver(&mut h, stanza("M2", bob.jid(), vec![enc_of(&second)]));
+        assert_eq!(told(h.client.device()), ["M2 two"]);
+        h.client.saved();
+        assert!(told(h.client.device()).is_empty());
+    }
+
+    #[test]
     fn a_replayed_ciphertext_under_a_new_id_is_a_typed_failure_and_not_asked_for_again() {
         let (mut h, upload) = online();
         let mut bob = contact(CONTACT, 3);
