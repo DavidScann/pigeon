@@ -680,7 +680,7 @@ fn every_version_opens_and_reads_only_as_itself() {
 }
 
 #[test]
-fn a_record_must_fit_its_chat_epoch_and_time() {
+fn a_record_must_fit_its_chat_and_epoch_and_goes_by_its_own_time() {
     let mut account = Account::new(3, 1, Reading::Paper);
     let epochs = account.walked();
     let sealed = from(&mut account, OWNER, 50, &text("mine"));
@@ -688,15 +688,17 @@ fn a_record_must_fit_its_chat_epoch_and_time() {
         open_record(&epochs, thread, &Record { message: sealed.stanza(), supplements: &[] }).map(|_| ())
     };
     assert_eq!(record(&CHAT, &sealed), Ok(()));
-    // Moved to another chat, another epoch or another time.
+    // Moved to another chat or another epoch.
     assert_eq!(record(&Thread { id: "100000000000003", ..CHAT }, &sealed), Err(Error::Decrypt));
     assert_eq!(record(&CHAT, &Sealed { epoch: 2, id: id(2), ..sealed.clone() }), Err(Error::Decrypt));
     assert_eq!(record(&CHAT, &Sealed { epoch: 2, ..sealed.clone() }), Err(Error::Mismatch));
-    assert_eq!(record(&CHAT, &Sealed { time: 51, ..sealed.clone() }), Err(Error::Mismatch));
+    let later = Sealed { time: 51, ..sealed.clone() };
+    let later = open_record(&epochs, &CHAT, &Record { message: later.stanza(), supplements: &[] }).unwrap();
+    assert_eq!(later.timestamp_ms, 51);
     assert_eq!(record(&CHAT, &Sealed { id: "gone".into(), ..sealed.clone() }), Err(Error::UnknownEpoch));
     // A third person cannot write in a one-to-one chat, but can in a group.
     let stranger = from(&mut account, "100000000000009", 60, &text("who"));
-    assert_eq!(record(&CHAT, &stranger), Err(Error::Mismatch));
+    assert_eq!(record(&CHAT, &stranger), Err(Error::Stranger));
     assert_eq!(record(&Thread { is_group: true, ..CHAT }, &stranger), Ok(()));
 }
 
@@ -745,8 +747,8 @@ fn a_bad_supplement_is_counted_and_does_not_cost_the_message() {
         let message = read(&epochs, &parent, &[bad]).unwrap();
         assert_eq!((plain(&message), message.reactions.len(), message.refused), ("kept", 0, 1));
     }
-    let wrong_time = Sealed { time: 21, ..good.clone() };
-    assert_eq!(read(&epochs, &parent, &[wrong_time]).unwrap().refused, 1);
+    let stranger = from(&mut account, "100000000000009", 21, &reaction("a"));
+    assert_eq!(read(&epochs, &parent, &[stranger]).unwrap().refused, 1);
     let unknown = Sealed { id: "later".into(), ..good.clone() };
     assert_eq!(read(&epochs, &parent, &[unknown]).err(), Some(Error::UnknownEpoch));
     let many = vec![good; MAX_SUPPLEMENTS + 1];

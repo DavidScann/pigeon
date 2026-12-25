@@ -292,8 +292,8 @@ pub fn open_copy(thread: &Thread<'_>, key: &MessageKey, copy: &Copy<'_>) -> Resu
             .map_err(|_| Error::Decrypt)?
     };
     let backup = parse_backup(&plain)?;
-    backup.check(thread, copy.timestamp_ms)?;
-    if backup.sender_id != copy.sender_id {
+    backup.check(thread)?;
+    if backup.sender_id != copy.sender_id || backup.timestamp_ms != copy.timestamp_ms {
         return Err(Error::Mismatch);
     }
     Ok(backup)

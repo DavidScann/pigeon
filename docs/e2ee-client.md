@@ -389,7 +389,16 @@ The web-session thread starts the client on its own thread once the bootstrap pa
 Reads the owner's own encrypted history from the account's secure storage.
 Seen working on a real account on 2026-12-25: PIN, joining and older pages.
 At least two pages of 50 had one or two messages that could not be read and are
-left out, and many old stickers do not download; neither cause is known yet.
+left out: their time inside differed from the record's, which Messenger does not compare. The record's
+time now counts.
+
+**Stickers from Messenger's own packs** have no file in an encrypted chat, only a name
+(`StickerTransport` ancillary field 8). `messenger-e2ee/src/unlinked.rs` asks for the picture the way the
+web client does: a blinded token (ristretto255, bought with the session, which never says for what) and
+a request sealed to the server's key, handed in by a relay with no cookie. Meta uses the draft form
+of oblivious HTTP: the header is bound beside the message, not in the label as in RFC 9458. Seen live
+December 25. **What was left out comes back:** after an update that reads more (`COMPARED` in
+`restore.rs`), each chat reads its restored pages once more.
 
 **Settings → Restore chat history** (`RestoreScreen.java`, `RestoreView.java`,
 `RestoreHistory.java`; `web_connector/restore.rs`) goes through these steps:
@@ -410,7 +419,7 @@ left out, and many old stickers do not download; neither cause is known yet.
    here keeps what it has, and one whose disappearing time has passed is skipped.
 
 It never resets a PIN, deletes a code, turns secure storage off or uploads a backup.
-Old photos and some stickers download; other stickers do not. "Echo" records, an older text form,
+Old photos and stickers download. "Echo" records, an older text form,
 are counted in the status detail and not shown.
 
 It reads version 2 recovery codes, the virtual device's sealed secrets, the

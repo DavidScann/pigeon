@@ -153,29 +153,31 @@ pub(crate) fn message_key(
 }
 
 impl Opened {
-    /// What is inside must fit the record and the chat.
-    pub(crate) fn check(&self, thread: &Thread<'_>, timestamp_ms: u64) -> Result<(), Error> {
-        // In a one-to-one chat only its two people can have written.
+    /// Its writer must be in the chat. In a one-to-one chat only its two people can have written.
+    pub(crate) fn check(&self, thread: &Thread<'_>) -> Result<(), Error> {
         let stranger = !thread.is_group && self.sender_id != thread.owner_id && self.sender_id != thread.id;
-        if stranger || self.timestamp_ms != timestamp_ms { Err(Error::Mismatch) } else { Ok(()) }
+        if stranger { Err(Error::Stranger) } else { Ok(()) }
+    }
+
+    /// With the record's time. The one inside can differ, and Messenger goes by the record.
+    fn at(mut self, thread: &Thread<'_>, timestamp_ms: u64) -> Result<Self, Error> {
+        self.check(thread)?;
+        self.timestamp_ms = timestamp_ms;
+        Ok(self)
     }
 }
 
 /// A record the mailbox holds unencrypted.
 pub fn open_unencrypted(thread: &Thread<'_>, timestamp_ms: u64, bytes: &[u8]) -> Result<Opened, Error> {
-    let backup = parse_backup(bytes)?;
-    backup.check(thread, timestamp_ms)?;
-    Ok(backup)
+    parse_backup(bytes)?.at(thread, timestamp_ms)
 }
 
-/// Decrypt one stanza and check that what is inside fits the record and the chat.
+/// Decrypt one stanza and check that what is inside fits the chat.
 pub fn open_stanza(epochs: &Epochs, thread: &Thread<'_>, stanza: &Stanza<'_>) -> Result<Opened, Error> {
     let root = epochs.root(stanza.epoch_id, stanza.sequence)?;
     let key = message_key(root, stanza.sequence, stanza.version, thread.id)?;
     let aad = format!("message_thread_{}", thread.id);
-    let backup = parse_backup(&envelope::open(&key, aad.as_bytes(), stanza.ciphertext)?)?;
-    backup.check(thread, stanza.timestamp_ms)?;
-    Ok(backup)
+    parse_backup(&envelope::open(&key, aad.as_bytes(), stanza.ciphertext)?)?.at(thread, stanza.timestamp_ms)
 }
 
 pub(crate) fn parse_backup(bytes: &[u8]) -> Result<Opened, Error> {

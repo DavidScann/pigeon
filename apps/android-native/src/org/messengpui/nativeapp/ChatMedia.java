@@ -91,8 +91,25 @@ final class ChatMedia {
         return loadsFull(kind) || kind == NativeInbox.KIND_VIDEO && token == 0 && !still;
     }
 
-    private byte[] fetch(long handle, NativeInbox.Message row, long token) {
-        return loadsFull(row.kind) ? source.load(handle, row, token) : source.poster(handle, row);
+    private byte[] fetch(long handle, NativeInbox.Message row, String key, long token) {
+        if (loadsFull(row.kind)) return source.load(handle, row, token);
+        byte[] poster = source.poster(handle, row);
+        return poster != null ? poster : firstFrame(handle, row, key);
+    }
+
+    /**
+     * The still of a small GIF that points at none: its own first frame. The file would be read anyway to play in
+     * the list, and is kept for that. Any other video without a still keeps its label.
+     */
+    private byte[] firstFrame(long handle, NativeInbox.Message row, String key) {
+        if (!canMove || !source.loop(handle, row) || source.size(handle, row) > ChatMotion.MAX_FILE) return null;
+        int era = moving.era();
+        byte[] file = source.load(handle, row, 0);
+        if (file == null) return null;
+        byte[] still = ChatClips.still(file, PREVIEW_EDGE);
+        if (still != null && file.length <= ChatMotion.MAX_FILE) moving.put(key, file, era);
+        Arrays.fill(file, (byte)0);
+        return still;
     }
 
     /** Directory name for one account's profile pictures. Account ids are decimal; anything else is flattened. */
@@ -572,7 +589,7 @@ final class ChatMedia {
                 if (decoded == null && (still ? token != 0 && loadsFull(row.kind) : fetches(row.kind, token, false))) {
                     if (data != null) Arrays.fill(data, (byte)0);
                     full = true;
-                    data = fetch(handle, row, token);
+                    data = fetch(handle, row, key, token);
                     if (data != null) decoded = square(data, edge, PREVIEW_EDGE);
                 }
             }
@@ -828,7 +845,7 @@ final class ChatMedia {
                 int era = moving.era();
                 try {
                     if (current(handle, key)) {
-                        data = fetch(handle, row, token);
+                        data = fetch(handle, row, key, token);
                         if (data != null) decoded = WebChatTools.sample(data, PREVIEW_EDGE);
                         moves = canMove && decoded != null && data.length <= ChatMotion.MAX_FILE
                                 && ChatMotion.animated(data);

@@ -2386,14 +2386,18 @@ pub(crate) fn persist_restored(shared: &Shared, store: &mut InboxStore, account:
     files: &std::collections::HashMap<String, Zeroizing<Vec<u8>>>) -> Result<usize, (&'static str, &'static str)> {
     incoming.chat_timers.clear();
     if incoming.is_empty() { return Ok(0); }
-    let saved = save_incoming(store, account, &mut 0, incoming)?;
+    // The files first: a screen that draws a new row at once finds its file.
+    let mut unkept = false;
     for (id, file) in files {
-        // Erased again inside when the row is gone or was unsent.
-        let row = store.message(id).ok().flatten().is_some();
-        if row && shared.save_descriptor(store, id, file).is_err() {
-            lock(&shared.status).e2ee.note_detail("storage: attachment unavailable");
-        }
+        unkept |= shared.descriptor(id).is_some_and(|kept| kept.write(file).is_err());
     }
+    if unkept { lock(&shared.status).e2ee.note_detail("storage: attachment unavailable"); }
+    let saved = save_incoming(store, account, &mut 0, incoming);
+    for id in files.keys() {
+        let keep = store.message(id).ok().flatten().is_some() && !store.message_detail(id).is_ok_and(|d| d.unsent);
+        if !keep && let Some(file) = shared.descriptor(id) { let _ = file.erase(); }
+    }
+    let saved = saved?;
     e2ee_poll_votes::count(shared, store, account, &saved.polls, &saved.votes, &saved.changes, &saved.outcomes);
     lock(&shared.status).redraw();
     let attached = saved.changes.iter().zip(&saved.outcomes)

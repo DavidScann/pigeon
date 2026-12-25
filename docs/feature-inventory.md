@@ -243,7 +243,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Restrict or ignore a person | **yes**: restrict and unrestrict from details, the long press menu and Settings; restrictions made elsewhere are not seen | `inbox_restrictions.rs`, `ChatManageFlow.java` | live |
 | Report a person or chat, report a problem | **no** | ref “Report a problem” | facts |
 | Who can message you (delivery settings) † | **partly**: a row that opens Facebook's settings, as the web client does | `SettingsRows.java` | outside |
-| Secure storage and chat restore | **partly**: restore with the PIN works; some old stickers do not open and a few messages are missing; this app does not turn storage on, change the PIN or use a 40-character code | `RestoreScreen.java`, `web_connector/restore.rs` | owner, live |
+| Secure storage and chat restore | **partly**: restore with the PIN works, with photos and stickers (seen live December 25); this app does not turn storage on, change the PIN or use a 40-character code | `RestoreScreen.java`, `web_connector/restore.rs` | owner, live |
 | App lock | **yes** | `AppLock.java`, `LockGate.java` | — |
 | Data saver | **yes**: on metered networks pictures load on a tap | `DataSaver.java` | live |
 | Language choice | **partly**: English text only; logged-out language sheet | `MainActivity.java:87` | owner |

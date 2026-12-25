@@ -59,6 +59,27 @@ final class ChatClips {
         };
     }
 
+    /** The first frame of a video as a JPEG no larger than {@code edge} on a side, or null when it has none. */
+    static byte[] still(byte[] file, int edge) {
+        android.media.MediaMetadataRetriever meta = new android.media.MediaMetadataRetriever();
+        try {
+            meta.setDataSource(ChatPlayer.source(file));
+            android.graphics.Bitmap frame = meta.getFrameAtTime(0);
+            if (frame == null) return null;
+            float scale = Math.min(1, edge / (float)Math.max(frame.getWidth(), frame.getHeight()));
+            android.graphics.Bitmap small = scale == 1 ? frame : android.graphics.Bitmap.createScaledBitmap(frame,
+                    Math.max(1, Math.round(frame.getWidth() * scale)), Math.max(1, Math.round(frame.getHeight() * scale)), true);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            boolean made = small.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out);
+            return made ? out.toByteArray() : null;
+        } catch (RuntimeException unreadable) {
+            return null;
+        } finally {
+            try { meta.release(); }
+            catch (Exception ignored) { /* Android 10 and later declare it. */ }
+        }
+    }
+
     /**
      * A GIF sent as a silent looping video, on a texture laid exactly over the still and taking no height of its
      * own. The player reads {@code file}, which is wiped once it lets go.

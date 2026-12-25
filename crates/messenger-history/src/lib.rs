@@ -51,6 +51,8 @@ pub enum Error {
     Decrypt,
     /// A fingerprint, epoch number, sender or time does not agree.
     Mismatch,
+    /// Written by someone who is not in the chat.
+    Stranger,
     /// A version this crate does not read.
     Unsupported,
     /// The PIN is not the one the vault was set with.
@@ -65,6 +67,7 @@ impl fmt::Display for Error {
             Self::Malformed => "malformed history data",
             Self::Decrypt => "history data did not decrypt",
             Self::Mismatch => "history data does not agree with itself",
+            Self::Stranger => "written by someone outside the chat",
             Self::Unsupported => "unsupported history version",
             Self::WrongPin => "wrong PIN",
             Self::UnknownEpoch => "unknown history epoch",

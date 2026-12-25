@@ -28,7 +28,7 @@ const PAGE: u32 = 50;
 const MAX_PAGES: usize = 6;
 /// Raise this when more kinds of messages can be read than before: the pages already read of
 /// each chat are then read once more, for what was left out of them.
-const COMPARED: u32 = 1;
+const COMPARED: u32 = 2;
 /// Most pages read again of one chat.
 const MAX_COMPARED: usize = 60;
 /// How soon a failed page can be asked for again.
