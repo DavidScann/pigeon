@@ -32,7 +32,7 @@ public final class MessengerSyncService extends Service {
     static final String ACTION_DISCONNECT = "org.messengpui.nativeapp.DISCONNECT";
     static final String ACTION_DISMISS_CALL = "org.messengpui.nativeapp.DISMISS_CALL";
     static final String PREFERENCES = "message_notifications";
-    private static final long TICK_SENDING_MS = 80, TICK_WATCHED_MS = 250, TICK_BACKGROUND_MS = 3_000, SAFETY_POLL_MS = 15_000, WHOLE_TURN_MS = 1_000;
+    private static final long TICK_SENDING_MS = 500, TICK_WATCHED_MS = 1_000, TICK_BACKGROUND_MS = 3_000, SAFETY_POLL_MS = 15_000, WHOLE_TURN_MS = 1_000;
     private static final long RETRY_FIRST_MS = 10_000, RETRY_MAX_MS = 300_000, STOP_GRACE_MS = 3_000;
     private static final int QUERY_LIMIT = 20;
     /** Failures that waiting can fix. The others (signed out, checkpoint, changed page) need the person. */
@@ -71,6 +71,7 @@ public final class MessengerSyncService extends Service {
     static boolean hurry() {
         if (!waiting || MessengerSyncState.signingOut) return false;
         hurried = true;
+        MessengerSyncState.nudge();
         return true;
     }
 
@@ -237,9 +238,35 @@ public final class MessengerSyncService extends Service {
         if (!MessengerSyncState.signingOut) SyncRestart.want(SyncRestartReceiver.store(preferences()), owner);
         keyUnavailable = keyFailed;
         handle = started;
+        hear(started);
         MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING, started,
                 owner, null, keyFailed));
         return true;
+    }
+
+    /** How long a second piece of news waits for others right behind the first, as while chats sync. */
+    private static final long NEWS_APART_MS = 120, NEWS_ALONE_MS = 25;
+
+    /**
+     * The session wakes this thread when something changed, so that a message shows and notifies when it comes and
+     * not at the next turn. The turns still cover what only time changes. It ends with its session.
+     */
+    private void hear(long session) {
+        Thread listener = new Thread(() -> {
+            long seen = 0, before = 0;
+            while (!stopped && handle == session) {
+                long count = NativeWebSession.awaitNewsNative(session, seen, 60_000);
+                if (count < 0) return;
+                if (count == seen) continue;
+                seen = count;
+                nudged.run();
+                long now = SystemClock.elapsedRealtime();
+                SystemClock.sleep(now - before < 2 * NEWS_APART_MS ? NEWS_APART_MS : NEWS_ALONE_MS);
+                before = now;
+            }
+        }, "messenger-news");
+        listener.setDaemon(true);
+        listener.start();
     }
 
     private final Runnable turn = this::tick;

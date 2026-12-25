@@ -25,7 +25,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 const MAX_TRANSFERS: usize = 64;
 
 pub(crate) fn begin() -> u64 {
-    let mut transfers = lock(&TRANSFERS);
+    let mut transfers = lock(&*TRANSFERS);
     if transfers.len() >= MAX_TRANSFERS {
         return 0;
     }
@@ -35,11 +35,11 @@ pub(crate) fn begin() -> u64 {
 }
 
 pub(crate) fn progress(id: u64) -> Option<Arc<Progress>> {
-    lock(&TRANSFERS).get(&id).cloned()
+    lock(&*TRANSFERS).get(&id).cloned()
 }
 
 pub(crate) fn end(id: u64) -> u8 {
-    lock(&TRANSFERS).remove(&id).map_or(Refusal::Failed as u8, |p| p.refusal())
+    lock(&*TRANSFERS).remove(&id).map_or(Refusal::Failed as u8, |p| p.refusal())
 }
 
 impl Shared {

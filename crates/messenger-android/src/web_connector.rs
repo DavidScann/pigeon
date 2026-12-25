@@ -7,6 +7,7 @@
 //! Sending is refused unless the session was started with sending allowed.
 
 pub(crate) mod activity;
+mod watched;
 mod plain;
 mod attachments;
 pub(crate) mod transfers;
@@ -56,6 +57,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
+pub(crate) use watched::{Lock, Watched};
 
 const POLL_BUDGET: Duration = Duration::from_millis(500);
 const MAX_PENDING_SENDS: usize = 16;
@@ -480,7 +482,7 @@ impl Themes {
 }
 
 pub(crate) struct Shared {
-    pub(crate) status: Mutex<Status>,
+    pub(crate) status: Watched<Status>,
     outgoing: Mutex<VecDeque<Outgoing>>,
     activity: Mutex<activity::Activity>,
     routes: Mutex<routes::Watches>,
@@ -520,16 +522,23 @@ pub(crate) struct Shared {
     waker: Waker,
 }
 
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) }
+pub(crate) fn lock<L: Lock>(value: &L) -> L::Guard<'_> { value.hold() }
 
 impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
-        Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
+        Self { status: Watched::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
             stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), restore: Mutex::default(), unlinked: Mutex::default(), unlinked_cards: Mutex::new(messenger_e2ee::unlinked::Stock::for_cards()), restore_ids: OnceLock::new(), message_search: Mutex::default(), shared_media: Mutex::default(), join: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(), chat_pins: Mutex::default(), presence: Mutex::default(), full_contacts: Mutex::default(),
             e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), synced_themes: Mutex::default(), reads: OnceLock::new(), catalog: Mutex::default(), stories: Mutex::default(), story_photos: OnceLock::new(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default(), waker: Waker::new() }
     }
 
     pub(crate) fn status_json(&self) -> String { lock(&self.status).to_json() }
+
+    /// Waits until the status has been written since `seen`, or `timeout` passes, and returns the count
+    /// to ask with next. At once when it was written meanwhile. `None` once the session has stopped.
+    pub(crate) fn wait_for_news(&self, seen: u64, timeout: Duration) -> Option<u64> {
+        let count = self.status.wait_past(seen, timeout, || self.stop.load(Ordering::Acquire));
+        (!self.stop.load(Ordering::Acquire)).then_some(count)
+    }
 
     pub(crate) fn saved_as(&self, request: u64) -> Option<String> { lock(&self.status).saved_as.get(&request).cloned() }
 
@@ -1151,6 +1160,7 @@ pub(crate) fn start(record: &[u8], inbox: PathBuf, allow_send: bool, e2ee_key: O
         for (_, old) in all.drain() {
             old.stop.store(true, Ordering::Release);
             old.stop_uploads(&mut lock(&old.status), None, crate::e2ee_connector::NOT_CONNECTED);
+            old.status.ring();
         }
         all.insert(handle, Arc::clone(&shared));
     }
@@ -1174,6 +1184,7 @@ pub(crate) fn stop(handle: u64) {
     if let Some(shared) = sessions().remove(&handle) {
         shared.stop.store(true, Ordering::Release);
         shared.stop_uploads(&mut lock(&shared.status), None, crate::e2ee_connector::NOT_CONNECTED);
+        shared.status.ring();
         shared.waker.wake();
         shared.e2ee.waker.wake();
     }
@@ -1521,6 +1532,18 @@ mod jni_boundary {
         let json = catch_unwind(|| super::session(handle as u64).map(|shared| shared.status_json()))
             .ok().flatten().unwrap_or_else(|| "{\"phase\":\"absent\"}".to_owned());
         env.new_string(json).map(|value| value.into_raw()).unwrap_or(std::ptr::null_mut())
+    }
+
+    /// Blocks until the session's status was written after `seen`; see `Shared::wait_for_news`. -1 once it has stopped.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_awaitNewsNative(
+        _env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, seen: jlong, timeout_ms: jlong,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::session(handle as u64)?;
+            let timeout = std::time::Duration::from_millis(timeout_ms.clamp(0, 60_000) as u64);
+            i64::try_from(shared.wait_for_news(seen as u64, timeout)?).ok()
+        })).ok().flatten().unwrap_or(-1)
     }
 
     /// The inbox ID of the message a send is saved as, or null while it has none. Cheap, a lookup in memory.

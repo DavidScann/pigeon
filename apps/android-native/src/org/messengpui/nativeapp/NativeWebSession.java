@@ -86,6 +86,12 @@ final class NativeWebSession {
     static native String statusNative(long handle);
 
     /**
+     * Blocks until the session's status was written after {@code seen}, or the time is up, and returns the number
+     * to ask with next. -1 once the session has stopped. Not for the main thread.
+     */
+    static native long awaitNewsNative(long handle, long seen, long timeoutMs);
+
+    /**
      * The inbox ID of the message one send is saved as, or null while it has none. It is known before
      * the saved row can be read. Cheap, a lookup in memory.
      */

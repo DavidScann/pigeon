@@ -2627,7 +2627,9 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
             devices_asked = Some(std::time::Instant::now());
             client.look_up_other_devices(DEVICES_WAIT);
         }
-        lock(&shared.status).e2ee.other_devices = client.other_devices();
+        // Written only when it changed: a write wakes the app.
+        let others = client.other_devices();
+        if lock(&shared.status).e2ee.other_devices != others { lock(&shared.status).e2ee.other_devices = others; }
         let command = lock(&shared.e2ee.commands).pop_front();
         let (command, command_send) = match command {
             Some(Command::Download { thread, id, once, reply, expires }) => {
@@ -2713,8 +2715,10 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                     }
                 }
             }
-            status.e2ee.expire_call(now_ms());
-            if let Some(store) = sink.store.as_ref() { status.e2ee.resolve_call_thread(store, account); }
+            if status.e2ee.call.is_some() {
+                status.e2ee.expire_call(now_ms());
+                if let Some(store) = sink.store.as_ref() { status.e2ee.resolve_call_thread(store, account); }
+            }
         }
         // Save before looking at a close: messages that arrived with it are already acknowledged.
         if !incoming.is_empty() {
