@@ -39,6 +39,7 @@ pub mod handshake;
 pub mod http;
 pub mod jid;
 pub mod node;
+pub mod link_page;
 pub mod media;
 pub mod noise;
 pub mod prekeys;

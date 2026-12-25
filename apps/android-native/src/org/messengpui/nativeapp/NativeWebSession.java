@@ -115,6 +115,13 @@ final class NativeWebSession {
     static native long sendE2eeTextNative(long handle, String threadId, String text, boolean forwarded);
 
     /**
+     * {@link #sendE2eeTextNative} with the card of a link in the text. {@code reply} is the message it answers, or
+     * null; {@code jpeg} is the card's picture, or null.
+     */
+    static native long sendE2eeLinkNative(long handle, String threadId, String reply, String text, String matched, String url,
+            String title, String description, byte[] jpeg, int width, int height);
+
+    /**
      * Passes a saved message of a plain chat on to another plain chat by its ID, on the terms of
      * {@link #sendTextNative}. Any other message ends as {@code unknown_message}, with nothing sent.
      */

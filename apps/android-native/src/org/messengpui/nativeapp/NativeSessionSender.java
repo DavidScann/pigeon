@@ -153,6 +153,15 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         return request;
     }
 
+    @Override public long linked(String thread, Kind kind, String target, String text, LinkDraft.Card card) {
+        MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
+        if (kind != Kind.ENCRYPTED || !allowed(snapshot) || !snapshot.canSend(kind)) return 0;
+        long request = NativeWebSession.sendE2eeLinkNative(snapshot.handle, thread, target, text, card.matched, card.url, card.title,
+                card.description, card.jpeg, card.width, card.height);
+        sent(snapshot, request);
+        return request;
+    }
+
     @Override public long mention(String thread, Kind kind, String target, String text, String[] ids, int[] spans) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(kind) || route(kind) == 0) return 0;

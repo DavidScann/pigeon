@@ -10,5 +10,6 @@ public class ImageView extends View {
     public void setScaleType(ScaleType value) {}
     private android.graphics.drawable.Drawable drawable;
     public void setImageDrawable(android.graphics.drawable.Drawable value) { drawable = value; }
+    public void setImageBitmap(android.graphics.Bitmap value) {}
     public android.graphics.drawable.Drawable getDrawable() { return drawable; }
 }

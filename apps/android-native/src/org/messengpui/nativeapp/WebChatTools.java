@@ -2018,6 +2018,15 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public void cardPicture(ImageView view, NativeInbox.Message row) { media.card(view, row); }
+    @Override public void linkCard(String link, java.util.function.BooleanSupplier wanted,
+            java.util.function.Consumer<LinkDraft.Card> done) {
+        // The answer is only read on the main thread; a visit too many does no harm.
+        java.util.concurrent.atomic.AtomicBoolean over = new java.util.concurrent.atomic.AtomicBoolean();
+        NativeLinks.load(link, !media.sparing(), () -> !disposed && !over.get(), card -> activity.runOnUiThread(() -> {
+            if (!disposed && wanted.getAsBoolean()) done.accept(card);
+            else over.set(true);
+        }));
+    }
     @Override public boolean waitsForTap(ImageView view) { return media.waits(view); }
     @Override public void loadNow(NativeInbox.Message row) { media.loadNow(row); }
     @Override public boolean sparingData() { return media.sparing(); }

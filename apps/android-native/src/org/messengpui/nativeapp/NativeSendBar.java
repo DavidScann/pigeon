@@ -115,6 +115,8 @@ final class NativeSendBar {
     private Runnable sent;
     private final LinearLayout contextRow;
     private final TextView contextText, cancelContext;
+    /** The card of a link in the box, or null without a host. */
+    private final LinkDraftRow linkRow;
     /** Names inserted into the box. Kept aside while an edit borrows it. */
     private List<Mentions.Span> mentions = new ArrayList<>(), previousMentions;
     private String beforeChange;
@@ -168,6 +170,7 @@ final class NativeSendBar {
         cancelContext.setOnClickListener(v -> cancelMode());
         contextRow.addView(cancelContext, touch(cancelContext, 48));
         contextRow.setVisibility(View.GONE);
+        linkRow = features == null ? null : new LinkDraftRow(context, density, palette, features, tool(DISCARD, "Remove preview"));
         suggestions = new LinearLayout(context);
         suggestions.setOrientation(LinearLayout.VERTICAL);
         suggestions.setBackgroundColor(palette.surface);
@@ -186,6 +189,7 @@ final class NativeSendBar {
         restricted = new LinearLayout(context);
         restricted.setOrientation(LinearLayout.VERTICAL);
         status.addView(restricted);
+        if (linkRow != null) status.addView(linkRow);
         root.addView(status);
         LinearLayout bar = new LinearLayout(context);
         bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -242,6 +246,7 @@ final class NativeSendBar {
                     if (!inserting) suggest();
                 }
                 fold.typed();
+                linkChanged();
                 sendLabel();
                 keepHintOnOneLine();
                 if (!replacing && !editing() && loaded) {
@@ -652,6 +657,7 @@ final class NativeSendBar {
         input.setHintTextColor(next == null ? palette.muted : next.fieldHint);
         contextRow.setBackgroundColor(ground);
         contextText.setTextColor(ink);
+        if (linkRow != null) linkRow.wear(ground, ink, next == null ? palette.muted : next.fieldHint);
         line.setTextColor(quiet());
         holdHint.setTextColor(quiet());
     }
@@ -659,6 +665,7 @@ final class NativeSendBar {
     void setAccent(int color) {
         accent = color;
         cancelContext.setTextColor(color);
+        if (linkRow != null) linkRow.leave.setTextColor(color);
         if (attach != null) for (TextView key : new TextView[]{attach, camera, gallery, emojis}) key.setTextColor(color);
         if (mic != null) { mic.setTextColor(color); micCancel.setTextColor(color); }
         send.setTextColor(ready() && flow.canSend() ? color : quiet());
@@ -854,6 +861,12 @@ final class NativeSendBar {
         contextRow.setVisibility(active ? View.VISIBLE : View.GONE);
         sendLabel();
         refreshPanel();
+    }
+
+    /** Only an encrypted chat: a plain one has its cards made by the server. Names in a text leave it without. */
+    private void linkChanged() {
+        if (linkRow == null) return;
+        linkRow.text(ready() && encrypted() && !editing() && mentions.isEmpty() ? input.getText().toString() : null);
     }
 
     private void replaceInput(String value) {
@@ -1344,8 +1357,9 @@ final class NativeSendBar {
     private boolean submitDraft(String text, int size) {
         // The quick emoji sent from an empty box names nobody.
         List<Mentions.Span> named = Mentions.valid(text, mentions);
+        LinkDraft.Card card = linkRow == null ? null : linkRow.card();
         if (size > 0 ? quote == null && flow.submitLarge(thread, text, size)
-                : quote == null ? flow.submit(text, named) : flow.submitReply(thread, quote.id, text, named)) {
+                : quote == null ? flow.submit(text, named, card) : flow.submitReply(thread, quote.id, text, named, card)) {
             dirty = false;
             draftNotice = "";
             if (quote != null) submittedQuotes.put(quote.id, quote);

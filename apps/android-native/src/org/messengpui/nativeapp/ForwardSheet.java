@@ -76,7 +76,8 @@ final class ForwardSheet {
     private BaseAdapter adapter;
     private String cursor;
     private long asked;
-    private boolean loading, hidden, released, ticking;
+    private boolean loading, hidden, ticking;
+    private volatile boolean released;
 
     /**
      * {@code from} is the message forwarded, or null. {@code text} or {@code count} {@code files} are what to send. {@code closed} runs when the person leaves the list;
@@ -97,6 +98,9 @@ final class ForwardSheet {
         this.release = release;
         this.path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
         this.flow = new ForwardFlow(sender, from, text, files, count, this::changed);
+        // What another app shared is mostly a link. One of our messages is passed on as it is.
+        String link = from == null ? LinkDraft.first(text) : null;
+        if (link != null) NativeLinks.load(link, true, () -> !released, card -> main.post(() -> flow.card = card));
         if (initialCaption != null) caption = captionField(activity, palette, initialCaption);
     }
 

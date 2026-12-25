@@ -34,7 +34,7 @@ use messenger_e2ee::{
 };
 use messenger_protocol::{
     connector::{Transport, wake::Waker},
-    e2ee_message::{Content, ContactDetail, Edit, EphemeralSetting, MediaKind, MediaStub, Point, Reaction, Revoke, SyncAction, Unshown, common::{MessageKey, MessageText}},
+    e2ee_message::{Content, ContactDetail, Edit, EphemeralSetting, MediaKind, MediaStub, Point, Reaction, Revoke, Share, SyncAction, Unshown, common::{MessageKey, MessageText}},
     mention::{self, Mention},
     lightspeed::Record,
     web_session::{BootstrapPage, WebHost, WebSessionCookies},
@@ -430,8 +430,19 @@ enum SendAction {
     Bump(String),
     /// A text naming members of a group, optionally a reply.
     Mention { mentions: Vec<Mention>, reply: Option<String> },
+    /// A text, or a reply, with the card of a link in it.
+    Linked(Box<Linked>),
     /// A large file that is on the server already; only the message is left to send.
     Uploaded(Box<MediaStub>),
+}
+
+/// A link with its card.
+pub(crate) struct Linked {
+    /// Its `message_text` is none when the link is all the person wrote.
+    pub(crate) card: Share,
+    /// Uploaded with it. Should that fail, the card goes without.
+    pub(crate) picture: Option<Upload>,
+    pub(crate) reply: Option<String>,
 }
 
 pub(crate) struct SendJob {
@@ -532,6 +543,11 @@ impl Shared {
         self.queue_job(thread, text, SendAction::Reply(message.into()))
     }
 
+    /// A text whose link has a card.
+    pub(crate) fn queue_e2ee_linked(&self, thread: &str, text: &str, linked: Linked) -> Option<u64> {
+        self.queue_job(thread, text, SendAction::Linked(Box::new(linked)))
+    }
+
     pub(crate) fn queue_e2ee_mention(&self, thread: &str, reply: Option<&str>, text: &str, mentions: Vec<Mention>) -> Option<u64> {
         if !mention::fits(text, &mentions) || mentions.is_empty() || mentions.iter().any(|m| m.everyone) { return None; }
         self.queue_job(thread, text, SendAction::Mention { mentions, reply: reply.map(str::to_owned) })
@@ -593,6 +609,8 @@ impl Shared {
                 && (text.is_empty() || valid_text() && matches!(file.kind, MediaKind::Image | MediaKind::Video))
                 && (!file.view_once || text.is_empty() && may_be_once(file)),
             SendAction::Mention { reply, .. } => reply.as_deref().is_none_or(usable_id) && valid_text(),
+            SendAction::Linked(linked) => linked.reply.as_deref().is_none_or(usable_id) && valid_text()
+                && linked.picture.as_ref().is_none_or(|file| (1..=media::MAX_BYTES).contains(&file.bytes.len())),
             // Only an upload that finished makes one.
             SendAction::Uploaded(_) => false,
         };
@@ -1042,6 +1060,12 @@ pub(crate) trait TextSender {
     fn quote_next(&mut self, _quoted: Option<(String, String)>) {}
     fn send_file(&mut self, _peer: &str, _file: &Upload, _caption: &str, _timer: Option<Disappearing>, _timeout: Duration)
         -> Option<(SendReport, MediaStub)> { None }
+    /// Puts a card's picture on the server and returns its descriptor.
+    fn upload_picture(&mut self, _picture: &Upload, _timeout: Duration) -> Option<Vec<u8>> { None }
+    fn send_linked(&mut self, _peer: &str, _card: &Share, _reply: Option<(&str, &str)>,
+        _timer: Option<Disappearing>, _timeout: Duration) -> SendReport {
+        SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidText) }
+    }
     /// The message for a file that is already uploaded.
     fn send_uploaded(&mut self, _peer: &str, _media: &MediaStub, _timer: Option<Disappearing>, _timeout: Duration)
         -> SendReport {
@@ -1096,6 +1120,13 @@ impl<T: Transport> TextSender for Client<T> {
         let mut media = self.media_connection(timeout)?.upload(file)?;
         if !caption.is_empty() { media.caption = Some(MessageText::plain(caption)); }
         Some((self.timed(timer, |client| client.send_media(peer, &media, timeout)), media))
+    }
+    fn upload_picture(&mut self, picture: &Upload, timeout: Duration) -> Option<Vec<u8>> {
+        Some(self.media_connection(timeout)?.upload(picture)?.transport_payload)
+    }
+    fn send_linked(&mut self, peer: &str, card: &Share, reply: Option<(&str, &str)>,
+        timer: Option<Disappearing>, timeout: Duration) -> SendReport {
+        self.timed(timer, |client| Client::send_linked(client, peer, card, reply, timeout))
     }
     fn send_uploaded(&mut self, peer: &str, media: &MediaStub, timer: Option<Disappearing>, timeout: Duration)
         -> SendReport {
@@ -1201,7 +1232,7 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
     if stopping(shared) || !shared.sending_allowed() { return finish(E2eeSend::not_sent(NOT_CONNECTED)); }
     // Content disappears as the chat is set now. Read here, before anything leaves: without an
     // answer nothing is sent, never a message without the timer its chat may have.
-    let stated = if matches!(action, SendAction::Text | SendAction::Reply(_) | SendAction::Mention { .. } | SendAction::File(_)
+    let stated = if matches!(action, SendAction::Text | SendAction::Linked(_) | SendAction::Reply(_) | SendAction::Mention { .. } | SendAction::File(_)
         | SendAction::Uploaded(_) | SendAction::Location(_) | SendAction::Bump(_)) {
         match send_setting(store, account, thread_id, &chat) {
             Ok(stated) => stated,
@@ -1217,6 +1248,7 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         Some((target, Ok(author))) => Some((target.to_owned(), author)),
         None => None,
     });
+    let mut sent_card = None;
     let (report, media) = match action {
         SendAction::Reaction(target) => return finish(execute_reaction(sender, store, shared, account, &chat, thread_id, target, text)),
         SendAction::Edit(target) => return finish(execute_edit(sender, store, shared, account, chat.address(), thread_id, target, text)),
@@ -1250,6 +1282,19 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
             let quote = reply.as_deref().zip(author.as_deref());
             (sender.send_mention(chat.address(), text, mentions, quote, timer, SEND_TIMEOUT), None)
         }
+        SendAction::Linked(linked) => {
+            let quote = match linked.reply.as_deref().map(|target| (target, reply_author(store, account, &chat, thread_id, target))) {
+                Some((_, Err(reason))) => return finish(E2eeSend::not_sent(reason)),
+                Some((target, Ok(author))) => Some((target, author)),
+                None => None,
+            };
+            let mut card = linked.card.clone();
+            card.preview = linked.picture.as_ref().and_then(|picture| sender.upload_picture(picture, SEND_TIMEOUT));
+            let quote = quote.as_ref().map(|(target, author)| (*target, author.as_str()));
+            let report = sender.send_linked(chat.address(), &card, quote, timer, SEND_TIMEOUT);
+            sent_card = Some(Content::Share(card));
+            (report, None)
+        }
         SendAction::Text => (sender.send_text(chat.address(), text, timer, SEND_TIMEOUT), None),
         SendAction::Bump(target) => match reply_author(store, account, &chat, thread_id, target) {
             Ok(author) => {
@@ -1271,7 +1316,10 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         lock(&shared.status).name_send(request, &report.message_id);
         let timestamp_ms = confirmation.server_time.map_or_else(now_ms, |seconds| seconds.saturating_mul(1000));
         let message = InboxMessage { id: report.message_id.clone(), thread_id: thread_id.clone(), sender_id: account.to_owned(),
-            body: text.clone(), timestamp_ms };
+            body: match action {
+                SendAction::Linked(linked) => linked.card.message_text.clone().unwrap_or_default(),
+                _ => text.clone(),
+            }, timestamp_ms };
         // Our own copy gets the deadline that a copy from another of our devices would, saved
         // in the same transaction.
         let deadline = |message: &InboxMessage| stated.and_then(|stated| stated.message_timer(message, true, now_ms()));
@@ -1337,7 +1385,19 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         let timers: Vec<MessageTimer> = deadline(&message).into_iter().collect();
         match web_connector::persist_expiring(store, account, &[], &[message], (&timers, now_ms()), sequence, "e2ee") {
             Ok(inserted) => {
-                if let SendAction::Reply(target) | SendAction::Mention { reply: Some(target), .. } = action {
+                let target = match action {
+                    SendAction::Reply(target) | SendAction::Mention { reply: Some(target), .. } => Some(target),
+                    SendAction::Linked(linked) => linked.reply.as_ref(),
+                    _ => None,
+                };
+                // Shown as a received one is.
+                if let Some((card, picture)) = sent_card.as_ref().and_then(web_connector::cards::sealed) {
+                    let own = web_connector::cards::Received { thread: thread_id.clone(), id: report.message_id.clone(), card };
+                    for id in web_connector::cards::save(store, account, &[own]) {
+                        if let Some(picture) = &picture { let _ = shared.save_descriptor(store, &id, picture); }
+                    }
+                }
+                if let Some(target) = target {
                     let link = ReplyLink {thread_id:thread_id.clone(), message_id:report.message_id.clone(), target_id:target.clone()};
                     if web_connector::save_links(store,account,&[link]).is_err() {
                         lock(&shared.status).e2ee.note_detail("storage: sent reply link unavailable");
@@ -3524,17 +3584,25 @@ mod tests {
         replies: Vec<(String,String,String)>, edits: Vec<(String, Edit)>, unsends: Vec<(String, Revoke)>,
         mentions: Vec<(String, Vec<Mention>, Option<(String,String)>)>, timers: Vec<Option<Disappearing>>,
         places: Vec<(String, Point)>, bumps: Vec<(String, MessageKey)>, timer_changes: Vec<(String, u32)>, syncs: Vec<SyncAction>, forwards: Vec<bool>, quotes: Vec<Option<(String, String)>>,
-        plays: Vec<(String, MessageKey)> }
+        plays: Vec<(String, MessageKey)>, cards: Vec<(Share, Option<(String, String)>)> }
 
     impl Scripted {
         fn new(outcome: SendOutcome) -> Self {
-            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new(), places: Vec::new(), bumps: Vec::new(), timer_changes: Vec::new(), syncs: Vec::new(), forwards: Vec::new(), quotes: Vec::new(), plays: Vec::new() }
+            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new(), places: Vec::new(), bumps: Vec::new(), timer_changes: Vec::new(), syncs: Vec::new(), forwards: Vec::new(), quotes: Vec::new(), plays: Vec::new(), cards: Vec::new() }
         }
     }
 
     impl TextSender for Scripted {
         fn mark_next_forwarded(&mut self, forwarded: bool) { self.forwards.push(forwarded); }
         fn quote_next(&mut self, quoted: Option<(String, String)>) { self.quotes.push(quoted); }
+        fn upload_picture(&mut self, picture: &Upload, _timeout: Duration) -> Option<Vec<u8>> {
+            (picture.width > 0).then(|| b"descriptor".to_vec())
+        }
+        fn send_linked(&mut self, peer: &str, card: &Share, reply: Option<(&str, &str)>,
+            timer: Option<Disappearing>, timeout: Duration) -> SendReport {
+            self.cards.push((card.clone(), reply.map(|(target, author)| (target.to_owned(), author.to_owned()))));
+            self.send_text(peer, "", timer, timeout)
+        }
         fn send_file(&mut self, peer: &str, file: &Upload, caption: &str, timer: Option<Disappearing>, timeout: Duration)
             -> Option<(SendReport, MediaStub)> {
             let media = MediaStub {
@@ -5730,6 +5798,42 @@ mod tests {
         let mut once = upload(MediaKind::Image);
         once.view_once = true;
         assert_eq!(shared.enqueue(THREAD, "", Some(once), true), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_linked_text_is_kept_with_its_card() {
+        let dir = scratch("linked");
+        let mut store = inbox_for_sends(&dir);
+        let account = ACCOUNT.to_string();
+        let shared = sending_shared();
+        store_message(&mut store, &account, "theirs", THREAD, PEER, 1);
+        let linked = |width: u32, reply: Option<&str>| Linked {
+            card: Share { target_type: 2000, title: Some("Title".into()), actions: vec![(Some("https://example.org/a".into()), None)],
+                message_text: reply.map(|_| "see example.org/a".into()), ..Share::default() },
+            picture: Some(Upload { width, ..upload(MediaKind::Image) }), reply: reply.map(str::to_owned) };
+        let mut sender = Scripted::new(confirmed_now());
+        let mut ran = |store: &mut InboxStore, sender: &mut Scripted, linked| {
+            shared.queue_e2ee_linked(THREAD, "see example.org/a", linked).unwrap();
+            let Some(Command::SendText(job)) = lock(&shared.e2ee.commands).pop_front() else { panic!("not queued") };
+            execute_send(sender, store, &shared, &account, &mut 0, &job)
+        };
+        assert_eq!(ran(&mut store, &mut sender, linked(4, Some("missing"))), E2eeSend::not_sent(UNKNOWN_MESSAGE));
+        assert!(sender.cards.is_empty());
+        assert_eq!(ran(&mut store, &mut sender, linked(4, Some("theirs"))), E2eeSend::Confirmed);
+        assert_eq!(sender.cards[0].0.preview.as_deref(), Some(&b"descriptor"[..]));
+        assert_eq!(sender.cards[0].1, Some(("theirs".to_owned(), PEER.to_owned())));
+        let kept = store.message_detail("7000000000000000042").unwrap();
+        assert_eq!(kept.reply.unwrap().message_id, "theirs");
+        let card = kept.card.unwrap();
+        assert_eq!((card.title.as_str(), card.host.as_str(), card.sealed, card.shared), ("Title", "example.org", true, false));
+        assert_eq!(store.message("7000000000000000042").unwrap().unwrap().body, "see example.org/a");
+        // Without its picture the message still goes. A link alone is kept as others see it: the card only.
+        sender.outcome = confirmed_now();
+        store_message(&mut store, &account, "between", THREAD, PEER, 3);
+        assert_eq!(ran(&mut store, &mut sender, linked(0, None)), E2eeSend::Confirmed);
+        assert_eq!(sender.cards[1].0.preview, None);
+        assert_eq!(shared.queue_e2ee_linked(THREAD, " ", linked(4, None)), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -44,7 +44,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/ShareInput.java" "$web_repo/tests/web-session-host/ShareInputTest.java" \
     "$web_src/ShareSpool.java" "$web_repo/tests/web-session-host/ShareSpoolTest.java" \
     "$web_src/ShortcutSync.java" "$web_repo/tests/web-session-host/ShortcutSyncTest.java" \
-    "$web_src/ForwardFlow.java" "$web_src/ForwardSheet.java" "$web_src/FullScreen.java" "$web_repo/tests/web-session-host/ForwardFlowTest.java" \
+    "$web_src/LinkDraft.java" "$web_src/LinkDraftRow.java" "$web_src/NativeLinks.java" "$web_src/ForwardFlow.java" "$web_src/ForwardSheet.java" "$web_src/FullScreen.java" "$web_repo/tests/web-session-host/ForwardFlowTest.java" \
     "$web_src/ChatLinks.java" "$web_repo/tests/web-session-host/ChatLinksTest.java" \
     "$web_src/Mentions.java" "$web_repo/tests/web-session-host/MentionsTest.java" \
     "$web_src/LinkCard.java" "$web_repo/tests/web-session-host/LinkCardTest.java" \

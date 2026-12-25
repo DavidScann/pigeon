@@ -22,8 +22,8 @@ use messenger_protocol::{
     mention::Mention,
     connector::Transport,
     e2ee_message::{
-        Edit, EphemeralSetting, MediaStub, Point, Reaction, Revoke, SyncAction, EncodeError, encode_location_application, encode_mention_application, encode_reply_application, encode::{random_franking_key, random_padding_len}, encode_edit_application,
-        encode_forwarded_media, encode_forwarded_text, encode_media_reply, encode_reaction_application, encode_revoke_application, encode_sync_application, encode_text_application, encode_timer_application, encode_transport,
+        Edit, EphemeralSetting, MediaStub, Point, Reaction, Revoke, Share, SyncAction, EncodeError, encode_location_application, encode_mention_application, encode_reply_application, encode::{random_franking_key, random_padding_len}, encode_edit_application,
+        encode_forwarded_media, encode_forwarded_text, encode_link_application, encode_media_reply, encode_reaction_application, encode_revoke_application, encode_sync_application, encode_text_application, encode_timer_application, encode_transport,
         encode::{encode_distribution_transport, encode_group_transport},
     },
 };
@@ -88,6 +88,7 @@ pub struct Disappearing {
 #[derive(Clone, Copy)]
 enum Outgoing<'a> {
     Text(&'a str),
+    Linked { card: &'a Share, reply: Option<(&'a str, &'a str)> },
     Reply { text: &'a str, target: &'a str, author: &'a str },
     /// A group text or reply with "@Name" spans; `reply` is `(target, author)`.
     Mention { text: &'a str, mentions: &'a [Mention], reply: Option<(&'a str, &'a str)> },
@@ -111,8 +112,10 @@ impl Outgoing<'_> {
     fn attrs(&self) -> ContentAttrs {
         match self {
             // The web client's stanza type for a message without a payload is "text" too.
-            Self::Text(_) | Self::Reply { .. } | Self::Mention { .. } | Self::Location(_) | Self::Timer(_)
+            Self::Text(_) | Self::Reply { .. } | Self::Mention { .. } | Self::Timer(_)
             | Self::Played(_) | Self::Bump(_) | Self::Sync(_) => ContentAttrs::TEXT,
+            // What official Messenger says of a card. It leaves out one that is called "text".
+            Self::Linked { .. } | Self::Location(_) => ContentAttrs::media(Some("document")),
             Self::Media(stub) if stub.voice_note == Some(true) => ContentAttrs::media(Some("ptt")),
             Self::Media(stub) => ContentAttrs::media(stub.kind.map(crate::media::label)),
             Self::Reaction(_) => ContentAttrs::REACTION,
@@ -295,6 +298,12 @@ impl<T: Transport> Client<T> {
     /// The message, and who wrote it, that the next file or place sent replies to. Texts name theirs
     /// themselves.
     pub fn quote_next(&mut self, quoted: Option<(String, String)>) { self.quoted = quoted; }
+
+    /// A link with its card, and the message with its author that it replies to.
+    pub fn send_linked(&mut self, peer: &str, card: &Share, reply: Option<(&str, &str)>, timeout: Duration)
+        -> SendReport {
+        self.send_payload(peer, Outgoing::Linked { card, reply }, timeout)
+    }
 
     pub fn send_media(&mut self, peer: &str, media: &messenger_protocol::e2ee_message::MediaStub, timeout: Duration) -> SendReport {
         self.send_payload(peer, Outgoing::Media(media), timeout)
@@ -695,7 +704,7 @@ impl<T: Transport> Client<T> {
         let franking_key = random_franking_key(&mut OsRng);
         // Content only; see `timed`.
         let timer = self.timer.filter(|_| matches!(operation,
-            Outgoing::Text(_) | Outgoing::Reply { .. } | Outgoing::Mention { .. } | Outgoing::Media(_)
+            Outgoing::Text(_) | Outgoing::Linked { .. } | Outgoing::Reply { .. } | Outgoing::Mention { .. } | Outgoing::Media(_)
             | Outgoing::Location(_) | Outgoing::Bump(_)));
         let setting = timer.as_ref().map(|timer| &timer.setting);
         let application = match operation {
@@ -706,6 +715,9 @@ impl<T: Transport> Client<T> {
             Outgoing::Media(stub) if forwarded => encode_forwarded_media(stub, &franking_key, setting),
             Outgoing::Media(stub) if let Some((target, author)) = quoted => encode_media_reply(stub, target, author, &franking_key, setting),
             Outgoing::Text(text) => encode_text_application(text, &franking_key, setting),
+            Outgoing::Linked { reply: Some((_, author)), .. } if !in_group && author != own_user && author != chat.user =>
+                return Err(NotSentReason::InvalidRecipient),
+            Outgoing::Linked { card, reply } => encode_link_application(card, reply, &franking_key, setting),
             Outgoing::Reply { author, .. } if !in_group && author != own_user && author != chat.user =>
                 return Err(NotSentReason::InvalidRecipient),
             Outgoing::Reply { text, target, author } => encode_reply_application(text, target, author, &franking_key, setting),

@@ -20,7 +20,7 @@ use crate::link_card::{self, Card};
 /// Version of `SubProtocolPayload.armadillo`.
 pub const ARMADILLO_APPLICATION_VERSION: i32 = 1;
 /// `ExtendedContentType.EXTERNAL_LINK_SHARE`: a link rather than a post.
-const EXTERNAL_LINK: i32 = 2000;
+pub const EXTERNAL_LINK: i32 = 2000;
 /// `ExtendedContentType.MSG_LOCATION_SHARING_V2`.
 const LOCATION: i32 = 2003;
 /// `ExtendedContentType.MSG_CONTACT`.

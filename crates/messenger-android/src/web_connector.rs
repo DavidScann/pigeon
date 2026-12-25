@@ -17,6 +17,7 @@ pub(crate) mod removals;
 pub(crate) mod expiry;
 mod people;
 pub(crate) mod cards;
+mod link_preview;
 mod history;
 pub(crate) mod restore;
 mod join;

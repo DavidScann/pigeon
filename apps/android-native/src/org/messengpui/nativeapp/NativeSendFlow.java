@@ -52,6 +52,7 @@ final class NativeSendFlow {
         /** Set for text that never left, with the route it was written for and the names in it. */
         private Kind unsent;
         private List<Mentions.Span> mentions = Collections.emptyList();
+        private LinkDraft.Card card;
 
         private Waiting(String thread, long session, long request, String words, Thing thing, String reply,
                 long sentAtMs, long confirmedAt, String savedAs, int heldSize) {
@@ -69,6 +70,7 @@ final class NativeSendFlow {
             Waiting row = new Waiting(thread, session, request, words, null, reply, sentAtMs, -1, null, heldSize);
             row.unsent = job.kind;
             row.mentions = job.mentions;
+            row.card = job.card;
             return row;
         }
 
@@ -84,6 +86,7 @@ final class NativeSendFlow {
         final String thread, text, reply;
         final Kind kind;
         List<Mentions.Span> mentions = Collections.emptyList();
+        LinkDraft.Card card;
         Waiting row;
         /** The message this changes, for a reaction, edit, unsend or bump. */
         String about;
@@ -217,6 +220,11 @@ final class NativeSendFlow {
         default long large(String thread, Kind kind, String emoji, int size) { return 0; }
 
         default long reply(String thread, Kind kind, String target, String text) { return 0; }
+
+        /** One text with the card of a link in it, for an encrypted chat. {@code target} is the message replied to, or null. */
+        default long linked(String thread, Kind kind, String target, String text, LinkDraft.Card card) {
+            return target == null ? send(thread, kind, text) : reply(thread, kind, target, text);
+        }
 
         /** One text with mentions; {@code target} is the message replied to, or null. */
         default long mention(String thread, Kind kind, String target, String text, String[] ids, int[] spans) { return 0; }
@@ -523,12 +531,13 @@ final class NativeSendFlow {
         List<Mentions.Span> names = row.mentions;
         long id = !names.isEmpty()
                 ? sender.mention(threadId, kind, row.reply, row.words, Mentions.ids(names), Mentions.pairs(names))
+                : row.card != null ? sender.linked(threadId, kind, row.reply, row.words, row.card)
                 : row.reply != null ? sender.reply(threadId, kind, row.reply, row.words)
                 : row.heldSize > 0 ? sender.large(threadId, kind, row.words, row.heldSize)
                 : sender.send(threadId, kind, row.words);
         // Refused: the row stays, so nothing has to go back to the box.
         if (id != 0) tracked.waiting.remove(row);
-        return accepted(id, id == 0 ? null : row.words, row.reply, null, null, row.heldSize, names);
+        return keep(row.card, accepted(id, id == 0 ? null : row.words, row.reply, null, null, row.heldSize, names));
     }
 
     /** The person gave up on an unsent message. */
@@ -592,6 +601,26 @@ final class NativeSendFlow {
         if (!canSend() || sender == null || !sender.allowed()) return false;
         if (text == null || text.trim().isEmpty()) return false;
         return accepted(sender.send(threadId, kind, text), text);
+    }
+
+    /** {@link #submit(String, List)} with the card of a link in the text, or null. */
+    boolean submit(String text, List<Mentions.Span> mentions, LinkDraft.Card card) {
+        if (card == null || kind != Kind.ENCRYPTED || !mentions.isEmpty()) return submit(text, mentions);
+        if (!canSend() || !sender.allowed() || text.trim().isEmpty()) return false;
+        return keep(card, accepted(sender.linked(threadId, kind, null, text, card), text));
+    }
+
+    boolean submitReply(String target, String messageId, String text, List<Mentions.Span> mentions, LinkDraft.Card card) {
+        if (card == null || kind != Kind.ENCRYPTED || !mentions.isEmpty()) return submitReply(target, messageId, text, mentions);
+        if (!canReact(target) || messageId == null || messageId.isEmpty() || text.trim().isEmpty()) return false;
+        return keep(card, accepted(sender.linked(target, kind, messageId, text, card), text, messageId));
+    }
+
+    /** Leaves the card with the request just accepted, should it have to be sent again. */
+    private boolean keep(LinkDraft.Card card, boolean accepted) {
+        if (accepted && card != null)
+            for (Job job : tracked.jobs) if (job.request == tracked.newest && job.session == checkedConnection) job.card = card;
+        return accepted;
     }
 
     /**

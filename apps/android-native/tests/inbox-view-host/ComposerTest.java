@@ -35,7 +35,68 @@ public final class ComposerTest {
         pastingPictures();
         attachSheet();
         withoutAPanel();
+        whatCountsAsALink();
+        theCardOfALink();
         System.out.println("ComposerTest: " + assertions + " assertions passed");
+    }
+
+    private static void whatCountsAsALink() {
+        String[][] cases = {
+            {"see https://example.org/a?b=1, ok", "https://example.org/a?b=1"}, {"(HTTP://Example.org)", "HTTP://Example.org"},
+            {"www.example.org.", "www.example.org"}, {"example.org/a_(b)", "example.org/a_(b)"}, {"youtu.be/x two.org/y", "youtu.be/x"},
+            {"yes.so", null}, {"done.Then go", null}, {"1/2 3.5/4", null}, {"me@example.org/x", null}, {"https://", null},
+            {"https://localhost/", null}, {"www.org", null}, {"a..b/c", null}, {"", null}, {null, null},
+        };
+        for (String[] each : cases) check(java.util.Objects.equals(LinkDraft.first(each[0]), each[1]), "link in " + each[0]);
+        check("https://youtu.be/x".equals(LinkDraft.address("youtu.be/x")), "a bare address is opened securely");
+    }
+
+    private static LinkDraft.Card card(String link) {
+        return new LinkDraft.Card(link, "https://example.org/a", "example.org", "Title", "", null, 0, 0);
+    }
+
+    private static void theCardOfALink() {
+        Composer screen = new Composer();
+        String link = "https://example.org/a";
+        screen.input.setText("see " + link);
+        screen.linkRow().runDelayed();
+        check(screen.links.size() == 1 && screen.links.get(0).equals(link), "the page is asked for once");
+        check(screen.linkRow().getVisibility() == View.GONE, "nothing shows before it is known");
+        screen.cards.get(0).accept(card(link));
+        check(screen.linkRow().getVisibility() == View.VISIBLE, "the card shows before sending");
+        screen.input.setText("see " + link + " now");
+        screen.linkRow().runDelayed();
+        check(screen.links.size() == 1 && screen.linkRow().getVisibility() == View.VISIBLE, "more words change nothing");
+        screen.send();
+        check(screen.sender.linked.size() == 1 && "Title".equals(screen.sender.linked.get(0).title), "it goes with the text");
+        check(screen.linkRow().getVisibility() == View.GONE, "and leaves the box with it");
+
+        // Taken off: the text goes alone, and the same link does not ask again until the box lost it.
+        screen.input.setText(link);
+        screen.linkRow().runDelayed();
+        screen.cards.get(1).accept(card(link));
+        screen.linkRow().leave.performClick();
+        check(screen.linkRow().getVisibility() == View.GONE && !screen.wanted.get(1).getAsBoolean(), "taken off");
+        screen.input.setText(link + " x");
+        screen.linkRow().runDelayed();
+        check(screen.links.size() == 2, "not asked again");
+        screen.send();
+        check(screen.sender.linked.size() == 1 && screen.sender.sent.contains(link + " x"), "sent without a card");
+        // Sent before the page answered: the text does not wait, and a late card finds no box.
+        screen.input.setText(link);
+        screen.linkRow().runDelayed();
+        screen.send();
+        check(screen.links.size() == 3 && screen.sender.linked.size() == 1 && !screen.wanted.get(2).getAsBoolean(), "not waited for");
+        // Another chat's box has no card of this one.
+        screen.input.setText(link);
+        screen.linkRow().runDelayed();
+        screen.cards.get(3).accept(card(link));
+        screen.bar.open("200");
+        check(screen.linkRow().getVisibility() == View.GONE, "gone with its chat");
+        screen.sender.checks.remove(0).accept(Kind.PLAIN);
+        screen.input.setText(link);
+        screen.linkRow().runDelayed();
+        check(screen.links.size() == 4, "a plain chat asks nobody");
     }
 
     private static final class Sender implements NativeSendFlow.Sender {
@@ -50,6 +111,11 @@ public final class ComposerTest {
             return answered ? new NativeSendFlow.Outcome("confirmed", null, 0) : null;
         }
         @Override public boolean live() { return true; }
+        final List<LinkDraft.Card> linked = new ArrayList<>();
+        @Override public long linked(String thread, Kind kind, String target, String text, LinkDraft.Card card) {
+            linked.add(card);
+            return 50 + linked.size();
+        }
         final List<NativeSendFlow.File> files = new ArrayList<>();
         @Override public long sendFile(String thread, Kind kind, NativeSendFlow.File file) {
             files.add(file);
@@ -113,6 +179,22 @@ public final class ComposerTest {
         void chat(String thread) {
             bar.open(thread);
             sender.checks.remove(0).accept(Kind.ENCRYPTED);
+        }
+
+        final List<String> links = new ArrayList<>();
+        final List<java.util.function.BooleanSupplier> wanted = new ArrayList<>();
+        final List<Consumer<LinkDraft.Card>> cards = new ArrayList<>();
+        @Override public void linkCard(String link, java.util.function.BooleanSupplier still, Consumer<LinkDraft.Card> done) {
+            links.add(link);
+            wanted.add(still);
+            cards.add(done);
+        }
+        void send() { entry.getChildAt(entry.getChildCount() - 1).performClick(); }
+        LinkDraftRow linkRow() {
+            LinearLayout status = (LinearLayout) root.getChildAt(0);
+            for (int i = 0; i < status.getChildCount(); i++)
+                if (status.getChildAt(i) instanceof LinkDraftRow) return (LinkDraftRow) status.getChildAt(i);
+            throw new AssertionError("no row for a card");
         }
 
         @Override public ComposerPanel.Host panelHost() { return screen; }

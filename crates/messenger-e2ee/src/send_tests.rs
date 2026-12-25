@@ -676,6 +676,25 @@ fn a_voice_note_is_labelled_as_one() {
     }
 }
 
+/// Official Messenger leaves out a card that is called "text" (seen 2026-12-26).
+#[test]
+fn a_card_is_labelled_as_messenger_labels_its_own() {
+    use messenger_protocol::e2ee_message::{Point, Share};
+    let mut h = online_with(server_with(&[2], &[3]));
+    let card = Share { title: Some("Title".into()), actions: vec![(Some("https://example.org/a".into()), None)],
+        ..Share::default() };
+    confirmed(&h.client.send_linked(PEER, &card, None, WAIT).outcome);
+    confirmed(&h.client.send_location(PEER, Point::new(1.0, 2.0).unwrap(), WAIT).outcome);
+    let sent = sent_messages(&h);
+    assert_eq!(sent.len(), 2);
+    for stanza in sent {
+        assert_eq!(stanza.attr_string("type").as_deref(), Some("media"));
+        for to in stanza.child("participants").unwrap().children() {
+            assert_eq!(to.child("enc").unwrap().attr_string("mediatype").as_deref(), Some("document"));
+        }
+    }
+}
+
 fn synthetic_reaction(emoji: &str) -> messenger_protocol::e2ee_message::Reaction {
     use messenger_protocol::e2ee_message::{Reaction, common::MessageKey};
     Reaction {

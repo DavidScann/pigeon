@@ -63,6 +63,8 @@ final class ForwardFlow {
     private String active;
     private long request;
     private boolean closed;
+    /** The card of a link in {@code text}, once it is known. */
+    LinkDraft.Card card;
 
     ForwardFlow(NativeSendFlow.Sender sender, String text, Files files, int count, Runnable changed) {
         this(sender, null, text, files, count, changed);
@@ -156,7 +158,9 @@ final class ForwardFlow {
                 rows.get(thread).named = true;
                 submitted(sender.forward(thread, from.message));
             } else if (text != null) {
-                submitted(from == null ? sender.send(thread, kind, text) : sender.sendForwarded(thread, kind, text));
+                submitted(from == null && card != null && kind == NativeSendFlow.Kind.ENCRYPTED
+                        ? sender.linked(thread, kind, null, text, card)
+                        : from == null ? sender.send(thread, kind, text) : sender.sendForwarded(thread, kind, text));
             } else {
                 String cannot = files.cannot(index, kind);
                 if (cannot != null) {

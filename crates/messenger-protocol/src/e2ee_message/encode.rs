@@ -87,6 +87,40 @@ pub fn encode_text_application(text: &str, franking_key: &[u8; FRANKING_KEY_LEN]
     text_application(text, &[], None, franking_key, timer, false)
 }
 
+/// A link with its card, or a reply that is one, in the form Messenger's Android app sends (read
+/// from its own messages on 2026-12-26): `Armadillo.payload (1).content (1).extendedContentMessage (4)`
+/// with `targetType = 2` of a link, `xmaLayoutType = 6` 0, one button `ctas = 7` that opens
+/// `nativeURL = 4`, `previews = 8` of version 2, `titleText = 9`, `subtitleText = 10`, no overlay
+/// glyph (16) and `messageText = 20`, empty when the link is all there is. It does not show a
+/// link sent as `extendedTextMessage` at all.
+pub fn encode_link_application(card: &super::Share, reply: Option<(&str, &str)>, franking_key: &[u8; FRANKING_KEY_LEN],
+    timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
+    const OPEN_NATIVE: i32 = 11;
+    const NO_GLYPH: i32 = 5;
+    const PREVIEW_VERSION: i32 = 2;
+    let quoted = reply.map(|(stanza_id, sender)| quoted_key(stanza_id, sender)).transpose()?;
+    let text = card.message_text.as_deref().unwrap_or_default();
+    let (Some(url), Some(title)) = (card.actions.first().and_then(|(native, _)| native.as_deref()), card.title.as_deref())
+        else { return Err(EncodeError::EmptyText) };
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(EncodeError::TextTooLong { len: text.len(), max: MAX_TEXT_BYTES });
+    }
+    let mut button = Writer::new();
+    button.int32(1, OPEN_NATIVE).string(4, url);
+    let mut share = Writer::new();
+    share.int32(2, super::share::EXTERNAL_LINK).int32(6, 0).message(7, &button);
+    if let Some(preview) = &card.preview {
+        let mut sub = Writer::new();
+        sub.bytes(1, preview).int32(2, PREVIEW_VERSION);
+        share.message(8, &sub);
+    }
+    share.string(9, title);
+    if let Some(subtitle) = &card.subtitle { share.string(10, subtitle); }
+    share.int32(16, NO_GLYPH);
+    share.string(20, text);
+    Ok(armadillo_content(4, &share, franking_key, timer, quoted.as_ref()))
+}
+
 /// [`encode_text_application`] for a text passed on from another message.
 pub fn encode_forwarded_text(text: &str, franking_key: &[u8; FRANKING_KEY_LEN], timer: Option<&EphemeralSetting>)
     -> Result<Vec<u8>, EncodeError> {
@@ -644,6 +678,27 @@ mod tests {
     use super::*;
     use crate::e2ee_message::content::Content;
     use crate::e2ee_message::decode::decode_message;
+
+    #[test]
+    fn a_link_reads_back_as_its_card() {
+        use crate::e2ee_message::{Content, Share, decode_message};
+        let key = [7; FRANKING_KEY_LEN];
+        let mut card = Share { target_type: 2000, title: Some("Title".into()), subtitle: Some("About".into()),
+            message_text: Some("see https://example.org/a".into()), preview: Some(b"descriptor".to_vec()),
+            actions: vec![(Some("https://example.org/a".into()), None)], ..Share::default() };
+        let bytes = encode_link_application(&card, Some(("m1", "42")), &key, None).unwrap();
+        let message = decode_message(&encode_transport(&bytes, 1, None).unwrap()).unwrap();
+        assert_eq!(message.application.quoted.unwrap().stanza_id.as_deref(), Some("m1"));
+        let Content::Share(found) = message.content else { panic!() };
+        assert_eq!(found, card);
+        assert!(!found.card().unwrap().shared);
+        // The link alone: its text is there and empty, as Messenger sends it.
+        card.message_text = None;
+        let bytes = encode_link_application(&card, None, &key, None).unwrap();
+        assert!(bytes.windows(5).any(|at| at == [0x80, 1, 5, 0xa2, 1]) && bytes.windows(3).any(|at| at == [0xa2, 1, 0]));
+        card.actions.clear();
+        assert!(encode_link_application(&card, None, &key, None).is_err());
+    }
 
     #[test]
     fn photo_and_video_caption_round_trip_as_one_message() {

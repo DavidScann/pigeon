@@ -162,6 +162,13 @@ final class NativeInboxView {
         /** Fills a card's picture view, or leaves it hidden when there is no picture to show. */
         default void cardPicture(ImageView view, NativeInbox.Message row) {}
         /** Hands the address of a tapped card to another app. */
+        /**
+         * Hands the card of a link on the main thread, twice when its picture comes later and never for a page
+         * without one. Nothing is handed over once {@code wanted} says no.
+         */
+        default void linkCard(String link, java.util.function.BooleanSupplier wanted,
+                java.util.function.Consumer<LinkDraft.Card> done) {}
+
         default void open(String url) {}
         /** Hands a shared place's coordinates to another app's map. */
         default void openMap(String geoUri) {}
