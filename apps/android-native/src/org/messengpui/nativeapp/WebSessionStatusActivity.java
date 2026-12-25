@@ -850,18 +850,18 @@ public final class WebSessionStatusActivity extends Activity {
             // First ask the encrypted client to remove this phone from the Messenger devices. Whatever
             // happens there, the local sign-out below goes ahead.
             int removal = 0;
-            if (session != 0) {
-                removal = NativeWebSession.signOutE2eeNative(session, E2EE_REMOVAL_MS);
-                NativeWebSession.stopNative(session);
-            }
-            // The session is over: end the service and take its notifications down before the account goes.
-            SyncRestart.clear(SyncRestartReceiver.store(app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)));
-            ReminderReceiver.clear(app);
-            MessengerSyncService.stop(app);
-            MessageNotifier.cancelAllMessages(app);
             boolean cleared = false;
-            String owner = account;
             try {
+                if (session != 0) {
+                    removal = NativeWebSession.signOutE2eeNative(session, E2EE_REMOVAL_MS);
+                    NativeWebSession.stopNative(session);
+                }
+                // The session is over: end the service and take its notifications down before the account goes.
+                SyncRestart.clear(SyncRestartReceiver.store(app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)));
+                ReminderReceiver.clear(app);
+                MessengerSyncService.stop(app);
+                MessageNotifier.cancelAllMessages(app);
+                String owner = account;
                 if (owner == null) {
                     try (NativeSessionStore.Candidate candidate = store.readCandidate()) {
                         if (candidate != null) owner = candidate.accountId();
@@ -895,10 +895,13 @@ public final class WebSessionStatusActivity extends Activity {
                     store.clear(owner);
                 }
                 cleared = true;
-            } catch (NativeSessionStore.StoreException ignored) { }
-            signOutRemoval = NativeE2eeText.removal(removal);
-            signOutCleared = cleared;
-            MessengerSyncState.signingOut = false;
+            } catch (NativeSessionStore.StoreException | RuntimeException ignored) {
+                // Said as a log-out that could not finish, to be tried again.
+            } finally {
+                signOutRemoval = NativeE2eeText.removal(removal);
+                signOutCleared = cleared;
+                MessengerSyncState.signingOut = false;
+            }
         });
         signOutWatch.run();
     }
