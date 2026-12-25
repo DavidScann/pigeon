@@ -196,7 +196,7 @@ public final class NativeInboxStateTest {
         check(NativeInboxCompose.Reply.from(unsent).excerpt.equals("Message unsent"), "an unsent message quotes its notice");
         // A synthetic, absent handle exercises all signatures without opening a session.
         check(NativeWebSession.catalogStickerNative(0,"source","id")==0 &&
-                NativeWebSession.sendStickerNative(0,"thread","source","id",123)==0,"catalog lookups require a real session");
+                NativeWebSession.sendStickerNative(0,"thread","source","id",123,null)==0,"catalog lookups require a real session");
         check(NativeWebSession.stickerNative(0,"source","id")==null, "absent session cannot access sticker bytes");
         check(NativeWebSession.plainPreviewNative(0,"source","id",1)==null,"absent session cannot fetch previews");
         check(NativeWebSession.mediaStampNative(0,"source","id")==0,"absent session has no attachment count");
@@ -209,7 +209,7 @@ public final class NativeInboxStateTest {
         check(NativeWebSession.typingNative(0,"other") == null && NativeWebSession.typingThreadsNative(0) == null,
                 "absent session has no typing activity");
         for (int kind : new int[]{NativeWebSession.SEND_PLAIN, NativeWebSession.SEND_ENCRYPTED}) {
-            check(NativeWebSession.sendMediaNative(0,kind,"other","a.png","image/png",new byte[]{0},false,false,false,0,0,new byte[0],"snow 🎿",false,false)==0,
+            check(NativeWebSession.sendMediaNative(0,kind,"other","a.png","image/png",new byte[]{0},false,false,false,0,0,new byte[0],"snow 🎿",false,false,null)==0,
                     "absent session refuses media");
             check(NativeWebSession.editNative(0,kind,"other","p1","test")==0, "absent session refuses edits");
             check(NativeWebSession.unsendNative(0,kind,"other","p1")==0, "absent session refuses unsends");

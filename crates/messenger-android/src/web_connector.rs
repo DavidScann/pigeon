@@ -1429,13 +1429,15 @@ mod jni_boundary {
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendStickerNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle:jlong, thread:JString<'_>, source:JString<'_>, id:JString<'_>, expected:jlong,
+        reply: JString<'_>,
     ) -> jlong {
         catch_unwind(AssertUnwindSafe(|| {
             let shared=super::session(handle as u64)?;
             let thread=crate::inbox_jni::identifier(&mut env,&thread).ok()?;
             let source=crate::inbox_jni::identifier(&mut env,&source).ok()?;
             let id=crate::inbox_jni::identifier(&mut env,&id).ok()?;
-            shared.queue_sticker(&thread,&source,&id,expected)
+            let reply = if reply.is_null() { None } else { Some(crate::inbox_jni::identifier(&mut env,&reply).ok()?) };
+            shared.queue_sticker(&thread,&source,&id,expected,reply)
         })).ok().flatten().unwrap_or(0) as jlong
     }
 
@@ -1444,7 +1446,7 @@ mod jni_boundary {
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, route: jint, thread: JString<'_>, name: JString<'_>,
         mime: JString<'_>, bytes: JByteArray<'_>, sticker: jboolean, gif: jboolean, voice_note: jboolean,
         width: jint, height: jint, thumbnail: JByteArray<'_>, caption: JString<'_>, view_once: jboolean,
-        forwarded: jboolean,
+        forwarded: jboolean, reply: JString<'_>,
     ) -> jlong {
         use messenger_e2ee::media::{kind_for, mp4_seconds, Upload, MAX_BYTES};
         use messenger_protocol::e2ee_message::MediaKind;
@@ -1460,6 +1462,7 @@ mod jni_boundary {
                 || !matches!(mime.as_str(), "image/jpeg" | "image/webp" | "image/png" | "image/gif" | "video/mp4")) {
                 return None;
             }
+            let reply = if reply.is_null() { None } else { Some(crate::inbox_jni::identifier(&mut env,&reply).ok()?) };
             if name.len()>512 || mime.len()>128 || name.chars().any(char::is_control) || !mime.is_ascii() {return None;}
             if route == super::SEND_PLAIN {
                 // Never sent as an ordinary attachment in its place.
@@ -1467,7 +1470,7 @@ mod jni_boundary {
                 if gif!=JNI_FALSE || (sticker!=JNI_FALSE && mime!="image/webp") { return None; }
                 let file = super::plain::File {name, mime, caption, voice_note:voice_note!=JNI_FALSE,
                     bytes: Zeroizing::new(env.convert_byte_array(&bytes).ok()?), large: None};
-                return shared.queue_plain_file(&thread,file).map(|v| v as jlong);
+                return shared.queue_plain_file(&thread,file,reply).map(|v| v as jlong);
             }
             if route != super::SEND_ENCRYPTED { return None; }
             let kind = kind_for(&mime, sticker!=JNI_FALSE, gif!=JNI_FALSE, voice_note!=JNI_FALSE)?;
@@ -1481,7 +1484,10 @@ mod jni_boundary {
             let file = Upload {kind, name, mime, width:width as u32, height:height as u32,
                 thumbnail: Zeroizing::new(env.convert_byte_array(&thumbnail).ok()?), bytes, seconds,
                 gif: gif!=JNI_FALSE, voice_note: voice_note!=JNI_FALSE, view_once: view_once!=JNI_FALSE};
-            shared.enqueue(&thread, &caption, Some(file), forwarded!=JNI_FALSE).map(|v| v as jlong)
+            match reply {
+                Some(reply) => shared.enqueue_reply(&thread, &caption, file, reply),
+                None => shared.enqueue(&thread, &caption, Some(file), forwarded!=JNI_FALSE),
+            }.map(|v| v as jlong)
         })).ok().flatten().unwrap_or(0)
     }
 
@@ -1607,11 +1613,16 @@ mod jni_boundary {
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendE2eeLocationNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_id: JString<'_>, latitude: jdouble, longitude: jdouble,
+        reply: JString<'_>,
     ) -> jlong {
         catch_unwind(AssertUnwindSafe(|| {
             let Some(shared) = super::session(handle as u64) else { return 0 };
             let Ok(thread_id) = crate::inbox_jni::identifier(&mut env,&thread_id) else { return 0 };
-            shared.queue_e2ee_location(&thread_id, latitude, longitude).map_or(0, |request| request as jlong)
+            let reply = if reply.is_null() { None } else {
+                let Ok(id) = crate::inbox_jni::identifier(&mut env,&reply) else { return 0 };
+                Some(id)
+            };
+            shared.queue_e2ee_location(&thread_id, latitude, longitude, reply).map_or(0, |request| request as jlong)
         })).unwrap_or(0)
     }
 

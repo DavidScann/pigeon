@@ -61,7 +61,7 @@ final class NativeCatalog {
     /** The picture of a sticker that this session listed, or null. */
     static native byte[] stickerPictureNative(long handle, long sticker);
     /** Queues one listed sticker for a plain chat: the ID of the send, or 0. */
-    static native long sendStickerNative(long handle, String thread, long sticker);
+    static native long sendStickerNative(long handle, String thread, long sticker, String reply);
     /** The theme this chat's row named: 0 when no row has said, -1 when it named none. */
     static native long themeIdNative(long handle, String thread);
 }

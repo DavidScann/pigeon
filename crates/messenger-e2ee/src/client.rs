@@ -157,6 +157,8 @@ pub struct Client<T: Transport> {
     pub(crate) timer: Option<crate::outgoing::Disappearing>,
     /// See [`Client::mark_next_forwarded`].
     pub(crate) forwarded: bool,
+    /// See [`Client::quote_next`].
+    pub(crate) quoted: Option<(String, String)>,
 }
 
 /// A device-removal request in flight.
@@ -291,6 +293,7 @@ impl<T: Transport> Client<T> {
             resending: false,
             timer: None,
             forwarded: false,
+            quoted: None,
         };
         client.settle();
         client

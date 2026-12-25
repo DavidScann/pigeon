@@ -1060,10 +1060,12 @@ mod jni_boundary {
         handle: jlong,
         thread: JString<'_>,
         sticker: jlong,
+        reply: JString<'_>,
     ) -> jlong {
         catch_unwind(AssertUnwindSafe(|| {
             let thread = identifier(&mut env, &thread).ok()?;
-            session(handle)?.queue_listed_sticker(&thread, sticker)
+            let reply = if reply.is_null() { None } else { Some(identifier(&mut env, &reply).ok()?) };
+            session(handle)?.queue_listed_sticker(&thread, sticker, reply)
         }))
         .ok()
         .flatten()

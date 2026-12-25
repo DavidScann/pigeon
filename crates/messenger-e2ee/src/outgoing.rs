@@ -23,7 +23,7 @@ use messenger_protocol::{
     connector::Transport,
     e2ee_message::{
         Edit, EphemeralSetting, MediaStub, Point, Reaction, Revoke, SyncAction, EncodeError, encode_location_application, encode_mention_application, encode_reply_application, encode::{random_franking_key, random_padding_len}, encode_edit_application,
-        encode_forwarded_media, encode_forwarded_text, encode_reaction_application, encode_revoke_application, encode_sync_application, encode_text_application, encode_timer_application, encode_transport,
+        encode_forwarded_media, encode_forwarded_text, encode_media_reply, encode_reaction_application, encode_revoke_application, encode_sync_application, encode_text_application, encode_timer_application, encode_transport,
         encode::{encode_distribution_transport, encode_group_transport},
     },
 };
@@ -291,6 +291,10 @@ impl<T: Transport> Client<T> {
 
     /// Whether the next message sent says it was passed on from another. Texts and files only.
     pub fn mark_next_forwarded(&mut self, forwarded: bool) { self.forwarded = forwarded; }
+
+    /// The message, and who wrote it, that the next file or place sent replies to. Texts name theirs
+    /// themselves.
+    pub fn quote_next(&mut self, quoted: Option<(String, String)>) { self.quoted = quoted; }
 
     pub fn send_media(&mut self, peer: &str, media: &messenger_protocol::e2ee_message::MediaStub, timeout: Duration) -> SendReport {
         self.send_payload(peer, Outgoing::Media(media), timeout)
@@ -674,6 +678,8 @@ impl<T: Transport> Client<T> {
         timeout: Duration,
     ) -> Result<Prepared, NotSentReason> {
         let forwarded = std::mem::take(&mut self.forwarded);
+        let quoted = self.quoted.take();
+        let quoted = quoted.as_ref().map(|(target, author)| (target.as_str(), author.as_str()));
         if !self.is_online() {
             return Err(NotSentReason::NotOnline);
         }
@@ -693,8 +699,12 @@ impl<T: Transport> Client<T> {
             | Outgoing::Location(_) | Outgoing::Bump(_)));
         let setting = timer.as_ref().map(|timer| &timer.setting);
         let application = match operation {
+            Outgoing::Media(_) | Outgoing::Location(_) if !in_group
+                && quoted.is_some_and(|(_, author)| author != own_user && author != chat.user) =>
+                return Err(NotSentReason::InvalidRecipient),
             Outgoing::Text(text) if forwarded => encode_forwarded_text(text, &franking_key, setting),
             Outgoing::Media(stub) if forwarded => encode_forwarded_media(stub, &franking_key, setting),
+            Outgoing::Media(stub) if let Some((target, author)) = quoted => encode_media_reply(stub, target, author, &franking_key, setting),
             Outgoing::Text(text) => encode_text_application(text, &franking_key, setting),
             Outgoing::Reply { author, .. } if !in_group && author != own_user && author != chat.user =>
                 return Err(NotSentReason::InvalidRecipient),
@@ -706,7 +716,7 @@ impl<T: Transport> Client<T> {
             Outgoing::Played(key) => messenger_protocol::e2ee_message::encode::encode_played_application(
                 key, unix_millis(), &franking_key),
             Outgoing::Bump(key) => messenger_protocol::e2ee_message::encode::encode_bump_application(key, &franking_key, setting),
-            Outgoing::Location(point) => encode_location_application(point, &franking_key, setting),
+            Outgoing::Location(point) => encode_location_application(point, &franking_key, setting, quoted),
             Outgoing::Reaction(reaction) => encode_reaction_application(reaction, &franking_key),
             Outgoing::Edit(edit) => encode_edit_application(edit, &franking_key),
             Outgoing::Revoke(revoke) => encode_revoke_application(revoke, &franking_key),

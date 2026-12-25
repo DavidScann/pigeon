@@ -882,6 +882,26 @@ fn a_timer_is_stated_on_content_only_and_only_for_the_send_it_was_given_to() {
 }
 
 #[test]
+fn only_the_next_file_quotes_and_only_someone_of_the_chat() {
+    use messenger_protocol::e2ee_message::{MediaKind, MediaStub};
+    let media = MediaStub { kind: Some(MediaKind::Sticker), transport_version: Some(1), transport_payload: vec![10, 2, 10, 0],
+        ..Default::default() };
+    let mut h = online_with(server_with(&[2], &[3]));
+    let quoted = |h: &Harness| -> Vec<Option<String>> {
+        let sent = sent_messages(h);
+        open_all(h, sent.last().unwrap()).into_iter()
+            .map(|copy| copy.decoded.application.quoted.and_then(|quoted| quoted.stanza_id)).collect()
+    };
+    h.client.quote_next(Some(("m1".into(), PEER.into())));
+    confirmed(&h.client.send_media(PEER, &media, WAIT).outcome);
+    assert_eq!(quoted(&h), [Some("m1".to_owned()), Some("m1".to_owned())]);
+    confirmed(&h.client.send_media(PEER, &media, WAIT).outcome);
+    assert_eq!(quoted(&h), [None, None]);
+    h.client.quote_next(Some(("m1".into(), "999".into())));
+    assert_eq!(h.client.send_media(PEER, &media, WAIT).outcome, SendOutcome::NotSent(NotSentReason::InvalidRecipient));
+}
+
+#[test]
 fn only_the_next_text_or_file_says_it_was_forwarded() {
     let mut h = online_with(server_with(&[2], &[3]));
     let marks = |h: &Harness| -> Vec<Option<bool>> {

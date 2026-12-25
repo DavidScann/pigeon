@@ -309,22 +309,30 @@ public final class ComposerTest {
         check(c.bar.acceptsFile("100", generation) && c.screen.stickers.size() == 1, "answered, with the same tray");
 
         c.bar.startReply(new NativeInbox.Message("m1", "100", "1", "hello", 1L));
-        check(c.screen.stickersClosed == 1 && c.stickerPage().getChildCount() == 1
-                && ((TextView) c.stickerPage().getChildAt(0)).getText().toString().startsWith("Stickers can’t be sent while"),
-                "a reply takes no sticker");
-        c.bar.cancelMode();
-        check(c.screen.stickers.size() == 2, "offered again once the reply is dropped");
+        check(c.screen.stickersClosed == 0 && c.screen.stickers.size() == 1 && c.bar.acceptsFile("100", generation),
+                "a reply takes stickers and files too");
+        c.input.setText("");
+        check(c.entry.getChildAt(0).getVisibility() == View.VISIBLE, "with the attachment key there");
+        NativeSendFlow.File photo = new NativeSendFlow.File("a.jpg", "image/jpeg", new byte[1], false, 1, 1, new byte[0]);
+        check(c.bar.sendFile("100", generation, photo) && "m1".equals(c.sender.files.get(0).reply), "a photo answers the message");
+        check(c.bar.sendFile("100", generation, photo) && c.sender.files.get(1).reply == null && !c.bar.cancelMode(),
+                "and takes the quote with it");
 
         c.key(1).performClick();
-        check(c.screen.stickersClosed == 2 && c.stickerPage().getChildCount() == 0, "leaving the tab lets go");
+        check(c.screen.stickersClosed == 1 && c.stickerPage().getChildCount() == 0, "leaving the tab lets go");
         c.key(2).performClick();
         c.bar.closePanel();
-        check(c.screen.stickersClosed == 3, "closing the panel lets go");
+        check(c.screen.stickersClosed == 2, "closing the panel lets go");
 
         c.bar.showStickers();
-        check(c.panelShows() && c.screen.stickers.size() == 4, "the attachment sheet's choice opens the tab");
+        check(c.panelShows() && c.screen.stickers.size() == 3, "the attachment sheet's choice opens the tab");
         c.bar.closePanel();
         c.bar.startReply(new NativeInbox.Message("m1", "100", "1", "hello", 1L));
+        c.bar.showStickers();
+        check(c.panelShows(), "for a reply as well");
+        c.bar.closePanel();
+        c.sender.online = false;
+        c.bar.refresh();
         c.bar.showStickers();
         check(!c.panelShows(), "and does nothing where a sticker could not be sent");
     }

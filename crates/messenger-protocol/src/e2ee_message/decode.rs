@@ -324,7 +324,7 @@ mod tests {
             expiration_secs: 60, setting_timestamp: Some(1), reset: None, kind: 1,
         };
         for stated in [None, Some(&timer)] {
-            let application = crate::e2ee_message::encode::encode_location_application(point, &[7; 32], stated).unwrap();
+            let application = crate::e2ee_message::encode::encode_location_application(point, &[7; 32], stated, None).unwrap();
             let transport = crate::e2ee_message::encode::encode_transport(&application, 3, None).unwrap();
             let decoded = decode_message(&transport).unwrap();
             let Content::Place(place) = decoded.content else { panic!() };

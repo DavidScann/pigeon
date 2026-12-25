@@ -63,11 +63,11 @@ final class NativeWebSession {
 
     /**
      * One confirmed attachment on the checked route. {@code forwarded} is told to readers of an encrypted chat only. Encrypted GIFs use an MP4 with the GIF flag.
-     * A plain upload sends the original bytes. A zero result means nothing was queued.
+     * A plain upload sends the original bytes. {@code reply} is the message it answers, or null. A zero result means nothing was queued.
      */
     static native long sendMediaNative(long handle, int route, String thread, String name, String mime, byte[] bytes, boolean sticker,
             boolean gif, boolean voiceNote, int width, int height, byte[] thumbnail, String caption, boolean viewOnce,
-            boolean forwarded);
+            boolean forwarded, String reply);
 
     /** One text with mentions; {@code target} is the message replied to, or null. */
     static native long sendMentionNative(long handle, int route, String thread, String target, String text,
@@ -81,7 +81,7 @@ final class NativeWebSession {
     static native long knownStickerNative(long handle, String source, String id);
     /** Check the original on a worker and pin the sticker ID through user confirmation. */
     static native long catalogStickerNative(long handle, String source, String id);
-    static native long sendStickerNative(long handle, String thread, String source, String id, long expected);
+    static native long sendStickerNative(long handle, String thread, String source, String id, long expected, String reply);
 
     static native String statusNative(long handle);
 
@@ -124,7 +124,7 @@ final class NativeWebSession {
      * Queues where the person is for an encrypted chat, on the same terms as {@link #sendE2eeTextNative}.
      * Also 0 for a point out of range or at 0, 0. Only after the person confirmed it.
      */
-    static native long sendE2eeLocationNative(long handle, String threadId, double latitude, double longitude);
+    static native long sendE2eeLocationNative(long handle, String threadId, double latitude, double longitude, String reply);
 
     /**
      * Queues an encrypted one-to-one chat's disappearing setting, {@code seconds} long or 0 for off,

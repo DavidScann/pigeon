@@ -99,7 +99,8 @@ pub fn encode_forwarded_text(text: &str, franking_key: &[u8; FRANKING_KEY_LEN], 
 /// (11, `OPEN_NATIVE`) whose `nativeURL = 4` states the point. Unverified against a live
 /// account.
 pub fn encode_location_application(point: super::Point, franking_key: &[u8; FRANKING_KEY_LEN],
-    timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
+    timer: Option<&EphemeralSetting>, reply: Option<(&str, &str)>) -> Result<Vec<u8>, EncodeError> {
+    let quoted = reply.map(|(stanza_id, sender)| quoted_key(stanza_id, sender)).transpose()?;
     const LOCATION: i32 = 2003;
     const OPEN_NATIVE: i32 = 11;
     let mut button = Writer::new();
@@ -113,7 +114,7 @@ pub fn encode_location_application(point: super::Point, franking_key: &[u8; FRAN
     let mut armadillo = Writer::new();
     armadillo.message(1, &payload);
     // `SubProtocolPayload.armadillo = 7`.
-    Ok(envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, None, timer, false))
+    Ok(envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, quoted.as_ref(), timer, false))
 }
 
 /// A one-to-one reply carries a stanza ID and the quoted sender's bare
@@ -178,21 +179,27 @@ fn text_application(text: &str, mentions: &[Mention], quote: Option<&Writer>, fr
 /// Encode one uploaded attachment through the same application and franking envelope.
 pub fn encode_media_application(media: &super::MediaStub, key: &[u8; FRANKING_KEY_LEN],
     timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
-    media_application(media, key, timer, false)
+    media_application(media, key, timer, false, None)
+}
+
+/// [`encode_media_application`] as a reply, quoting as [`encode_reply_application`] does.
+pub fn encode_media_reply(media: &super::MediaStub, stanza_id: &str, sender: &str, key: &[u8; FRANKING_KEY_LEN],
+    timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
+    media_application(media, key, timer, false, Some(&quoted_key(stanza_id, sender)?))
 }
 
 /// [`encode_media_application`] for a file passed on from another message. Never a view-once one.
 pub fn encode_forwarded_media(media: &super::MediaStub, key: &[u8; FRANKING_KEY_LEN],
     timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
     if media.view_once { return Err(EncodeError::EmptyText); }
-    media_application(media, key, timer, true)
+    media_application(media, key, timer, true, None)
 }
 
 fn media_application(media: &super::MediaStub, key: &[u8; FRANKING_KEY_LEN],
-    timer: Option<&EphemeralSetting>, forwarded: bool) -> Result<Vec<u8>, EncodeError> {
+    timer: Option<&EphemeralSetting>, forwarded: bool, quote: Option<&Writer>) -> Result<Vec<u8>, EncodeError> {
     use super::MediaKind::*;
     if media.view_once {
-        return encode_view_once(media, key, timer);
+        return encode_view_once(media, key, timer, quote);
     }
     let field = match media.kind {
         Some(Image) => 2, Some(Document) => 7, Some(Audio) => 8, Some(Video) => 9, Some(Sticker) => 12,
@@ -221,12 +228,13 @@ fn media_application(media: &super::MediaStub, key: &[u8; FRANKING_KEY_LEN],
     if field == 8 { body.boolean(2, media.voice_note.unwrap_or(false)); }
     let mut content = Writer::new();
     content.message(field, &body);
-    encode_content(&content, key, timer, forwarded)
+    encode_payload(Writer::new().message(1, &content), key, quote, timer, forwarded)
 }
 
 /// A picture or video to be opened once: `ravenMessageMsgr (14)` with `ephemeralType = 1` 0 and
 /// the same transport as an ordinary one. It carries no caption. Unverified against a live account.
-fn encode_view_once(media: &super::MediaStub, key: &[u8; FRANKING_KEY_LEN], timer: Option<&EphemeralSetting>)
+fn encode_view_once(media: &super::MediaStub, key: &[u8; FRANKING_KEY_LEN], timer: Option<&EphemeralSetting>,
+    quote: Option<&Writer>)
     -> Result<Vec<u8>, EncodeError> {
     let field = match media.kind {
         Some(super::MediaKind::Image) => 2,
@@ -240,7 +248,7 @@ fn encode_view_once(media: &super::MediaStub, key: &[u8; FRANKING_KEY_LEN], time
     sub.bytes(1, &media.transport_payload).int32(2, media.transport_version.unwrap_or(1));
     let mut raven = Writer::new();
     raven.int32(1, 0).message(field, &sub);
-    Ok(armadillo_content(14, &raven, key, timer))
+    Ok(armadillo_content(14, &raven, key, timer, quote))
 }
 
 /// Tells the sender of a view-once picture or video that it was opened:
@@ -253,7 +261,7 @@ pub fn encode_played_application(key: &super::common::MessageKey, at_ms: u64,
     }
     let mut notice = Writer::new();
     notice.message(1, &encode_message_key(key)).uint64(2, at_ms).int32(3, 0);
-    Ok(armadillo_content(6, &notice, franking_key, None))
+    Ok(armadillo_content(6, &notice, franking_key, None, None))
 }
 
 /// `Armadillo.payload.content.bumpExistingMessage (11)`: only the key of the message brought up.
@@ -264,12 +272,12 @@ pub fn encode_bump_application(key: &super::common::MessageKey, franking_key: &[
     }
     let mut bump = Writer::new();
     bump.message(1, &encode_message_key(key));
-    Ok(armadillo_content(11, &bump, franking_key, timer))
+    Ok(armadillo_content(11, &bump, franking_key, timer, None))
 }
 
 /// One member of `Armadillo.payload (1).content (1)` in its envelope.
 fn armadillo_content(field: u32, body: &Writer, franking_key: &[u8; FRANKING_KEY_LEN],
-    timer: Option<&EphemeralSetting>) -> Vec<u8> {
+    timer: Option<&EphemeralSetting>, quote: Option<&Writer>) -> Vec<u8> {
     let mut content = Writer::new();
     content.message(field, body);
     let mut payload = Writer::new();
@@ -277,7 +285,7 @@ fn armadillo_content(field: u32, body: &Writer, franking_key: &[u8; FRANKING_KEY
     let mut armadillo = Writer::new();
     armadillo.message(1, &payload);
     // `SubProtocolPayload.armadillo = 7`.
-    envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, None, timer, false)
+    envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, quote, timer, false)
 }
 
 /// Encode a reaction through the same application and franking envelope.
@@ -302,7 +310,7 @@ pub fn encode_reaction_application(reaction: &super::Reaction, franking_key: &[u
     if let Some(at) = reaction.sender_timestamp_ms { body.uint64(4, at as u64); }
     let mut content = Writer::new();
     content.message(16, &body);
-    encode_content(&content, franking_key, None, false)
+    encode_content(&content, franking_key, None)
 }
 
 /// Encode an edit through the same application and franking envelope.
@@ -329,7 +337,7 @@ pub fn encode_edit_application(edit: &super::Edit, franking_key: &[u8; FRANKING_
     if let Some(at) = edit.timestamp_ms { body.uint64(3, at as u64); }
     let mut content = Writer::new();
     content.message(19, &body);
-    encode_content(&content, franking_key, None, false)
+    encode_content(&content, franking_key, None)
 }
 
 /// Encode an unsend (revoke) through the same application and franking envelope.
@@ -422,11 +430,11 @@ fn encode_message_key(key: &super::common::MessageKey) -> Writer {
     out
 }
 
-fn encode_content(content: &Writer, franking_key: &[u8; FRANKING_KEY_LEN], timer: Option<&EphemeralSetting>, forwarded: bool)
+fn encode_content(content: &Writer, franking_key: &[u8; FRANKING_KEY_LEN], timer: Option<&EphemeralSetting>)
     -> Result<Vec<u8>, EncodeError> {
     let mut payload = Writer::new();
     payload.message(1, content);
-    encode_payload(&payload, franking_key, None, timer, forwarded)
+    encode_payload(&payload, franking_key, None, timer, false)
 }
 
 /// Wrap a built `Payload` — either its `content` (1) or its `applicationData` (2) branch — in the
@@ -747,6 +755,24 @@ mod tests {
             "0a182216080012120a0e0a0c0a0a62080a060a0209081001100112244220{K}4800",
             "0a1a2218080012140a100a0e0a0c420a0a060a02090810011001100112244220{K}4800",
         ]);
+    }
+
+    #[test]
+    fn a_file_and_a_place_quote_as_a_text_does() {
+        use crate::e2ee_message::{MediaKind, MediaStub};
+        let key = [7u8; FRANKING_KEY_LEN];
+        let quoted = |bytes: Vec<u8>| decode_message(&encode_transport(&bytes, 4, None).unwrap()).unwrap().application.quoted;
+        let text = quoted(encode_reply_application("hi", "m1", "77", &key, None).unwrap());
+        assert!(text.is_some());
+        for (kind, view_once) in [(MediaKind::Image, false), (MediaKind::Video, false), (MediaKind::Document, false),
+            (MediaKind::Audio, false), (MediaKind::Sticker, false), (MediaKind::Image, true)] {
+            let stub = MediaStub { kind: Some(kind), view_once, transport_payload: vec![10, 0], ..MediaStub::default() };
+            assert_eq!(quoted(encode_media_reply(&stub, "m1", "77", &key, None).unwrap()), text, "{kind:?}");
+            assert_eq!(quoted(encode_media_application(&stub, &key, None).unwrap()), None);
+            assert!(encode_media_reply(&stub, "", "77", &key, None).is_err());
+        }
+        let point = crate::e2ee_message::Point::new(1.5, 2.0).unwrap();
+        assert_eq!(quoted(encode_location_application(point, &key, None, Some(("m1", "77"))).unwrap()), text);
     }
 
     #[test]

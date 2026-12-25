@@ -108,6 +108,8 @@ final class NativeSendFlow {
         final boolean voiceNote;
         /** To be opened once by the receiver: an encrypted photo or video without a caption. */
         final boolean once;
+        /** The message it answers, or null. */
+        final String reply;
         final int width, height;
         File(String name, String mime, byte[] bytes, boolean sticker, int width, int height, byte[] thumbnail) {
             this(name, mime, bytes, sticker, false, false, width, height, thumbnail);
@@ -117,14 +119,15 @@ final class NativeSendFlow {
         }
         File(String name, String mime, byte[] bytes, boolean sticker, boolean gif, boolean voiceNote,
                 int width, int height, byte[] thumbnail) {
-            this(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, "", null, false);
+            this(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, "", null, false, null);
         }
         /** One sent from disk. */
         File(String name, String mime, MediaData large, int width, int height, byte[] thumbnail) {
-            this(name, mime, new byte[0], false, false, false, width, height, thumbnail, "", large, false);
+            this(name, mime, new byte[0], false, false, false, width, height, thumbnail, "", large, false, null);
         }
         private File(String name, String mime, byte[] bytes, boolean sticker, boolean gif, boolean voiceNote,
-                int width, int height, byte[] thumbnail, String caption, MediaData large, boolean once) {
+                int width, int height, byte[] thumbnail, String caption, MediaData large, boolean once, String reply) {
+            this.reply = reply;
             this.once = once;
             this.name = name; this.mime = mime; this.bytes = bytes; this.sticker = sticker;
             this.large = large;
@@ -142,7 +145,12 @@ final class NativeSendFlow {
         File withCaption(String words) {
             if (words == null || words.isEmpty()) return this;
             if (sticker || voiceNote || !supportsCaption(mime)) return null;
-            return new File(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, words, large, once);
+            return new File(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, words, large, once, reply);
+        }
+
+        /** The same buffers as an answer to one message of the chat; null for none. */
+        File answering(String message) {
+            return new File(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, caption, large, once, message);
         }
 
         /** Whether "View once" can be asked for this one. */
@@ -154,7 +162,7 @@ final class NativeSendFlow {
         /** The same buffers, to be opened once and with no caption; null where that cannot be asked. */
         File once() {
             return mayBeOnce()
-                    ? new File(name, mime, bytes, false, false, false, width, height, thumbnail, "", large, true) : null;
+                    ? new File(name, mime, bytes, false, false, false, width, height, thumbnail, "", large, true, reply) : null;
         }
     }
 
@@ -213,15 +221,16 @@ final class NativeSendFlow {
         /** One text with mentions; {@code target} is the message replied to, or null. */
         default long mention(String thread, Kind kind, String target, String text, String[] ids, int[] spans) { return 0; }
 
-        default long sticker(String thread, String source, String id, long expected) { return 0; }
+        /** {@code reply} is the message it answers, or null, here and below. */
+        default long sticker(String thread, String source, String id, long expected, String reply) { return 0; }
 
         /** Hands one sticker of a pack or a search, by its ID, to the session once, for a plain chat. */
-        default long listedSticker(String thread, long sticker) { return 0; }
+        default long listedSticker(String thread, long sticker, String reply) { return 0; }
 
         default long sendFile(String thread, Kind kind, File file) { return 0; }
 
         /** Hands where the person is to the session once, for an encrypted chat. 0 means nothing was queued. */
-        default long location(String thread, double latitude, double longitude) { return 0; }
+        default long location(String thread, double latitude, double longitude, String reply) { return 0; }
         default long bump(String thread, String messageId) { return 0; }
 
         /** Bytes sent and in all of a large upload that is not settled, else null. */
@@ -623,14 +632,21 @@ final class NativeSendFlow {
     }
 
     boolean submitSticker(String target, String source, String id, long expected) {
-        if (!canReact(target) || kind != Kind.PLAIN || expected <= 0 || source == null || source.isEmpty()
-                || id == null || id.isEmpty()) return false;
-        return accepted(sender.sticker(target, source, id, expected), null, null, Thing.STICKER, "");
+        return submitSticker(target, source, id, expected, null);
     }
 
-    boolean submitListedSticker(String target, long sticker) {
+    /** {@code reply} is the message it answers, or null, here and below. */
+    boolean submitSticker(String target, String source, String id, long expected, String reply) {
+        if (!canReact(target) || kind != Kind.PLAIN || expected <= 0 || source == null || source.isEmpty()
+                || id == null || id.isEmpty()) return false;
+        return accepted(sender.sticker(target, source, id, expected, reply), null, reply, Thing.STICKER, "");
+    }
+
+    boolean submitListedSticker(String target, long sticker) { return submitListedSticker(target, sticker, null); }
+
+    boolean submitListedSticker(String target, long sticker, String reply) {
         if (!canReact(target) || kind != Kind.PLAIN || sticker <= 0) return false;
-        return accepted(sender.listedSticker(target, sticker), null, null, Thing.STICKER, "");
+        return accepted(sender.listedSticker(target, sticker, reply), null, reply, Thing.STICKER, "");
     }
 
     boolean submitFile(String target, File file) {
@@ -641,7 +657,7 @@ final class NativeSendFlow {
                 || file.voiceNote && (file.sticker || file.gif || !("audio/ogg; codecs=opus".equals(file.mime) || "audio/mp4".equals(file.mime)))
                 || kind == Kind.ENCRYPTED && "image/gif".equals(file.mime)
                 || file.once && (kind != Kind.ENCRYPTED || !file.mayBeOnce() || !file.caption.isEmpty())) return false;
-        return accepted(sender.sendFile(target, kind, file), null, null, thing(file), file.caption);
+        return accepted(sender.sendFile(target, kind, file), null, file.reply, thing(file), file.caption);
     }
 
     /**
@@ -649,8 +665,12 @@ final class NativeSendFlow {
      * encrypted chat.
      */
     boolean submitLocation(String target, double latitude, double longitude) {
+        return submitLocation(target, latitude, longitude, null);
+    }
+
+    boolean submitLocation(String target, double latitude, double longitude, String reply) {
         if (!canReact(target) || kind != Kind.ENCRYPTED || !LocationShare.valid(latitude, longitude)) return false;
-        return accepted(sender.location(target, latitude, longitude), null, null, Thing.LOCATION, "");
+        return accepted(sender.location(target, latitude, longitude, reply), null, reply, Thing.LOCATION, "");
     }
 
     /** Whether a message of {@code target} can be bumped now: only encrypted chats have it. */

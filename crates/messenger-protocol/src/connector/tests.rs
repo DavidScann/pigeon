@@ -1191,7 +1191,7 @@ fn reaction_timeout_is_uncertain_and_never_retried() {
 #[test]
 fn media_and_reply_use_message_confirmation_and_refuse_cutovers() {
     let mut h = harness();
-    let media = h.connector.send_captioned_attachment(THREAD, i64::MAX, "test 🎿").unwrap();
+    let media = h.connector.send_captioned_attachment(THREAD, i64::MAX, "test 🎿", None).unwrap();
     let reply = h
         .connector
         .send_reply(THREAD, SERVER_MESSAGE_ID, "reply")

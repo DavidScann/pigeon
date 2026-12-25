@@ -31,7 +31,7 @@ final class NativeMedia implements MediaTransfer.Calls {
             // Taken over and closed by the native side, whatever it answers.
             return sendNative(session, route, thread, file.name, file.mime, file.voiceNote, copy.detachFd(),
                     file.large.length(), files.directory.getAbsolutePath(), file.width, file.height,
-                    file.thumbnail, file.caption, file.once, forwarded);
+                    file.thumbnail, file.caption, file.once, forwarded, file.reply);
         } catch (IOException gone) { return 0; }
     }
 
@@ -41,7 +41,8 @@ final class NativeMedia implements MediaTransfer.Calls {
 
     private static native long sendNative(long session, int route, String thread, String name, String mime,
             boolean voiceNote, int descriptor, long length, String directory, int width, int height,
-            byte[] thumbnail, String caption, boolean viewOnce, boolean forwarded);
+            byte[] thumbnail, String caption, boolean viewOnce, boolean forwarded,
+            String reply);
     /** The bytes of a view-once photo or video, in memory only, or null. Uses nothing up; blocks. */
     static native byte[] viewOnceNative(long session, String thread, String message);
     /** Whether it may be shown now. True uses up one opening and tells the sender. */

@@ -595,12 +595,13 @@ impl Connector {
     }
 
     pub fn send_attachment(&mut self, thread_key: i64, fbid: i64) -> Result<i64, ConnectorError> {
-        self.send_captioned_attachment(thread_key, fbid, "")
+        self.send_captioned_attachment(thread_key, fbid, "", None)
     }
 
-    /// Keep the optional caption and the uploaded file in the same send task.
-    pub fn send_captioned_attachment(&mut self, thread_key: i64, fbid: i64, caption: &str) -> Result<i64, ConnectorError> {
-        self.send_message(thread_key, caption, Some(fbid), None, &[])
+    /// Keep the optional caption, the message replied to and the uploaded file in the same send task.
+    pub fn send_captioned_attachment(&mut self, thread_key: i64, fbid: i64, caption: &str, reply: Option<&str>)
+        -> Result<i64, ConnectorError> {
+        self.send_message(thread_key, caption, Some(fbid), reply, &[])
     }
 
     /// One emoji sent `size` (1 to 3) times larger. Unverified live.
@@ -627,13 +628,16 @@ impl Connector {
         Ok(otid)
     }
 
-    pub fn send_sticker(&mut self, thread_key: i64, sticker: i64) -> Result<i64, ConnectorError> {
+    pub fn send_sticker(&mut self, thread_key: i64, sticker: i64, reply: Option<&str>) -> Result<i64, ConnectorError> {
         self.check_plain(thread_key)?;
         let otid = self
             .time_ids
             .next_now()
             .map_err(|_| ConnectorError::Clock)?;
-        let task = SendTextMessage::new(thread_key, otid, "").with_sticker(sticker);
+        let mut task = SendTextMessage::new(thread_key, otid, "").with_sticker(sticker);
+        if let Some(target) = reply {
+            task = task.replying_to(target);
+        }
         self.open_task(&task, PendingKind::Send { otid })?;
         Ok(otid)
     }

@@ -80,6 +80,8 @@ pub(super) struct Outgoing {
     request: u64,
     thread_key: i64,
     action: Action,
+    /// The message a file or sticker replies to. Texts have theirs in the action.
+    reply: Option<String>,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -243,11 +245,11 @@ impl Shared {
     }
 
     /// A sticker this session listed, for a plain chat.
-    pub(super) fn queue_listed_sticker(&self, thread: &str, sticker: i64) -> Option<u64> {
+    pub(super) fn queue_listed_sticker(&self, thread: &str, sticker: i64, reply: Option<String>) -> Option<u64> {
         if !self.listed_sticker(sticker) {
             return None;
         }
-        self.queue_plain(key(thread)?, Action::ListedSticker { sticker })
+        self.queue_reply(key(thread)?, Action::ListedSticker { sticker }, reply)
     }
 
     pub(super) fn queue_remove(&self, thread: &str, target: &str) -> Option<u64> {
@@ -268,6 +270,7 @@ impl Shared {
         source: &str,
         id: &str,
         expected: i64,
+        reply: Option<String>,
     ) -> Option<u64> {
         if !self.sending_allowed() || !valid_id(id) {
             return None;
@@ -279,17 +282,18 @@ impl Shared {
         if expected != sticker {
             return None;
         }
-        self.queue_plain(
+        self.queue_reply(
             thread_key,
             Action::Sticker {
                 source: source.into(),
                 id: id.into(),
                 sticker,
             },
+            reply,
         )
     }
 
-    pub(super) fn queue_plain_file(&self, thread: &str, file: File) -> Option<u64> {
+    pub(super) fn queue_plain_file(&self, thread: &str, file: File, reply: Option<String>) -> Option<u64> {
         let usable = match &file.large {
             Some(large) => valid_large_file(&file.name, &file.mime, file.voice_note, large.length),
             None => valid_file(&file.name, &file.mime, file.voice_note, file.bytes.len()),
@@ -300,7 +304,7 @@ impl Shared {
         {
             return None;
         }
-        self.queue_plain(key(thread)?, Action::Upload(file))
+        self.queue_reply(key(thread)?, Action::Upload(file), reply)
     }
 
     pub(super) fn queue_plain_reaction(
@@ -322,6 +326,13 @@ impl Shared {
     }
 
     fn queue_plain(&self, thread_key: i64, action: Action) -> Option<u64> {
+        self.queue_reply(thread_key, action, None)
+    }
+
+    fn queue_reply(&self, thread_key: i64, action: Action, reply: Option<String>) -> Option<u64> {
+        if reply.as_deref().is_some_and(|id| !valid_id(id)) {
+            return None;
+        }
         if !self.sending_allowed() || thread_key <= 0 || self.stop.load(Ordering::Acquire) {
             return None;
         }
@@ -354,6 +365,7 @@ impl Shared {
             request,
             thread_key,
             action,
+            reply,
         });
         self.waker.wake();
         Some(request)
@@ -385,8 +397,8 @@ trait Gateway {
     fn modify(&mut self, key: i64, target: &str, replacement: Option<&str>) -> Option<i64>;
     fn remove(&mut self, key: i64, target: &str) -> Option<i64>;
     fn message(&mut self, key: i64, text: &str, reply: Option<&str>, mentions: &[Mention]) -> Option<i64>;
-    fn attachment(&mut self, key: i64, id: i64, caption: &str) -> Option<i64>;
-    fn sticker(&mut self, key: i64, id: i64) -> Option<i64>;
+    fn attachment(&mut self, key: i64, id: i64, caption: &str, reply: Option<&str>) -> Option<i64>;
+    fn sticker(&mut self, key: i64, id: i64, reply: Option<&str>) -> Option<i64>;
     fn large(&mut self, key: i64, emoji: &str, size: u8) -> Option<i64>;
     fn forward(&mut self, key: i64, source: &str) -> Option<i64>;
     fn reaction(&mut self, key: i64, id: &str, emoji: &str) -> Option<(i64, i64)>;
@@ -412,8 +424,8 @@ impl Gateway for Connector {
         }
         .ok()
     }
-    fn sticker(&mut self, key: i64, id: i64) -> Option<i64> {
-        self.send_sticker(key, id).ok()
+    fn sticker(&mut self, key: i64, id: i64, reply: Option<&str>) -> Option<i64> {
+        self.send_sticker(key, id, reply).ok()
     }
     fn large(&mut self, key: i64, emoji: &str, size: u8) -> Option<i64> {
         self.send_large_emoji(key, emoji, size).ok()
@@ -421,8 +433,8 @@ impl Gateway for Connector {
     fn forward(&mut self, key: i64, source: &str) -> Option<i64> {
         self.forward_message(key, source).ok()
     }
-    fn attachment(&mut self, key: i64, id: i64, caption: &str) -> Option<i64> {
-        self.send_captioned_attachment(key, id, caption).ok()
+    fn attachment(&mut self, key: i64, id: i64, caption: &str, reply: Option<&str>) -> Option<i64> {
+        self.send_captioned_attachment(key, id, caption, reply).ok()
     }
     fn reaction(&mut self, key: i64, id: &str, emoji: &str) -> Option<(i64, i64)> {
         self.send_reaction(key, id, emoji).ok()
@@ -457,6 +469,7 @@ struct Transfer {
     request: u64,
     thread_key: i64,
     caption: String,
+    reply: Option<String>,
     result: Receiver<Option<i64>>,
     /// Set for a file sent from disk, which can be cancelled.
     progress: Option<Arc<Progress>>,
@@ -562,8 +575,13 @@ impl Outbox {
                 Err(TryRecvError::Empty) => self.transfer = Some(transfer),
                 // Whoever takes the entry settles it: a cancel that came first wins.
                 _ if transfer.progress.is_some() && lock(&shared.uploads).remove(&request).is_none() => {}
+                // It may have been unsent while the file was on its way.
+                Ok(Some(_)) if transfer.reply.as_deref()
+                    .is_some_and(|target| !valid_target(store, &thread_key.to_string(), target)) =>
+                    shared.plain_state(request, SendState::Failed("unknown_message")),
                 Ok(Some(id)) if id > 0 && allowed(gateway, thread_key) => {
-                    self.track_message(shared, request, gateway.attachment(thread_key, id, &transfer.caption), now);
+                    let sent = gateway.attachment(thread_key, id, &transfer.caption, transfer.reply.as_deref());
+                    self.track_message(shared, request, sent, now);
                 }
                 Ok(Some(_)) => shared.plain_state(request, SendState::Failed("thread_changed")),
                 _ => shared.plain_state(request, SendState::Failed("upload_failed")),
@@ -574,6 +592,7 @@ impl Outbox {
             request,
             thread_key,
             action,
+            reply: quoted,
         } in outgoing
         {
             if !allowed(gateway, thread_key) {
@@ -581,6 +600,10 @@ impl Outbox {
                 continue;
             }
             let thread = thread_key.to_string();
+            if quoted.as_deref().is_some_and(|target| !valid_target(store, &thread, target)) {
+                shared.plain_state(request, SendState::Failed("unknown_message"));
+                continue;
+            }
             match action {
                 Action::Message { text, reply, mentions } => {
                     if reply
@@ -709,14 +732,14 @@ impl Outbox {
                         shared.plain_state(request, SendState::Failed("unknown_message"));
                         continue;
                     }
-                    self.track_message(shared, request, gateway.sticker(thread_key, sticker), now);
+                    self.track_message(shared, request, gateway.sticker(thread_key, sticker, quoted.as_deref()), now);
                 }
                 Action::ListedSticker { sticker } => {
                     if !shared.listed_sticker(sticker) {
                         shared.plain_state(request, SendState::Failed("unknown_message"));
                         continue;
                     }
-                    self.track_message(shared, request, gateway.sticker(thread_key, sticker), now);
+                    self.track_message(shared, request, gateway.sticker(thread_key, sticker, quoted.as_deref()), now);
                 }
                 Action::Upload(mut file) => {
                     let progress = file.large.as_ref().map(|large| large.progress.clone());
@@ -747,6 +770,7 @@ impl Outbox {
                             request,
                             thread_key,
                             caption,
+                            reply: quoted,
                             result,
                             progress,
                         });
@@ -1257,6 +1281,7 @@ mod tests {
         mentioned: Vec<Vec<Mention>>,
         attachments: Vec<(i64, i64, String)>,
         stickers: Vec<(i64, i64)>,
+        quoted: Vec<Option<String>>,
         large: Vec<(i64, String, u8)>,
         forwards: Vec<(i64, String)>,
         modifications: Vec<(i64, String, Option<String>)>,
@@ -1282,7 +1307,8 @@ mod tests {
             self.messages.push((key, reply.map(str::to_owned)));
             Some(self.messages.len() as i64)
         }
-        fn sticker(&mut self, key: i64, id: i64) -> Option<i64> {
+        fn sticker(&mut self, key: i64, id: i64, reply: Option<&str>) -> Option<i64> {
+            self.quoted.push(reply.map(str::to_owned));
             self.stickers.push((key, id));
             Some(44)
         }
@@ -1294,7 +1320,8 @@ mod tests {
             self.forwards.push((key, source.into()));
             Some(92)
         }
-        fn attachment(&mut self, key: i64, id: i64, caption: &str) -> Option<i64> {
+        fn attachment(&mut self, key: i64, id: i64, caption: &str, reply: Option<&str>) -> Option<i64> {
+            self.quoted.push(reply.map(str::to_owned));
             self.attachments.push((key, id, caption.into()));
             Some(73)
         }
@@ -1360,6 +1387,40 @@ mod tests {
             outbox.dispatch(&mut gateway, store, OWNER, shared, Instant::now() + MAX_WAIT * 2);
             assert_eq!(state(shared, request), SendState::Failed("unconfirmed"));
             assert_eq!(gateway.large.len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_file_and_a_sticker_reply_only_to_a_standing_message_of_their_chat() {
+        fixture(|store, shared| {
+            let mut gateway = Mock::default();
+            let uploads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = uploads.clone();
+            let mut outbox = Outbox {
+                upload: Some(Arc::new(move |_, _| { counted.fetch_add(1, Ordering::Relaxed); Some(5) })),
+                ..Outbox::default()
+            };
+            let mut settle = |gateway: &mut Mock, store: &InboxStore| {
+                outbox.dispatch(gateway, store, OWNER, shared, Instant::now());
+                while outbox.transfer.is_some() {
+                    std::thread::sleep(Duration::from_millis(1));
+                    outbox.dispatch(gateway, store, OWNER, shared, Instant::now());
+                }
+            };
+            assert_eq!(shared.queue_plain_file("11", sample(), Some(" ".into())), None);
+            for target in ["removed", "other", "missing"] {
+                let request = shared.queue_plain_file("11", sample(), Some(target.into())).unwrap();
+                settle(&mut gateway, store);
+                assert_eq!(state(shared, request), SendState::Failed("unknown_message"), "{target}");
+            }
+            assert_eq!(uploads.load(Ordering::Relaxed), 0, "nothing is uploaded for it");
+            let target = Some("synthetic-target-id".to_owned());
+            shared.queue_plain_file("11", sample(), target.clone()).unwrap();
+            settle(&mut gateway, store);
+            shared.queue_plain_file("11", sample(), None).unwrap();
+            settle(&mut gateway, store);
+            assert_eq!(gateway.quoted, [target, None]);
+            assert_eq!(gateway.attachments.len(), 2);
         });
     }
 
@@ -1691,8 +1752,8 @@ mod tests {
             lock(&shared.catalog).learn(&found);
             let mut gateway = Mock::default();
             let mut outbox = Outbox::default();
-            let sent = shared.queue_listed_sticker("11", 31).unwrap();
-            let encrypted = shared.queue_listed_sticker("13", 31).unwrap();
+            let sent = shared.queue_listed_sticker("11", 31, None).unwrap();
+            let encrypted = shared.queue_listed_sticker("13", 31, None).unwrap();
             outbox.dispatch(&mut gateway, store, OWNER, shared, Instant::now());
             outbox.dispatch(&mut gateway, store, OWNER, shared, Instant::now());
             assert_eq!(gateway.stickers, [(11, 31)]);
@@ -1732,13 +1793,13 @@ mod tests {
                 )
             };
             add(567);
-            assert!(shared.queue_sticker("12", "13", "sticker", 567).is_none());
-            assert!(shared.queue_sticker("12", "11", "sticker", 568).is_none());
-            let first = shared.queue_sticker("12", "11", "sticker", 567).unwrap();
+            assert!(shared.queue_sticker("12", "13", "sticker", 567, None).is_none());
+            assert!(shared.queue_sticker("12", "11", "sticker", 568, None).is_none());
+            let first = shared.queue_sticker("12", "11", "sticker", 567, None).unwrap();
             add(568);
             outbox.dispatch(&mut gateway, store, OWNER, shared, now);
             assert_eq!(state(shared, first), SendState::Failed("unknown_message"));
-            let request = shared.queue_sticker("12", "11", "sticker", 568).unwrap();
+            let request = shared.queue_sticker("12", "11", "sticker", 568, None).unwrap();
             outbox.dispatch(&mut gateway, store, OWNER, shared, now);
             outbox.dispatch(&mut gateway, store, OWNER, shared, now);
             assert_eq!(gateway.stickers, [(12, 568)]);
@@ -1746,7 +1807,7 @@ mod tests {
             assert_eq!(state(shared, request), SendState::Sent);
             outbox.message_result(shared, 44, SendState::Confirmed);
             assert_eq!(state(shared, request), SendState::Confirmed);
-            assert!(shared.queue_sticker("12", "11", "sticker", 568).is_some());
+            assert!(shared.queue_sticker("12", "11", "sticker", 568, None).is_some());
             store.apply_unsend(OWNER, "sticker", "202").unwrap();
             outbox.dispatch(&mut gateway, store, OWNER, shared, now);
             assert_eq!(gateway.stickers.len(), 1);
@@ -1765,7 +1826,7 @@ mod tests {
                         .queue_plain_reaction(thread, "synthetic-target-id", "")
                         .is_none()
                 );
-                assert!(shared.queue_plain_file(thread, sample()).is_none());
+                assert!(shared.queue_plain_file(thread, sample(), None).is_none());
             }
             assert!(
                 shared
@@ -1778,14 +1839,14 @@ mod tests {
                     .is_none()
             );
             assert!(shared.queue_plain_reaction("11", "", "").is_none());
-            let queued = shared.queue_plain_file("11", sample()).unwrap();
+            let queued = shared.queue_plain_file("11", sample(), None).unwrap();
             shared.set_sending_allowed(false);
             assert!(
                 shared
                     .queue_plain_reaction("11", "synthetic-target-id", "")
                     .is_none()
             );
-            assert!(shared.queue_plain_file("11", sample()).is_none());
+            assert!(shared.queue_plain_file("11", sample(), None).is_none());
             outbox.dispatch(&mut gateway, store, OWNER, shared, now);
             assert_eq!(state(shared, queued), SendState::Failed("thread_changed"));
             shared.set_sending_allowed(true);
@@ -1797,7 +1858,7 @@ mod tests {
                     .queue_plain_reaction(&key.to_string(), "private", "")
                     .unwrap();
             }
-            shared.queue_plain_file("13", sample()).unwrap();
+            shared.queue_plain_file("13", sample(), None).unwrap();
             outbox.dispatch(&mut gateway, store, OWNER, shared, now);
             for target in ["removed", "other", "missing", "private"] {
                 shared.queue_plain_reaction("11", target, "👍").unwrap();
@@ -1863,7 +1924,7 @@ mod tests {
                     shared.queue_message(11, "test", None).unwrap(),
                     shared.queue_message(11, "test", Some("synthetic-target-id")).unwrap(),
                     shared.queue_plain_reaction("11", "synthetic-target-id", "👍").unwrap(),
-                    shared.queue_plain_file("11", sample()).unwrap(),
+                    shared.queue_plain_file("11", sample(), None).unwrap(),
                 ]
             };
             let now = Instant::now();
@@ -1872,7 +1933,7 @@ mod tests {
                 let mut outbox = Outbox::default();
                 file(store, ThreadFolder::Inbox);
                 let mut queued = queue().to_vec();
-                queued.push(shared.queue_sticker("11", "12", "sticker", 567).unwrap());
+                queued.push(shared.queue_sticker("11", "12", "sticker", 567, None).unwrap());
                 queued.push(shared.queue_modify("11", "mine", Some("changed")).unwrap());
                 queued.push(shared.queue_modify("11", "mine", None).unwrap());
                 file(store, folder);
@@ -1893,7 +1954,7 @@ mod tests {
             let mut gateway = Mock::default();
             let mut outbox = Outbox::default();
             let mut queued = queue().to_vec();
-            queued.push(shared.queue_sticker("11", "12", "sticker", 567).unwrap());
+            queued.push(shared.queue_sticker("11", "12", "sticker", 567, None).unwrap());
             queued.push(shared.queue_modify("11", "mine", Some("changed")).unwrap());
             queued.push(shared.queue_modify("11", "mine", None).unwrap());
             store
@@ -1931,7 +1992,7 @@ mod tests {
     fn a_large_plain_file_is_sent_once_or_not_at_all() {
         use messenger_protocol::web_session::upload::MAX_UPLOAD_FILE;
         fixture(|store, shared| {
-            assert!(shared.queue_plain_file("11", large_sample(MAX_UPLOAD_FILE + 1)).is_none());
+            assert!(shared.queue_plain_file("11", large_sample(MAX_UPLOAD_FILE + 1), None).is_none());
             for mode in ["complete", "moved", "cancel before", "cancel during", "cancel taken", "off", "ended", "failed"] {
                 let mut gateway = Mock::default();
                 let (started, rx) = mpsc::channel();
@@ -1947,9 +2008,9 @@ mod tests {
                 };
                 let now = Instant::now();
                 shared.set_sending_allowed(true);
-                let request = shared.queue_plain_file("11", large_sample(MAX_UPLOAD_FILE)).expect(mode);
+                let request = shared.queue_plain_file("11", large_sample(MAX_UPLOAD_FILE), None).expect(mode);
                 assert_eq!(shared.upload_progress(request), Some((0, MAX_UPLOAD_FILE)));
-                assert!(shared.queue_plain_file("12", large_sample(9)).is_none(), "one at a time");
+                assert!(shared.queue_plain_file("12", large_sample(9), None).is_none(), "one at a time");
                 if mode == "moved" {
                     gateway.cutover = true;
                     outbox.dispatch(&mut gateway, store, OWNER, shared, now);
@@ -2028,12 +2089,12 @@ mod tests {
                 let now = Instant::now();
                 let mut file = sample();
                 file.caption = "synthetic caption".into();
-                let request = shared.queue_plain_file("11", file).unwrap();
+                let request = shared.queue_plain_file("11", file, None).unwrap();
                 assert!(!shared.status_json().contains("synthetic caption"));
-                assert!(shared.queue_plain_file("12", sample()).is_none());
+                assert!(shared.queue_plain_file("12", sample(), None).is_none());
                 outbox.dispatch(&mut gateway, store, OWNER, shared, now);
                 assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), (11, 2));
-                assert!(shared.queue_plain_file("12", sample()).is_none());
+                assert!(shared.queue_plain_file("12", sample(), None).is_none());
                 let text = shared.queue_text(12, "sample").unwrap();
                 outbox.dispatch(&mut gateway, store, OWNER, shared, now);
                 assert_eq!(state(shared, text), SendState::Sent);

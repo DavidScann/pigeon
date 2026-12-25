@@ -961,6 +961,14 @@ mod tests {
             json!({"reply_source_id": "synthetic-id", "reply_source_type": 1, "reply_type": 0})
         );
         assert!(task.replying_to("").payload().is_err());
+        // A file and a sticker reply the same way.
+        for task in [
+            SendTextMessage::new(THREAD, 5, "").with_attachments(vec![1]),
+            SendTextMessage::new(THREAD, 5, "").with_sticker(1),
+        ] {
+            let json: Value = serde_json::from_str(&task.replying_to("synthetic-id").payload().unwrap()).unwrap();
+            assert_eq!(json["reply_metadata"], payload["reply_metadata"]);
+        }
     }
 
     #[test]

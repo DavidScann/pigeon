@@ -563,7 +563,7 @@ final class NativeSendBar {
     /** Which of the buttons left of the box are on show, and what they and the emoji key are called. */
     private void arrange() {
         if (attach == null) return;
-        boolean folded = folded(), mode = editing() || quote != null;
+        boolean folded = folded(), mode = editing();
         attach.setVisibility(flow.visible() && !mode ? View.VISIBLE : View.GONE);
         // Only where a file could be sent now.
         boolean direct = flow.visible() && ready() && flow.canSend() && !mode && !recording && !panelOpen()
@@ -587,8 +587,8 @@ final class NativeSendBar {
     /** Keeps the sticker tab on the chat and composer generation that is open now. */
     private void refreshPanel() {
         if (panel == null || !panel.open()) return;
-        String refusal = editing() || quote != null || recording
-                ? "Stickers can’t be sent while replying, editing or recording."
+        String refusal = editing() || recording
+                ? "Stickers can’t be sent while editing or recording."
                 : offersStickers(thread, generation()) ? null : "Stickers can’t be sent right now.";
         panel.stickers(thread, this, generation(), refusal);
     }
@@ -699,7 +699,7 @@ final class NativeSendBar {
     /** The mic shows while the box is empty or a recording is in flight. */
     private void refreshMic() {
         if (mic == null) return;
-        mic.setVisibility(flow.visible() && (recording || ready() && flow.canSend() && !editing() && quote == null && input.getText().length() == 0)
+        mic.setVisibility(flow.visible() && (recording || ready() && flow.canSend() && !editing() && input.getText().length() == 0)
                 ? View.VISIBLE : View.GONE);
     }
 
@@ -711,7 +711,7 @@ final class NativeSendBar {
     boolean encrypted() { return flow.kind() == NativeSendFlow.Kind.ENCRYPTED; }
 
     boolean acceptsFile(String target, long opened) {
-        return ready() && generation() == opened && !editing() && quote == null && !recording && flow.canReact(target);
+        return ready() && generation() == opened && !editing() && !recording && flow.canReact(target);
     }
 
     /**
@@ -719,21 +719,34 @@ final class NativeSendBar {
      * stays true while a send is in flight, so that the tray is not dropped and read again after each one.
      */
     boolean offersStickers(String target, long opened) {
-        return ready() && generation() == opened && !editing() && quote == null && !recording && flow.reaches(target);
+        return ready() && generation() == opened && !editing() && !recording && flow.reaches(target);
     }
 
     void onSent(Runnable listener) { sent = listener; }
 
     boolean sendSticker(String target, long opened, String source, String id, long expected) {
-        return handedOver(acceptsFile(target, opened) && flow.submitSticker(target, source, id, expected));
+        return answered(acceptsFile(target, opened) && flow.submitSticker(target, source, id, expected, answering()));
     }
 
     boolean sendListedSticker(String target, long opened, long sticker) {
-        return handedOver(acceptsFile(target, opened) && flow.submitListedSticker(target, sticker));
+        return answered(acceptsFile(target, opened) && flow.submitListedSticker(target, sticker, answering()));
     }
 
     boolean sendFile(String target, long opened, NativeSendFlow.File file) {
-        return handedOver(acceptsFile(target, opened) && flow.submitFile(target, file));
+        return answered(acceptsFile(target, opened) && flow.submitFile(target, file == null ? null : file.answering(answering())));
+    }
+
+    /** The message that what is sent next answers, or null. */
+    private String answering() { return quote == null ? null : quote.id; }
+
+    /** The first thing sent takes the quote with it; text still in the box stays. */
+    private boolean answered(boolean accepted) {
+        if (accepted && quote != null) {
+            quote = null;
+            changedDraft();
+            updateMode();
+        }
+        return handedOver(accepted);
     }
 
     /** Whether {@code target} is still the chat on screen, whatever the connection did meanwhile. */
@@ -744,7 +757,8 @@ final class NativeSendBar {
      * at a map, so only the chat must be the same; leaving it ends the question before this.
      */
     boolean sendLocation(String target, double latitude, double longitude) {
-        return handedOver(acceptsFile(target, generation()) && flow.submitLocation(target, latitude, longitude));
+        return answered(acceptsFile(target, generation())
+                && flow.submitLocation(target, latitude, longitude, answering()));
     }
 
     /** Whether {@code target} is still the chat of generation {@code opened}, open and connected. */

@@ -161,18 +161,18 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         return request;
     }
 
-    @Override public long sticker(String thread, String source, String id, long expected) {
+    @Override public long sticker(String thread, String source, String id, long expected, String reply) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(Kind.PLAIN)) return 0;
-        long request = NativeWebSession.sendStickerNative(snapshot.handle, thread, source, id, expected);
+        long request = NativeWebSession.sendStickerNative(snapshot.handle, thread, source, id, expected, reply);
         sent(snapshot, request);
         return request;
     }
 
-    @Override public long listedSticker(String thread, long sticker) {
+    @Override public long listedSticker(String thread, long sticker, String reply) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(Kind.PLAIN)) return 0;
-        long request = NativeCatalog.sendStickerNative(snapshot.handle, thread, sticker);
+        long request = NativeCatalog.sendStickerNative(snapshot.handle, thread, sticker, reply);
         sent(snapshot, request);
         return request;
     }
@@ -193,15 +193,15 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
                         MediaFiles.in(new File(inboxPath).getParentFile()), forwarded)
                 : NativeWebSession.sendMediaNative(snapshot.handle, route(kind), thread, file.name, file.mime, file.bytes,
                         file.sticker, file.gif, file.voiceNote, file.width, file.height, file.thumbnail, file.caption,
-                        file.once, forwarded);
+                        file.once, forwarded, file.reply);
         sent(snapshot, request);
         return request;
     }
 
-    @Override public long location(String thread, double latitude, double longitude) {
+    @Override public long location(String thread, double latitude, double longitude, String reply) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(Kind.ENCRYPTED)) return 0;
-        long request = NativeWebSession.sendE2eeLocationNative(snapshot.handle, thread, latitude, longitude);
+        long request = NativeWebSession.sendE2eeLocationNative(snapshot.handle, thread, latitude, longitude, reply);
         sent(snapshot, request);
         return request;
     }

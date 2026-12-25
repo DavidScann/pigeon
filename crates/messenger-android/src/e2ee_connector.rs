@@ -351,6 +351,8 @@ pub(crate) struct LargeFile {
     pub(crate) directory: std::path::PathBuf,
     /// Passed on from another message, which its readers are told.
     pub(crate) forwarded: bool,
+    /// The message it replies to.
+    pub(crate) reply: Option<String>,
 }
 
 /// Ephemeral requests expire before they can leak into a later connection.
@@ -439,6 +441,8 @@ pub(crate) struct SendJob {
     action: SendAction,
     /// A text or file passed on from another message, which its readers are told.
     forwarded: bool,
+    /// The message a file or place replies to. Texts have theirs in the action.
+    reply: Option<String>,
 }
 
 type Download = (media::DownloadHost, MediaKind, Zeroizing<Vec<u8>>);
@@ -516,7 +520,12 @@ impl Shared {
     /// `forwarded` tells the readers that it was passed on from another message.
     pub(crate) fn enqueue(&self, thread_id: &str, text: &str, file: Option<Upload>, forwarded: bool) -> Option<u64> {
         if forwarded && file.as_ref().is_some_and(|file| file.view_once) { return None; }
-        self.queue_marked(thread_id, text, file.map_or(SendAction::Text, SendAction::File), forwarded)
+        self.queue_marked(thread_id, text, file.map_or(SendAction::Text, SendAction::File), forwarded, None)
+    }
+
+    /// One file as a reply to `reply`, a message of the same chat.
+    pub(crate) fn enqueue_reply(&self, thread_id: &str, caption: &str, file: Upload, reply: String) -> Option<u64> {
+        self.queue_marked(thread_id, caption, SendAction::File(file), false, Some(reply))
     }
 
     pub(crate) fn queue_e2ee_reply(&self, thread: &str, message: &str, text: &str) -> Option<u64> {
@@ -559,15 +568,17 @@ impl Shared {
     }
 
     /// `None` also for a point that is not one: out of range, not a number, or 0, 0.
-    pub(crate) fn queue_e2ee_location(&self, thread: &str, latitude: f64, longitude: f64) -> Option<u64> {
-        self.queue_job(thread, "", SendAction::Location(Point::new(latitude, longitude)?))
+    pub(crate) fn queue_e2ee_location(&self, thread: &str, latitude: f64, longitude: f64, reply: Option<String>) -> Option<u64> {
+        self.queue_marked(thread, "", SendAction::Location(Point::new(latitude, longitude)?), false, reply)
     }
 
     fn queue_job(&self, thread_id: &str, text: &str, action: SendAction) -> Option<u64> {
-        self.queue_marked(thread_id, text, action, false)
+        self.queue_marked(thread_id, text, action, false, None)
     }
 
-    fn queue_marked(&self, thread_id: &str, text: &str, action: SendAction, forwarded: bool) -> Option<u64> {
+    fn queue_marked(&self, thread_id: &str, text: &str, action: SendAction, forwarded: bool, reply: Option<String>)
+        -> Option<u64> {
+        if reply.as_deref().is_some_and(|id| !usable_id(id)) { return None; }
         if !self.sending_allowed() || stopping(self) || !usable_id(thread_id) { return None; }
         let valid_text = || !text.trim().is_empty() && text.len() <= web_connector::MAX_TEXT_BYTES;
         let valid = match &action {
@@ -598,7 +609,7 @@ impl Shared {
         // Preserve send order but don't put a press of Send behind a grid of previews.
         let at = queue.iter().position(|c| matches!(c, Command::Download { .. })).unwrap_or(queue.len());
         queue.insert(at, Command::SendText(SendJob {
-            request, thread_id: thread_id.to_owned(), text: text.to_owned(), action, forwarded,
+            request, thread_id: thread_id.to_owned(), text: text.to_owned(), action, forwarded, reply,
         }));
         self.e2ee.waker.wake();
         Some(request)
@@ -619,6 +630,7 @@ impl Shared {
         -> Option<u64> {
         let captioned = !caption.is_empty();
         if !self.sending_allowed() || stopping(self) || !usable_id(thread)
+            || file.reply.as_deref().is_some_and(|id| !usable_id(id))
             || !(1..=media::MAX_LARGE_SEND).contains(&file.length)
             || captioned && (caption.trim().is_empty() || caption.len() > web_connector::MAX_TEXT_BYTES
                 || !matches!(file.meta.kind, MediaKind::Image | MediaKind::Video))
@@ -637,17 +649,19 @@ impl Shared {
             uploads.insert(request, web_connector::transfers::Active { progress: progress.clone(), encrypted: true });
             request
         };
-        let (shared, thread, caption, forwarded) = (self.clone(), thread.to_owned(), caption.to_owned(), file.forwarded);
+        let (shared, thread, caption) = (self.clone(), thread.to_owned(), caption.to_owned());
+        let (forwarded, reply) = (file.forwarded, file.reply.clone());
         let worker = std::thread::Builder::new().name("sealed-upload".into()).spawn(move || {
             let sent = upload(&shared, file, &progress);
-            shared.large_uploaded(request, thread, caption, sent, forwarded);
+            shared.large_uploaded(request, thread, caption, sent, forwarded, reply);
         });
-        if worker.is_err() { self.large_uploaded(request, String::new(), String::new(), None, false); }
+        if worker.is_err() { self.large_uploaded(request, String::new(), String::new(), None, false, None); }
         Some(request)
     }
 
     /// Queues the one message for a finished upload, unless the request was settled while it ran.
-    fn large_uploaded(&self, request: u64, thread_id: String, caption: String, media: Option<MediaStub>, forwarded: bool) {
+    fn large_uploaded(&self, request: u64, thread_id: String, caption: String, media: Option<MediaStub>, forwarded: bool,
+        reply: Option<String>) {
         let mut status = lock(&self.status);
         if lock(&self.uploads).remove(&request).is_none() { return; }
         let Some(mut media) = media else {
@@ -663,7 +677,7 @@ impl Shared {
         status.e2ee.track_send(request, E2eeSend::Queued);
         let at = queue.iter().position(|c| matches!(c, Command::Download { .. })).unwrap_or(queue.len());
         queue.insert(at, Command::SendText(SendJob {
-            request, thread_id, text: caption, action: SendAction::Uploaded(Box::new(media)), forwarded,
+            request, thread_id, text: caption, action: SendAction::Uploaded(Box::new(media)), forwarded, reply,
         }));
         self.e2ee.waker.wake();
     }
@@ -1024,6 +1038,8 @@ pub(crate) trait TextSender {
         timeout: Duration) -> SendReport;
     /// Whether the next message says it was passed on from another.
     fn mark_next_forwarded(&mut self, _forwarded: bool) {}
+    /// The message, and who wrote it, that the next file or place replies to.
+    fn quote_next(&mut self, _quoted: Option<(String, String)>) {}
     fn send_file(&mut self, _peer: &str, _file: &Upload, _caption: &str, _timer: Option<Disappearing>, _timeout: Duration)
         -> Option<(SendReport, MediaStub)> { None }
     /// The message for a file that is already uploaded.
@@ -1067,6 +1083,7 @@ pub(crate) trait TextSender {
 
 impl<T: Transport> TextSender for Client<T> {
     fn mark_next_forwarded(&mut self, forwarded: bool) { Client::mark_next_forwarded(self, forwarded); }
+    fn quote_next(&mut self, quoted: Option<(String, String)>) { Client::quote_next(self, quoted); }
     fn send_text(&mut self, peer: &str, text: &str, timer: Option<Disappearing>, timeout: Duration) -> SendReport {
         self.timed(timer, |client| Client::send_text(client, peer, text, timeout))
     }
@@ -1146,7 +1163,7 @@ impl Chat {
 /// account, keeping the id the message was sent with.
 pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore, shared: &Shared, account: &str,
     sequence: &mut u64, job: &SendJob) -> E2eeSend {
-    let SendJob { request, thread_id, text, action, forwarded } = job;
+    let SendJob { request, thread_id, text, action, forwarded, reply } = job;
     let request = *request;
     let finish = |state: E2eeSend| { lock(&shared.status).e2ee.track_send(request, state.clone()); state };
     lock(&shared.status).e2ee.track_send(request, E2eeSend::Sending);
@@ -1194,6 +1211,12 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
     let timer = stated.and_then(disappearing);
     // Stated for every send, so that none takes over the mark of one that stopped short.
     sender.mark_next_forwarded(*forwarded);
+    // Before a file is uploaded for nothing.
+    sender.quote_next(match reply.as_deref().map(|target| (target, reply_author(store, account, &chat, thread_id, target))) {
+        Some((_, Err(reason))) => return finish(E2eeSend::not_sent(reason)),
+        Some((target, Ok(author))) => Some((target.to_owned(), author)),
+        None => None,
+    });
     let (report, media) = match action {
         SendAction::Reaction(target) => return finish(execute_reaction(sender, store, shared, account, &chat, thread_id, target, text)),
         SendAction::Edit(target) => return finish(execute_edit(sender, store, shared, account, chat.address(), thread_id, target, text)),
@@ -1256,6 +1279,14 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         let note_forwarded = |store: &mut InboxStore| {
             if *forwarded { let _ = store.mark_forwarded(account, &[(thread_id.clone(), saved_id.clone())]); }
         };
+        let link_id = message.id.clone();
+        let note_reply = |store: &mut InboxStore| {
+            let Some(target) = reply else { return };
+            let link = ReplyLink { thread_id: thread_id.clone(), message_id: link_id.clone(), target_id: target.clone() };
+            if web_connector::save_links(store, account, &[link]).is_err() {
+                lock(&shared.status).e2ee.note_detail("storage: sent reply link unavailable");
+            }
+        };
         // A sent place is saved as a received one is, so it shows as the same card.
         if let SendAction::Location(point) = action {
             let read = Read { thread: thread_id.clone(), id: message.id.clone(), sender: message.sender_id.clone(),
@@ -1266,6 +1297,7 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
             match persist_changes_expiring(store, account, &[change], (&timers, now_ms())) {
                 Ok(_) => {
                     save_read(store, account, &[read]);
+                    note_reply(store);
                     lock(&shared.status).e2ee.sent += 1;
                 }
                 Err(_) => lock(&shared.status).e2ee.note_detail("storage: sent location unavailable"),
@@ -1295,6 +1327,7 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
                 Ok(_) => {
                     if !stub.view_once { let _ = shared.save_descriptor(store, &id, &stub.transport_payload); }
                     note_forwarded(store);
+                    note_reply(store);
                     lock(&shared.status).e2ee.sent += 1;
                 }
                 Err(_) => lock(&shared.status).e2ee.note_detail("storage: sent attachment unavailable"),
@@ -3490,17 +3523,18 @@ mod tests {
     struct Scripted { outcome: SendOutcome, calls: Vec<(String, usize)>, detail: Vec<String>, reactions: Vec<(String, Reaction)>,
         replies: Vec<(String,String,String)>, edits: Vec<(String, Edit)>, unsends: Vec<(String, Revoke)>,
         mentions: Vec<(String, Vec<Mention>, Option<(String,String)>)>, timers: Vec<Option<Disappearing>>,
-        places: Vec<(String, Point)>, bumps: Vec<(String, MessageKey)>, timer_changes: Vec<(String, u32)>, syncs: Vec<SyncAction>, forwards: Vec<bool>,
+        places: Vec<(String, Point)>, bumps: Vec<(String, MessageKey)>, timer_changes: Vec<(String, u32)>, syncs: Vec<SyncAction>, forwards: Vec<bool>, quotes: Vec<Option<(String, String)>>,
         plays: Vec<(String, MessageKey)> }
 
     impl Scripted {
         fn new(outcome: SendOutcome) -> Self {
-            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new(), places: Vec::new(), bumps: Vec::new(), timer_changes: Vec::new(), syncs: Vec::new(), forwards: Vec::new(), plays: Vec::new() }
+            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new(), places: Vec::new(), bumps: Vec::new(), timer_changes: Vec::new(), syncs: Vec::new(), forwards: Vec::new(), quotes: Vec::new(), plays: Vec::new() }
         }
     }
 
     impl TextSender for Scripted {
         fn mark_next_forwarded(&mut self, forwarded: bool) { self.forwards.push(forwarded); }
+        fn quote_next(&mut self, quoted: Option<(String, String)>) { self.quotes.push(quoted); }
         fn send_file(&mut self, peer: &str, file: &Upload, caption: &str, timer: Option<Disappearing>, timeout: Duration)
             -> Option<(SendReport, MediaStub)> {
             let media = MediaStub {
@@ -4352,7 +4386,7 @@ mod tests {
         store
     }
 
-    fn job(request: u64, thread_id: &str, text: &str) -> SendJob { SendJob { request, thread_id: thread_id.into(), text: text.into(), action: SendAction::Text, forwarded: false } }
+    fn job(request: u64, thread_id: &str, text: &str) -> SendJob { SendJob { request, thread_id: thread_id.into(), text: text.into(), action: SendAction::Text, forwarded: false, reply: None } }
     fn edit_job(request: u64, thread_id: &str, target: &str, text: &str) -> SendJob {
         SendJob { action: SendAction::Edit(target.into()), ..job(request, thread_id, text) }
     }
@@ -5624,7 +5658,7 @@ mod tests {
     fn large(kind: MediaKind, length: u64) -> LargeFile {
         let mut meta = upload(kind);
         meta.bytes = Zeroizing::new(Vec::new());
-        LargeFile { meta, source: Box::new(std::io::empty()), length, directory: std::env::temp_dir(), forwarded: false }
+        LargeFile { meta, source: Box::new(std::io::empty()), length, directory: std::env::temp_dir(), forwarded: false, reply: None }
     }
 
     fn sending_shared() -> Arc<Shared> {
@@ -5696,6 +5730,47 @@ mod tests {
         let mut once = upload(MediaKind::Image);
         once.view_once = true;
         assert_eq!(shared.enqueue(THREAD, "", Some(once), true), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_and_a_place_reply_to_a_live_message_of_the_same_chat() {
+        let dir = scratch("file-reply");
+        let mut store = inbox_for_sends(&dir);
+        let account = ACCOUNT.to_string();
+        let shared = sending_shared();
+        store_message(&mut store, &account, "theirs", THREAD, PEER, 1);
+        store_message(&mut store, &account, "gone", THREAD, PEER, 2);
+        store_message(&mut store, &account, "elsewhere", "plain", PEER, 3);
+        store.apply_unsend(&account, "gone", PEER).unwrap();
+        let ran = |store: &mut InboxStore, sender: &mut Scripted| {
+            let Some(Command::SendText(job)) = lock(&shared.e2ee.commands).pop_front() else { panic!("not queued") };
+            execute_send(sender, store, &shared, &account, &mut 0, &job)
+        };
+        let mut sender = Scripted::new(confirmed_now());
+        assert_eq!(shared.enqueue_reply(THREAD, "", upload(MediaKind::Image), String::new()), None);
+        for target in ["gone", "elsewhere", "missing"] {
+            shared.enqueue_reply(THREAD, "", upload(MediaKind::Image), target.into()).unwrap();
+            assert_eq!(ran(&mut store, &mut sender), E2eeSend::not_sent(UNKNOWN_MESSAGE), "{target}");
+        }
+        assert!(sender.calls.is_empty() && sender.quotes.is_empty(), "nothing is uploaded for it");
+        shared.enqueue_reply(THREAD, "words", upload(MediaKind::Image), "theirs".into()).unwrap();
+        assert_eq!(ran(&mut store, &mut sender), E2eeSend::Confirmed);
+        let quoted = Some(("theirs".to_owned(), PEER.to_owned()));
+        assert_eq!(sender.quotes, [quoted.clone()]);
+        assert_eq!(store.message_detail("7000000000000000042").unwrap().reply.unwrap().message_id, "theirs");
+        // A large one keeps it across the upload, a place has it too, and the next file has none.
+        let mut file = large(MediaKind::Video, 9_000_000);
+        file.reply = Some("theirs".into());
+        shared.queue_large_with(THREAD, "", file, |_, _, _| Some(uploaded())).unwrap();
+        finish_upload(&shared, &mpsc::channel().0, None);
+        ran(&mut store, &mut sender);
+        shared.queue_e2ee_location(THREAD, 1.0, 2.0, Some("theirs".into())).unwrap();
+        assert_eq!(ran(&mut store, &mut sender), E2eeSend::Confirmed);
+        assert_eq!(store.message_detail("7000000000000000046").unwrap().reply.unwrap().message_id, "theirs");
+        shared.enqueue(THREAD, "", Some(upload(MediaKind::Image)), false).unwrap();
+        ran(&mut store, &mut sender);
+        assert_eq!(sender.quotes, [quoted.clone(), quoted.clone(), quoted, None]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -5856,15 +5931,15 @@ mod tests {
     fn a_place_is_queued_only_with_sending_on_a_connection_and_a_real_point() {
         let off = Shared::new(false);
         lock(&off.status).e2ee.phase = E2eePhase::Online;
-        assert_eq!(off.queue_e2ee_location(THREAD, 1.0, 2.0), None, "sending off");
+        assert_eq!(off.queue_e2ee_location(THREAD, 1.0, 2.0, None), None, "sending off");
         let shared = Shared::new(true);
-        assert_eq!(shared.queue_e2ee_location(THREAD, 1.0, 2.0), None, "not connected");
+        assert_eq!(shared.queue_e2ee_location(THREAD, 1.0, 2.0, None), None, "not connected");
         lock(&shared.status).e2ee.phase = E2eePhase::Online;
         for (latitude, longitude) in [(0.0, 0.0), (f64::NAN, 1.0), (91.0, 0.0), (0.0, 181.0)] {
-            assert_eq!(shared.queue_e2ee_location(THREAD, latitude, longitude), None);
+            assert_eq!(shared.queue_e2ee_location(THREAD, latitude, longitude, None), None);
         }
-        assert_eq!(shared.queue_e2ee_location("", 1.0, 2.0), None);
-        assert!(shared.queue_e2ee_location(THREAD, 1.0, 2.0).is_some());
+        assert_eq!(shared.queue_e2ee_location("", 1.0, 2.0, None), None);
+        assert!(shared.queue_e2ee_location(THREAD, 1.0, 2.0, None).is_some());
         assert_eq!(shared.take_commands(), 1);
     }
 

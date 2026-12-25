@@ -52,11 +52,11 @@ public final class NativeSendFlowTest {
             return next++;
         }
         final List<NativeSendFlow.File> files = new ArrayList<>();
-        @Override public long sticker(String thread,String source,String id,long expected) {
+        @Override public long sticker(String thread,String source,String id,long expected,String reply) {
             sent.add(thread + "|catalog|" + source + "|" + id + "|" + expected);
             return next++;
         }
-        @Override public long listedSticker(String thread, long sticker) {
+        @Override public long listedSticker(String thread, long sticker, String reply) {
             if (refuse) return 0;
             sent.add(thread + "|listed|" + sticker);
             return next++;
@@ -70,7 +70,7 @@ public final class NativeSendFlowTest {
             sent.add(thread + "|file");
             return next++;
         }
-        @Override public long location(String thread, double latitude, double longitude) {
+        @Override public long location(String thread, double latitude, double longitude, String reply) {
             if (refuse) return 0;
             sent.add(thread + "|location|" + latitude + "|" + longitude);
             return next++;

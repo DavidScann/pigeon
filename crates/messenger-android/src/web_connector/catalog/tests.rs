@@ -208,7 +208,7 @@ fn stickers(ids: &[i64]) -> Value {
 fn only_a_listed_sticker_can_be_asked_for_or_sent() {
     fixture(|shared, server, _| {
         assert!(!shared.listed_sticker(31));
-        assert!(shared.queue_listed_sticker("42", 31).is_none());
+        assert!(shared.queue_listed_sticker("42", 31, None).is_none());
         server.answer(json!({"sticker_search": {"sticker_results": stickers(&[31])}}));
         assert_eq!(shared.search_stickers(" cat ").unwrap(), ["31\tCat"]);
         assert!(server.asked()[0].contains("search_query%22%3A%22cat%22"));
@@ -217,9 +217,9 @@ fn only_a_listed_sticker_can_be_asked_for_or_sent() {
             shared.sticker_address(31).as_deref(),
             Some("https://scontent.xx.fbcdn.net/31.png")
         );
-        assert!(shared.queue_listed_sticker("42", 32).is_none());
-        assert!(shared.queue_listed_sticker("not a chat", 31).is_none());
-        assert!(shared.queue_listed_sticker("42", 31).is_some());
+        assert!(shared.queue_listed_sticker("42", 32, None).is_none());
+        assert!(shared.queue_listed_sticker("not a chat", 31, None).is_none());
+        assert!(shared.queue_listed_sticker("42", 31, None).is_some());
         // Nothing to say is nothing to ask.
         assert!(shared.search_stickers("  ").is_none());
         assert_eq!(server.asked().len(), 1);
@@ -232,7 +232,7 @@ fn a_sticker_is_not_queued_while_sending_is_off() {
         server.answer(json!({"sticker_search": {"sticker_results": stickers(&[31])}}));
         shared.search_stickers("cat").unwrap();
         shared.set_sending_allowed(false);
-        assert!(shared.queue_listed_sticker("42", 31).is_none());
+        assert!(shared.queue_listed_sticker("42", 31, None).is_none());
         assert!(lock(&shared.outgoing).is_empty());
     });
 }
