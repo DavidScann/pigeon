@@ -21,6 +21,8 @@ use crate::link_card::{self, Card};
 pub const ARMADILLO_APPLICATION_VERSION: i32 = 1;
 /// `ExtendedContentType.EXTERNAL_LINK_SHARE`: a link rather than a post.
 pub const EXTERNAL_LINK: i32 = 2000;
+/// `ExtendedContentType.FB_STORY_REPLY`.
+pub const STORY_REPLY: i32 = 1001;
 /// `ExtendedContentType.MSG_LOCATION_SHARING_V2`.
 const LOCATION: i32 = 2003;
 /// `ExtendedContentType.MSG_CONTACT`.
@@ -52,6 +54,9 @@ pub struct Share {
     pub content: Option<String>,
     /// What to ask the server for the content with, when the message does not carry it.
     pub reference: Option<String>,
+    /// For sending an answer to a story: its card's number and until when it is there, in seconds.
+    /// Not read from what arrives.
+    pub story: Option<(String, i64)>,
 }
 
 impl Share {

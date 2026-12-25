@@ -392,6 +392,28 @@ mod tests {
     }
 
     #[test]
+    fn what_we_answer_a_note_or_story_with_reads_back() {
+        use crate::e2ee_message::{Share, encode::{encode_link_application, encode_note_reply_application, encode_transport}};
+        let read = |application: Vec<u8>| decode_message(&encode_transport(&application, 3, None).unwrap()).unwrap().content;
+        let note = encode_note_reply_application("an answer", "the note", 9_000, &[7; 32], None).unwrap();
+        // `noteReplyMessage (13)`: its text (2), when it ends (3) and the answer (4).
+        let body = [&[0x6a, 26, 0x12, 10, 0x0a, 8][..], b"the note", &[0x18, 0xa8, 0x46, 0x22, 11, 0x0a, 9], b"an answer"].concat();
+        assert!(note.windows(body.len() - 2).any(|at| at == &body[2..]), "{note:x?}");
+        let Content::Text(text) = read(note) else { panic!() };
+        assert_eq!(text.text, "an answer");
+        assert!(encode_note_reply_application("", "the note", 1, &[7; 32], None).is_err());
+
+        let mut card = Share { target_type: 1001, message_text: Some("nice".into()), preview: Some(b"descriptor".to_vec()),
+            actions: vec![(Some("https://www.facebook.com/stories/1".into()), None)], story: Some(("55".into(), 900)), ..Share::default() };
+        let bytes = encode_link_application(&card, None, &[7; 32], None).unwrap();
+        // `targetType (2)`, `targetID (4)`, `targetExpiringAtSec (5)`.
+        assert!(bytes.windows(10).any(|at| at == [0x10, 0xe9, 7, 0x22, 2, b'5', b'5', 0x28, 0x84, 7]), "{bytes:x?}");
+        let Content::Share(found) = read(bytes) else { panic!() };
+        card.story = None;
+        assert_eq!(found, card);
+    }
+
+    #[test]
     fn what_we_send_as_a_bump_reads_back_as_the_same_key() {
         use crate::e2ee_message::{common::MessageKey, encode::{encode_bump_application, encode_transport}};
         let key = MessageKey { remote_jid: Some("200@msgr".into()), from_me: Some(false), id: Some("m1".into()), participant: None };

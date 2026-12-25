@@ -97,6 +97,8 @@ enum Outgoing<'a> {
     Played(&'a messenger_protocol::e2ee_message::common::MessageKey),
     /// An earlier message brought up again.
     Bump(&'a messenger_protocol::e2ee_message::common::MessageKey),
+    /// An answer to the note `quoted`, which ends at `ends_ms`.
+    NoteReply { text: &'a str, quoted: &'a str, ends_ms: u64 },
     /// Where we are now.
     Location(Point),
     Reaction(&'a Reaction),
@@ -113,7 +115,7 @@ impl Outgoing<'_> {
         match self {
             // The web client's stanza type for a message without a payload is "text" too.
             Self::Text(_) | Self::Reply { .. } | Self::Mention { .. } | Self::Timer(_)
-            | Self::Played(_) | Self::Bump(_) | Self::Sync(_) => ContentAttrs::TEXT,
+            | Self::Played(_) | Self::Bump(_) | Self::NoteReply { .. } | Self::Sync(_) => ContentAttrs::TEXT,
             // What official Messenger says of a card. It leaves out one that is called "text".
             Self::Linked { .. } | Self::Location(_) => ContentAttrs::media(Some("document")),
             Self::Media(stub) if stub.voice_note == Some(true) => ContentAttrs::media(Some("ptt")),
@@ -193,6 +195,12 @@ impl<T: Transport> Client<T> {
     pub fn send_bump(&mut self, peer: &str, key: &messenger_protocol::e2ee_message::common::MessageKey,
         timeout: Duration) -> SendReport {
         self.send_payload(peer, Outgoing::Bump(key), timeout)
+    }
+
+    /// Answers the note `quoted` of the person in this chat; it ends at `ends_ms`. Same
+    /// at-most-once contract as [`Client::send_text`].
+    pub fn send_note_reply(&mut self, peer: &str, text: &str, quoted: &str, ends_ms: u64, timeout: Duration) -> SendReport {
+        self.send_payload(peer, Outgoing::NoteReply { text, quoted, ends_ms }, timeout)
     }
 
     /// Sends one place, as an encrypted text is sent. Same at-most-once contract as
@@ -705,7 +713,7 @@ impl<T: Transport> Client<T> {
         // Content only; see `timed`.
         let timer = self.timer.filter(|_| matches!(operation,
             Outgoing::Text(_) | Outgoing::Linked { .. } | Outgoing::Reply { .. } | Outgoing::Mention { .. } | Outgoing::Media(_)
-            | Outgoing::Location(_) | Outgoing::Bump(_)));
+            | Outgoing::Location(_) | Outgoing::Bump(_) | Outgoing::NoteReply { .. }));
         let setting = timer.as_ref().map(|timer| &timer.setting);
         let application = match operation {
             Outgoing::Media(_) | Outgoing::Location(_) if !in_group
@@ -728,6 +736,9 @@ impl<T: Transport> Client<T> {
             Outgoing::Played(key) => messenger_protocol::e2ee_message::encode::encode_played_application(
                 key, unix_millis(), &franking_key),
             Outgoing::Bump(key) => messenger_protocol::e2ee_message::encode::encode_bump_application(key, &franking_key, setting),
+            Outgoing::NoteReply { .. } if in_group => return Err(NotSentReason::InvalidRecipient),
+            Outgoing::NoteReply { text, quoted, ends_ms } => messenger_protocol::e2ee_message::encode::encode_note_reply_application(
+                text, quoted, ends_ms, &franking_key, setting),
             Outgoing::Location(point) => encode_location_application(point, &franking_key, setting, quoted),
             Outgoing::Reaction(reaction) => encode_reaction_application(reaction, &franking_key),
             Outgoing::Edit(edit) => encode_edit_application(edit, &franking_key),

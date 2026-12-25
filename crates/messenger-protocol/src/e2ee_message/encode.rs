@@ -100,6 +100,23 @@ pub fn encode_link_application(card: &super::Share, reply: Option<(&str, &str)>,
     const PREVIEW_VERSION: i32 = 2;
     let quoted = reply.map(|(stanza_id, sender)| quoted_key(stanza_id, sender)).transpose()?;
     let text = card.message_text.as_deref().unwrap_or_default();
+    if let Some((id, expires)) = &card.story {
+        // As the page answers a story: `targetID = 4`, `targetExpiringAtSec = 5`, no title and no layout.
+        if text.is_empty() { return Err(EncodeError::EmptyText); }
+        if text.len() > MAX_TEXT_BYTES { return Err(EncodeError::TextTooLong { len: text.len(), max: MAX_TEXT_BYTES }); }
+        let mut button = Writer::new();
+        button.int32(1, OPEN_NATIVE);
+        if let Some(url) = card.actions.first().and_then(|(native, _)| native.as_deref()) { button.string(4, url); }
+        let mut share = Writer::new();
+        share.int32(2, super::share::STORY_REPLY).string(4, id).uint64(5, u64::try_from(*expires).unwrap_or_default()).message(7, &button);
+        if let Some(preview) = &card.preview {
+            let mut sub = Writer::new();
+            sub.bytes(1, preview).int32(2, PREVIEW_VERSION);
+            share.message(8, &sub);
+        }
+        share.int32(16, NO_GLYPH).string(20, text);
+        return Ok(armadillo_content(4, &share, franking_key, timer, quoted.as_ref()));
+    }
     let (Some(url), Some(title)) = (card.actions.first().and_then(|(native, _)| native.as_deref()), card.title.as_deref())
         else { return Err(EncodeError::EmptyText) };
     if text.len() > MAX_TEXT_BYTES {
@@ -307,6 +324,21 @@ pub fn encode_bump_application(key: &super::common::MessageKey, franking_key: &[
     let mut bump = Writer::new();
     bump.message(1, &encode_message_key(key));
     Ok(armadillo_content(11, &bump, franking_key, timer, None))
+}
+
+/// An answer to a note: `noteReplyMessage (13) { noteText = 2, noteTimestampMS = 3, textContent = 4 }`,
+/// where the time is when the note ends. The page leaves the note's ID (1) out.
+pub fn encode_note_reply_application(text: &str, note: &str, ends_ms: u64, franking_key: &[u8; FRANKING_KEY_LEN],
+    timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
+    if text.is_empty() { return Err(EncodeError::EmptyText); }
+    if text.len().max(note.len()) > MAX_TEXT_BYTES {
+        return Err(EncodeError::TextTooLong { len: text.len().max(note.len()), max: MAX_TEXT_BYTES });
+    }
+    let (mut quoted, mut own, mut reply) = (Writer::new(), Writer::new(), Writer::new());
+    quoted.string(1, note);
+    own.string(1, text);
+    reply.message(2, &quoted).uint64(3, ends_ms).message(4, &own);
+    Ok(armadillo_content(13, &reply, franking_key, timer, None))
 }
 
 /// One member of `Armadillo.payload (1).content (1)` in its envelope.
