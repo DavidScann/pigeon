@@ -334,10 +334,13 @@ The web-session thread starts the client on its own thread once the bootstrap pa
   devices was not observed; having web and phone open together is the same situation.
 - **Reconnect.** After a close the client reconnects by the server's advice: `Reconnect` and failed
   network connects retry after 1, 2, 5, 15, 30 s and then every 60 s (a connection online for 60 s
-  starts over); `RefreshCatThenReconnect` forces a token refresh first (`token_refresh` on failure);
+  starts over); `RefreshCatThenReconnect` forces a token refresh first, retried the same way; so are errors of the local store;
   `RegisterNewDevice` stops with `device_removed` and never registers on its own. Each attempt reloads
   the device state from the store, where the client saved it. The phase reads `connecting` while
   waiting, and `reconnects` counts the attempts.
+- **Saved before forgotten.** The server is told a message was received once its keys have moved on, and it is not
+  sent again. The device state therefore keeps the decrypted event (at most 512) until the app says it is saved
+  (`Client::saved`), and tells it again at the next start.
 - **Status.** The status JSON has an `e2ee` object: `phase` (`off`, `not_registered`, `registering`,
   `connecting`, `online`, `failed`), `registered`, `error`, `saved` (text and attachments), `decrypt_failures`,
   `reconnects`, `unmapped`, `edited`, `unsent`, `reacted` (applied changes), `missing_target` (edits and

@@ -194,11 +194,20 @@ screen is open. It is a foreground service (`foregroundServiceType`
 8–13 get the two-argument call). It runs until the person taps **Disconnect** on
 its ongoing notification or signs out. That notification is low importance and
 content-free: "Connected to Messenger", "Reconnecting…", or a prompt to sign in
-again. A transient loss (`disconnected` without `permanent`, or a `failed`
-status of `http`, `connect`, `gateway`, `clock`, `not_connected`,
-`unexpected_page`) ends the session and opens a new one after 10 s, doubling to
-5 min and resetting when the phase is `live`. A permanent one waits for the
-person.
+again. A loss (`disconnected` or `failed`) without the status's `permanent` flag
+ends the session and opens a new one after 10 s, doubling to 5 min and resetting
+when the phase is `live`. When the phone's network returns or changes, or the
+person opens the app, a waiting retry goes at once. A permanent loss waits for
+the person: **Log in again** on the connection page opens Facebook's login and
+replaces only the saved session of the same account. Chats, encryption keys,
+drafts and settings stay. Another account is refused until Log out.
+
+One value that cannot be saved does not stop the rest: names and texts over the
+limits are cut, and a refused batch is tried again message by message, leaving
+out only the one refused.
+
+The login page survives rotation and dark mode. If Android ended the app or the
+page's process in the middle of a login, it goes on at the page it was on.
 
 News does not wait for a timer. Any write to the session's status (`web_connector/watched.rs`) wakes a thread of the
 service that waits in `awaitNewsNative`, and the service then looks. Looks are at least 120 ms apart while more keeps
@@ -214,12 +223,11 @@ Android 13+ asks for `POST_NOTIFICATIONS` once, the first time the service is
 started. If it is refused the service still runs; the status screen says
 notifications are off and offers a shortcut to the system settings.
 
-**Message notifications.** The service reads the status once a second (every
-3 s with no screen open). When the saved counts change, and at least every
+**Message notifications.** When the saved counts change, and at least every
 15 s, it calls `NativeNotify.snapshotNative`, backed by
-`InboxReader::notice_snapshot`. This reads incoming messages after a
-`(timestamp_ms, id)` cursor from anyone but the account, the newest 20, oldest
-first, each with the thread title (saved name, else up to three other
+`InboxReader::notice_snapshot`. This reads incoming messages saved after a
+row number from anyone but the account, in pages of 50 in the order they were
+saved, each with the thread title (saved name, else up to three other
 participants) and the sender's contact name. The reader excludes withdrawn
 messages before limiting the result. Previews carry the media kind and at most
 400 Unicode characters of text plus an ellipsis. Java compares equal-time IDs
@@ -233,7 +241,8 @@ read notifications if the index is unavailable.
 - On first sign-in it saves the service start time, even if no messages arrive.
   Initial history stays quiet.
 - After a restart it resumes from the saved position, looking back at most 24
-  hours. It keeps the newest examined `(timestamp_ms, id)` per account in
+  hours. It keeps the last examined row number and the earliest time to notify
+  about, per account, in
   app-private `SharedPreferences` (`message_notifications`, `cursor.<account>`).
 - It skips the account's own messages. Messages in the open conversation and
   those seen while notifications are disabled advance the cursor silently.
@@ -245,8 +254,8 @@ a conversation once with up to six recent messages. The lock screen shows only "
 screen on that conversation's history; opening a conversation in the inbox
 reader clears its notification.
 
-The query keeps only the newest 20 matching messages across all chats per poll.
-An older message stored after the cursor passes it will not trigger an alert.
+Row numbers only grow and are not used again, so a message that arrives late,
+with an older time than one already seen, still notifies.
 The reader excludes messages at or below a saved read watermark before
 applying the limit. The connector records positive viewer watermarks in
 thread updates and explicit read records, taking the newest value per thread.
