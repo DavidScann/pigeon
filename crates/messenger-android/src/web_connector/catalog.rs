@@ -13,6 +13,7 @@
 use super::*;
 use messenger_protocol::{
     connector::HttpResponse,
+    lightspeed::ThemeRow,
     web_session::{
         GraphqlRequest, GraphqlSession,
         active_status,
@@ -21,7 +22,7 @@ use messenger_protocol::{
     },
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io::Read,
     path::Path,
     sync::atomic::AtomicU32,
@@ -189,13 +190,25 @@ fn line(theme: &Theme) -> String {
     )
 }
 
-fn cache_file(inbox: &Path, account: &str) -> Option<PathBuf> {
+/// The two files of themes kept: what the server lists, and those of chats that are in no list.
+const LISTED: &str = "list";
+const UNLISTED: &str = "worn";
+/// Most themes kept that are in no list; the one read longest ago goes first.
+const MAX_UNLISTED: usize = 64;
+/// Most looks held of a session's sync: two for each theme.
+const MAX_SYNCED_LOOKS: usize = 2 * MAX_UNLISTED;
+
+fn cache_file(inbox: &Path, account: &str, which: &str) -> Option<PathBuf> {
     let digits = !account.is_empty() && account.bytes().all(|b| b.is_ascii_digit());
-    digits.then(|| inbox.parent().map(|dir| dir.join(format!("theme-list-{account}.tsv"))))?
+    digits.then(|| inbox.parent().map(|dir| dir.join(format!("theme-{which}-{account}.tsv"))))?
 }
 
-fn keep(inbox: &Path, account: &str, lines: &[String]) -> Option<()> {
-    let file = cache_file(inbox, account)?;
+fn line_id(line: &str) -> Option<i64> {
+    line.split('\t').next()?.parse().ok().filter(|id| *id > 0)
+}
+
+fn keep(inbox: &Path, account: &str, which: &str, lines: &[String]) -> Option<()> {
+    let file = cache_file(inbox, account, which)?;
     let mut text = String::new();
     for line in lines {
         if text.len() + line.len() >= MAX_CACHE_BYTES {
@@ -212,8 +225,17 @@ fn keep(inbox: &Path, account: &str, lines: &[String]) -> Option<()> {
 
 /// The kept theme list, or empty.
 pub(super) fn cached(inbox: &Path, account: &str) -> Vec<String> {
+    kept(inbox, account, LISTED)
+}
+
+/// The kept themes that chats wear and no list holds, or empty.
+pub(super) fn cached_unlisted(inbox: &Path, account: &str) -> Vec<String> {
+    kept(inbox, account, UNLISTED)
+}
+
+fn kept(inbox: &Path, account: &str, which: &str) -> Vec<String> {
     let mut text = String::new();
-    cache_file(inbox, account)
+    cache_file(inbox, account, which)
         .and_then(|file| std::fs::File::open(file).ok())
         .and_then(|file| {
             file.take(MAX_CACHE_BYTES as u64)
@@ -227,12 +249,117 @@ pub(super) fn cached(inbox: &Path, account: &str) -> Vec<String> {
 pub(super) fn listed_themes(inbox: &Path, account: &str) -> HashSet<i64> {
     cached(inbox, account)
         .iter()
-        .filter_map(|line| line.split('\t').next()?.parse().ok())
-        .filter(|id| *id > 0)
+        .filter_map(|line| line_id(line))
         .collect()
 }
 
+/// Themes made for one chat, as the sync brings them: a light and a dark look, and their gradients.
+#[derive(Default)]
+pub(super) struct SyncedThemes {
+    looks: HashMap<i64, ThemeRow>,
+    colors: HashMap<i64, BTreeMap<(i64, i64), i32>>,
+    /// Finished lines by theme ID.
+    made: HashMap<i64, String>,
+}
+
+impl SyncedThemes {
+    /// Takes the rows in, and returns the lines that are new or changed.
+    fn learn(&mut self, records: &[Record]) -> Vec<String> {
+        let mut touched = std::collections::BTreeSet::new();
+        for record in records {
+            match record {
+                Record::Theme(row) if self.looks.len() < MAX_SYNCED_LOOKS || self.looks.contains_key(&row.theme_id) => {
+                    touched.insert(row.theme_id);
+                    self.looks.insert(row.theme_id, row.clone());
+                }
+                Record::GradientColor(one) if self.colors.len() < MAX_SYNCED_LOOKS || self.colors.contains_key(&one.theme_id) => {
+                    let known = self.colors.entry(one.theme_id).or_default();
+                    if known.len() < 4 * catalog::MAX_STOPS || known.contains_key(&(one.kind, one.index)) {
+                        known.insert((one.kind, one.index), one.color);
+                        touched.insert(one.theme_id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let themes: std::collections::BTreeSet<i64> = touched
+            .into_iter()
+            .filter_map(|id| self.looks.get(&id).map(|row| row.normal_theme_id.unwrap_or(id)))
+            .collect();
+        let mut fresh = Vec::new();
+        for id in themes {
+            let Some(made) = self.theme(id).map(|theme| line(&theme)) else { continue };
+            if self.made.get(&id) != Some(&made) {
+                self.made.insert(id, made.clone());
+                fresh.push(made);
+            }
+        }
+        fresh
+    }
+
+    fn theme(&self, id: i64) -> Option<Theme> {
+        let look = |dark: bool| {
+            self.looks
+                .values()
+                .find(|row| row.dark == dark && row.normal_theme_id.unwrap_or(row.theme_id) == id)
+        };
+        let (light, dark) = (look(false), look(true));
+        let light_colors = self.colors(light.or(dark)?);
+        Some(Theme {
+            id,
+            label: catalog::plain_label(&light.or(dark)?.label),
+            dark: dark.map_or_else(|| light_colors.clone(), |row| self.colors(row)),
+            light: light_colors,
+        })
+    }
+
+    fn colors(&self, row: &ThemeRow) -> ThemeColors {
+        let stops = |kind: i64| -> Vec<i32> {
+            self.colors
+                .get(&row.theme_id)
+                .into_iter()
+                .flat_map(|all| all.range((kind, i64::MIN)..=(kind, i64::MAX)))
+                .map(|(_, color)| color | 0xFF00_0000_u32 as i32)
+                .take(catalog::MAX_STOPS)
+                .collect()
+        };
+        let gradient = stops(0);
+        ThemeColors {
+            fallback: row
+                .fallback_color
+                .map(|raw| raw as i32 | 0xFF00_0000_u32 as i32)
+                .or_else(|| gradient.first().copied()),
+            gradient,
+            inbound: stops(1),
+            background: stops(2),
+            picture: row.background_url.clone().filter(|url| !url.chars().any(|c| c.is_control() || c.is_whitespace())).unwrap_or_default(),
+            parts: row.parts,
+        }
+    }
+}
+
+/// Puts these lines among the kept themes that no list holds, each theme once.
+fn keep_unlisted(inbox: &Path, account: &str, made: &[String]) {
+    let mut lines = cached_unlisted(inbox, account);
+    lines.retain(|line| !made.iter().any(|new| line_id(new) == line_id(line)));
+    lines.extend_from_slice(made);
+    let over = lines.len().saturating_sub(MAX_UNLISTED);
+    let _ = keep(inbox, account, UNLISTED, &lines[over..]);
+}
+
 impl Shared {
+    /// Keeps the themes among these rows, and says whether one is new or changed. No request.
+    pub(super) fn learn_themes(&self, records: &[Record]) -> bool {
+        if !records.iter().any(|r| matches!(r, Record::Theme(_) | Record::GradientColor(_))) {
+            return false;
+        }
+        let fresh = lock(&self.synced_themes).learn(records);
+        if let (false, Some((inbox, account))) = (fresh.is_empty(), self.inbox.get()) {
+            keep_unlisted(inbox, account, &fresh);
+        }
+        !fresh.is_empty()
+    }
+
     /// One query, once. `None` when there is no session to ask through, the
     /// session ended, or the answer is not a plain success.
     pub(super) fn ask(&self, query: &Query) -> Option<Zeroizing<Vec<u8>>> {
@@ -273,8 +400,23 @@ impl Shared {
         let (inbox, account) = self.inbox.get()?;
         let themes = catalog::parse_theme_list(&self.ask(&catalog::theme_list())?)?;
         let lines: Vec<String> = themes.iter().map(line).collect();
-        let _ = keep(inbox, account, &lines);
+        let _ = keep(inbox, account, LISTED, &lines);
         Some(lines)
+    }
+
+    /// One theme by its ID, for a chat whose theme no list holds: the one the sync brought, else one
+    /// request. It is kept apart from the list, so that the picker does not offer it.
+    pub(super) fn fetch_theme(&self, id: i64) -> Option<String> {
+        if id <= 0 {
+            return None;
+        }
+        if let Some(made) = lock(&self.synced_themes).made.get(&id) {
+            return Some(made.clone());
+        }
+        let (inbox, account) = self.inbox.get()?;
+        let made = line(&catalog::parse_one_theme(&self.ask(&catalog::one_theme(id))?, id)?);
+        keep_unlisted(inbox, account, std::slice::from_ref(&made));
+        Some(made)
     }
 
     pub(super) fn search_stickers(&self, text: &str) -> Option<Vec<String>> {
@@ -713,6 +855,32 @@ mod jni_boundary {
             let account = identifier(env, &account).ok()?;
             Some(super::cached(Path::new(&path), &account))
         })
+    }
+
+    /// The kept themes that no list holds. No request.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_cachedWornThemesNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        inbox: JString<'_>,
+        account: JString<'_>,
+    ) -> jobjectArray {
+        lines(env, |env| {
+            let path = read_path(env, &inbox).ok()?;
+            let account = identifier(env, &account).ok()?;
+            Some(super::cached_unlisted(Path::new(&path), &account))
+        })
+    }
+
+    /// Worker only. At most one request: the one theme, or null.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_themeNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        id: jlong,
+    ) -> jobjectArray {
+        lines(env, |_| Some(vec![session(handle)?.fetch_theme(id)?]))
     }
 
     /// Worker only. One request.

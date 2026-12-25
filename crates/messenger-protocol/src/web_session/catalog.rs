@@ -78,6 +78,15 @@ pub fn theme_list() -> Query {
     )
 }
 
+/// One theme by its ID, listed or not: one made for a chat, or one no longer offered, is in no list.
+pub fn one_theme(id: i64) -> Query {
+    Query::new(
+        "9734829906576883",
+        "MWPThreadThemeProviderQuery",
+        json!({"id": id.to_string()}),
+    )
+}
+
 /// The text of a sticker search: trimmed, without control characters, bounded.
 pub fn search_text(text: &str) -> Option<&str> {
     let text = text.trim();
@@ -295,6 +304,11 @@ fn id(value: Option<&Value>) -> Option<i64> {
     .filter(|id| *id > 0)
 }
 
+/// A theme's name as [`Theme::label`] holds it.
+pub fn plain_label(text: &str) -> String {
+    label(Some(&Value::String(text.to_owned())))
+}
+
 /// One line of plain text, or empty.
 pub(super) fn label(value: Option<&Value>) -> String {
     let text: String = value
@@ -419,6 +433,11 @@ pub fn parse_theme_list(body: &[u8]) -> Option<Vec<Theme>> {
         .take(MAX_THEMES)
         .collect();
     (!themes.is_empty()).then_some(themes)
+}
+
+/// The theme asked for with [`one_theme`]. `None` for another one, or one without a color.
+pub fn parse_one_theme(body: &[u8], id: i64) -> Option<Theme> {
+    theme(data(body)?.0.get("messenger_thread_theme")?).filter(|theme| theme.id == id)
 }
 
 /// The nodes of a connection's edges.

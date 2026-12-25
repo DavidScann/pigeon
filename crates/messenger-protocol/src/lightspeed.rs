@@ -65,7 +65,7 @@ pub use records::{
     SyncFailure, SyncTransactionEnd, SyncTransactionStart, TaskError, TaskFailure, TaskSignal,
     Thread, ThreadEncryption, ThreadIdentity, ThreadMute, ThreadParticipant, ThreadRead, ThreadSnippet,
     ThreadSource, ThreadType, ThreadUpdate,
-    ThreadsRange, ThreadsRangeQuery, UnsentMessage, UserBlockStatus, XmaCard, procedure, records,
+    ThreadsRange, ThreadsRangeQuery, GradientColor, ThemeRow, UnsentMessage, UserBlockStatus, XmaCard, procedure, records,
 };
 pub use admins::{AdminChange, admin_changes, admin_status};
 pub use facts::{ChatFact, chat_facts, invite_link};

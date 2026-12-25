@@ -243,6 +243,13 @@ public final class ThemeViewTest {
         }
         @Override public String[] cached() { read++; return onPhone; }
         @Override public String[] fetch() { asked++; return onServer; }
+        String[] wornOnPhone = new String[0];
+        final Map<Long, String> single = new HashMap<>();
+        @Override public String[] cachedWorn() { return wornOnPhone; }
+        @Override public String[] fetch(long id) {
+            asked++;
+            return single.containsKey(id) ? new String[]{ single.get(id) } : null;
+        }
         @Override public long named(String thread) { return named.containsKey(thread) ? named.get(thread) : 0; }
     }
 
@@ -295,6 +302,17 @@ public final class ThemeViewTest {
         check(themes.look(GROUP, false, false) == null, "for good");
         kept.named.put(GROUP, 55L);
         check(themes.look(GROUP, false, false) == null && kept.asked == 0, "an unknown theme asks nothing");
+
+        // One made for the chat is in no list. It is read by its ID, worn, and never offered.
+        check(themes.missing(GROUP, false) == 55 && themes.missing(GROUP, true) == 0, "it has to be read first");
+        check(!themes.fetch(55) && themes.look(GROUP, false, false) == null, "no answer changes nothing");
+        kept.single.put(55L, listed(55, "ours", BLUE));
+        check(themes.fetch(55) && themes.look(GROUP, false, false).accent == BLUE, "worn once read");
+        check(themes.missing(GROUP, false) == 0 && !themes.names().containsKey(55L), "and not offered in the picker");
+        kept.onServer = new String[]{ listed(3, "three", RED) };
+        check(themes.fetch() && themes.look(GROUP, false, false).accent == BLUE, "a new list leaves it");
+        kept.wornOnPhone = new String[]{ listed(55, "ours", BLUE) };
+        check(new ChatThemes(kept, kept).look(GROUP, false, false).accent == BLUE, "kept for the next start");
     }
 
     private static void backgroundPicturesAreKeptAFewAndSpareData() {

@@ -136,6 +136,7 @@ pub mod procedure {
     pub const UPDATE_THREAD_MUTE: &str = "updateThreadMuteSetting";
     pub const RESET_USER_BLOCK_STATUS: &str = "resetUserBlockStatus";
     pub const UPSERT_THEME: &str = "upsertTheme";
+    pub const UPSERT_GRADIENT_COLOR: &str = "upsertGradientColor";
     pub const EXECUTE_FIRST_BLOCK: &str = "executeFirstBlockForSyncTransaction";
     pub const EXECUTE_FIRST_BLOCK_V4: &str = "executeFirstBlockForSyncTransactionV4";
     pub const EXECUTE_FINALLY_BLOCK: &str = "executeFinallyBlockForSyncTransaction";
@@ -761,16 +762,40 @@ pub enum TaskSignal {
 /// Longest theme background address kept.
 pub const MAX_THEME_URL_BYTES: usize = 4_096;
 
-/// `upsertTheme`: one chat theme. The positions come from a single public source and no saved
-/// sample holds this row, so nothing is decided or drawn from it yet. The gradient colors are
-/// not in this row.
+/// `upsertTheme`: one look of a chat theme, light or dark. The server sends these for themes made
+/// for one chat, which are in no list and which the query for a single theme does not find. The
+/// positions were matched on December 25, 2026 against the phone app's own `thread_themes` table,
+/// for two themes in both looks. The gradient colors are rows of their own ([`GradientColor`]).
 #[derive(Clone, PartialEq, Eq)]
 pub struct ThemeRow {
     pub theme_id: i64,
     pub fallback_color: Option<i64>,
     pub reverse_radial: bool,
-    /// An `https` address, never fetched.
+    pub label: String,
     pub background_url: Option<String>,
+    /// The theme this is the dark look of, or `None` for the theme itself.
+    pub normal_theme_id: Option<i64>,
+    /// `app_color_mode` 2.
+    pub dark: bool,
+    /// ARGB, in the order of the theme list's `THEME_PARTS`; 0 for none.
+    pub parts: [i32; 9],
+}
+
+/// `upsertGradientColor`: one color of a theme's gradients.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GradientColor {
+    pub theme_id: i64,
+    /// Orders the colors of a kind.
+    pub index: i64,
+    pub color: i32,
+    /// 0 for our bubbles, 1 for received ones, 2 for the background.
+    pub kind: i64,
+}
+
+/// A color as the server writes it: a signed or unsigned ARGB value.
+fn argb(value: Option<i64>) -> Option<i32> {
+    let value = value?;
+    i32::try_from(value).ok().or_else(|| u32::try_from(value).ok().map(|raw| raw as i32))
 }
 
 impl fmt::Debug for ThemeRow {
@@ -836,6 +861,7 @@ impl fmt::Debug for ThreadUpdate {
 pub enum Record {
     Thread(Thread),
     Theme(ThemeRow),
+    GradientColor(GradientColor),
     ThreadVerified(ThreadIdentity),
     ThreadSnippet(ThreadSnippet),
     ThreadUpdate(ThreadUpdate),
@@ -1335,7 +1361,7 @@ impl Record {
                     expire_time_ms: a.i64(1)?,
                 })
             }
-            // Read only, and lenient: nothing draws these yet, and no saved sample holds one.
+            // Lenient: what does not read is left out.
             p::UPSERT_THEME if matches!(values.first(), Some(Value::I64(id)) if *id > 0) => {
                 let a = Args::new(p::UPSERT_THEME, values, 1)?;
                 Record::Theme(ThemeRow {
@@ -1344,6 +1370,23 @@ impl Record {
                     reverse_radial: a.flag(3).unwrap_or(false),
                     background_url: a.opt_string(8).unwrap_or(None)
                         .filter(|url| url.len() <= MAX_THEME_URL_BYTES && url.starts_with("https://")),
+                    label: a.opt_string(4).unwrap_or(None).unwrap_or_default(),
+                    normal_theme_id: a.opt_i64(12).unwrap_or(None).filter(|id| *id > 0),
+                    dark: a.opt_i64(13).unwrap_or(None) == Some(2),
+                    parts: [14, 16, 17, 15, 24, 18, 21, 25, 28]
+                        .map(|at| argb(a.opt_i64(at).unwrap_or(None)).unwrap_or(0)),
+                })
+            }
+            p::UPSERT_GRADIENT_COLOR
+                if matches!(values, [Value::I64(id), Value::I64(_), Value::I64(color), Value::I64(_), ..]
+                    if *id > 0 && argb(Some(*color)).is_some()) =>
+            {
+                let a = Args::new(p::UPSERT_GRADIENT_COLOR, values, 4)?;
+                Record::GradientColor(GradientColor {
+                    theme_id: a.i64(0)?,
+                    index: a.i64(1)?,
+                    color: argb(a.opt_i64(2)?).unwrap_or(0),
+                    kind: a.i64(3)?,
                 })
             }
             // Lenient for the same reason. The two tail columns read as absent when odd.

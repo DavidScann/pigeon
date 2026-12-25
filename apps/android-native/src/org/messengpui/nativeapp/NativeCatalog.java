@@ -12,6 +12,10 @@ final class NativeCatalog {
 
     /** The theme list kept on the phone, empty when there is none. Asks nothing. */
     static native String[] cachedThemesNative(String inbox, String account);
+    /** The kept themes that chats wear and the list does not hold. Asks nothing. */
+    static native String[] cachedWornThemesNative(String inbox, String account);
+    /** One theme by its ID, which is also kept, or null when it could not be read. */
+    static native String[] themeNative(long handle, long id);
     /** The server's theme list, which is also kept. Null when it could not be read. */
     static native String[] themesNative(long handle);
     /**

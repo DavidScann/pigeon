@@ -23,7 +23,7 @@ import java.util.function.LongSupplier;
 
 /**
  * The themes of one inbox: what each chat wears, the list the pickers show, and the background behind the
- * open chat. The list is asked for when a picker is opened, and when a chat wears a theme that is not in it.
+ * open chat. The list is asked for when a picker is opened. A theme a chat wears that is not kept is read by itself.
  */
 final class ThemeScreen {
     private final Activity activity;
@@ -40,7 +40,7 @@ final class ThemeScreen {
     private boolean disposed;
     /** When each theme the list did not hold was last asked for. */
     private final Map<Long, Long> asked = new java.util.HashMap<>();
-    private static final long ASK_AGAIN_MS = 10 * 60_000;
+    private static final long ASK_AGAIN_MS = 60_000;
     /** Told when a list read by itself may have changed what the open chat wears. */
     Runnable changed;
 
@@ -73,6 +73,16 @@ final class ThemeScreen {
                 try { return NativeCatalog.themesNative(handle); }
                 catch (RuntimeException | LinkageError unavailable) { return null; }
             }
+            @Override public String[] cachedWorn() {
+                try { return NativeCatalog.cachedWornThemesNative(inbox(activity, account), account); }
+                catch (RuntimeException | LinkageError unavailable) { return null; }
+            }
+            @Override public String[] fetch(long id) {
+                long handle = session.getAsLong();
+                if (handle == 0) return null;
+                try { return NativeCatalog.themeNative(handle, id); }
+                catch (RuntimeException | LinkageError unavailable) { return null; }
+            }
             @Override public long named(String thread) {
                 long handle = session.getAsLong();
                 if (handle == 0) return 0;
@@ -96,6 +106,7 @@ final class ThemeScreen {
     static void forget(Context context, String account) {
         context.getSharedPreferences(preferences(account), Context.MODE_PRIVATE).edit().clear().commit();
         new File(context.getNoBackupFilesDir(), "theme-list-" + account + ".tsv").delete();
+        new File(context.getNoBackupFilesDir(), "theme-worn-" + account + ".tsv").delete();
         ThemeArt.clear(art(context, account));
     }
 
@@ -104,19 +115,28 @@ final class ThemeScreen {
         return themes.look(thread, palette.dark, thread != null && colours.contains(thread));
     }
 
-    /** Has the theme of an opened chat read, where the kept list has none of it. Seldom, and only while connected. */
+    /** Has the theme of an opened chat read, where none of it is kept. Seldom, and only while connected. */
     void opened(String thread) {
-        long id = disposed || thread == null ? 0 : themes.missing(thread, colours.contains(thread));
-        if (id == 0 || session.getAsLong() == 0) return;
+        if (!disposed && thread != null) read(themes.missing(thread, colours.contains(thread)));
+    }
+
+    private void read(long id) {
+        if (disposed || id <= 0 || session.getAsLong() == 0) return;
         long now = android.os.SystemClock.elapsedRealtime();
         Long before = asked.get(id);
         if (before != null && now - before < ASK_AGAIN_MS) return;
         asked.put(id, now);
-        refresh(() -> { if (changed != null && themes.list().containsKey(id)) changed.run(); });
+        try {
+            worker.execute(() -> {
+                if (themes.fetch(id)) activity.runOnUiThread(() -> { if (!disposed && changed != null) changed.run(); });
+            });
+        } catch (RejectedExecutionException closing) { /* The screen is going away. */ }
     }
 
     /** What lies behind the chat, or null for the plain screen. */
     Drawable backdrop(String thread) {
+        // Also for a chat opened before there was a connection, and for a theme chosen while it is open.
+        opened(thread);
         ThemeLook look = look(thread);
         if (disposed || look == null || look.background.length == 0 && look.picture.isEmpty()) {
             drop();
@@ -127,16 +147,16 @@ final class ThemeScreen {
             backdrop = new ThemeBackdrop(look, palette.background);
             shown = look;
             activity.getApplicationContext().registerComponentCallbacks(backdrop);
-            load(look, backdrop);
+            load(look, backdrop, themes.id(thread, false));
         } else if (!backdrop.showsPicture() && !thread.equals(shownThread)) {
             // Opened again: a picture given up, or left for Data saver, is tried once more.
-            load(look, backdrop);
+            load(look, backdrop, themes.id(thread, false));
         }
         shownThread = thread;
         return backdrop;
     }
 
-    private void load(ThemeLook look, ThemeBackdrop into) {
+    private void load(ThemeLook look, ThemeBackdrop into, long id) {
         if (look.picture.isEmpty() || disposed) return;
         DisplayMetrics screen = activity.getResources().getDisplayMetrics();
         int width = screen.widthPixels, height = screen.heightPixels;
@@ -146,13 +166,17 @@ final class ThemeScreen {
         try {
             worker.execute(() -> {
                 Bitmap made = null;
+                boolean gone = false;
                 try {
                     byte[] file = ThemeArt.bytes(directory, ThemeArt.name(address), sparing, () -> download(address));
+                    // Its address may have run out since the theme was read: the theme brings a new one.
+                    gone = file == null && !sparing;
                     if (file != null) made = ThemeBackdrop.compose(look, palette.background, file, width, height);
                 } catch (OutOfMemoryError tooLarge) { made = null; }
+                if (gone) activity.runOnUiThread(() -> read(id));
                 Bitmap composed = made;
                 if (composed != null) activity.runOnUiThread(() -> {
-                    if (!disposed && into == backdrop) into.show(composed, () -> load(look, into));
+                    if (!disposed && into == backdrop) into.show(composed, () -> load(look, into, id));
                 });
             });
         } catch (RejectedExecutionException closing) { /* The screen is going away. */ }
@@ -207,7 +231,7 @@ final class ThemeScreen {
 
     /** A theme's name behind a dot of its colour. */
     CharSequence row(long id, String name) {
-        ChatTheme theme = themes.list().get(id);
+        ChatTheme theme = themes.theme(id);
         return dotted(theme == null ? palette.outgoing : theme.colors(palette.dark).fallback, name);
     }
 

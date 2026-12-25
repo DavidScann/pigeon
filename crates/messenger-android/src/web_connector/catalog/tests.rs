@@ -1,6 +1,7 @@
 use super::*;
 use messenger_protocol::web_session::{WebHost, WebSessionCookies, parse_bootstrap_page};
 use serde_json::{Value, json};
+use messenger_protocol::lightspeed::GradientColor;
 use std::sync::Arc;
 
 const ACCOUNT: &str = "100000000000001";
@@ -110,6 +111,63 @@ fn the_theme_list_is_asked_once_and_kept_for_later() {
         // Another account has its own list, and an odd one none.
         assert!(cached(inbox, "200").is_empty());
         assert!(cached(inbox, "../x").is_empty());
+    });
+}
+
+#[test]
+fn a_theme_in_no_list_is_read_by_its_id_and_kept_apart() {
+    fixture(|shared, server, inbox| {
+        let one = |id: i64| json!({"messenger_thread_theme": themes(&[id])["messenger_thread_themes"][0]});
+        server.answer(one(77));
+        let made = shared.fetch_theme(77).unwrap();
+        assert!(made.starts_with("77\tSample\t"));
+        assert!(server.asked()[0].contains("doc_id=9734829906576883"));
+        assert_eq!(cached_unlisted(inbox, ACCOUNT), vec![made.clone()]);
+        // The picker and what may be chosen for everyone know nothing of it.
+        assert!(cached(inbox, ACCOUNT).is_empty());
+        assert!(listed_themes(inbox, ACCOUNT).is_empty());
+        // Another theme than the one asked for, none, and a number that is no ID.
+        server.answer(one(78));
+        assert!(shared.fetch_theme(79).is_none());
+        server.answer(json!({"messenger_thread_theme": null}));
+        assert!(shared.fetch_theme(80).is_none());
+        assert!(shared.fetch_theme(0).is_none());
+        assert_eq!(server.asked().len(), 3);
+        // Read again, it is there once.
+        server.answer(one(77));
+        shared.fetch_theme(77).unwrap();
+        assert_eq!(cached_unlisted(inbox, ACCOUNT), vec![made]);
+        for id in 100..170 {
+            server.answer(one(id));
+            shared.fetch_theme(id).unwrap();
+        }
+        let kept = cached_unlisted(inbox, ACCOUNT);
+        assert_eq!((kept.len(), line_id(&kept[63])), (MAX_UNLISTED, Some(169)));
+    });
+}
+
+#[test]
+fn a_theme_made_for_one_chat_comes_with_the_sync_in_both_looks() {
+    fixture(|shared, server, inbox| {
+        let look = |id, of, dark, color: i32| Record::Theme(ThemeRow {
+            theme_id: id, fallback_color: Some(color.into()), reverse_radial: false, label: "Custom\tTheme".into(),
+            background_url: Some(format!("https://scontent.xx.fbcdn.net/{id}.jpg")), normal_theme_id: of, dark, parts: [color; 9],
+        });
+        let stop = |id, kind, index, color| Record::GradientColor(GradientColor { theme_id: id, index, color, kind });
+        shared.learn_themes(&[
+            stop(77, 2, 2000, -5), stop(77, 0, 0, -3), stop(78, 2, 2000, -6), stop(77, 1, 1000, -4),
+            look(77, None, false, -10), look(78, Some(77), true, -20),
+        ]);
+        let made = shared.fetch_theme(77).unwrap();
+        let fields: Vec<&str> = made.split('\t').collect();
+        assert_eq!(&fields[..7], ["77", "Custom Theme", "-10", "-3", "-4", "-5", "https://scontent.xx.fbcdn.net/77.jpg"]);
+        assert_eq!((fields[8], fields[11], fields[12]), ("-20", "-6", "https://scontent.xx.fbcdn.net/78.jpg"));
+        assert!(server.asked().is_empty(), "nothing is asked for");
+        assert_eq!(cached_unlisted(inbox, ACCOUNT), vec![made]);
+        // The dark look is no theme of its own, and a changed color is worn at once.
+        shared.learn_themes(&[stop(78, 2, 2000, -7)]);
+        assert_eq!(cached_unlisted(inbox, ACCOUNT).len(), 1);
+        assert!(shared.fetch_theme(77).unwrap().contains("\t-7\t"));
     });
 }
 

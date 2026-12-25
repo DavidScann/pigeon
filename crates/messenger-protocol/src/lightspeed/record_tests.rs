@@ -830,6 +830,22 @@ fn a_theme_row_is_read_leniently_and_only_with_an_id() {
 }
 
 #[test]
+fn the_dark_look_of_a_theme_and_its_gradients_are_read() {
+    let mut cells = vec![(0, int(78)), (2, int(-2)), (4, json!("Custom Theme")), (12, int(77)), (13, int(2))];
+    // Each part's own place holds that place as its color.
+    cells.extend((14..34).map(|at| (at, int(at as i64))));
+    let Record::Theme(dark) = one("upsertTheme", row(42, &cells)).unwrap() else { panic!() };
+    assert_eq!((dark.normal_theme_id, dark.dark, dark.label.as_str()), (Some(77), true, "Custom Theme"));
+    assert_eq!(dark.parts, [14, 16, 17, 15, 24, 18, 21, 25, 28]);
+    let color = |cells: &[(usize, Json)]| one("upsertGradientColor", row(4, cells)).unwrap();
+    assert_eq!(color(&[(0, int(77)), (1, int(1000)), (2, int(4_294_967_295)), (3, int(1))]),
+        Record::GradientColor(GradientColor { theme_id: 77, index: 1000, color: -1, kind: 1 }));
+    for odd in [&[(0, int(0)), (1, int(0)), (2, int(1)), (3, int(1))][..], &[(0, int(7)), (1, int(0)), (2, int(1 << 40)), (3, int(1))]] {
+        assert!(matches!(color(odd), Record::Unhandled { .. }));
+    }
+}
+
+#[test]
 fn contacts_map_id_name_and_picture() {
     let args = row(
         22,
