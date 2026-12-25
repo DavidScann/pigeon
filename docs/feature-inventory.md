@@ -47,7 +47,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Message requests and Spam lists | **yes** | `SettingsRows.java:90`, `SettingsRows.java:91` | live |
 | “Typing…” in a row | **yes** | `NativeInboxAdapter.java:214` | live |
 | Active-now dot and row of active people | **partly**: dots for people match Messenger's list (compared live December 24); a group's dot shows only for members you also have a chat with, as Messenger answers this client about contacts only | `ActiveRow.java`, `web_connector/presence.rs` | live |
-| Notes row above chats | **no** | ref “Notes” | facts |
+| Notes row above chats | **no**: the web client Meta gives this session has its notes row switched off (`MWInboxTrayGating`), and the only query found with a note in it is a whole Facebook profile page, one per person | ref “Notes” | facts |
 | Stories row or Stories tab | **no** | ref “Add to story” | facts |
 | Bottom tabs and side menu | **yes**: Chats and Menu tabs with unread and request counts; no Stories or Notifications tab | `MainTabs.java`, `TabRules.java` | — |
 | Pull down to refresh | **yes**: reads the saved list again and retries a lost connection at once | `PullRefresh.java`, `MessengerSyncService.java` (`hurry`) | live |
