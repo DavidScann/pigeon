@@ -1,12 +1,7 @@
 //! Reading the owner's own encrypted message history with the owner's own recovery code.
 //!
-//! Offline only: bytes and parsed values go in, decrypted values come out. There is no
-//! networking, storage, device registration or PIN handling here, and nothing links this
-//! crate yet.
-//!
-//! The order of use is [`RecoveryKey::derive`] from the code, [`VirtualDevice::open`] on the
-//! secrets the server holds for it, [`VirtualDevice::epochs`] and then [`Epochs::add_older`]
-//! and [`Epochs::add_newer`] until the needed epochs are known, and [`open_record`].
+//! There is no networking and no storage here: [`restore`] makes each request and reads its
+//! answer, and the caller posts it and keeps the results.
 //!
 //! Sources: Meta's Labyrinth papers (2023-12-06, and version 1.1 of 2026-05) and the facts in
 //! `orchestration/2026-12-20-daily-driver/reports/R27-encrypted-history-facts.md`. Field
@@ -26,6 +21,7 @@ mod envelope;
 mod epoch;
 mod message;
 mod pin;
+pub mod restore;
 mod vault;
 #[cfg(test)]
 mod testing;

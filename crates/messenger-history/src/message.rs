@@ -219,7 +219,7 @@ fn set_once<T>(slot: &mut Option<T>, value: T) -> Result<(), Error> {
     if slot.replace(value).is_some() { Err(Error::Malformed) } else { Ok(()) }
 }
 
-fn decode(application: &[u8]) -> Result<(ApplicationMeta, Content), Error> {
+pub(crate) fn decode(application: &[u8]) -> Result<(ApplicationMeta, Content), Error> {
     decode_application_content(application).map_err(|error| match error {
         DecodeError::UnsupportedVersion { .. } => Error::Unsupported,
         _ => Error::Malformed,

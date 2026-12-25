@@ -865,3 +865,5 @@ fn debug_output_shows_no_content_or_identifiers() {
     let shown = format!("{:?}", read(&epochs, &parent, &[]).unwrap());
     assert!(!shown.contains("private") && !shown.contains(FRIEND) && !shown.contains("mid"), "{shown}");
 }
+
+mod restoring;
