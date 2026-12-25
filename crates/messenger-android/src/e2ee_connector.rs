@@ -2294,7 +2294,18 @@ fn persist_changes_expiring(store: &mut InboxStore, account: &str, changes: &[In
     let _writer = web_connector::inbox_write_lock();
     let mut outcomes = Vec::with_capacity(changes.len());
     for chunk in changes.chunks(MAX_CHANGES) {
-        outcomes.extend(store.apply_changes_expiring(account, chunk, expiry.0, expiry.1).map_err(|e| ("changes", e.code()))?);
+        match store.apply_changes_expiring(account, chunk, expiry.0, expiry.1) {
+            Ok(applied) => outcomes.extend(applied),
+            // One that cannot be saved does not hold back the others.
+            Err(error) if web_connector::unsavable(error.code()) => for change in chunk {
+                match store.apply_changes_expiring(account, std::slice::from_ref(change), expiry.0, expiry.1) {
+                    Ok(applied) => outcomes.extend(applied),
+                    Err(error) if web_connector::unsavable(error.code()) => outcomes.push(ChangeOutcome::Dropped),
+                    Err(error) => return Err(("changes", error.code())),
+                }
+            },
+            Err(error) => return Err(("changes", error.code())),
+        }
     }
     Ok(outcomes)
 }
@@ -2432,19 +2443,17 @@ pub(crate) fn backoff(failures: u32) -> Duration {
     })
 }
 
-/// A current token. `force` refreshes even a valid one. Records the failure and gives `None` when
-/// there is no usable token: a refresh that fails matters only if the token it would replace is gone.
-fn fresh_cat(shared: &Shared, http: &ReqwestPost, web: &mut WebSession, force: bool) -> Option<Zeroizing<String>> {
+/// A current token. `force` refreshes even a valid one. `None` when there is no usable token: a refresh
+/// that fails matters only if the token it would replace is gone.
+fn fresh_cat(http: &ReqwestPost, web: &mut WebSession, force: bool) -> Option<Zeroizing<String>> {
     let now = unix_now();
     let expired = force || web.cat().is_none_or(|cat| cat.is_expired(now));
     match refresh_cat(http, web, now, expired) {
         Ok(CatRefresh::Refreshed) | Ok(CatRefresh::NotNeeded) => {}
         Err(_) if !expired => {}
-        Err(_) => { fail(shared, "token_refresh"); return None; }
+        Err(_) => return None,
     }
-    let cat = web.cat().map(|cat| Zeroizing::new(cat.as_str().to_owned()));
-    if cat.is_none() { fail(shared, "no_token"); }
-    cat
+    web.cat().map(|cat| Zeroizing::new(cat.as_str().to_owned()))
 }
 
 /// Waits `total` in short slices. Returns `false` when the session is stopping. A sign-out asked
@@ -2487,13 +2496,25 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
         lock(&shared.status).e2ee.phase = E2eePhase::Connecting;
         if !first { lock(&shared.status).e2ee.reconnects += 1; }
         first = false;
-        let Some(cat) = fresh_cat(shared, http, web, force_refresh) else { return };
+        let Some(cat) = fresh_cat(http, web, force_refresh) else {
+            // The network, or Messenger for now. A login that ended ends the whole session elsewhere.
+            lock(&shared.status).e2ee.note_detail("connect: no token");
+            failures = failures_after(failures, Duration::ZERO);
+            if !wait_to_reconnect(shared, backoff(failures)) { return; }
+            continue;
+        };
         force_refresh = false;
         let mut device = match state.take() {
             Some(device) => device,
             None => match load_state(&store, account_id) {
                 Ok(Some(device)) => device,
                 Ok(None) => return fail(shared, "device_removed"),
+                Err("state_io") => {
+                    lock(&shared.status).e2ee.note_detail("storage: state could not be read");
+                    failures = failures_after(failures, Duration::ZERO);
+                    if !wait_to_reconnect(shared, backoff(failures)) { return; }
+                    continue;
+                }
                 Err(code) => return fail(shared, code),
             },
         };
@@ -2517,7 +2538,7 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
                 };
                 let mut status = lock(&shared.status);
                 status.e2ee.note_detail(detail);
-                if !retry_connect(&error) { return status.e2ee.fail("connect_failed"); }
+                if !retry_connect(&error) && !matches!(error, ClientError::Storage(_)) { return status.e2ee.fail("connect_failed"); }
             }
             Ok(mut client) => {
                 drop(cat);
@@ -2763,6 +2784,8 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                 Some(store) => save_incoming(store, account, &mut sink.sequence, incoming),
                 None => Err(("open", "unavailable")),
             };
+            // Until then the client keeps them, and tells them again after a restart.
+            if result.is_ok() { client.saved(); }
             if let Ok(saved) = &result {
                 if let Some(store) = sink.store.as_ref() {
                     for id in &saved.pictured {
@@ -2811,12 +2834,22 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                     tally(&mut status.e2ee, &saved.changes, &saved.outcomes);
                 }
                 Err((step, code)) => {
-                    status.e2ee.note_detail(&format!("storage: {step} {code}"));
-                    let _ = client.close();
-                    return { status.e2ee.fail("storage"); Ended::Finished };
+                    let detail = format!("storage: {step} {code}");
+                    // Waiting does not change what cannot be saved at all. It is let go, not met again for ever.
+                    if web_connector::unsavable(code) {
+                        status.e2ee.note_detail(&detail);
+                        drop(status);
+                        client.saved();
+                    } else {
+                        drop(status);
+                        sink.store = None;
+                        let _ = client.close();
+                        return Ended::Closed { action: Action::Reconnect, detail, online_for: Duration::ZERO };
+                    }
                 }
             }
         }
+        else { client.saved(); }
         if let Some(store) = sink.store.as_mut() {
             for activity in activities { shared.sealed_activity(store,account,activity); }
         }
@@ -2825,7 +2858,9 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
             let mut status = lock(&shared.status);
             match reason {
                 ClientClose::SignedOut => { status.e2ee.registered = false; status.e2ee.phase = E2eePhase::Off; return Ended::Finished; }
-                ClientClose::Storage => { status.e2ee.fail("state_io"); return Ended::Finished; }
+                // A full disk may have room again. Nothing unanswered is lost: the server sends it again.
+                ClientClose::Storage => return Ended::Closed { action: Action::Reconnect,
+                    detail: "storage: state could not be written".to_owned(), online_for: Duration::ZERO },
                 _ => {}
             }
             // The reason names the server's stream-error code and conflict type, which the bare
@@ -3324,6 +3359,15 @@ mod tests {
         let clash = InboxMessage { body: "synthetic other".into(), ..message };
         assert_eq!(without_moved(vec![clash.clone()], |id| stored_in(&store, id)), vec![clash]);
         assert_eq!(adopt(&mut store, &account), Ok(0));
+        // One that clashes with what is stored, as after an id used twice, holds back nothing else.
+        let row = |id: &str, at: u64| InboxMessage { id: id.into(), thread_id: "1234567890123456".into(), sender_id: peer.into(),
+            body: "synthetic".into(), timestamp_ms: at };
+        let batch = [row("m1", 1), row("m2", 2)];
+        assert_eq!(web_connector::persist_labelled(&mut store, &account, &[], &batch, &mut sequence, "e2ee"), Ok(1));
+        assert_eq!(lookup(&store).unwrap().body, "synthetic sealed");
+        let picture = |id: &str, at: u64| InboxChange::Attachment { message: InboxMessage { body: String::new(), ..row(id, at) }, kind: MessageKind::Image };
+        assert_eq!(persist_changes(&mut store, &account, &[picture("m1", 1), picture("m3", 3)]),
+            Ok(vec![ChangeOutcome::Dropped, ChangeOutcome::Applied]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
