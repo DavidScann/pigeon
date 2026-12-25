@@ -200,6 +200,10 @@ status of `http`, `connect`, `gateway`, `clock`, `not_connected`,
 5 min and resetting when the phase is `live`. A permanent one waits for the
 person.
 
+News does not wait for a timer. Any write to the session's status (`web_connector/watched.rs`) wakes a thread of the
+service that waits in `awaitNewsNative`, and the service then looks. Looks are at least 120 ms apart while more keeps
+coming. The timers left (0.5 s while a send is under way, 1 s with a screen open, 3 s without) are a safety net.
+
 `WebSessionStatusActivity` is only a view. It starts the service and reads the
 status the service copies into `MessengerSyncState`, a process-wide immutable
 snapshot with no view or context in it. Leaving the screen does not stop the
