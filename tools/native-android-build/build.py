@@ -53,7 +53,7 @@ def shipped_version():
     """The version name of a build of this checkout. A file Git does not know is built in too, so it counts as an edit."""
     release = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
     edited = git("status", "--porcelain", "-uall", "--", "Cargo.toml", "Cargo.lock", "crates", "apps/android-native", "tools/native-android-build")
-    return version_name(release, git("tag", "--points-at", "HEAD").split(), git("rev-parse", "--short=8", "HEAD"), bool(edited))
+    return version_name(release, git("tag", "--points-at", "HEAD").split(), git("rev-parse", "--short=8", "HEAD") or "source", bool(edited))
 
 
 def git(*args):
@@ -185,7 +185,7 @@ def main():
     metadata = {
         "schema_version": 1, "package": PACKAGE, "contract_version": 1,
         "source_sha256": source_sha, "source_files": records,
-        "git_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+        "git_head": git("rev-parse", "HEAD"),
         "sdk": str(sdk), "ndk": str(ndk), "build_tools": args.build_tools, "platform": args.platform,
         "libraries": native, "apk": None if apk is None else {"path": str(apk.relative_to(ROOT)), "sha256": digest(apk), "bytes": apk.stat().st_size},
         "architecture": "Android Views and Rust through JNI, with account-scoped inbox sync and opt-in sending",
