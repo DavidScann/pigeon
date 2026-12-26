@@ -47,6 +47,7 @@ for abi in x86_64 arm64-v8a armeabi-v7a; do
     sha256sum "$out/$abi/messenger-native.apk"
 done
 python3 tools/native-android-build/verify.py "$out"
+python3 tools/native-android-build/check_api.py "$out/x86_64/build/classes"
 python3 apps/android-native/tests/build_inbox_demo.py --production "$out/x86_64" --output "$out/fixture" --chat \
     >"$out/fixture.log" 2>&1 || { tail -n 25 "$out/fixture.log" | cut -c1-240; exit 1; }
 tail -n 1 "$out/fixture.log"

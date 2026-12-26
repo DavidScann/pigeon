@@ -2,6 +2,7 @@ import struct
 import unittest
 from pathlib import Path
 
+from check_api import newer
 from verify import exported_components, load_alignments, RECORDER_HEADING, refuse_recorder
 
 
@@ -42,6 +43,20 @@ class NativeSegments(unittest.TestCase):
                 load_alignments(data, "armeabi-v7a")
         with self.assertRaises(ValueError):
             load_alignments(self.narrow(183), "arm64-v8a")
+
+
+class OldestAndroid(unittest.TestCase):
+    def test_a_new_call_needs_a_version_check_in_its_method(self):
+        known = {"android/view/View": (1, {"setAccessibilityHeading(Z)V": 28, "invalidate()V": 1}, [])}
+        call = "       5: invokevirtual #7  // Method setAccessibilityHeading:(Z)V"
+        head = ["class org.pigeon.Name extends android.view.View {", "  void show();", "    Code:"]
+        self.assertEqual(newer("\n".join([*head, call]), known),
+                         [("Name", "show", "android/view/View.setAccessibilityHeading", 28)])
+        asked = "       0: getstatic #2  // Field android/os/Build$VERSION.SDK_INT:I"
+        self.assertEqual(newer("\n".join([*head, asked, call]), known), [])
+        # The check of one method says nothing about the next.
+        self.assertEqual(len(newer("\n".join([*head, asked, "  void other();", call]), known)), 1)
+        self.assertEqual(newer("\n".join([*head, call.replace("setAccessibilityHeading:(Z)V", "invalidate:()V")]), known), [])
 
 
 class Manifest(unittest.TestCase):
