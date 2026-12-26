@@ -1,7 +1,7 @@
 //! Shared file lifecycle for app-private SQLite companions. Only an explicitly
 //! requested first mutation reserves a file. Never seed a preexisting file.
 
-use super::{StorageError, error, existing_path, reader};
+use super::{StorageError, error, reader, recovery_required, resolve_existing_path, rollback_pending};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use std::{fs, io::ErrorKind, path::Path, sync::Mutex, time::Duration};
 
@@ -84,7 +84,14 @@ impl Companion {
             .map_err(|_| error("storage_error", "Local inbox data unavailable"))?;
         let mut name = inbox.as_os_str().to_owned();
         name.push(self.suffix);
-        let resolved = existing_path(Path::new(&name))?;
+        let resolved = resolve_existing_path(Path::new(&name))?;
+        // Nothing else opens this file, so nothing else would ever undo a write that was cut short.
+        if rollback_pending(&resolved)? {
+            reader::finish_write(&resolved)?;
+            if rollback_pending(&resolved)? {
+                return Err(recovery_required());
+            }
+        }
         let path = resolved.as_path();
         let new = !present(path)?;
         if new {
@@ -188,4 +195,36 @@ impl Companion {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_draft_cut_short_does_not_lock_the_drafts() {
+    use super::InboxReader;
+    let dir = std::env::temp_dir().join(format!("messenger-draft-killed-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    let db = dir.join("inbox.sqlite");
+    let chat = super::ThreadMeta { thread_id: "9".into(), name: None, kind: 1, encrypted: false, last_activity_ms: 1,
+        unread_count: None, has_messages: false };
+    let mut store = super::InboxStore::open(&db, "7").unwrap();
+    store.upsert_threads("7", &[chat]).unwrap();
+    let said = super::InboxMessage { id: "m".into(), thread_id: "9".into(), sender_id: "9".into(), body: "hello".into(), timestamp_ms: 1 };
+    store.initialize_sequence("7", 1).unwrap();
+    store.apply_record("7", 2, super::InboxRecord::Text(&said)).unwrap();
+    drop(store);
+    let mut reader = InboxReader::default();
+    let saved = reader.save_draft(&db, "7", "9", 0, "kept", None).unwrap();
+    let drafts = dir.join("inbox.sqlite.compose");
+    let (left, mut revision) = (dir.join("left.compose"), saved.revision);
+    for reached in [true, false] {
+        reader::killed_mid_write(&drafts, &left, "SELECT 1", reached);
+        fs::rename(&left, &drafts).unwrap();
+        fs::rename(dir.join("left.compose-journal"), dir.join("inbox.sqlite.compose-journal")).unwrap();
+        let next = reader.save_draft(&db, "7", "9", revision, "and changed", None).unwrap();
+        assert_eq!(next.draft, "and changed");
+        assert!(!dir.join("inbox.sqlite.compose-journal").exists());
+        revision = next.revision;
+    }
+    fs::remove_dir_all(dir).unwrap();
 }

@@ -89,7 +89,8 @@ pub struct ThreadSummaryPage {
 /// outside this contract. Without a usable watch every page runs quick_check.
 /// Before restarting a read, give a concurrent rollback-mode writer up to
 /// one second of capped backoff and three attempts at a full query. A slow
-/// query exhausts this budget. Recovery files are never removed. Concurrent
+/// query exhausts this budget. A journal left by a process that was killed is
+/// handed to SQLite once, which undoes that write; see [`finish_write`]. Concurrent
 /// database migrations, including switches to WAL, are unsupported.
 #[derive(Default)]
 pub struct InboxReader {
@@ -345,6 +346,45 @@ fn rollback_header(db: &Connection) -> Result<[u8; 100], StorageError> {
         }
     }
     Ok(header)
+}
+
+/// Has SQLite deal with the rollback journal beside a database of ours. One whose writer is gone, because the
+/// process was killed, is undone and removed: read-only access cannot do that, and would be refused for as long
+/// as nothing else opens the file to write. A writer at work is waited for, up to two seconds, and never
+/// disturbed: its lock tells SQLite that the journal is in use. A file that is no journal of SQLite's is refused
+/// and left as it is, as is a database in another mode.
+pub(super) fn finish_write(existing: &Path) -> Result<(), StorageError> {
+    if !fs::symlink_metadata(existing).is_ok_and(|file| file.is_file()) {
+        return Err(recovery_required());
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let db = Connection::open_with_flags(existing, flags)?;
+    db.busy_timeout(Duration::from_secs(2))?;
+    rollback_header(&db)?;
+    let mut journal = existing.as_os_str().to_os_string();
+    journal.push("-journal");
+    match fs::File::open(&journal) {
+        Ok(file) => {
+            // SQLite writes zeros first and its mark once the journal is safely stored.
+            let mut start = Vec::new();
+            file.take(8).read_to_end(&mut start)?;
+            if start != *b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7" && start.iter().any(|byte| *byte != 0) {
+                return Err(recovery_required());
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    }
+    db.pragma_update(None, "synchronous", "FULL")?;
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    if rollback_pending(existing)? {
+        // Still there with the lock ours: a journal without its mark, of a write that never reached the
+        // database. SQLite ignores that one, and clears it away with the next write, which this is.
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        db.pragma_update(None, "user_version", version)?;
+    }
+    db.execute_batch("COMMIT")?;
+    Ok(())
 }
 
 pub(super) fn open_read_only(path: &Path) -> Result<Connection, StorageError> {
@@ -757,7 +797,18 @@ impl InboxReader {
             super::expiry::refuse_due(tx)?;
             query(tx)
         };
-        match self.read_with_backoff(path, account, &fresh, std::thread::sleep) {
+        // At the first read of a start a journal is as likely left over as in use. A write is mostly done by the
+        // second look; else SQLite tells which it is, without the wait below.
+        if self.validated.is_none() && let Ok(existing) = resolve_existing_path(path) && rollback_pending(&existing)? {
+            std::thread::sleep(Duration::from_millis(20));
+            if rollback_pending(&existing)? { let _ = finish_write(&existing); }
+        }
+        let mut read = self.read_with_backoff(path, account, &fresh, std::thread::sleep);
+        if read.as_ref().is_err_and(|e| e.code() == "storage_recovery_required")
+            && let Ok(existing) = resolve_existing_path(path) && rollback_pending(&existing)? && finish_write(&existing).is_ok() {
+            read = self.read_with_backoff(path, account, &fresh, std::thread::sleep);
+        }
+        match read {
             Err(e) if super::expiry::is_due_signal(&e) => {
                 drop(InboxStore::open_existing(path, account)?);
                 self.read_with_backoff(path, account, &fresh, std::thread::sleep)
@@ -1024,6 +1075,24 @@ fn journal_wait_is_bounded_and_restarts_validation_on_the_same_file_only() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Leaves at `to` what a process killed in the middle of a write leaves: its journal and, when the write had
+/// `reached` the file, some of its pages.
+#[cfg(test)]
+pub(super) fn killed_mid_write(from: &Path, to: &Path, change: &str, reached: bool) {
+    let db = Connection::open(from).unwrap();
+    let before = fs::metadata(from).unwrap().len();
+    db.execute_batch(&format!("PRAGMA cache_size={}; PRAGMA cache_spill={}; BEGIN IMMEDIATE; {change};
+        CREATE TABLE half_written(x); INSERT INTO half_written
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{}) SELECT randomblob(4000) FROM n",
+        if reached { 1 } else { 1_000 }, u8::from(reached), if reached { 200 } else { 1 })).unwrap();
+    let journal = |path: &Path| PathBuf::from(format!("{}-journal", path.display()));
+    fs::copy(from, to).unwrap();
+    fs::copy(journal(from), journal(to)).unwrap();
+    assert_eq!(fs::metadata(to).unwrap().len() > before, reached);
+    assert_eq!(fs::read(journal(to)).unwrap()[0] != 0, reached, "SQLite's mark");
+    db.execute_batch("ROLLBACK").unwrap();
+}
+
 #[cfg(test)]
 mod reuse_tests {
     use super::*;
@@ -1163,7 +1232,37 @@ mod reuse_tests {
     }
 
     #[test]
-    fn an_active_journal_or_wal_file_still_blocks_a_reused_connection() {
+    fn a_write_cut_short_is_undone_and_the_inbox_read() {
+        let dir = Dir::new("killed");
+        drop(seed(&dir.db(), "owner", "a", 3));
+        for reached in [true, false] {
+            let left = dir.0.join(format!("left-{reached}.sqlite"));
+            killed_mid_write(&dir.db(), &left, "DELETE FROM inbox_messages", reached);
+            let start = Instant::now();
+            let page = InboxReader::default().threads_page(&left, "owner", None, 5).unwrap();
+            assert!(!page.messages.is_empty(), "what was saved before is there");
+            assert!(start.elapsed() < Duration::from_millis(700), "without waiting for a writer that is gone");
+            assert!(!dir.0.join(format!("left-{reached}.sqlite-journal")).exists());
+            assert!(InboxStore::open_existing(&left, "owner").is_ok());
+        }
+    }
+
+    #[test]
+    fn a_write_still_under_way_is_left_alone() {
+        let dir = Dir::new("writing");
+        drop(seed(&dir.db(), "owner", "a", 3));
+        let db = Connection::open(dir.db()).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE; DELETE FROM inbox_messages").unwrap();
+        assert!(dir.0.join("inbox.sqlite-journal").exists());
+        let path = dir.db();
+        let reading = std::thread::spawn(move || InboxReader::default().threads_page(&path, "owner", None, 5).map(|p| p.messages.len()));
+        std::thread::sleep(Duration::from_millis(300));
+        db.execute_batch("COMMIT").unwrap();
+        assert_eq!(reading.join().unwrap().unwrap(), 0, "it is waited for, and what it wrote is read");
+    }
+
+    #[test]
+    fn an_unknown_journal_or_wal_file_still_blocks_a_reused_connection() {
         let dir = Dir::new("journal");
         let _store = seed(&dir.db(), "owner", "a", 3);
         let mut reader = InboxReader::default();
