@@ -1112,3 +1112,13 @@ fn a_chat_looked_up_when_opened_sends_without_asking_again() {
     assert_eq!(iq_count(&h, "fbid:devices"), asked);
     assert_eq!(open_all(&h, &sent_messages(&h)[0]).len(), 2);
 }
+
+#[test]
+fn a_message_tried_again_keeps_its_id_and_the_next_gets_its_own() {
+    let mut h = online_with(server_with(&[2], &[3]));
+    for _ in 0..2 {
+        h.client.name_next(Some(77));
+        assert_eq!(h.client.send_text(PEER, "again", WAIT).message_id, "77");
+    }
+    assert_ne!(h.client.send_text(PEER, "another", WAIT).message_id, "77");
+}

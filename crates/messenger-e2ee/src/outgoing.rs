@@ -326,6 +326,10 @@ impl<T: Transport> Client<T> {
     /// themselves.
     pub fn quote_next(&mut self, quoted: Option<(String, String)>) { self.quoted = quoted; }
 
+    /// The ID the next message goes out with, for one that is tried again. Whoever has it already knows it by
+    /// that ID, so that it stands in the chat once however often it is sent.
+    pub fn name_next(&mut self, id: Option<u64>) { self.named = id; }
+
     /// A link with its card, and the message with its author that it replies to.
     pub fn send_linked(&mut self, peer: &str, card: &Share, reply: Option<(&str, &str)>, timeout: Duration)
         -> SendReport {
@@ -337,7 +341,7 @@ impl<T: Transport> Client<T> {
     }
 
     fn send_payload(&mut self, peer: &str, operation: Outgoing<'_>, timeout: Duration) -> SendReport {
-        let message_id = self.next_otid().to_string();
+        let message_id = self.named.take().unwrap_or_else(|| self.next_otid()).to_string();
         self.last_send_detail.clear();
         let outcome = self.send_inner(&message_id, peer, operation, timeout);
         match &outcome {

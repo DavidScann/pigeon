@@ -109,6 +109,12 @@ final class NativeWebSession {
     /** Queues one text for a thread; 0 means refused (read-only session, invalid input or full queue). */
     static native long sendTextNative(long handle, long threadKey, String text);
 
+    /** A fresh ID for a message that may have to be sent more than once, or 0. */
+    static native long newSendIdNative();
+
+    /** The next send queued from this thread goes out with this ID; 0 forgets one that was not used. */
+    static native void nameNextSendNative(long id);
+
     /** {@link #sendTextNative} for a held quick reaction of size 1 to 3; 0 means refused. */
     static native long sendLargeEmojiNative(long handle, long threadKey, String emoji, int size);
 

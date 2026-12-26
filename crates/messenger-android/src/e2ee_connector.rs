@@ -465,6 +465,8 @@ pub(crate) struct SendJob {
     forwarded: bool,
     /// The message a file or place replies to. Texts have theirs in the action.
     reply: Option<String>,
+    /// The ID it goes out with, when it is one that may be tried again.
+    id: Option<i64>,
 }
 
 type Download = (media::DownloadHost, MediaKind, Zeroizing<Vec<u8>>);
@@ -653,7 +655,7 @@ impl Shared {
         // Preserve send order but don't put a press of Send behind a grid of previews.
         let at = queue.iter().position(|c| matches!(c, Command::Download { .. })).unwrap_or(queue.len());
         queue.insert(at, Command::SendText(SendJob {
-            request, thread_id: thread_id.to_owned(), text: text.to_owned(), action, forwarded, reply,
+            request, thread_id: thread_id.to_owned(), text: text.to_owned(), action, forwarded, reply, id: web_connector::take_send_id(),
         }));
         self.e2ee.waker.wake();
         Some(request)
@@ -694,18 +696,18 @@ impl Shared {
             request
         };
         let (shared, thread, caption) = (self.clone(), thread.to_owned(), caption.to_owned());
-        let (forwarded, reply) = (file.forwarded, file.reply.clone());
+        let (forwarded, reply, id) = (file.forwarded, file.reply.clone(), web_connector::take_send_id());
         let worker = std::thread::Builder::new().name("sealed-upload".into()).spawn(move || {
             let sent = upload(&shared, file, &progress);
-            shared.large_uploaded(request, thread, caption, sent, forwarded, reply);
+            shared.large_uploaded(request, thread, caption, sent, forwarded, reply, id);
         });
-        if worker.is_err() { self.large_uploaded(request, String::new(), String::new(), None, false, None); }
+        if worker.is_err() { self.large_uploaded(request, String::new(), String::new(), None, false, None, None); }
         Some(request)
     }
 
     /// Queues the one message for a finished upload, unless the request was settled while it ran.
     fn large_uploaded(&self, request: u64, thread_id: String, caption: String, media: Option<MediaStub>, forwarded: bool,
-        reply: Option<String>) {
+        reply: Option<String>, id: Option<i64>) {
         let mut status = lock(&self.status);
         if lock(&self.uploads).remove(&request).is_none() { return; }
         let Some(mut media) = media else {
@@ -721,7 +723,7 @@ impl Shared {
         status.e2ee.track_send(request, E2eeSend::Queued);
         let at = queue.iter().position(|c| matches!(c, Command::Download { .. })).unwrap_or(queue.len());
         queue.insert(at, Command::SendText(SendJob {
-            request, thread_id, text: caption, action: SendAction::Uploaded(Box::new(media)), forwarded, reply,
+            request, thread_id, text: caption, action: SendAction::Uploaded(Box::new(media)), forwarded, reply, id,
         }));
         self.e2ee.waker.wake();
     }
@@ -1097,6 +1099,8 @@ pub(crate) trait TextSender {
         timeout: Duration) -> SendReport;
     /// Whether the next message says it was passed on from another.
     fn mark_next_forwarded(&mut self, _forwarded: bool) {}
+    /// The ID the next message goes out with, or none for a new one.
+    fn name_next(&mut self, _id: Option<i64>) {}
     /// The message, and who wrote it, that the next file or place replies to.
     fn quote_next(&mut self, _quoted: Option<(String, String)>) {}
     fn send_file(&mut self, _peer: &str, _file: &Upload, _caption: &str, _timer: Option<Disappearing>, _timeout: Duration)
@@ -1152,6 +1156,7 @@ pub(crate) trait TextSender {
 
 impl<T: Transport> TextSender for Client<T> {
     fn mark_next_forwarded(&mut self, forwarded: bool) { Client::mark_next_forwarded(self, forwarded); }
+    fn name_next(&mut self, id: Option<i64>) { Client::name_next(self, id.and_then(|id| u64::try_from(id).ok())); }
     fn quote_next(&mut self, quoted: Option<(String, String)>) { Client::quote_next(self, quoted); }
     fn send_text(&mut self, peer: &str, text: &str, timer: Option<Disappearing>, timeout: Duration) -> SendReport {
         self.timed(timer, |client| Client::send_text(client, peer, text, timeout))
@@ -1256,7 +1261,7 @@ fn ready_chat(store: &InboxStore, account: &str, thread: &str) -> Option<Chat> {
 /// account, keeping the id the message was sent with.
 pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore, shared: &Shared, account: &str,
     sequence: &mut u64, job: &SendJob) -> E2eeSend {
-    let SendJob { request, thread_id, text, action, forwarded, reply } = job;
+    let SendJob { request, thread_id, text, action, forwarded, reply, id } = job;
     let request = *request;
     let finish = |state: E2eeSend| { lock(&shared.status).e2ee.track_send(request, state.clone()); state };
     lock(&shared.status).e2ee.track_send(request, E2eeSend::Sending);
@@ -1304,6 +1309,7 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
     let timer = stated.and_then(disappearing);
     // Stated for every send, so that none takes over the mark of one that stopped short.
     sender.mark_next_forwarded(*forwarded);
+    sender.name_next(*id);
     // Before a file is uploaded for nothing.
     sender.quote_next(match reply.as_deref().map(|target| (target, reply_author(store, account, &chat, thread_id, target))) {
         Some((_, Err(reason))) => return finish(E2eeSend::not_sent(reason)),
@@ -3734,16 +3740,17 @@ mod tests {
         replies: Vec<(String,String,String)>, edits: Vec<(String, Edit)>, unsends: Vec<(String, Revoke)>,
         mentions: Vec<(String, Vec<Mention>, Option<(String,String)>)>, timers: Vec<Option<Disappearing>>,
         places: Vec<(String, Point)>, bumps: Vec<(String, MessageKey)>, timer_changes: Vec<(String, u32)>, syncs: Vec<SyncAction>, forwards: Vec<bool>, quotes: Vec<Option<(String, String)>>,
-        plays: Vec<(String, MessageKey)>, cards: Vec<(Share, Option<(String, String)>)>, notes: Vec<(String, String, String, u64)> }
+        plays: Vec<(String, MessageKey)>, cards: Vec<(Share, Option<(String, String)>)>, notes: Vec<(String, String, String, u64)>, named: Vec<Option<i64>> }
 
     impl Scripted {
         fn new(outcome: SendOutcome) -> Self {
-            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new(), places: Vec::new(), bumps: Vec::new(), timer_changes: Vec::new(), syncs: Vec::new(), forwards: Vec::new(), quotes: Vec::new(), plays: Vec::new(), cards: Vec::new(), notes: Vec::new() }
+            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new(), places: Vec::new(), bumps: Vec::new(), timer_changes: Vec::new(), syncs: Vec::new(), forwards: Vec::new(), quotes: Vec::new(), plays: Vec::new(), cards: Vec::new(), notes: Vec::new(), named: Vec::new() }
         }
     }
 
     impl TextSender for Scripted {
         fn mark_next_forwarded(&mut self, forwarded: bool) { self.forwards.push(forwarded); }
+        fn name_next(&mut self, id: Option<i64>) { self.named.push(id); }
         fn quote_next(&mut self, quoted: Option<(String, String)>) { self.quotes.push(quoted); }
         fn upload_picture(&mut self, picture: &Upload, _timeout: Duration) -> Option<Vec<u8>> {
             (picture.width > 0).then(|| b"descriptor".to_vec())
@@ -4610,7 +4617,7 @@ mod tests {
         store
     }
 
-    fn job(request: u64, thread_id: &str, text: &str) -> SendJob { SendJob { request, thread_id: thread_id.into(), text: text.into(), action: SendAction::Text, forwarded: false, reply: None } }
+    fn job(request: u64, thread_id: &str, text: &str) -> SendJob { SendJob { request, thread_id: thread_id.into(), text: text.into(), action: SendAction::Text, forwarded: false, reply: None, id: None } }
     fn edit_job(request: u64, thread_id: &str, target: &str, text: &str) -> SendJob {
         SendJob { action: SendAction::Edit(target.into()), ..job(request, thread_id, text) }
     }

@@ -159,6 +159,8 @@ pub struct Client<T: Transport> {
     pub(crate) forwarded: bool,
     /// See [`Client::quote_next`].
     pub(crate) quoted: Option<(String, String)>,
+    /// See [`Client::name_next`].
+    pub(crate) named: Option<u64>,
 }
 
 /// A device-removal request in flight.
@@ -296,6 +298,7 @@ impl<T: Transport> Client<T> {
             timer: None,
             forwarded: false,
             quoted: None,
+            named: None,
         };
         client.settle();
         client

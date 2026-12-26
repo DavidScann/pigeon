@@ -82,6 +82,8 @@ pub(super) struct Outgoing {
     action: Action,
     /// The message a file or sticker replies to. Texts have theirs in the action.
     reply: Option<String>,
+    /// The ID it goes out with, when it is one that may be tried again.
+    id: Option<i64>,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -366,6 +368,7 @@ impl Shared {
             thread_key,
             action,
             reply,
+            id: super::take_send_id(),
         });
         self.waker.wake();
         Some(request)
@@ -394,6 +397,8 @@ impl Shared {
 }
 
 trait Gateway {
+    /// Stated before every request, so that none takes the ID of one that stopped short.
+    fn name_next(&mut self, id: Option<i64>);
     fn allowed(&self, key: i64) -> bool;
     fn modify(&mut self, key: i64, target: &str, replacement: Option<&str>) -> Option<i64>;
     fn remove(&mut self, key: i64, target: &str) -> Option<i64>;
@@ -406,6 +411,9 @@ trait Gateway {
 }
 
 impl Gateway for Connector {
+    fn name_next(&mut self, id: Option<i64>) {
+        Connector::name_next(self, id);
+    }
     fn modify(&mut self, key: i64, target: &str, replacement: Option<&str>) -> Option<i64> {
         self.modify_message(key, target, replacement).ok()
     }
@@ -467,6 +475,8 @@ struct Removal {
 }
 
 struct Transfer {
+    /// See [`Outgoing::id`].
+    id: Option<i64>,
     request: u64,
     thread_key: i64,
     caption: String,
@@ -569,6 +579,7 @@ impl Outbox {
         if let Some(transfer) = self.transfer.take() {
             let Transfer {
                 request,
+                id: id_for,
                 thread_key,
                 ..
             } = transfer;
@@ -581,6 +592,7 @@ impl Outbox {
                     .is_some_and(|target| !valid_target(store, &thread_key.to_string(), target)) =>
                     shared.plain_state(request, SendState::Failed("unknown_message")),
                 Ok(Some(id)) if id > 0 && allowed(gateway, thread_key) => {
+                    gateway.name_next(id_for);
                     let sent = gateway.attachment(thread_key, id, &transfer.caption, transfer.reply.as_deref());
                     self.track_message(shared, request, sent, now);
                 }
@@ -594,8 +606,10 @@ impl Outbox {
             thread_key,
             action,
             reply: quoted,
+            id,
         } in outgoing
         {
+            gateway.name_next(id);
             if !allowed(gateway, thread_key) {
                 shared.plain_state(request, SendState::Failed("thread_changed"));
                 continue;
@@ -769,6 +783,7 @@ impl Outbox {
                     } else {
                         self.transfer = Some(Transfer {
                             request,
+                            id,
                             thread_key,
                             caption,
                             reply: quoted,
@@ -1277,6 +1292,7 @@ mod tests {
 
     #[derive(Default)]
     struct Mock {
+        named: Vec<Option<i64>>,
         cutover: bool,
         messages: Vec<(i64, Option<String>)>,
         mentioned: Vec<Vec<Mention>>,
@@ -1291,6 +1307,7 @@ mod tests {
     }
 
     impl Gateway for Mock {
+        fn name_next(&mut self, id: Option<i64>) { self.named.push(id); }
         fn modify(&mut self, key: i64, target: &str, replacement: Option<&str>) -> Option<i64> {
             self.modifications
                 .push((key, target.into(), replacement.map(str::to_owned)));

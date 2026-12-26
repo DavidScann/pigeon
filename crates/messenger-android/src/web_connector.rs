@@ -1220,6 +1220,24 @@ pub(crate) fn start(record: &[u8], inbox: PathBuf, allow_send: bool, e2ee_key: O
     handle
 }
 
+thread_local! {
+    /// The ID for the next send this thread queues; see [`name_next_send`].
+    static SEND_ID: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// A fresh ID for a message that may have to be sent more than once.
+#[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
+pub(crate) fn new_send_id() -> Option<i64> {
+    static IDS: Mutex<Option<messenger_protocol::gateway::ids::TimeIdGenerator>> = Mutex::new(None);
+    lock(&IDS).get_or_insert_default().next_now().ok()
+}
+
+/// The next message queued from this thread goes out with this ID. None forgets one that was not used.
+#[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
+pub(crate) fn name_next_send(id: Option<i64>) { SEND_ID.set(id.filter(|id| *id > 0)); }
+
+pub(crate) fn take_send_id() -> Option<i64> { SEND_ID.take() }
+
 pub(crate) fn session(handle: u64) -> Option<Arc<Shared>> { sessions().get(&handle).cloned() }
 
 pub(crate) fn stop(handle: u64) {
@@ -1633,6 +1651,22 @@ mod jni_boundary {
             let Ok(text) = crate::inbox_jni::read_text(&mut env,&text,super::MAX_TEXT_BYTES as i32) else { return 0 };
             shared.queue_text(thread_key, &text).map_or(0, |request| request as jlong)
         })).unwrap_or(0)
+    }
+
+    /// A fresh ID for a message that may have to be sent more than once, or 0.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_newSendIdNative(
+        _env: JNIEnv<'_>, _class: JClass<'_>,
+    ) -> jlong {
+        catch_unwind(|| super::new_send_id().unwrap_or(0)).unwrap_or(0)
+    }
+
+    /// The next send queued from this thread goes out with this ID; 0 forgets one that was not used.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_nameNextSendNative(
+        _env: JNIEnv<'_>, _class: JClass<'_>, id: jlong,
+    ) {
+        let _ = catch_unwind(|| super::name_next_send(Some(id)));
     }
 
     /// Sends the quick emoji `size` (1 to 3) times larger into a plain chat. A request ID, or 0.
@@ -3130,6 +3164,18 @@ mod tests {
         assert_eq!(json["permanent"], true);
         assert_eq!(json["sends"].as_array().unwrap().len(), MAX_TRACKED_SENDS);
         assert_eq!(json["sends"][0]["request"], 5);
+    }
+
+    #[test]
+    fn an_id_goes_to_the_next_send_of_its_own_thread_only() {
+        let (one, two) = (new_send_id().unwrap(), new_send_id().unwrap());
+        assert!(one > 0 && two > one);
+        name_next_send(Some(one));
+        assert_eq!(std::thread::spawn(take_send_id).join().unwrap(), None);
+        assert_eq!((take_send_id(), take_send_id()), (Some(one), None));
+        name_next_send(Some(two));
+        name_next_send(Some(0));
+        assert_eq!(take_send_id(), None);
     }
 
     #[test]

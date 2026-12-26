@@ -2543,3 +2543,11 @@ fn the_shape_of_each_answer_is_counted_under_its_request() {
     assert!(written.contains("unreadable\tpresence\tenvelope\tInvalidJson\t<=128\t"), "{written}");
     assert!(!written.contains("not an answer"));
 }
+
+#[test]
+fn a_message_tried_again_keeps_its_id_and_the_next_gets_its_own() {
+    let mut h = harness();
+    h.connector.name_next(Some(77));
+    assert_eq!(h.connector.send_text(THREAD, "again").unwrap(), 77);
+    assert_ne!(h.connector.send_text(THREAD, "another").unwrap(), 77);
+}

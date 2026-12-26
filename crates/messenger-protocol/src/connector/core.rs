@@ -381,6 +381,8 @@ pub struct Connector {
     requests: RequestIdAllocator,
     tasks: TaskIdAllocator,
     pub(super) time_ids: TimeIdGenerator,
+    /// See [`Self::name_next`].
+    named: Option<i64>,
     /// What the page's prefetched sync already delivered.
     page: PageSync,
     live: Option<Live>,
@@ -478,6 +480,7 @@ impl Connector {
             requests: RequestIdAllocator::new(),
             tasks: TaskIdAllocator::new(),
             time_ids: TimeIdGenerator::new(),
+            named: None,
             page: PageSync::decode(page.initial_lightspeed()),
             live: None,
         }
@@ -577,6 +580,19 @@ impl Connector {
         Ok(())
     }
 
+    /// The ID the next message goes out with, for one that is tried again: the server and everyone in the chat
+    /// know it by that ID, so that it stands there once however often it is sent.
+    pub fn name_next(&mut self, otid: Option<i64>) {
+        self.named = otid;
+    }
+
+    fn next_otid(&mut self) -> Result<i64, ConnectorError> {
+        match self.named.take() {
+            Some(otid) => Ok(otid),
+            None => self.time_ids.next_now().map_err(|_| ConnectorError::Clock),
+        }
+    }
+
     /// Queue a text message. The returned `otid` identifies it in
     /// [`ConnectorEvent::SendConfirmed`] and [`ConnectorEvent::SendFailed`].
     pub fn send_text(&mut self, thread_key: i64, text: &str) -> Result<i64, ConnectorError> {
@@ -607,10 +623,7 @@ impl Connector {
     /// One emoji sent `size` (1 to 3) times larger. Unverified live.
     pub fn send_large_emoji(&mut self, thread_key: i64, emoji: &str, size: u8) -> Result<i64, ConnectorError> {
         self.check_plain(thread_key)?;
-        let otid = self
-            .time_ids
-            .next_now()
-            .map_err(|_| ConnectorError::Clock)?;
+        let otid = self.next_otid()?;
         let task = SendTextMessage::new(thread_key, otid, emoji).large(size);
         self.open_task(&task, PendingKind::Send { otid })?;
         Ok(otid)
@@ -619,10 +632,7 @@ impl Connector {
     /// Pass on a saved message of a plain chat. The server copies it. Unverified live.
     pub fn forward_message(&mut self, thread_key: i64, message_id: &str) -> Result<i64, ConnectorError> {
         self.check_plain(thread_key)?;
-        let otid = self
-            .time_ids
-            .next_now()
-            .map_err(|_| ConnectorError::Clock)?;
+        let otid = self.next_otid()?;
         let task = SendTextMessage::forwarding(thread_key, otid, message_id);
         self.open_task(&task, PendingKind::Send { otid })?;
         Ok(otid)
@@ -630,10 +640,7 @@ impl Connector {
 
     pub fn send_sticker(&mut self, thread_key: i64, sticker: i64, reply: Option<&str>) -> Result<i64, ConnectorError> {
         self.check_plain(thread_key)?;
-        let otid = self
-            .time_ids
-            .next_now()
-            .map_err(|_| ConnectorError::Clock)?;
+        let otid = self.next_otid()?;
         let mut task = SendTextMessage::new(thread_key, otid, "").with_sticker(sticker);
         if let Some(target) = reply {
             task = task.replying_to(target);
@@ -698,10 +705,7 @@ impl Connector {
         mentions: &[Mention],
     ) -> Result<i64, ConnectorError> {
         self.check_plain(thread_key)?;
-        let otid = self
-            .time_ids
-            .next_now()
-            .map_err(|_| ConnectorError::Clock)?;
+        let otid = self.next_otid()?;
         let mut task = SendTextMessage::new(thread_key, otid, text).mentioning(mentions);
         if let Some(fbid) = fbid {
             task = task.with_attachments(vec![fbid]);
