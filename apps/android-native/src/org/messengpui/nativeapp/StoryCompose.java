@@ -192,7 +192,7 @@ final class StoryCompose {
         ScreenParts.inCenter(box);
         box.setMinimumWidth(dp(160));
         box.setMinHeight(dp(48));
-        stage.paper.addView(box, new LinearLayout.LayoutParams(-2, -2));
+        stage.words(box);
         LinearLayout.LayoutParams over = new LinearLayout.LayoutParams(-2, -2);
         over.gravity = Gravity.CENTER_HORIZONTAL;
         sheet.addView(stage, over);

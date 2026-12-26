@@ -9,7 +9,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 
-/** A slip of paper with a folded corner and a tail that points down at who wrote it. Its padding keeps what is on it clear of both. */
+/** A slip of paper with a folded corner and a tail that points at who wrote it, below it or above. Its padding keeps what is on it clear of both. */
 final class NotePaper extends Drawable {
     private static final int ROUND = 18, FOLD = 18, TAIL = 10, AROUND = 8;
 
@@ -18,6 +18,7 @@ final class NotePaper extends Drawable {
     private final Palette palette;
     private final float density;
     private int tint;
+    private boolean under;
 
     NotePaper(Palette palette, float density, int tint) {
         this.palette = palette;
@@ -30,26 +31,40 @@ final class NotePaper extends Drawable {
         invalidateSelf();
     }
 
+    /** Whether it lies under who wrote it. Its padding is another one then. */
+    void under(boolean below) {
+        under = below;
+        onBoundsChange(getBounds());
+        invalidateSelf();
+    }
+
     private float dp(float n) { return n * density; }
 
     @Override public boolean getPadding(Rect into) {
-        int side = Math.round(dp(AROUND + 16)), end = Math.round(dp(AROUND + 12));
-        into.set(side, end, side, end + Math.round(dp(TAIL)));
+        int side = Math.round(dp(AROUND + 16)), end = Math.round(dp(AROUND + 12)), tail = Math.round(dp(TAIL));
+        into.set(side, under ? end + tail : end, side, under ? end : end + tail);
         return true;
     }
 
     @Override protected void onBoundsChange(Rect bounds) {
-        float left = bounds.left + dp(AROUND), top = bounds.top + dp(AROUND), right = bounds.right - dp(AROUND),
-                bottom = bounds.bottom - dp(AROUND + TAIL), round = 2 * dp(ROUND), middle = bounds.exactCenterX();
+        float left = bounds.left + dp(AROUND), top = bounds.top + dp(under ? AROUND + TAIL : AROUND), right = bounds.right - dp(AROUND),
+                bottom = bounds.bottom - dp(under ? AROUND : AROUND + TAIL), round = 2 * dp(ROUND), middle = bounds.exactCenterX();
         sheet.rewind();
         sheet.arcTo(left, top, left + round, top + round, 180, 90, true);
+        // Straight edges and one point, as it is folded and not blown.
+        if (under) {
+            sheet.lineTo(middle - dp(8), top);
+            sheet.lineTo(middle - dp(2), top - dp(TAIL));
+            sheet.lineTo(middle + dp(10), top);
+        }
         sheet.lineTo(right - dp(FOLD), top);
         sheet.lineTo(right, top + dp(FOLD));
         sheet.arcTo(right - round, bottom - round, right, bottom, 0, 90, false);
-        // Straight edges and one point, as it is folded and not blown.
-        sheet.lineTo(middle + dp(10), bottom);
-        sheet.lineTo(middle - dp(2), bottom + dp(TAIL));
-        sheet.lineTo(middle - dp(8), bottom);
+        if (!under) {
+            sheet.lineTo(middle + dp(10), bottom);
+            sheet.lineTo(middle - dp(2), bottom + dp(TAIL));
+            sheet.lineTo(middle - dp(8), bottom);
+        }
         sheet.arcTo(left, bottom - round, left + round, bottom, 90, 90, false);
         sheet.close();
         fold.rewind();

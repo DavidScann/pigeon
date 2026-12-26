@@ -18,19 +18,24 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** A note as it is seen: a slip of paper over a picture, in the color of its song and moving with it. Main thread. */
+/**
+ * A note as it is seen: a slip of paper over a picture, in the color of its song and moving with it. With a song and
+ * words the song is over the picture and the words are on a second paper under it. Main thread.
+ */
 final class NoteStage extends LinearLayout {
     private static final float TILT = -2;
 
-    /** What is written on the paper. */
-    final LinearLayout paper;
+    /** The words, over the picture until a song takes that place. */
+    private final LinearLayout words;
+    private final LinearLayout record;
     final SongMark mark;
     private final Activity activity;
     private final Palette palette;
-    private final NotePaper sheet;
+    private final NotePaper wordsPaper, recordPaper;
     private final Halo halo;
     private final View face;
-    private LinearLayout tune;
+    private final FrameLayout under;
+    private boolean moved;
     private ImageView cover;
     private int tint;
 
@@ -45,14 +50,12 @@ final class NoteStage extends LinearLayout {
         setClipChildren(false);
         setClipToPadding(false);
         mark = new SongMark(activity, palette, 24);
-        paper = new LinearLayout(activity);
-        paper.setOrientation(VERTICAL);
-        paper.setGravity(Gravity.CENTER);
-        sheet = new NotePaper(palette, activity.getResources().getDisplayMetrics().density, tint);
-        paper.setBackground(sheet);
-        paper.setRotation(TILT);
-        addView(paper, new LayoutParams(-2, -2));
-        FrameLayout under = new FrameLayout(activity);
+        float density = activity.getResources().getDisplayMetrics().density;
+        wordsPaper = new NotePaper(palette, density, tint);
+        recordPaper = new NotePaper(palette, density, tint);
+        record = slip(recordPaper);
+        words = slip(wordsPaper);
+        under = new FrameLayout(activity);
         under.setClipChildren(false);
         halo = new Halo(activity);
         under.addView(halo, new FrameLayout.LayoutParams(dp(184), dp(184), Gravity.CENTER));
@@ -60,8 +63,62 @@ final class NoteStage extends LinearLayout {
         LayoutParams below = new LayoutParams(dp(184), dp(152));
         below.topMargin = -dp(12);
         addView(under, below);
+    }
+
+    private LinearLayout slip(NotePaper sheet) {
+        LinearLayout slip = new LinearLayout(activity);
+        slip.setGravity(Gravity.CENTER);
+        // Room for the fold beside the tail, however short the words are.
+        slip.setMinimumWidth(dp(112));
+        slip.setBackground(sheet);
+        slip.setRotation(TILT);
         // The tail lies over the halo.
-        paper.setTranslationZ(1);
+        slip.setTranslationZ(1);
+        slip.setVisibility(GONE);
+        addView(slip, new LayoutParams(-2, -2));
+        return slip;
+    }
+
+    void words(View what) {
+        words.addView(what, new LayoutParams(-2, -2));
+        words.setVisibility(VISIBLE);
+        place();
+    }
+
+    private boolean both() { return record.getVisibility() == VISIBLE && words.getVisibility() == VISIBLE; }
+
+    /** Turns the paper with the words to the side of the picture it is on. */
+    private void place() {
+        boolean below = both();
+        LayoutParams at = (LayoutParams) words.getLayoutParams();
+        int margin = below ? -dp(12) : 0;
+        if (at.topMargin == margin) return;
+        at.topMargin = margin;
+        words.setLayoutParams(at);
+        wordsPaper.under(below);
+        // Set anew, as a view asks for the padding only then.
+        words.setBackground(null);
+        words.setBackground(wordsPaper);
+        words.setRotation(rest(words));
+        moved = isLaidOut();
+    }
+
+    private float rest(View paper) { return paper == words && both() ? -TILT : TILT; }
+
+    /** The words move without leaving the view, so that a box they are written in keeps its focus and keyboard. */
+    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        int was = words.getTop(), y = getPaddingTop();
+        for (View one : both() ? new View[] {record, under, words} : new View[] {record, words, under}) {
+            if (one.getVisibility() == GONE) continue;
+            y += ((LayoutParams) one.getLayoutParams()).topMargin;
+            int x = (right - left - one.getMeasuredWidth()) / 2;
+            one.layout(x, y, x + one.getMeasuredWidth(), y + one.getMeasuredHeight());
+            y += one.getMeasuredHeight();
+        }
+        if (!moved) return;
+        moved = false;
+        words.setTranslationY(was - words.getTop());
+        words.animate().translationY(0).setStartDelay(0).setDuration(Spring.CALM.lasts).setInterpolator(Spring.CALM);
     }
 
     private int dp(int n) { return ScreenParts.dp(activity, n); }
@@ -74,13 +131,14 @@ final class NoteStage extends LinearLayout {
         }
     }
 
-    /** Puts a song on the paper, or with no title takes it off. {@code end} stands after it, or is null. */
+    /** Puts a song over the picture, or with no title takes it off. {@code end} stands after it, or is null. */
     LinearLayout song(String title, String artist, View end) {
-        if (tune != null) paper.removeView(tune);
-        tune = null;
+        record.removeAllViews();
         hear(null);
+        record.setVisibility(title.isEmpty() ? GONE : VISIBLE);
+        place();
         if (title.isEmpty()) return null;
-        tune = new LinearLayout(activity) {
+        LinearLayout tune = new LinearLayout(activity) {
             @Override public CharSequence getAccessibilityClassName() {
                 return hasOnClickListeners() ? "android.widget.Button" : super.getAccessibilityClassName();
             }
@@ -109,9 +167,7 @@ final class NoteStage extends LinearLayout {
         rest.setMarginStart(dp(8));
         tune.addView(names, rest);
         if (end != null) tune.addView(end, new LayoutParams(dp(48), dp(48)));
-        LayoutParams all = new LayoutParams(-2, -2);
-        all.topMargin = paper.getChildCount() == 0 ? 0 : dp(4);
-        paper.addView(tune, all);
+        record.addView(tune, new LayoutParams(-2, -2));
         return tune;
     }
 
@@ -137,7 +193,8 @@ final class NoteStage extends LinearLayout {
 
     void tint(int color) {
         tint = color;
-        sheet.tint(color);
+        wordsPaper.tint(color);
+        recordPaper.tint(color);
         halo.invalidate();
     }
 
@@ -168,27 +225,37 @@ final class NoteStage extends LinearLayout {
         mark.hear(bands);
     }
 
-    /** The picture lands first and the paper after it. */
+    /** The picture lands first and what is said after it. */
     void enter() {
         face.setScaleX(0.8f);
         face.setScaleY(0.8f);
         face.animate().scaleX(1).scaleY(1).setDuration(Spring.CALM.lasts).setInterpolator(Spring.CALM);
+        enter(record, 80);
+        enter(words, both() ? 140 : 80);
+    }
+
+    private void enter(View paper, int after) {
         paper.setAlpha(0);
         paper.setScaleX(0.5f);
         paper.setScaleY(0.5f);
-        paper.setRotation(6);
+        paper.setRotation(rest(paper) * -3);
         paper.post(() -> {
-            paper.setPivotX(paper.getWidth() / 2f);
-            paper.setPivotY(paper.getHeight());
-            paper.animate().alpha(1).scaleX(1).scaleY(1).rotation(TILT).setStartDelay(80)
+            hang(paper);
+            paper.animate().alpha(1).scaleX(1).scaleY(1).rotation(rest(paper)).setStartDelay(after)
                     .setDuration(Spring.LIVELY.lasts).setInterpolator(Spring.LIVELY);
         });
     }
 
-    /** A small nod of the paper, for something that was done to it. */
-    void nod() {
+    /** It turns about its tail. */
+    private void hang(View paper) {
         paper.setPivotX(paper.getWidth() / 2f);
-        paper.setPivotY(paper.getHeight());
+        paper.setPivotY(paper == words && both() ? 0 : paper.getHeight());
+    }
+
+    /** A small nod of the paper over the picture, for something that was done to it. */
+    void nod() {
+        View paper = record.getVisibility() == VISIBLE ? record : words;
+        hang(paper);
         paper.animate().cancel();
         paper.setAlpha(1);
         paper.setScaleX(0.94f);

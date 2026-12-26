@@ -135,7 +135,7 @@ final class NoteSheet {
             TextView text = ScreenParts.text(activity, note.text, 22, palette.ink);
             ScreenParts.inCenter(text);
             text.setTextIsSelectable(false);
-            stage.paper.addView(text, new LinearLayout.LayoutParams(-2, -2));
+            stage.words(text);
         }
         View line = stage.song(note.title, note.artist, null);
         if (line == null) return;

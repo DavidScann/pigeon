@@ -3,6 +3,7 @@ package org.messengpui.nativeapp;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -16,7 +17,10 @@ import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
-/** The row above the chats: each picture with its note over it, a ring for a story and a dot for who is active. */
+/**
+ * The row above the chats: each picture with its note over it, a ring for a story and a dot for who is active. A note
+ * with a song and words has the song over the picture and the words on its lower edge.
+ */
 final class StoryRow {
     private static final String TALL = "row_tall";
     /** Implementation choice: how long the place is held when nothing comes, as without a connection. */
@@ -67,17 +71,18 @@ final class StoryRow {
             return;
         }
         List<Object> now = new ArrayList<>();
-        boolean notes = false;
+        boolean notes = false, both = false;
         for (Stories.Person person : row) {
             now.add(Stories.look(person));
             notes |= person.own || !person.note().isEmpty();
+            both |= both(person);
         }
         view.setVisibility(row.isEmpty() ? View.GONE : View.VISIBLE);
         if (!coming && !row.isEmpty()) people.post(this::remember);
         if (now.equals(shown)) return;
         shown = now;
         people.removeAllViews();
-        for (Stories.Person person : row) people.addView(one(person, notes), new LinearLayout.LayoutParams(dp(88), -2));
+        for (Stories.Person person : row) people.addView(one(person, notes, both ? 8 : 0), new LinearLayout.LayoutParams(dp(88), -2));
     }
 
     private void remember() {
@@ -110,7 +115,25 @@ final class StoryRow {
         return line;
     }
 
-    private View one(Stories.Person person, boolean notes) {
+    private static boolean both(Stories.Person person) { return !person.note().isEmpty() && person.noteCard().both(); }
+
+    private LinearLayout bubble(TextView... lines) {
+        LinearLayout bubble = new LinearLayout(context);
+        bubble.setOrientation(LinearLayout.VERTICAL);
+        bubble.setGravity(Gravity.CENTER_HORIZONTAL);
+        for (TextView line : lines) bubble.addView(line);
+        bubble.setPadding(dp(8), dp(4), dp(8), dp(4));
+        GradientDrawable paper = new GradientDrawable();
+        paper.setCornerRadius(dp(12));
+        paper.setColor(palette.dark ? palette.surface : palette.background);
+        paper.setStroke(Math.max(1, dp(1)), palette.divider);
+        bubble.setBackground(paper);
+        bubble.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        return bubble;
+    }
+
+    /** {@code room} is kept under every picture, so that the names stay on one line, for words on the edge of one. */
+    private View one(Stories.Person person, boolean notes, int room) {
         String name = person.own ? "Your note" : person.name;
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
@@ -127,7 +150,9 @@ final class StoryRow {
             line.setCornerRadius(dp(32));
             line.setStroke(dp(2), person.unseenStory() ? palette.dot : palette.divider);
             circle.setBackground(line);
-            top.addView(circle, new FrameLayout.LayoutParams(dp(64), dp(64), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+            FrameLayout.LayoutParams around = new FrameLayout.LayoutParams(dp(64), dp(64), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            around.bottomMargin = dp(room);
+            top.addView(circle, around);
         }
         TextView avatar = new TextView(context);
         GradientDrawable ground = new GradientDrawable();
@@ -140,29 +165,36 @@ final class StoryRow {
         avatar.setText(NativeInboxAdapter.initial(person.name));
         avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         boolean rtl = column.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
-        if (person.minutes == 0) avatar.setForeground(new PresenceDot(palette.background, density, rtl));
-        else if (person.minutes > 0) avatar.setForeground(new AgoBadge(person.minutes, palette.background, density, rtl));
+        Drawable active = person.minutes == 0 ? new PresenceDot(palette.background, density, rtl)
+                : person.minutes > 0 ? new AgoBadge(person.minutes, palette.background, density, rtl) : null;
+        boolean both = both(person);
+        if (!both) avatar.setForeground(active);
         picture.accept(avatar, person.face());
         FrameLayout.LayoutParams middle = new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        middle.bottomMargin = dp(4);
+        middle.bottomMargin = dp(4 + room);
         top.addView(avatar, middle);
+        if (both && active != null) {
+            // Raised, clear of the words.
+            View badge = new View(context);
+            badge.setForeground(active);
+            FrameLayout.LayoutParams raised = new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            raised.bottomMargin = dp(room + 16);
+            top.addView(badge, raised);
+        }
         String words = person.note();
         boolean none = words.isEmpty();
         if (!none || person.own) {
-            String[] lines = none ? new String[] {"Share a note…", null} : person.noteCard().lines();
-            LinearLayout bubble = new LinearLayout(context);
-            bubble.setOrientation(LinearLayout.VERTICAL);
-            bubble.setGravity(Gravity.CENTER_HORIZONTAL);
-            bubble.addView(line(lines[0], none ? palette.muted : palette.ink, lines[1] == null ? 2 : 1));
-            if (lines[1] != null) bubble.addView(line(lines[1], palette.muted, 1));
-            bubble.setPadding(dp(8), dp(4), dp(8), dp(4));
-            GradientDrawable paper = new GradientDrawable();
-            paper.setCornerRadius(dp(14));
-            paper.setColor(palette.dark ? palette.surface : palette.background);
-            paper.setStroke(Math.max(1, dp(1)), palette.divider);
-            bubble.setBackground(paper);
-            bubble.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-            top.addView(bubble, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+            Stories.Card card = none ? null : person.noteCard();
+            LinearLayout over = none ? bubble(line("Share a note…", palette.muted, 2))
+                    : card.title.isEmpty() ? bubble(line(card.text, palette.ink, 2))
+                    : card.artist.isEmpty() ? bubble(line("♪ " + card.title, palette.ink, 1))
+                    : bubble(line("♪ " + card.title, palette.ink, 1), line(card.artist, palette.muted, 1));
+            top.addView(over, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+            if (both) {
+                LinearLayout below = bubble(line(card.text, palette.ink, 1));
+                below.setOnClickListener(tapped -> note.accept(person));
+                top.addView(below, new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+            }
             // The whole strip over the picture takes the tap: the bubble alone is thinner than a finger.
             View strip = new View(context) {
                 @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
@@ -170,10 +202,10 @@ final class StoryRow {
             strip.setFocusable(true);
             strip.setContentDescription(none ? "Share a note…" : name + ", note: " + words);
             strip.setOnClickListener(tapped -> note.accept(person));
-            top.addView(strip, new FrameLayout.LayoutParams(-1, dp(40), Gravity.TOP));
+            top.addView(strip, new FrameLayout.LayoutParams(-1, dp(48), Gravity.TOP));
         }
         // Everyone sits on one line, with room for a note over them only while somebody has one.
-        column.addView(top, new LinearLayout.LayoutParams(-1, dp(notes ? 92 : 64)));
+        column.addView(top, new LinearLayout.LayoutParams(-1, dp((notes ? 92 : 64) + room)));
 
         TextView label = ScreenParts.text(context, name, 12, palette.ink);
         ScreenParts.inCenter(label);

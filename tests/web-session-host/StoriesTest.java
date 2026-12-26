@@ -1,6 +1,5 @@
 package org.messengpui.nativeapp;
 
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -52,13 +51,12 @@ public final class StoriesTest {
         check(order(all, minutes, 0).equals("DABC"), "someone with nothing up is there while active");
     }
 
-    private static String lines(String title, String artist, String text) {
-        return Arrays.toString(new Stories.Card("a", 0, true, false, "note", title, artist, -1, text).lines());
+    private static boolean both(String title, String text) {
+        return new Stories.Card("a", 0, true, false, "note", title, "", -1, text).both();
     }
 
     public static void main(String[] args) throws Exception {
-        check(lines("", "", "hi").equals("[hi, null]") && lines("Song", "Singer", "").equals("[♪ Song, Singer]")
-                && lines("Song", "Singer", "hi").equals("[hi, ♪ Song]"), "a note's words stand over its song");
+        check(both("Song", "hi") && !both("", "hi") && !both("Song", ""), "only a note with a song and words needs two papers");
         check(Stories.people(null) == null, "no answer is not an empty one");
         List<Stories.Person> all = Stories.people(new String[] {"1\tAn\t1\t0", "bad", "2\tBo\t0\t0", "3\tCy\t1\t1", "4\tDi\t1\t0"});
         check(all.size() == 4 && all.get(0).ring() && !all.get(1).ring() && !all.get(2).unseenStory(), "as the tray says, before the cards");

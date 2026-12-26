@@ -55,11 +55,8 @@ final class Stories {
         /** What a note says: its words, then its song. */
         String words() { return title.isEmpty() ? text : (text.isEmpty() ? "" : text + ", ") + "♪ " + song(); }
 
-        /** The two lines of a small bubble, the second null for words alone: the words over the song, or the song over who sings it. */
-        String[] lines() {
-            if (title.isEmpty()) return new String[] {text, null};
-            return text.isEmpty() ? new String[] {"♪ " + title, artist.isEmpty() ? null : artist} : new String[] {text, "♪ " + title};
-        }
+        /** Whether it has a song and words, which stand on two papers: the song over the picture, the words under it. */
+        boolean both() { return !title.isEmpty() && !text.isEmpty(); }
 
         /** Whether this is what became of {@code sent}, which the server may take a while to tell of. */
         boolean arrived(Card sent) {
