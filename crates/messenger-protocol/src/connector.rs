@@ -50,6 +50,6 @@ pub use self::manage::replaced_thread;
 pub use self::http::{
     Bootstrap, Http, HttpError, HttpResponse, MAX_BODY_BYTES, ReqwestHttp, fetch_bootstrap,
 };
-pub use self::transport::{
+pub use self::transport::{dial, 
     Transport, TransportError, TungsteniteTransport, build_websocket_request,
 };

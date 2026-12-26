@@ -65,6 +65,30 @@ pub fn build_websocket_request(connect: &ConnectRequest) -> Result<Request<()>, 
     Ok(request)
 }
 
+/// How long one address may take to answer, and any one read or write after that.
+const DIAL_WAIT: Duration = Duration::from_secs(10);
+
+/// Opens a websocket. Unlike `tungstenite::connect` no step of it can wait for ever: over a network that
+/// loses what is sent, an attempt has to end so that the next can begin.
+pub fn dial(request: tungstenite::handshake::client::Request) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, TransportError> {
+    dial_within(request, DIAL_WAIT)
+}
+
+fn dial_within(request: tungstenite::handshake::client::Request, wait: Duration)
+    -> Result<WebSocket<MaybeTlsStream<TcpStream>>, TransportError> {
+    use std::net::ToSocketAddrs;
+    let host = request.uri().host().ok_or(TransportError::Handshake)?.to_owned();
+    let port = request.uri().port_u16().unwrap_or(if request.uri().scheme_str() == Some("ws") { 80 } else { 443 });
+    let stream = (host.trim_matches(['[', ']']), port).to_socket_addrs().map_err(|_| TransportError::Handshake)?
+        .take(4).find_map(|address| TcpStream::connect_timeout(&address, wait).ok())
+        .ok_or(TransportError::Handshake)?;
+    stream.set_nodelay(true)
+        .and_then(|()| stream.set_read_timeout(Some(wait)))
+        .and_then(|()| stream.set_write_timeout(Some(wait)))
+        .map_err(|_| TransportError::Io)?;
+    tungstenite::client_tls(request, stream).map(|(socket, _)| socket).map_err(|_| TransportError::Handshake)
+}
+
 /// [`Transport`] over `tungstenite` with rustls and the webpki roots.
 pub struct TungsteniteTransport {
     socket: WebSocket<MaybeTlsStream<TcpStream>>,
@@ -76,8 +100,7 @@ impl TungsteniteTransport {
     /// Open the socket. This is the only place the connector dials out.
     pub fn connect(request: &ConnectRequest) -> Result<Self, TransportError> {
         let request = build_websocket_request(request)?;
-        let (socket, _response) =
-            tungstenite::connect(request).map_err(|_| TransportError::Handshake)?;
+        let socket = dial(request)?;
         Ok(Self {
             socket,
             closed: false,
@@ -168,5 +191,21 @@ fn map_error(error: tungstenite::Error) -> TransportError {
         }
         tungstenite::Error::Io(_) => TransportError::Io,
         _ => TransportError::Protocol,
+    }
+}
+
+#[cfg(test)]
+mod dial_tests {
+    use super::*;
+
+    #[test]
+    fn a_server_that_never_answers_does_not_hold_the_dial() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        for scheme in ["ws", "wss"] {
+            let request = format!("{scheme}://{}/", silent.local_addr().unwrap()).into_client_request().unwrap();
+            let started = Instant::now();
+            assert_eq!(dial_within(request, Duration::from_millis(80)).err(), Some(TransportError::Handshake));
+            assert!(started.elapsed() < Duration::from_secs(5));
+        }
     }
 }

@@ -51,8 +51,7 @@ impl E2eeWebSocket {
     /// Opens the socket. This is the only place the E2EE client dials out.
     pub fn connect(url: &str, user_agent: &str) -> Result<Self, TransportError> {
         let request = build_request(url, user_agent)?;
-        let (socket, _response) =
-            tungstenite::connect(request).map_err(|_| TransportError::Handshake)?;
+        let socket = messenger_protocol::connector::dial(request).map_err(|_| TransportError::Handshake)?;
         Ok(Self {
             socket,
             closed: false,
