@@ -155,7 +155,7 @@ public final class GalleryTest {
         check(model.count() == 2 && model.order(19) == 1 && model.order(18) == 2, "the rest move up");
         check(model.selected().get(0).id == 19 && model.selected().get(1).id == 18, "sent in that order");
         check(screen.picked == 4 && screen.changed == 1, "a selection does not rebuild the grid");
-        check(FileBatch.LIMIT == 10, "the grid takes what a batch takes");
+        check(AttachChoices.MOST == 10, "the grid takes what a batch takes");
     }
 
     private static void changesAreFollowed() {

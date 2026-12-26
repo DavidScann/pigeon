@@ -9,7 +9,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
-import android.database.Cursor;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.media.AudioFocusRequest;
@@ -18,7 +17,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
@@ -67,7 +65,6 @@ final class WebChatTools implements NativeInboxView.Features {
     /** The chat list draws its row again. */
     Runnable storiesChanged = () -> {};
     /** The progress of a large file on its way out. */
-    private AlertDialog uploadDialog;
     /** The list of an edited message's earlier texts, the message it is of and what it shows. */
     private AlertDialog history;
     private NativeInbox.Message historyRow;
@@ -100,7 +97,6 @@ final class WebChatTools implements NativeInboxView.Features {
     /** The pick that is out went to Android's photo picker. */
     private boolean fromPhotos;
     private long targetGeneration, pendingVoiceGeneration, voiceGeneration;
-    private boolean targetEncrypted;
     private MediaData exporting;
     /** Watches the message of the file that waits for a place to be saved, and says whether it went. */
     private MessageGone exportWatch;
@@ -150,13 +146,6 @@ final class WebChatTools implements NativeInboxView.Features {
     private java.util.function.Consumer<String> shareProgress;
 
     /** The files of one confirm that are on their way, or null, and what looks for news of them. */
-    private FileBatch batch;
-    private Runnable batchTick;
-    private AlertDialog batchReport;
-    /** For a batch with large files: its box, the copy that is running and the session the upload is on. */
-    private AlertDialog batchDialog;
-    private LargeAttachment.Watch batchWatch;
-    private long batchSession;
 
     /** Videos that are converted before they are sent. */
     private final VideoSends videos;
@@ -177,6 +166,11 @@ final class WebChatTools implements NativeInboxView.Features {
     private MediaViewer viewer;
     /** The photo being edited, or confirmed after it was, and the editor while it is up. */
     private PhotoDraft photo;
+    /** The picked file that is about. */
+    private MediaSends.Item photoItem;
+    /** What was picked, above the message box, and one of it over the whole screen. */
+    private HeldRow heldRow;
+    private SendPreview preview;
     private PhotoEditor editor;
     private AlertDialog photoQuestion;
     /** The composer of the chats on this screen, which an edited photo goes back to. */
@@ -309,9 +303,6 @@ final class WebChatTools implements NativeInboxView.Features {
         stories.dispose();
         // App lock and a closed screen end it: the listener goes and nothing is sent.
         location.end();
-        // Before the screen's parts go: what has arrived is counted, and the person is told what did not go.
-        if (batch != null) batch.stop();
-        if (batchReport != null) batchReport.dismiss();
         person.dismiss();
         if (dialog != null) dialog.dismiss();
         if (viewingOnce != null) viewingOnce.dismiss();
@@ -325,7 +316,8 @@ final class WebChatTools implements NativeInboxView.Features {
         if (viewer != null) viewer.close();
         if (waitingViewer != null) waitingViewer.release();
         waitingViewer = null;
-        dropPhoto();
+        leavePhoto();
+        if (MessengerSyncState.signingOut) MediaSends.forget();
         composerBar = null;
         manager.dispose();
         looks.dispose();
@@ -350,7 +342,6 @@ final class WebChatTools implements NativeInboxView.Features {
         copies.shutdown();
         videos.dispose();
         if (opening != null) opening.cancel();
-        if (uploadDialog != null) uploadDialog.dismiss();
         bulk.shutdown();
         forgetExport();
         if (exporting != null) exporting.release();
@@ -364,7 +355,11 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public Palette palette() { return palette; }
 
-    @Override public void composer(NativeSendBar bar) { composerBar = bar; }
+    @Override public void composer(NativeSendBar bar) {
+        composerBar = bar;
+        heldRow = new HeldRow(activity, palette, holding);
+        bar.carry(heldRow);
+    }
 
     @Override public boolean canCompose() { return true; }
 
@@ -629,7 +624,7 @@ final class WebChatTools implements NativeInboxView.Features {
     void preparing(java.util.function.Consumer<String> told) { shareProgress = told; }
 
     /** Worker only. {@link #readLarge} for a shared file, saying how far it is. */
-    private LargePick sharedLarge(Uri uri, Described file, boolean sealed, LargeAttachment.Watch watch)
+    private LargePick sharedLarge(Uri uri, MediaForms.Described file, boolean sealed, LargeAttachment.Watch watch)
             throws IOException {
         Runnable tick = new Runnable() {
             @Override public void run() {
@@ -642,7 +637,7 @@ final class WebChatTools implements NativeInboxView.Features {
         activity.runOnUiThread(tick);
         try {
             // The chat is not chosen yet, so up to the larger limit. Each chat's own limit is checked when pressed.
-            return readLarge(uri, file, LargeAttachment.ENCRYPTED, sealed, watch);
+            return MediaForms.readLarge(activity, uri, file, LargeAttachment.ENCRYPTED, sealed, watch);
         } finally {
             voiceTick.removeCallbacks(tick);
         }
@@ -667,21 +662,21 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private void shareOne(Uri file, String type, String caption, LargeAttachment.Watch watch,
             java.util.function.Consumer<String> closed, Runnable released) {
-        Opened opened = null;
+        MediaForms.Opened opened = null;
         LargePick pick = null;
         VideoSends.Offered video = null;
         String refusal = null;
         try {
-            Described described = describe(file, type);
+            MediaForms.Described described = MediaForms.describe(activity, file, type);
             long size = videos.flow.size(file, described.mime, described.title, described.size);
             if (VideoRules.wants(described.mime, described.title, size, LargeAttachment.PLAIN, false))
                 video = sharedVideo(file, described, size, size <= LargeAttachment.ENCRYPTED, watch);
             else if (described.size > AttachmentInput.LIMIT) pick = sharedLarge(file, described, true, watch);
-            else opened = open(file, type);
+            else opened = MediaForms.open(activity, file, type);
         } catch (Exception | OutOfMemoryError unreadable) {
             refusal = VideoFlow.refusal(unreadable, LargeAttachment.ENCRYPTED);
         }
-        Opened read = opened;
+        MediaForms.Opened read = opened;
         LargePick large = pick;
         VideoSends.Offered converted = video;
         String why = refusal;
@@ -733,7 +728,7 @@ final class WebChatTools implements NativeInboxView.Features {
      * Worker only. A shared video that not every chat takes as it is. With {@code hold} it is copied like any
      * large file, for the chats that do; else it is read where it lies.
      */
-    private VideoSends.Offered sharedVideo(Uri uri, Described file, long size, boolean hold,
+    private VideoSends.Offered sharedVideo(Uri uri, MediaForms.Described file, long size, boolean hold,
             LargeAttachment.Watch watch) throws IOException {
         if (!hold) return videos.offered(uri, file.title, file.mime, size, null, watch);
         LargePick pick = sharedLarge(uri, file, true, watch);
@@ -792,7 +787,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 if (disposed || watch.cancelled()) break;
                 byte[] raw = null;
                 try {
-                    Described described = describe(file, type);
+                    MediaForms.Described described = MediaForms.describe(activity, file, type);
                     boolean large = described.size > AttachmentInput.LIMIT;
                     String mime = described.mime, title = described.title;
                     boolean clean = true;
@@ -826,7 +821,7 @@ final class WebChatTools implements NativeInboxView.Features {
                         original = raw.length;
                         smaller++;
                     } else {
-                        Opened read = open(file, type);
+                        MediaForms.Opened read = MediaForms.open(activity, file, type);
                         raw = read.raw;
                         title = read.title;
                         mime = read.mime;
@@ -1129,7 +1124,7 @@ final class WebChatTools implements NativeInboxView.Features {
         String mime = as.mime.startsWith("audio/") ? ForwardFlow.audioMime(as.mime, data.head(), encrypted) : as.mime;
         MediaData mine = data.share();
         if (mine == null) throw new IOException("Attachment no longer held");
-        return diskForm(as.name, mime, mine, encrypted);
+        return MediaForms.diskForm(as.name, mime, mine, encrypted);
     }
 
     private NativeSendFlow.File forwardForm(int kind, AttachmentExport as, byte[] raw, boolean loop, boolean encrypted,
@@ -1144,7 +1139,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     voice && encrypted ? VoiceRecorder.shapeOf(heard, () -> soundLength(raw)) : new byte[0]);
         }
         boolean sticker = kind == NativeInbox.KIND_STICKER && "image/webp".equals(as.mime);
-        return encode(raw, as.name, as.mime, encrypted, sticker, loop).file;
+        return MediaForms.encode(activity, raw, as.name, as.mime, encrypted, sticker, loop).file;
     }
 
     /** How long a sound file plays, in milliseconds, or 0 when Android cannot tell. Worker only. */
@@ -1184,7 +1179,7 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public void askUnsent(String words, Runnable again, Runnable delete) {
-        AlertDialog.Builder question = new ChatQuestion(activity).setTitle("Message not sent").setMessage(words)
+        AlertDialog.Builder question = new ChatQuestion(activity).setTitle("Message not sent").setMessage(words.isEmpty() ? null : words)
                 .setNegativeButton("Delete", (d, which) -> delete.run()).setNeutralButton("Cancel", null);
         if (again != null) question.setPositiveButton("Try again", (d, which) -> again.run());
         show(question.create());
@@ -2111,14 +2106,12 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void pick(String thread, NativeSendBar bar) {
         final long opened = bar.generation();
-        if (batch != null) { note("Wait for the files to finish sending"); return; }
         if (!bar.acceptsFile(thread, opened)) return;
         attachSheet(thread, bar, opened, AttachChoices.of(bar.encrypted(),
                 CameraCapture.available(activity, false), CameraCapture.available(activity, true)));
     }
 
     @Override public void take(String thread, NativeSendBar bar, boolean gallery) {
-        if (batch != null) { note("Wait for the files to finish sending"); return; }
         long opened = bar.generation();
         if (bar.acceptsFile(thread, opened))
             attach(thread, bar, opened, gallery ? AttachChoices.Kind.PHOTOS : AttachChoices.Kind.CAMERA);
@@ -2144,11 +2137,14 @@ final class WebChatTools implements NativeInboxView.Features {
                 });
         // Recent photos go above the rows of the first sheet, not above the two camera choices.
         for (AttachChoices.Choice choice : choices)
-            if (choice.kind == AttachChoices.Kind.PHOTOS) recent = RecentMedia.add(activity, colors, content, chosen -> {
+            if (choice.kind == AttachChoices.Kind.PHOTOS) recent = RecentMedia.add(activity, colors, content, (chosen, small, look) -> {
                 closeSheet();
-                // The same question and send path as files from the picker.
-                if (bar.acceptsFile(thread, opened))
-                    offer(photos(chosen), bar, thread, opened, bar.encrypted(), false);
+                targetMedia = true;
+                List<MediaSends.Item> items = items(chosen, false);
+                if (look) {
+                    hold(items, thread);
+                    open(thread, items.get(0));
+                } else if (MediaSends.of(activity).send(bar, thread, items, "", small) == null) note(NOT_NOW);
             });
         sheet = AttachSheet.show(activity, colors, density, content);
         if (recent != null) recent.shownIn(sheet);
@@ -2176,7 +2172,6 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private void attach(String thread, NativeSendBar bar, long opened, AttachChoices.Kind kind) {
         targetGeneration = opened;
-        targetEncrypted = bar.encrypted();
         switch (kind) {
             case STICKERS:
                 bar.showStickers();
@@ -2233,7 +2228,7 @@ final class WebChatTools implements NativeInboxView.Features {
         if (!AttachChoices.photoPicker(Build.VERSION.SDK_INT, extension)) return false;
         try {
             activity.startActivityForResult(new Intent(android.provider.MediaStore.ACTION_PICK_IMAGES)
-                    .putExtra(android.provider.MediaStore.EXTRA_PICK_IMAGES_MAX, FileBatch.LIMIT), PICK);
+                    .putExtra(android.provider.MediaStore.EXTRA_PICK_IMAGES_MAX, AttachChoices.MOST), PICK);
             return true;
         } catch (RuntimeException unavailable) {
             return false;
@@ -2241,8 +2236,7 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     /**
-     * Hands one cache file to the camera app to write into, then sends it through the same confirm and
-     * upload path as a picked file, which takes the location and camera entries out.
+     * Hands one cache file to the camera app to write into, then treats what it wrote as a picked file.
      */
     private void camera(String thread, NativeSendBar bar, boolean video) {
         if (!CameraCapture.available(activity, video)) { note("No camera app is available"); return; }
@@ -2583,7 +2577,7 @@ final class WebChatTools implements NativeInboxView.Features {
                         preferVideo -> NativeCatalog.gifFileNative(session, gif, preferVideo),
                         (raw, mime, name, encrypting) -> {
                             if (encrypting && "image/gif".equals(mime)) activity.runOnUiThread(() -> note("Converting GIF\u2026"));
-                            return encode(raw, name, mime, encrypting, false, true).file;
+                            return MediaForms.encode(activity, raw, name, mime, encrypting, false, true).file;
                         });
                 activity.runOnUiThread(() -> {
                     // The composer checks the chat and the session again where the file is handed over.
@@ -2765,43 +2759,25 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public boolean pictures(String thread, NativeSendBar bar, List<Uri> from, Runnable release) {
         if (disposed || from.isEmpty()) return false;
         long opened = bar.generation();
-        String refusal = batch != null ? "Wait for the files to finish sending"
-                : !bar.acceptsFile(thread, opened) ? "A picture can\u2019t be sent right now"
-                : from.size() > FileBatch.LIMIT ? "Choose up to " + FileBatch.LIMIT + " files at a time." : null;
+        String refusal = !bar.acceptsFile(thread, opened) ? "A picture can\u2019t be sent right now"
+                : from.size() > AttachChoices.MOST ? "Choose up to " + AttachChoices.MOST + " files at a time." : null;
         // Another app named these, so this app's own files are refused as in a share.
         for (Uri uri : from) if (refusal == null && !readable(uri)) refusal = "This picture can\u2019t be read here";
         if (refusal != null) { note(refusal); return false; }
-        List<Uri> pictures = new ArrayList<>(from);
-        boolean encrypted = bar.encrypted();
-        try {
-            files.execute(() -> {
-                if (pictures.size() == 1) {
-                    one(pictures.get(0), () -> picture(pictures.get(0)), bar, thread, opened, encrypted, false, false,
-                            release);
-                    return;
-                }
-                collect(pictures, this::picture, bar, thread, opened, encrypted, false, release);
-            });
-        } catch (RejectedExecutionException closing) { return false; }
+        List<MediaSends.Item> items = new ArrayList<>(from.size());
+        int[] left = {from.size()};
+        for (Uri uri : from) {
+            MediaSends.Item item = new MediaSends.Item(uri);
+            item.picture = true;
+            item.release = () -> { if (--left[0] == 0) release.run(); };
+            items.add(item);
+        }
+        hold(items, thread);
         return true;
     }
 
-    /** A file that must be a picture, sent under the type its own bytes show. */
-    private Opened picture(Uri uri) throws IOException {
-        Opened read = open(uri, null);
-        String type = MediaCleaner.imageType(read.raw);
-        if (type != null) return new Opened(read.title, type, read.raw, read.clean);
-        Arrays.fill(read.raw, (byte)0);
-        throw new IOException("Not a picture");
-    }
-
-    private interface Reader { Opened read(Uri uri) throws IOException; }
-
-    private interface Source { Opened read() throws IOException; }
-
     boolean result(int request, int code, Intent intent) {
         final long opened = targetGeneration;
-        final boolean encrypted = targetEncrypted;
         if (request == CAPTURE) {
             // The camera writes to the file we named; its result carries no URI, so use the one we set.
             final Uri capture = pendingCapture;
@@ -2814,10 +2790,11 @@ final class WebChatTools implements NativeInboxView.Features {
                 if (capture != null) CaptureProvider.discard(activity, capture);
                 return true;
             }
-            // The file is read into memory, or a private file, and the confirm is shown; the cache file is then
-            // deleted, so a capture never lingers on disk and is never sent twice from storage.
-            files.execute(() -> one(capture, () -> open(capture, null), bar, thread, opened, encrypted, false,
-                    false, () -> CaptureProvider.discard(activity, capture)));
+            // It gets a name of its own, and goes once it was sent or let go of.
+            MediaSends.Item taken = MediaSends.taken(activity, capture);
+            CaptureProvider.discard(activity, capture);
+            if (taken != null) hold(new ArrayList<>(java.util.Collections.singletonList(taken)), thread);
+            else note("The camera saved nothing");
             return true;
         }
         if (request == ChatManager.PICK_PHOTO) {
@@ -2837,8 +2814,7 @@ final class WebChatTools implements NativeInboxView.Features {
             NativeSendBar bar = target;
             target = null;
             if (bar != null && code == Activity.RESULT_OK && intent != null)
-                offer(fromPhotos ? photos(picked(intent)) : picked(intent), bar, targetThread, opened, encrypted,
-                        asSticker);
+                hold(items(fromPhotos ? photos(picked(intent)) : picked(intent), asSticker), targetThread);
             return true;
         }
         if (request != EXPORT) return false;
@@ -2900,541 +2876,79 @@ final class WebChatTools implements NativeInboxView.Features {
         return kept;
     }
 
-    /** One file goes to its own confirm, several to one confirm for all of them. */
-    private void offer(List<Uri> chosen, NativeSendBar bar, String thread, long opened, boolean encrypted,
-            boolean sticker) {
-        if (chosen.isEmpty()) return;
-        if (chosen.size() > FileBatch.LIMIT) { note("Choose up to " + FileBatch.LIMIT + " files at a time."); return; }
-        boolean asVideo = targetMedia;
-        files.execute(() -> {
-            // A sticker is one file, whatever a picker returns.
-            if (chosen.size() == 1 || sticker) one(chosen.get(0), () -> open(chosen.get(0), null), bar, thread, opened,
-                    encrypted, sticker, asVideo, () -> {});
-            else collect(chosen, uri -> open(uri, null), bar, thread, opened, encrypted, asVideo, () -> {});
-        });
-    }
-
-    /** A file of a batch that is copied only when its turn comes, so that one large file is on disk at a time. */
-    private static final class Later {
-        final Uri uri;
-        final Described file;
-        /** A video that is converted at its turn. */
-        boolean video;
-        Later(Uri uri, Described file) { this.uri = uri; this.file = file; }
-    }
-
     /**
-     * Files worker. Copies each small file to disk while the permission to read it lasts, one in memory at a time,
-     * and then asks. A large picture is made smaller here too; any other large file is only looked at.
-     *
-     * @param after runs once nothing more is read for the question
+     * Everything that was picked waits above the message box of its chat, whatever it is: nothing opens, and what is
+     * written in the box goes with it.
      */
-    private void collect(List<Uri> chosen, Reader reader, NativeSendBar bar, String thread, long opened,
-            boolean encrypted, boolean asVideo, Runnable after) {
-        boolean handedOn = false;
-        try {
-            List<Later> found = new ArrayList<>(chosen.size());
-            boolean shrinks = false;
-            for (Uri uri : chosen) {
-                Later one = null;
-                try {
-                    one = new Later(uri, describe(uri, null));
-                    one.video = videos.wants(uri, one.file.mime, one.file.title, one.file.size, encrypted, asVideo);
-                } catch (RuntimeException unreadable) { /* Left out, and the confirm says so. */ }
-                found.add(one);
-                shrinks |= one != null && (one.video || LargePicture.takes(one.file.mime, one.file.size));
+    private void hold(List<MediaSends.Item> items, String thread) {
+        MediaSends sends = MediaSends.of(activity);
+        List<MediaSends.Item> held = sends.held(account, thread);
+        for (MediaSends.Item item : items) {
+            if (held.size() >= AttachChoices.MOST) {
+                item.close();
+                note("Up to " + AttachChoices.MOST + " files at a time.");
+                continue;
             }
-            if (!shrinks) {
-                gather(found, reader, bar, thread, opened, encrypted, null);
-                return;
-            }
-            handedOn = true;
-            activity.runOnUiThread(() -> {
-                if (disposed || activity.isFinishing() || activity.isDestroyed()) {
-                    after.run();
-                    return;
-                }
-                LargeAttachment.Watch watch = preparingBox();
-                try {
-                    copies.execute(() -> {
-                        try { gather(found, reader, bar, thread, opened, encrypted, watch); }
-                        finally { after.run(); }
-                    });
-                } catch (RejectedExecutionException closing) {
-                    prepared(watch);
-                    after.run();
-                }
-            });
-        } finally {
-            if (!handedOn) after.run();
+            held.add(item);
+            sends.look(item, MediaSends.ROW_EDGE, look -> { if (heldRow != null) heldRow.refresh(); });
         }
+        if (heldRow == null) return;
+        heldRow.refresh();
+        heldRow.showNewest();
     }
 
-    private void gather(List<Later> found, Reader reader, NativeSendBar bar, String thread, long opened,
-            boolean encrypted, LargeAttachment.Watch watch) {
-        List<BatchConfirm.Item> items = new ArrayList<>();
-        ShareSpool spool = null;
-        long limit = LargeAttachment.limit(encrypted);
-        // Why a video was left out, which the count of skipped files does not say.
-        String[] refused = {null};
-        try {
-            spool = new ShareSpool(new File(activity.getCacheDir(), "shared"));
-            for (Later one : found) {
-                if (disposed || watch != null && watch.cancelled()) break;
-                if (one == null) continue;
-                Described file = one.file;
-                boolean large = file.size > AttachmentInput.LIMIT;
-                if (one.video) {
-                    try {
-                        Bitmap[] first = new Bitmap[1];
-                        String said = videos.expected(one.uri, file.size, encrypted, watch, first);
-                        items.add(new BatchConfirm.Item(-1, VideoRules.name(file.title), VideoRules.MP4, -1, true,
-                                first[0], one, said));
-                    } catch (VideoRules.Refused no) {
-                        refused[0] = no.getMessage();
-                    } catch (Exception | OutOfMemoryError unreadable) {
-                        // Left out, and the confirm says so.
-                    }
-                    continue;
-                }
-                if (large && file.size > LargePick.readable(file.mime, limit)) continue;
-                if (large && !LargePicture.takes(file.mime, file.size)) {
-                    // Cleaned when it is copied, which is after the question, so it is warned about here.
-                    items.add(new BatchConfirm.Item(-1, file.title, file.mime, file.size, false, null, one, null));
-                    continue;
-                }
-                byte[] raw = null;
-                try {
-                    String title = file.title, mime = file.mime, note = null;
-                    boolean clean = true;
-                    if (large) {
-                        LargePick pick = readLarge(one.uri, file, LargePick.readable(file.mime, limit), false, watch);
-                        raw = pick.picture;
-                        title = pick.name;
-                        mime = pick.mime;
-                        note = "Made smaller from "
-                                + android.text.format.Formatter.formatFileSize(activity, pick.original);
-                    } else {
-                        Opened read = reader.read(one.uri);
-                        raw = read.raw;
-                        title = read.title;
-                        mime = read.mime;
-                        clean = read.clean;
-                    }
-                    // Also tells now, and not in the middle of sending, that a picture or video cannot be read.
-                    Encoded source = encode(raw, title, mime, false, false, false);
-                    Bitmap preview = source.preview;
-                    if (preview != null) {
-                        int edge = Math.max(preview.getWidth(), preview.getHeight());
-                        if (edge > 96) preview = Bitmap.createScaledBitmap(preview,
-                                Math.max(1, preview.getWidth() * 96 / edge), Math.max(1, preview.getHeight() * 96 / edge), true);
-                    }
-                    spool.add(raw);
-                    items.add(new BatchConfirm.Item(spool.count() - 1, title, mime, raw.length, clean, preview, null,
-                            note, PhotoQuality.offered(source.file)));
-                } catch (Exception | OutOfMemoryError unreadable) {
-                    // Left out, and the confirm says so.
-                } finally {
-                    if (raw != null) Arrays.fill(raw, (byte)0);
-                }
-            }
-        } catch (IOException full) { /* Told below. */ }
-        ShareSpool kept = spool;
-        activity.runOnUiThread(() -> {
-            if (watch != null) prepared(watch);
-            if (refused[0] != null && !disposed) note(refused[0]);
-            Runnable drop = () -> { if (kept != null) later(kept::close); };
-            boolean usable = !disposed && !activity.isFinishing() && !activity.isDestroyed() && bar.holds(thread, opened);
-            if (watch != null && watch.cancelled()) drop.run();
-            else if (usable && !items.isEmpty()) {
-                Runnable ask = () -> confirmBatch(kept, items, found.size() - items.size(), bar, thread, opened,
-                        encrypted);
-                if (watch == null) ask.run();
-                else whenFree(bar, thread, opened, ask, drop);
-            } else {
-                drop.run();
-                if (usable) note("None of these files could be opened. Each can be up to " + sendLimit(encrypted) + ".");
+    private List<MediaSends.Item> items(List<Uri> chosen, boolean sticker) {
+        List<MediaSends.Item> items = new ArrayList<>(chosen.size());
+        for (Uri uri : chosen) {
+            MediaSends.Item item = new MediaSends.Item(uri);
+            item.sticker = sticker;
+            item.asVideo = targetMedia;
+            items.add(item);
+        }
+        return items;
+    }
+
+    private static final String NOT_NOW = "This chat can\u2019t take it right now";
+
+    private final HeldRow.Host holding = new HeldRow.Host() {
+        @Override public List<MediaSends.Item> held(String thread) { return MediaSends.of(activity).held(account, thread); }
+
+        @Override public String send(String thread, List<MediaSends.Item> items, String words) {
+            String caption = ShareInput.caption(words);
+            if (caption == null) { note("Please shorten this caption."); return null; }
+            String left = MediaSends.of(activity).send(composerBar, thread, items, caption, null);
+            if (left == null) note(NOT_NOW);
+            else items.clear();
+            return left;
+        }
+
+        @Override public void open(String thread, MediaSends.Item item) { WebChatTools.this.open(thread, item); }
+    };
+
+    /** One of the files above the message box over the whole screen. */
+    private void open(String thread, MediaSends.Item item) {
+        NativeSendBar bar = composerBar;
+        List<MediaSends.Item> held = MediaSends.of(activity).held(account, thread);
+        if (gone() || preview != null || bar == null || !bar.shows(thread) || !held.contains(item)) return;
+        bar.hideKeyboard();
+        preview = new SendPreview(activity, palette, MediaSends.of(activity), held, item, bar.encrypted(), new SendPreview.Host() {
+            @Override public void send() { bar.sendNow(); }
+            @Override public void edit(MediaSends.Item chosen) { editPhoto(chosen, thread); }
+            @Override public void changed() { heldRow.refresh(); }
+            @Override public void closed(String words) {
+                preview = null;
+                if (bar.shows(thread)) bar.words(words);
+                heldRow.refresh();
             }
         });
-    }
-
-    private void confirmBatch(ShareSpool spool, List<BatchConfirm.Item> items, int skipped, NativeSendBar bar,
-            String thread, long opened, boolean encrypted) {
-        AlertDialog[] shown = new AlertDialog[1];
-        BatchConfirm content = new BatchConfirm(activity, palette, items, encrypted, skipped,
-                LargeAttachment.limit(encrypted), left -> {
-            if (left == 0) shown[0].dismiss();
-            else shown[0].setTitle(BatchConfirm.title(left, encrypted));
-        });
-        AlertDialog choice = new ChatQuestion(activity).setTitle(BatchConfirm.title(items.size(), encrypted))
-                .setView(content.view()).setNegativeButton("Cancel", null).setPositiveButton("Send", null).create();
-        shown[0] = choice;
-        boolean[] pressed = {false};
-        choice.setOnShowListener(d -> choice.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String words = content.words();
-            if (words == null || pressed[0]) return;
-            if (batch != null || !bar.acceptsFile(thread, opened)) {
-                note("Nothing was queued. Wait for the last send to finish.");
-                if (!bar.holds(thread, opened)) choice.dismiss();
-                return;
-            }
-            pressed[0] = true;
-            choice.dismiss();
-            sendBatch(spool, content.kept(), words, content.captioned(), bar, thread, opened, encrypted, content.hd());
-        }));
-        choice.setOnDismissListener(d -> {
-            if (!pressed[0]) later(spool::close);
-            if (dialog == choice) dialog = null;
-        });
-        show(choice);
-    }
-
-    private void sendBatch(ShareSpool spool, List<BatchConfirm.Item> items, String words, int captioned,
-            NativeSendBar bar, String thread, long opened, boolean encrypted, boolean hd) {
-        List<String> names = new ArrayList<>(items.size());
-        boolean large = false;
-        for (BatchConfirm.Item item : items) {
-            names.add(item.name);
-            large |= item.later != null;
-        }
-        batch = new FileBatch(new FileBatch.Chat() {
-            public boolean open() { return !disposed && bar.holds(thread, opened); }
-            public boolean ready() { return bar.acceptsFile(thread, opened); }
-            public long send(NativeSendFlow.File file) {
-                batchSession = handle();
-                return bar.sendNumbered(thread, opened, file);
-            }
-            public NativeSendFlow.Outcome outcome(long request) { return bar.outcome(request); }
-            public boolean live() { return bar.live(); }
-        }, new FileBatch.Files() {
-            private String why;
-
-            @Override public String why(int index) { return why; }
-
-            @Override public void prepare(int index, Consumer<NativeSendFlow.File> done) {
-                BatchConfirm.Item item = items.get(index);
-                why = null;
-                if (item.later != null) {
-                    Later one = (Later) item.later;
-                    LargeAttachment.Watch watch = batchWatch = new LargeAttachment.Watch();
-                    if (one.video) {
-                        videos.turn(one.uri, one.file.title, one.file.size, encrypted, watch, (made, told) -> {
-                            if (batchWatch == watch) batchWatch = null;
-                            why = told == null ? null : told + ".";
-                            done.accept(made);
-                        });
-                        return;
-                    }
-                    try {
-                        copies.execute(() -> {
-                            NativeSendFlow.File made = null;
-                            String refusal = null;
-                            try {
-                                LargePick pick = readLarge(one.uri, one.file, LargeAttachment.limit(encrypted),
-                                        encrypted, watch);
-                                made = diskForm(pick.name, pick.mime, pick.held, encrypted);
-                            } catch (Exception | LinkageError | OutOfMemoryError failed) {
-                                refusal = LargePick.refusal(failed, LargeAttachment.limit(encrypted));
-                                if (refusal == null) refusal = "Cancelled";
-                            }
-                            NativeSendFlow.File ready = made;
-                            String told = refusal;
-                            activity.runOnUiThread(() -> {
-                                if (batchWatch == watch) batchWatch = null;
-                                why = told == null ? null : told + ".";
-                                done.accept(ready);
-                            });
-                        });
-                    } catch (RejectedExecutionException closing) { done.accept(null); }
-                    return;
-                }
-                try {
-                    files.execute(() -> {
-                        byte[] raw = null;
-                        NativeSendFlow.File made = null;
-                        try {
-                            raw = spool.read(item.position);
-                            made = item.quality && !hd ? standardPhoto(raw, item.name, item.mime, encrypted)
-                                    : encode(raw, item.name, item.mime, encrypted, false, false).file;
-                        } catch (Exception | LinkageError | OutOfMemoryError failed) { /* Reported as no file. */ }
-                        if (raw != null && (made == null || made.bytes != raw)) Arrays.fill(raw, (byte)0);
-                        NativeSendFlow.File ready = made;
-                        activity.runOnUiThread(() -> done.accept(ready));
-                    });
-                } catch (RejectedExecutionException closing) { done.accept(null); }
-            }
-        }, items.size(), words, captioned, () -> batchEnded(spool, names));
-        note("Sending " + items.size() + " files one at a time. Stay in this chat.");
-        if (large) batchBox(items);
-        batchTick = new Runnable() {
-            @Override public void run() {
-                FileBatch sending = batch;
-                if (sending == null) return;
-                // Reads how the last request ended, which also frees the composer for the next.
-                bar.refresh();
-                sending.step();
-                if (batch == sending) voiceTick.postDelayed(this, 300);
-                if (batch == sending) batchProgress(items);
-            }
-        };
-        batchTick.run();
-    }
-
-    /** For a batch with large files: which one has its turn, and the ways to give one or all up. */
-    private void batchBox(List<BatchConfirm.Item> items) {
-        AlertDialog box = new ChatQuestion(activity).setTitle("Sending files").setMessage("Preparing\u2026")
-                .setNegativeButton("Stop all", null).setNeutralButton("Cancel this file", null)
-                .setPositiveButton("Hide", null).create();
-        box.setOnShowListener(d -> {
-            box.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
-                if (batch != null) batch.halt();
-                cancelCurrent();
-                box.dismiss();
-            });
-            box.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> cancelCurrent());
-        });
-        box.setOnDismissListener(d -> { if (batchDialog == box) batchDialog = null; });
-        batchDialog = box;
-        box.show();
-    }
-
-    private void cancelCurrent() {
-        if (batchWatch != null) batchWatch.cancel();
-        if (batch != null && batch.request() != 0) NativeMedia.cancelUpload(batchSession, batch.request());
-    }
-
-    private void batchProgress(List<BatchConfirm.Item> items) {
-        AlertDialog box = batchDialog;
-        if (box == null || batch == null || batch.index() >= items.size()) return;
-        boolean large = items.get(batch.index()).later != null;
-        String line = "File " + (batch.index() + 1) + " of " + items.size() + ": ";
-        LargeAttachment.Watch watch = batchWatch;
-        if (watch != null && watch.percent >= 0) {
-            line += "making smaller\u2026 " + watch.percent + "%";
-        } else if (watch != null) {
-            String copied = MediaProgress.line(watch.progress());
-            line += "preparing\u2026" + (copied == null ? "" : " " + copied);
-        } else {
-            long[] sent = batch.request() == 0 ? null : NativeMedia.uploadProgress(batchSession, batch.request());
-            String uploaded = MediaProgress.line(sent);
-            line += "sending\u2026" + (uploaded == null ? "" : " " + uploaded);
-        }
-        box.setMessage(line);
-        Button cancel = box.getButton(AlertDialog.BUTTON_NEUTRAL);
-        // One that goes from memory cannot be taken back.
-        if (cancel != null) cancel.setEnabled(large);
-    }
-
-    /** The form of a large file that is sent from disk. Takes over what {@code pick} holds. Worker only. */
-    private NativeSendFlow.File diskForm(String name, String mime, MediaData data, boolean encrypted)
-            throws IOException {
-        return diskForm(name, mime, data, encrypted, null);
-    }
-
-    /** {@code preview}, when given, gets the first picture of a video. */
-    NativeSendFlow.File diskForm(String name, String mime, MediaData data, boolean encrypted, Bitmap[] preview)
-            throws IOException {
-        boolean made = false;
-        try {
-            Movie movie = "video/mp4".equals(mime) ? movie(ChatPlayer.source(data)) : null;
-            byte[] thumbnail = encrypted && movie != null && movie.preview != null
-                    ? GifTranscoder.still(movie.preview) : new byte[0];
-            NativeSendFlow.File file = new NativeSendFlow.File(name, mime, data,
-                    movie == null ? 0 : movie.width, movie == null ? 0 : movie.height, thumbnail);
-            if (preview != null && movie != null) preview[0] = movie.preview;
-            made = true;
-            return file;
-        } finally {
-            if (!made) data.release();
-        }
-    }
-
-    private void batchEnded(ShareSpool spool, List<String> names) {
-        FileBatch ended = batch;
-        batch = null;
-        voiceTick.removeCallbacks(batchTick);
-        if (batchWatch != null) batchWatch.cancel();
-        batchWatch = null;
-        if (batchDialog != null) batchDialog.dismiss();
-        later(spool::close);
-        String report = ended.report(names);
-        if (report == null) return;
-        if (disposed || activity.isFinishing() || activity.isDestroyed()) {
-            Toast.makeText(activity.getApplicationContext(), ended.brief(), Toast.LENGTH_LONG).show();
-            return;
-        }
-        batchReport = new ChatQuestion(activity).setTitle("Not all files were sent").setMessage(report)
-                .setPositiveButton("OK", null).create();
-        batchReport.show();
+        preview.show(bar.words());
     }
 
     /** What is said before a file whose location and camera entries could not all be taken out is sent. */
     static final String METADATA_WARNING = "The original file may include location or other metadata.";
 
-    private static final class Opened {
-        final String title, mime;
-        final byte[] raw;
-        /** Whether {@link MediaCleaner} left nothing to warn about. */
-        final boolean clean;
-        Opened(String title, String mime, byte[] raw, boolean clean) {
-            this.title = title; this.mime = mime; this.raw = raw; this.clean = clean;
-        }
-    }
-
-    /** {@code read}, or its copy without location and camera entries, which replaces it and wipes it. */
-    private static Opened cleaned(String title, String mime, byte[] read) {
-        byte[] send = read;
-        try {
-            MediaCleaner.Cleaned made = MediaCleaner.clean(read);
-            if (made != null) send = made.bytes;
-            return new Opened(title, mime, send, made != null && made.whole);
-        } finally {
-            if (send != read) Arrays.fill(read, (byte)0);
-        }
-    }
-
-    /**
-     * Reads a whole file from its provider, off the main thread, and takes its location and camera entries out.
-     * Every file from this phone that is sent comes through here. {@code claimed} is a type to fall back on.
-     */
-    private Opened open(Uri uri, String claimed) throws IOException {
-        Described file = describe(uri, claimed);
-        try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
-            if (in == null) throw new IOException();
-            return cleaned(file.title, file.mime, AttachmentInput.read(in, file.size));
-        }
-    }
-
-    /** What a provider says of a file. The size is -1 when it does not. */
-    private static final class Described {
-        final String title, mime;
-        final long size;
-        Described(String title, String mime, long size) {
-            this.title = title; this.mime = mime; this.size = size;
-        }
-    }
-
-    private Described describe(Uri uri, String claimed) {
-        String mime = ShareInput.mime(activity.getContentResolver().getType(uri), claimed), title = "Attachment";
-        long expected = -1;
-        try (Cursor c = activity.getContentResolver().query(uri,
-                new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},null,null,null)) {
-            if (c != null && c.moveToFirst()) {
-                int label = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                int size = c.getColumnIndex(OpenableColumns.SIZE);
-                if (label >= 0 && !c.isNull(label)) title = safeName(c.getString(label));
-                if (size >= 0 && !c.isNull(size)) expected = c.getLong(size);
-            }
-        } catch (RuntimeException unavailable) { expected = -1; }
-        return new Described(title, mime, expected);
-    }
-
     private static String sendLimit(boolean encrypted) {
         return (LargeAttachment.limit(encrypted) / 1_000_000) + " MB";
-    }
-
-    /**
-     * Files worker. Reads one picked file and asks. One too large for memory is copied on a worker of its own.
-     *
-     * @param small reads one that fits in memory
-     * @param after runs once the file has been read, or will not be
-     */
-    private void one(Uri uri, Source small, NativeSendBar bar, String thread, long opened, boolean encrypted,
-            boolean sticker, boolean asVideo, Runnable after) {
-        boolean handedOn = false;
-        try {
-            Described file = describe(uri, null);
-            if (!sticker && videos.wants(uri, file.mime, file.title, file.size, encrypted, asVideo)) {
-                handedOn = true;
-                videos.one(uri, file.title, file.size, bar, thread, opened, encrypted, after);
-                return;
-            }
-            // A sticker is never made smaller or sent from disk.
-            if (sticker || file.size <= AttachmentInput.LIMIT) {
-                prepare(small, bar, thread, opened, encrypted, sticker);
-                return;
-            }
-            handedOn = true;
-            activity.runOnUiThread(() -> copyLarge(uri, file, bar, thread, opened, encrypted, after));
-        } finally {
-            if (!handedOn) after.run();
-        }
-    }
-
-    /** Main thread. Shows how far the copy is, with a way to give it up, and asks when it is made. */
-    private void copyLarge(Uri uri, Described file, NativeSendBar bar, String thread, long opened, boolean encrypted,
-            Runnable after) {
-        if (disposed || activity.isFinishing() || activity.isDestroyed()) {
-            after.run();
-            return;
-        }
-        LargeAttachment.Watch watch = preparingBox();
-        long limit = LargePick.readable(file.mime, LargeAttachment.limit(encrypted));
-        try {
-            copies.execute(() -> {
-                LargePick pick = null;
-                Encoded made = null;
-                Movie movie = null;
-                Throwable failure = null;
-                try {
-                    pick = readLarge(uri, file, limit, encrypted, watch);
-                    if (pick.picture != null)
-                        made = encode(pick.picture, pick.name, pick.mime, encrypted, false, false);
-                    else if ("video/mp4".equals(pick.mime)) movie = movie(ChatPlayer.source(pick.held));
-                } catch (Exception | LinkageError | OutOfMemoryError failed) {
-                    failure = failed;
-                } finally {
-                    after.run();
-                }
-                LargePick ready = pick;
-                Encoded encoded = made;
-                Movie shown = movie;
-                byte[] thumbnail = failure == null && encrypted && shown != null && shown.preview != null
-                        ? GifTranscoder.still(shown.preview) : new byte[0];
-                String refusal = failure == null ? null : LargePick.refusal(failure, limit);
-                boolean failed = failure != null;
-                activity.runOnUiThread(() -> {
-                    prepared(watch);
-                    Runnable drop = () -> {
-                        if (ready == null) return;
-                        if (ready.held != null) ready.held.release();
-                        if (ready.picture != null) Arrays.fill(ready.picture, (byte) 0);
-                        Arrays.fill(thumbnail, (byte) 0);
-                        if (encoded != null) Arrays.fill(encoded.file.thumbnail, (byte) 0);
-                    };
-                    if (failed || watch.cancelled()) {
-                        drop.run();
-                        if (refusal != null && !watch.cancelled()) note(refusal);
-                        return;
-                    }
-                    whenFree(bar, thread, opened, () -> {
-                        if (ready.held == null) {
-                            confirm(new Opened(ready.name, ready.mime, ready.picture, true), encoded, bar, thread,
-                                    opened, encrypted, false, null, ready.smaller(
-                                            android.text.format.Formatter.formatFileSize(activity, ready.original)));
-                        } else {
-                            NativeSendFlow.File large = new NativeSendFlow.File(ready.name, ready.mime, ready.held,
-                                    shown == null ? 0 : shown.width, shown == null ? 0 : shown.height, thumbnail);
-                            confirmLarge(large, shown == null ? null : shown.preview, ready.clean, bar, thread,
-                                    opened, encrypted);
-                        }
-                    }, drop);
-                });
-            });
-        } catch (RejectedExecutionException closing) {
-            prepared(watch);
-            after.run();
-        }
-    }
-
-    /** Worker only. One large picked file, copied and, for a picture, made smaller. */
-    private LargePick readLarge(Uri uri, Described file, long limit, boolean sealed, LargeAttachment.Watch watch)
-            throws IOException {
-        try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
-            if (in == null) throw new IOException();
-            return LargePick.read(in, file.size, file.title, file.mime, MediaFiles.in(activity.getNoBackupFilesDir()),
-                    limit, sealed, PictureCodec.ANDROID, watch);
-        }
     }
 
     /** The box for one copy. Hiding it leaves the copy running; Cancel and Back give it up. */
@@ -3465,336 +2979,6 @@ final class WebChatTools implements NativeInboxView.Features {
     void prepared(LargeAttachment.Watch watch) {
         AlertDialog box = preparing.remove(watch);
         if (box != null && box.isShowing() && !activity.isDestroyed()) box.dismiss();
-    }
-
-    /**
-     * Asks once nothing else is on screen or on its way, so that a question that is being read is not replaced.
-     * {@code drop} runs instead when the chat was left or can no longer take a file.
-     */
-    void whenFree(NativeSendBar bar, String thread, long generation, Runnable ask, Runnable drop) {
-        boolean gone = disposed || activity.isFinishing() || activity.isDestroyed()
-                || bar.generation() != generation;
-        boolean wait = !gone && (dialog != null && dialog.isShowing() || batch != null
-                || bar.awaiting(thread, generation));
-        if (wait) voiceTick.postDelayed(() -> whenFree(bar, thread, generation, ask, drop), 300);
-        else if (!gone && bar.acceptsFile(thread, generation)) ask.run();
-        else {
-            drop.run();
-            if (!disposed) note("Nothing was sent. This chat can\u2019t take the file now.");
-        }
-    }
-
-    private void prepare(Source source, NativeSendBar bar, String thread, long generation, boolean encrypted,
-            boolean sticker) {
-        byte[] pending = null;
-        byte[] pendingThumbnail = null;
-        try {
-            if (disposed) return;
-            final Opened opened = source.read();
-            final byte[] raw = opened.raw;
-            pending = raw;
-            if (sticker && !"image/webp".equals(opened.mime)) throw new IOException();
-            if (sticker && !StickerTray.isWebp(raw)) throw new IOException();
-            boolean converting = encrypted && !sticker && GifTranscoder.isGif(raw);
-            if (converting) activity.runOnUiThread(() -> note("Converting GIF…"));
-            final Encoded made;
-            try { made = encode(raw, opened.title, opened.mime, encrypted, sticker, false); }
-            finally { if (converting) Arrays.fill(raw,(byte)0); }
-            pending = made.file.bytes;
-            pendingThumbnail = made.file.thumbnail;
-            activity.runOnUiThread(() -> confirm(opened, made, bar, thread, generation, encrypted, sticker, null, null));
-            pending = pendingThumbnail = null; // The confirmation now owns both buffers.
-        } catch (GifTranscoder.Failure refused) {
-            String reason = refused.getMessage();
-            activity.runOnUiThread(() -> note(reason == null ? "Could not convert this GIF" : reason));
-        } catch (OutOfMemoryError exhausted) {
-            activity.runOnUiThread(() -> note("Not enough memory to open this file"));
-        } catch (Exception failed) {
-            activity.runOnUiThread(() -> note(sticker ? "Choose a readable WebP image up to 8 MB"
-                    : "Choose a readable file up to " + sendLimit(encrypted)));
-        } finally {
-            if (pending != null) Arrays.fill(pending,(byte)0);
-            if (pendingThumbnail != null) Arrays.fill(pendingThumbnail,(byte)0);
-        }
-    }
-
-    /**
-     * Asks before one file goes. Takes over its buffers. A photo can be edited first; {@code draft} is set once
-     * it was in the editor, and {@code scaled} says when the edited picture is smaller than the file's.
-     */
-    private void confirm(Opened opened, Encoded made, NativeSendBar bar, String thread, long generation,
-            boolean encrypted, boolean sticker, PhotoDraft draft, String scaled) {
-        final NativeSendFlow.File file = made.file;
-        final boolean gif = file.gif;
-        final byte[] data = file.bytes;
-        if (disposed || activity.isFinishing() || activity.isDestroyed() || !bar.acceptsFile(thread, generation)) {
-            Arrays.fill(data,(byte)0);
-            Arrays.fill(file.thumbnail,(byte)0);
-            return;
-        }
-        AlertDialog.Builder confirm = new ChatQuestion(activity)
-                .setTitle(encrypted ? (sticker ? "Send sticker?" : "Send attachment?")
-                        : (sticker ? "Send WebP image without end-to-end encryption?" : "Send without end-to-end encryption?"))
-                .setMessage(file.name + " · " + android.text.format.Formatter.formatFileSize(activity,data.length)
-                        + (scaled == null ? "" : "\n" + scaled)
-                        + (gif ? "\nThe GIF is converted to a short looping video. Its first frame is shown."
-                                : opened.clean ? "" : "\n" + METADATA_WARNING));
-        LinearLayout content = new LinearLayout(activity);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(16), 0, dp(16), dp(4));
-        if (made.preview != null) {
-            ImageView image = new ImageView(activity);
-            image.setAdjustViewBounds(true);
-            image.setMaxHeight(dp(180));
-            image.setImageBitmap(made.preview);
-            content.addView(image, new LinearLayout.LayoutParams(-1, -2));
-        }
-        PhotoQuality quality = new PhotoQuality(file);
-        android.widget.Switch hd = PhotoQuality.offered(file) ? BatchConfirm.qualitySwitch(activity, palette) : null;
-        if (hd != null) content.addView(hd, new LinearLayout.LayoutParams(-1, -2));
-        EditText caption = !sticker && NativeSendFlow.File.supportsCaption(file.mime)
-                ? ForwardSheet.captionField(activity, null, draft == null ? "" : draft.caption) : null;
-        if (caption != null) content.addView(caption, new LinearLayout.LayoutParams(-1, -2));
-        android.widget.Switch once = onceSwitch(file, encrypted, draft != null && draft.once, content, caption);
-        if (hd != null) {
-            android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
-            scroll.addView(content);
-            confirm.setView(scroll);
-        } else if (content.getChildCount() > 0) confirm.setView(content);
-        boolean editable = !sticker && !gif && PhotoEdit.editable(file.mime, data);
-        if (editable) confirm.setNeutralButton("Edit", null);
-        // Edits are not thrown away by a touch beside the box, and Cancel asks first.
-        boolean edited = draft != null && draft.changed();
-        AlertDialog choice = confirm.setNegativeButton("Cancel",null).setPositiveButton("Send", null).create();
-        boolean[] kept = {false};
-        choice.setOnShowListener(d -> {
-            if (hd != null) {
-                Runnable update = () -> {
-                    NativeSendFlow.File selected = quality.selected();
-                    choice.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(selected != null);
-                    if (selected == null) {
-                        choice.setMessage(quality.busy() ? "Preparing photo…"
-                                : "Couldn’t prepare this photo. Choose HD quality or try again.");
-                    } else {
-                        choice.setMessage(selected.name + " · "
-                                + android.text.format.Formatter.formatFileSize(activity, selected.bytes.length)
-                                + "\n" + selected.width + " × " + selected.height
-                                + (selected == file && scaled != null ? "\n" + scaled : "")
-                                + (selected == file && !opened.clean ? "\n" + METADATA_WARNING : ""));
-                    }
-                };
-                hd.setOnCheckedChangeListener((toggle, high) -> {
-                    if (draft != null) draft.hd = high;
-                    if (quality.choose(high)) prepareStandard(quality, file, encrypted, choice, update);
-                    update.run();
-                });
-                if (draft != null) hd.setChecked(draft.hd);
-                update.run();
-            }
-            choice.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                String words = ForwardSheet.captionText(caption);
-                NativeSendFlow.File selected = quality.selected();
-                if (words == null || selected == null || kept[0]) return;
-                if (!bar.sendFile(thread, generation,
-                        once != null && once.isChecked() ? selected.once() : selected.withCaption(words))) {
-                    note("Attachment was not queued");
-                    // An edited photo stays here: Edit and Done makes a confirmation for the chat as it is now.
-                    if (edited || bar.acceptsFile(thread, generation)) return;
-                }
-                choice.dismiss();
-            });
-            if (edited) choice.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> discard(choice));
-            if (editable) choice.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
-                if (kept[0]) return;
-                kept[0] = true;
-                PhotoDraft next = draft != null ? draft
-                        : new PhotoDraft(thread, opened.title, opened.mime, opened.clean, data.clone());
-                if (hd != null) next.hd = hd.isChecked();
-                if (caption != null) next.caption = caption.getText().toString();
-                if (once != null) next.once = once.isChecked();
-                if (photo != next) dropPhoto();
-                photo = next;
-                next.enter();
-                choice.dismiss();
-                openEditor(next);
-            });
-        });
-        if (edited) {
-            choice.setCancelable(false);
-            choice.setOnKeyListener((d, key, event) -> {
-                if (key != android.view.KeyEvent.KEYCODE_BACK) return false;
-                if (event.getAction() == android.view.KeyEvent.ACTION_UP) discard(choice);
-                return true;
-            });
-        }
-        choice.setOnDismissListener(d -> {
-            quality.close();
-            Arrays.fill(data,(byte)0);
-            Arrays.fill(file.thumbnail,(byte)0);
-            // Sent, cancelled or replaced by another box: the draft goes with it.
-            if (!kept[0] && draft != null && photo == draft) dropPhoto();
-            if (dialog == choice) dialog = null;
-        });
-        if (draft != null) draft.editing = false;
-        show(choice);
-    }
-
-    /**
-     * The "View once" switch of a question about one photo or video for an encrypted chat, or null where it
-     * is not offered. While it is on there is no caption.
-     */
-    private android.widget.Switch onceSwitch(NativeSendFlow.File file, boolean encrypted, boolean on,
-            LinearLayout content, EditText caption) {
-        if (!encrypted || !file.mayBeOnce()) return null;
-        android.widget.Switch choice = new android.widget.Switch(activity);
-        choice.setText("View once");
-        choice.setTextSize(16);
-        choice.setTextColor(palette.ink);
-        choice.setMinHeight(dp(48));
-        choice.setSaveEnabled(false);
-        choice.setChecked(on);
-        if (caption != null) {
-            caption.setVisibility(on ? View.GONE : View.VISIBLE);
-            choice.setOnCheckedChangeListener((toggle, checked) ->
-                    caption.setVisibility(checked ? View.GONE : View.VISIBLE));
-        }
-        content.addView(choice, new LinearLayout.LayoutParams(-1, -2));
-        return choice;
-    }
-
-    /** Convert only on request. Leaving the question releases the result without ever sending it. */
-    private void prepareStandard(PhotoQuality quality, NativeSendFlow.File file, boolean encrypted,
-            AlertDialog choice, Runnable update) {
-        byte[] copy = null;
-        try {
-            copy = file.bytes.clone();
-            byte[] input = copy;
-            files.execute(() -> {
-                NativeSendFlow.File result = null;
-                try { result = standardPhoto(input, file.name, file.mime, encrypted); }
-                catch (Exception | LinkageError | OutOfMemoryError failed) { /* Keep Send disabled. */ }
-                finally { Arrays.fill(input, (byte) 0); }
-                NativeSendFlow.File made = result;
-                activity.runOnUiThread(() -> {
-                    quality.prepared(made);
-                    if (!gone() && choice.isShowing()) update.run();
-                });
-            });
-        } catch (RejectedExecutionException | OutOfMemoryError refused) {
-            if (copy != null) Arrays.fill(copy, (byte) 0);
-            quality.prepared(null);
-        }
-    }
-
-    /** Worker only. Never fall back to sending the full file after the user chose a smaller one. */
-    private NativeSendFlow.File standardPhoto(byte[] raw, String name, String mime, boolean encrypted)
-            throws Exception {
-        PhotoRender.Made scaled = PhotoRender.standard(raw, mime);
-        if (scaled == null) throw new IOException("Photo did not fit");
-        Opened photo = cleaned(PhotoEdit.name(name, scaled.type), scaled.type, scaled.bytes);
-        try {
-            if (!photo.clean) throw new IOException("Photo metadata could not be removed");
-            Encoded encoded = encode(photo.raw, photo.title, photo.mime, encrypted, false, false);
-            if (encoded.preview != null) encoded.preview.recycle();
-            return encoded.file;
-        } catch (Exception | LinkageError | OutOfMemoryError failed) {
-            Arrays.fill(photo.raw, (byte) 0);
-            throw failed;
-        }
-    }
-
-    /** {@link #confirm} for a file sent from disk. Takes over what {@code file} holds. */
-    private void confirmLarge(NativeSendFlow.File file, Bitmap preview, boolean clean, NativeSendBar bar,
-            String thread, long generation, boolean encrypted) {
-        confirmLarge(file, preview, clean, bar, thread, generation, encrypted, null);
-    }
-
-    /** {@code said} is what was done to the file, when something was. */
-    void confirmLarge(NativeSendFlow.File file, Bitmap preview, boolean clean, NativeSendBar bar,
-            String thread, long generation, boolean encrypted, String said) {
-        Runnable release = () -> {
-            file.large.release();
-            Arrays.fill(file.thumbnail, (byte)0);
-        };
-        if (disposed || activity.isFinishing() || activity.isDestroyed() || !bar.acceptsFile(thread, generation)) {
-            release.run();
-            return;
-        }
-        AlertDialog.Builder confirm = new ChatQuestion(activity)
-                .setTitle(encrypted ? "Send attachment?" : "Send without end-to-end encryption?")
-                .setMessage(file.name + " · "
-                        + android.text.format.Formatter.formatFileSize(activity, file.large.length())
-                        + (said == null ? "" : "\n" + said)
-                        + (clean ? "" : "\n" + METADATA_WARNING));
-        LinearLayout content = new LinearLayout(activity);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(16), 0, dp(16), dp(4));
-        if (preview != null) {
-            ImageView image = new ImageView(activity);
-            image.setAdjustViewBounds(true);
-            image.setMaxHeight(dp(180));
-            image.setImageBitmap(preview);
-            content.addView(image, new LinearLayout.LayoutParams(-1, -2));
-        }
-        EditText caption = NativeSendFlow.File.supportsCaption(file.mime)
-                ? ForwardSheet.captionField(activity, null, "") : null;
-        if (caption != null) content.addView(caption, new LinearLayout.LayoutParams(-1, -2));
-        android.widget.Switch once = onceSwitch(file, encrypted, false, content, caption);
-        if (content.getChildCount() > 0) confirm.setView(content);
-        AlertDialog choice = confirm.setNegativeButton("Cancel", null).setPositiveButton("Send", null).create();
-        choice.setOnShowListener(d -> choice.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String words = ForwardSheet.captionText(caption);
-            if (words == null) return;
-            long session = handle();
-            long request = bar.sendNumbered(thread, generation,
-                    once != null && once.isChecked() ? file.once() : file.withCaption(words));
-            if (request == 0) {
-                note("Attachment was not queued");
-                if (bar.acceptsFile(thread, generation)) return;
-            }
-            choice.dismiss();
-            if (request != 0) uploading(session, request);
-        }));
-        choice.setOnDismissListener(d -> {
-            release.run();
-            if (dialog == choice) dialog = null;
-        });
-        show(choice);
-    }
-
-    /**
-     * How far the upload of a large file is, and the way to give it up. Closing it leaves the upload running;
-     * the composer says how it ended.
-     */
-    private void uploading(long session, long request) {
-        if (uploadDialog != null) uploadDialog.dismiss();
-        if (disposed || activity.isFinishing() || activity.isDestroyed()) return;
-        AlertDialog shown = new ChatQuestion(activity).setTitle("Sending file").setMessage("Preparing…")
-                .setNegativeButton("Cancel send", (d, which) -> NativeMedia.cancelUpload(session, request))
-                .setPositiveButton("Hide", null).create();
-        uploadDialog = shown;
-        shown.setOnDismissListener(d -> { if (uploadDialog == shown) uploadDialog = null; });
-        shown.show();
-        Handler main = new Handler(Looper.getMainLooper());
-        main.post(new Runnable() {
-            @Override public void run() {
-                if (disposed || uploadDialog != shown || !shown.isShowing()) return;
-                long[] progress = NativeMedia.uploadProgress(session, request);
-                if (progress == null) {
-                    shown.dismiss();
-                    return;
-                }
-                if (progress[1] > 0) shown.setMessage((progress[0] + 500_000) / 1_000_000 + " MB of "
-                        + (progress[1] + 500_000) / 1_000_000 + " MB");
-                main.postDelayed(this, 300);
-            }
-        });
-    }
-
-    private void discard(AlertDialog confirm) {
-        askAboutPhoto(new ChatQuestion(activity).setTitle("Discard your changes?")
-                .setNegativeButton("Keep editing", null)
-                .setPositiveButton("Discard", (d, which) -> confirm.dismiss()).create());
     }
 
     // ---- the photo editor -----------------------------------------------------------------------
@@ -3838,93 +3022,37 @@ final class WebChatTools implements NativeInboxView.Features {
             draft.enter();
         }
         editor = new PhotoEditor(activity, palette, draft, preview, new PhotoEditor.Host() {
-            public void done() { present(draft, false); }
-            public void left() { present(draft, true); }
+            public void done() { present(draft); }
+            public void left() { present(draft); }
         });
         editor.show();
     }
 
-    /**
-     * Goes from the editor back to the confirmation, with the photo as it is shown: drawn and cleaned anew when
-     * it was changed, else the picked file byte for byte. On any failure the editor stays with its steps.
-     *
-     * @param leaving the editor was left, so it must be possible to get out without a confirmation
-     */
-    private void present(PhotoDraft draft, boolean leaving) {
-        NativeSendBar bar = composerBar;
-        if (editor == null || photo != draft) return;
-        if (bar == null || !bar.acceptsFile(draft.thread, bar.generation())) {
-            cannotPresent(draft, leaving, CANNOT_TAKE);
+    private void editPhoto(MediaSends.Item item, String thread) {
+        if (item.draft != null) {
+            photo = item.draft;
+            photoItem = item;
+            photo.enter();
+            openEditor(photo);
             return;
         }
-        long generation = bar.generation();
-        boolean encrypted = bar.encrypted();
-        byte[] file = draft.copy();
-        PhotoEdit steps = null;
-        if (draft.changed()) {
-            steps = new PhotoEdit(draft.edit.width, draft.edit.height);
-            steps.restore(draft.edit.snapshot());
-        }
-        PhotoEdit drawing = steps;
-        editor.busy(true);
-        try {
-            files.execute(() -> {
-                Opened opened = null;
-                Encoded made = null;
-                String scaled = null, failure = null;
-                try {
-                    if (drawing == null) opened = new Opened(draft.title, draft.type, file, draft.clean);
-                    else {
-                        PhotoRender.Made drawn = PhotoRender.render(file, draft.type, drawing);
-                        if (drawn == null) failure = "This photo is over 8 MB once edited. Crop it and try again.";
-                        else {
-                            opened = cleaned(PhotoEdit.name(draft.title, drawn.type), drawn.type, drawn.bytes);
-                            if (drawn.scaled) scaled = "Scaled to " + drawn.width + " × " + drawn.height + " to fit.";
-                        }
-                    }
-                    if (opened != null) made = encode(opened.raw, opened.title, opened.mime, encrypted, false, false);
-                } catch (OutOfMemoryError exhausted) {
-                    failure = "Not enough memory to save these edits. Nothing was sent, and your edits are kept.";
-                } catch (Exception | LinkageError failed) {
-                    failure = "These edits could not be saved. Nothing was sent.";
-                }
-                if (opened == null || opened.raw != file) Arrays.fill(file, (byte)0);
-                if (made == null && opened != null) Arrays.fill(opened.raw, (byte)0);
-                Opened ready = opened;
-                Encoded encoded = made;
-                String note = scaled, why = failure;
-                activity.runOnUiThread(() -> {
-                    boolean current = !disposed && photo == draft && editor != null;
-                    if (current && encoded != null && bar == composerBar && bar.acceptsFile(draft.thread, generation)) {
-                        editor.close();
-                        editor = null;
-                        confirm(ready, encoded, bar, draft.thread, generation, encrypted, false, draft, note);
-                        return;
-                    }
-                    if (encoded != null) {
-                        Arrays.fill(encoded.file.bytes, (byte)0);
-                        Arrays.fill(encoded.file.thumbnail, (byte)0);
-                    }
-                    if (!current) return;
-                    editor.busy(false);
-                    cannotPresent(draft, leaving, why != null ? why : CANNOT_TAKE);
-                });
-            });
-        } catch (RejectedExecutionException closing) {
-            Arrays.fill(file, (byte)0);
-            editor.busy(false);
-        }
+        MediaSends.of(activity).draft(item, thread, draft -> {
+            if (draft == null) { note("This photo can\u2019t be edited"); return; }
+            if (gone() || preview == null || item.draft != null) { draft.release(); return; }
+            draft.item = item;
+            item.draft = photo = draft;
+            photoItem = item;
+            openEditor(draft);
+        });
     }
 
-    private static final String CANNOT_TAKE = "This chat can’t take a photo right now. Your edits are kept.";
-
-    /** Says why there is no confirmation. One who was leaving is offered to drop the photo instead. */
-    private void cannotPresent(PhotoDraft draft, boolean leaving, String why) {
-        if (!leaving) editor.say(why);
-        else if (!draft.changed()) dropPhoto();
-        else askAboutPhoto(new ChatQuestion(activity).setTitle("Discard this photo?").setMessage(why)
-                .setNegativeButton("Keep editing", null)
-                .setPositiveButton("Discard", (d, which) -> { if (photo == draft) dropPhoto(); }).create());
+    /** Goes from the editor back to the preview, with the photo as it is shown. After a turn of the phone there is none yet. */
+    private void present(PhotoDraft draft) {
+        if (editor == null || photo != draft) return;
+        MediaSends.Item item = photoItem;
+        leavePhoto(false);
+        if (preview == null) open(draft.thread, item);
+        else preview.redrawn(item);
     }
 
     /** One question about the photo at a time. It goes when the photo or this screen does. */
@@ -3939,127 +3067,48 @@ final class WebChatTools implements NativeInboxView.Features {
         photoQuestion = null;
     }
 
-    /** Takes the editor down and wipes the draft. */
+    /** Gives up what was done to the photo; the file as it was picked stays. */
     private void dropPhoto() {
-        closePhotoQuestion();
-        if (editor != null) editor.close();
-        editor = null;
-        if (photo != null) photo.release();
-        photo = null;
+        PhotoDraft dropped = photo;
+        MediaSends.Item item = photoItem;
+        leavePhoto(false);
+        if (item != null) {
+            item.draft = null;
+            item.look = null;
+            MediaSends.of(activity).look(item, MediaSends.ROW_EDGE, look -> { if (heldRow != null) heldRow.refresh(); });
+        }
+        if (dropped != null) dropped.release();
+        if (preview != null) preview.close();
     }
 
-    /** For a screen that is being made again: the photo in the editor or edited, or null. */
-    PhotoDraft keepPhoto() {
-        if (photo == null || !photo.editing && !photo.changed()) return null;
-        PhotoDraft kept = photo;
-        photo = null;
+    /** Takes the editor and the preview down. The photo stays above the message box, with its edits. */
+    private void leavePhoto() { leavePhoto(true); }
+
+    private void leavePhoto(boolean all) {
         closePhotoQuestion();
         if (editor != null) editor.close();
         editor = null;
+        if (photo != null) photo.editing = false;
+        photo = null;
+        photoItem = null;
+        if (all && preview != null) preview.close();
+    }
+
+    /** For a screen that is being made again: the photo in the editor, or null. */
+    PhotoDraft keepPhoto() {
+        PhotoDraft kept = photo != null && photo.editing ? photo : null;
+        leavePhoto();
         return kept;
     }
 
-    /** Opens the editor on what the screen before left, or wipes it. */
+    /** Opens the editor on what the screen before left. */
     void restorePhoto(PhotoDraft kept) {
         if (disposed || photo != null || activity.isFinishing() || activity.isDestroyed()
-                || MessengerSyncState.signingOut) {
-            kept.release();
-            return;
-        }
+                || MessengerSyncState.signingOut || kept.released()) return;
         photo = kept;
+        photoItem = kept.item;
         openEditor(kept);
     }
-
-    private static final class Encoded {
-        final NativeSendFlow.File file;
-        final Bitmap preview;
-        Encoded(NativeSendFlow.File file, Bitmap preview) { this.file = file; this.preview = preview; }
-    }
-
-    /**
-     * The form of a file one route accepts, with its first frame. Runs off the main thread. {@code raw} is left as
-     * it is, and the result shares it unless a GIF was converted.
-     *
-     * @param loop whether an MP4 plays as a looping GIF
-     */
-    private Encoded encode(byte[] raw, String title, String mime, boolean encrypted, boolean sticker, boolean loop)
-            throws Exception {
-        // Only the encrypted route uses the looping MP4 flag. Plain uploads keep GIF bytes.
-        // The GIF flag is explicit; the mime stays video/mp4 and is never used to infer it.
-        if (!sticker && GifTranscoder.isGif(raw)) {
-            if (encrypted) {
-                GifTranscoder.Result made = GifTranscoder.transcode(activity, raw);
-                return new Encoded(new NativeSendFlow.File(gifName(title), "video/mp4", made.mp4, false, true,
-                        Math.max(0,made.width), Math.max(0,made.height), made.thumbnail), made.preview);
-            }
-            mime = "image/gif";
-        }
-        Bitmap picture = mime.startsWith("image/") ? sample(raw,480) : null;
-        if (mime.startsWith("image/") && picture == null) throw new IOException();
-        BitmapFactory.Options bounds = new BitmapFactory.Options();
-        bounds.inJustDecodeBounds = true;
-        if (picture != null) BitmapFactory.decodeByteArray(raw,0,raw.length,bounds);
-        // The size as shown, like the thumbnail.
-        if (picture != null && ViewerRegion.turned(MediaCleaner.turn(raw))) {
-            int width = bounds.outWidth;
-            bounds.outWidth = bounds.outHeight;
-            bounds.outHeight = width;
-        }
-        if ("video/mp4".equals(mime)) {
-            Movie movie = movie(ChatPlayer.source(raw));
-            bounds.outWidth = movie.width;
-            bounds.outHeight = movie.height;
-            picture = movie.preview;
-        }
-        byte[] thumbnail = !encrypted || picture == null ? new byte[0]
-                : "video/mp4".equals(mime) ? GifTranscoder.still(picture) : GifTranscoder.jpeg(picture);
-        return new Encoded(new NativeSendFlow.File(title,mime,raw,sticker,encrypted && loop && "video/mp4".equals(mime),
-                Math.max(0,bounds.outWidth),Math.max(0,bounds.outHeight),thumbnail), picture);
-    }
-
-    /** A video's size as shown and its first picture. */
-    private static final class Movie {
-        final int width, height;
-        final Bitmap preview;
-        Movie(int width, int height, Bitmap preview) {
-            this.width = width; this.height = height; this.preview = preview;
-        }
-    }
-
-    private static Movie movie(android.media.MediaDataSource source) throws IOException {
-        android.media.MediaMetadataRetriever meta = new android.media.MediaMetadataRetriever();
-        try {
-            meta.setDataSource(source);
-            int[] dimensions = AttachmentExport.videoSize(
-                    Integer.parseInt(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)),
-                    Integer.parseInt(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)),
-                    meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION));
-            return new Movie(dimensions[0], dimensions[1], videoPreview(meta, dimensions[0], dimensions[1]));
-        } finally {
-            try { meta.release(); }
-            catch (Exception ignored) { /* Android 10 and later declare it. */ }
-        }
-    }
-
-    /** "funny.gif" becomes "funny.mp4"; any other name just gets the new extension. */
-    static String gifName(String title) {
-        String base = title.replaceAll("(?i)\\.gif$", "");
-        return safeName(base.equals("Attachment") ? "GIF" : base) + ".mp4";
-    }
-
-    static Bitmap videoPreview(android.media.MediaMetadataRetriever meta, int width, int height) {
-        try {
-            if (Build.VERSION.SDK_INT >= 27) {
-                return meta.getScaledFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 480);
-            }
-            // API 26 has no scaled decode. Avoid allocating a full-resolution large movie frame.
-            if ((long)width * height <= 512 * 512)
-                return meta.getFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-        } catch (RuntimeException | OutOfMemoryError ignored) { }
-        return null;
-    }
-
-    private static String safeName(String value) { return AttachmentExport.cleanName(value); }
 
     /** A selection is valid for one live session. Metadata is resolved on the
      * file worker, and only the selected item is downloaded. */

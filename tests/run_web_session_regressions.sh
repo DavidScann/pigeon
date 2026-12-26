@@ -49,7 +49,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/Mentions.java" "$web_repo/tests/web-session-host/MentionsTest.java" \
     "$web_src/LinkCard.java" "$web_repo/tests/web-session-host/LinkCardTest.java" \
     "$web_src/MediaCleaner.java" "$web_repo/tests/web-session-host/MediaCleanerTest.java" \
-    "$web_src/FileBatch.java" "$web_repo/tests/web-session-host/FileBatchTest.java" "$web_src/BatchConfirm.java" \
+    "$web_src/SendQueue.java" "$web_repo/tests/web-session-host/SendQueueTest.java" "$web_src/MediaSends.java" "$web_src/MediaForms.java" "$web_src/SendPreview.java" "$web_src/HeldRow.java" "$web_src/SendRing.java" \
     "$web_src/HoldToRecord.java" "$web_repo/tests/web-session-host/HoldToRecordTest.java" \
     "$web_src/HoldToSize.java" "$web_repo/tests/web-session-host/HoldToSizeTest.java" \
     "$web_src/VoiceRecorder.java" "$web_src/CameraCapture.java" "$web_src/CaptureProvider.java" \
@@ -162,7 +162,7 @@ queue StickerRecentsTest
 queue ChatMediaTest
 queue EmojiTextTest
 queue MediaCleanerTest
-queue FileBatchTest
+queue SendQueueTest
 queue HoldToRecordTest
 queue HoldToSizeTest
 queue VoiceRecorderTest

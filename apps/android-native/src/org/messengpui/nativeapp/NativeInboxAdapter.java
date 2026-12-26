@@ -18,8 +18,10 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.widget.AbsListView;
 import android.widget.BaseAdapter;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -1700,8 +1702,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             case ONCE_VIDEO: return NativeInbox.Message.placeholder(NativeInbox.KIND_ONCE_VIDEO);
             default: kind = NativeInbox.KIND_DOCUMENT;
         }
-        String line = NativeInbox.Message.sentLine(kind, "You");
-        // An audio file has no sentence of its own.
+        String line = row.unsent() ? null : NativeInbox.Message.sentLine(kind, "You");
+        // An audio file has no sentence of its own, and what never left was not sent.
         if (line == null) line = NativeInbox.Message.placeholder(kind);
         return row.words.isEmpty() ? line : line + "\n" + row.words;
     }
@@ -1718,8 +1720,16 @@ final class NativeInboxAdapter extends BaseAdapter {
         final TextView quote = new TextView(context);
         final TextView body = new TextView(context);
         final ThemedBubble bubble = new ThemedBubble();
-        /** A sticker on its way shows itself instead. */
+        /** A sticker, photo or video on its way shows itself instead, with how far it is over it. */
         final ImageView picture = new ImageView(context);
+        final SendRing ring = new SendRing(context);
+        final FrameLayout frame = new FrameLayout(context);
+        /** The same in words, for a file without a picture. */
+        final TextView under = new TextView(context) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+        };
+        private NativeSendFlow.Waiting shown;
+        private final Runnable tell = this::tell;
         final StateMark mark = new StateMark(context);
         final TextView failed = new TextView(context);
 
@@ -1756,14 +1766,25 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setBackground(bubble);
             body.setPadding(dp(12), dp(8), dp(12), dp(8));
             body.setMaxWidth(dp(304));
+            frame.addView(picture, new FrameLayout.LayoutParams(-1, -1));
+            frame.addView(ring, new FrameLayout.LayoutParams(dp(SendRing.SIZE_DP), dp(SendRing.SIZE_DP), Gravity.CENTER));
+            container.addView(frame, new LinearLayout.LayoutParams(dp(STICKER_DP), dp(STICKER_DP)));
             container.addView(body, new LinearLayout.LayoutParams(-2, -2));
-            container.addView(picture, new LinearLayout.LayoutParams(dp(STICKER_DP), dp(STICKER_DP)));
+            under.setTextSize(12);
+            under.setTextColor(palette.muted);
+            under.setGravity(Gravity.CENTER_VERTICAL);
+            under.setMinHeight(dp(48));
+            under.setPadding(dp(12), 0, dp(4), 0);
+            under.setOnClickListener(view -> {
+                if (shown != null && shown.trip != null && shown.trip.stoppable()) shown.trip.stop();
+            });
             container.addView(mark, underneath());
             failed.setText(UNSENT);
             failed.setTextSize(14);
             failed.setTextColor(palette.danger);
             failed.setPadding(0, dp(4), dp(4), dp(4));
             container.addView(failed, new LinearLayout.LayoutParams(-2, -2));
+            container.addView(under, new LinearLayout.LayoutParams(-2, -2));
             container.setTag(this);
         }
 
@@ -1799,9 +1820,17 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setText(said);
             body.setContentDescription("You. " + said + (row.unsure() ? ". " + UNSURE : row.unsent() ? ". " + UNSENT
                     : row.confirmed() ? ". Sent" : ". Sending"));
-            boolean drawn = row.picture instanceof Drawable;
-            body.setVisibility(drawn ? View.GONE : View.VISIBLE);
-            picture.setVisibility(drawn ? View.VISIBLE : View.GONE);
+            boolean drawn = row.picture instanceof Drawable, file = drawn && row.thing != NativeSendFlow.Thing.STICKER;
+            boolean captioned = file && !row.words.isEmpty();
+            if (captioned) body.setText(row.words);
+            body.setVisibility(drawn && !captioned ? View.GONE : View.VISIBLE);
+            frame.setVisibility(drawn ? View.VISIBLE : View.GONE);
+            if (drawn) size((Drawable) row.picture, file, captioned);
+            boolean going = row.trip != null && !row.unsent() && !row.confirmed();
+            ring.show(file && (going || row.thing == NativeSendFlow.Thing.VIDEO) ? row : null, going);
+            shown = going && !drawn ? row : null;
+            under.setVisibility(View.GONE);
+            tell();
             if (picture.getDrawable() != row.picture) {
                 picture.setImageDrawable(drawn ? (Drawable) row.picture : null);
                 if (picture.getDrawable() instanceof Animatable && ValueAnimator.areAnimatorsEnabled())
@@ -1814,13 +1843,50 @@ final class NativeInboxAdapter extends BaseAdapter {
             failed.setText(row.unsure() ? UNSURE : UNSENT);
             failed.setVisibility(row.unsent() ? View.VISIBLE : View.GONE);
             View.OnClickListener choose = row.unsent() ? view -> unsent.accept(row) : null;
-            for (View part : new View[] {body, failed}) {
+            for (View part : new View[] {body, picture, failed}) {
                 part.setOnClickListener(choose);
                 part.setClickable(choose != null);
             }
             date.setTextColor(onGround(palette.subtle));
             identity.setTextColor(onGround(palette.muted));
             dressQuote(quote);
+        }
+
+        /** As large and as round as the saved message will be. */
+        private void size(Drawable drawn, boolean file, boolean captioned) {
+            int side = dp(STICKER_DP);
+            int[] box = !file ? new int[] {side, side} : ScreenParts.box(drawn.getIntrinsicWidth(), drawn.getIntrinsicHeight(),
+                    Math.min(dp(260), context.getResources().getDisplayMetrics().widthPixels * 7 / 10), dp(320), dp(56),
+                    new int[] {4, 3});
+            LinearLayout.LayoutParams place = (LinearLayout.LayoutParams) frame.getLayoutParams();
+            place.width = box[0];
+            place.height = box[1];
+            place.bottomMargin = captioned ? dp(4) : 0;
+            frame.setLayoutParams(place);
+            picture.setScaleType(file ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER);
+            frame.setOutlineProvider(new ViewOutlineProvider() {
+                @Override public void getOutline(View view, android.graphics.Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(14));
+                }
+            });
+            frame.setClipToOutline(file);
+        }
+
+        /** Says how far a file without a picture is, once it takes long enough to be worth saying. */
+        private void tell() {
+            under.removeCallbacks(tell);
+            NativeSendFlow.Waiting now = shown;
+            if (now == null) return;
+            long wait = now.sentAtMs + SendRing.QUIET_MS - System.currentTimeMillis();
+            if (wait <= 0) {
+                float part = now.trip.done();
+                String words = (part < 0 ? "Sending\u2026" : "Sending\u2026 " + (int) (part * 100) + "%")
+                        + (now.trip.stoppable() ? " \u00b7 Cancel" : "");
+                if (!words.contentEquals(under.getText())) under.setText(words);
+                under.setTextColor(onGround(palette.muted));
+                under.setVisibility(View.VISIBLE);
+            }
+            if (wait > 0 || container.isAttachedToWindow()) under.postDelayed(tell, wait > 0 ? Math.min(wait, SendRing.QUIET_MS) : 250);
         }
     }
 

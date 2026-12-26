@@ -1,7 +1,6 @@
 package org.messengpui.nativeapp;
 
-import android.app.Activity;
-import android.database.Cursor;
+import android.content.Context;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Debug;
@@ -21,11 +20,11 @@ import java.util.concurrent.RejectedExecutionException;
 final class VideoFlow {
     private static final String TAG = "VideoMake";
 
-    private final Activity activity;
+    private final Context context;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final VideoMaker maker = new VideoMaker(() -> Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT));
 
-    VideoFlow(Activity activity) { this.activity = activity; }
+    VideoFlow(Context context) { this.context = context; }
 
     /** Whether this Android can be asked to bring high dynamic range to normal colour. */
     static boolean toneMaps() { return Build.VERSION.SDK_INT >= 31; }
@@ -40,24 +39,30 @@ final class VideoFlow {
     /** What is queued still runs, and finds its watch cancelled. */
     void shutdown() { worker.shutdown(); }
 
-    private MediaFiles files() { return MediaFiles.in(activity.getNoBackupFilesDir()); }
+    private MediaFiles files() { return MediaFiles.in(context.getNoBackupFilesDir()); }
 
     /** Off the main thread. {@code stated}, or for a video whose provider states no size, the open file's. */
     long size(Uri uri, String mime, String name, long stated) {
         if (stated >= 0 || !VideoRules.isVideo(mime, name)) return stated;
-        try (ParcelFileDescriptor open = activity.getContentResolver().openFileDescriptor(uri, "r")) {
+        try (ParcelFileDescriptor open = context.getContentResolver().openFileDescriptor(uri, "r")) {
             return open == null ? -1 : open.getStatSize();
         } catch (IOException | RuntimeException unknown) { return -1; }
     }
 
+    /** Off the main thread. Whether this file, for a chat of this kind, is converted. */
+    boolean wants(Uri uri, MediaForms.Described file, boolean encrypted, boolean asVideo) {
+        return VideoRules.wants(file.mime, file.title, size(uri, file.mime, file.title, file.size),
+                LargeAttachment.limit(encrypted), asVideo);
+    }
+
     /** Off the main thread. */
     VideoInput open(Uri uri, long stated, LargeAttachment.Watch watch) throws IOException {
-        return VideoInput.open(activity.getContentResolver(), uri, stated, files(), watch);
+        return VideoInput.open(context.getContentResolver(), uri, stated, files(), watch);
     }
 
     /** Off the main thread. The source where it lies, or null when {@link #open} has to be asked. */
     VideoInput inPlace(Uri uri) {
-        try { return VideoInput.inPlace(activity.getContentResolver(), uri); }
+        try { return VideoInput.inPlace(context.getContentResolver(), uri); }
         catch (IOException | RuntimeException unopened) { return null; }
     }
 

@@ -1,15 +1,11 @@
 package org.messengpui.nativeapp;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.format.Formatter;
 import java.io.IOException;
-import java.util.Arrays;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -28,158 +24,6 @@ final class VideoSends {
         this.activity = activity;
         this.tools = tools;
         flow = new VideoFlow(activity);
-    }
-
-    /** Off the main thread. Whether this file, for a chat of this kind, is converted. */
-    boolean wants(Uri uri, String mime, String name, long stated, boolean encrypted, boolean asVideo) {
-        return VideoRules.wants(mime, name, flow.size(uri, mime, name, stated), LargeAttachment.limit(encrypted),
-                asVideo);
-    }
-
-    /** Ends a conversion whose chat was left, or whose account is signing out. Main thread. */
-    private void whileWanted(LargeAttachment.Watch watch, BooleanSupplier wanted) {
-        main.postDelayed(new Runnable() {
-            @Override public void run() {
-                if (!tools.preparing(watch)) return;
-                if (MessengerSyncState.signingOut || !wanted.getAsBoolean()) watch.cancel();
-                else main.postDelayed(this, 200);
-            }
-        }, 200);
-    }
-
-    // ---- one, picked or recorded -----------------------------------------------------------------
-
-    /**
-     * Worker only. Converts with the box up, then asks.
-     *
-     * <p>A source that can be read where it lies is opened at once and {@code after} run: every recording goes to the
-     * same file, so the next one must not be written over what is still being converted.
-     *
-     * @param after runs once nothing more is read from {@code uri}
-     */
-    void one(Uri uri, String name, long stated, NativeSendBar bar, String thread, long opened, boolean encrypted,
-            Runnable after) {
-        VideoInput early = flow.inPlace(uri);
-        if (early != null) after.run();
-        Runnable rest = early == null ? after : () -> {};
-        activity.runOnUiThread(() -> box(early, uri, name, stated, bar, thread, opened, encrypted, rest));
-    }
-
-    /** Main thread. Takes {@code early} over, the source when it is open already. */
-    private void box(VideoInput early, Uri uri, String name, long stated, NativeSendBar bar, String thread,
-            long opened, boolean encrypted, Runnable after) {
-        if (tools.gone()) {
-            if (early != null) early.close();
-            after.run();
-            return;
-        }
-        LargeAttachment.Watch watch = tools.preparingBox();
-        whileWanted(watch, () -> bar.generation() == opened);
-        long limit = LargeAttachment.limit(encrypted);
-        if (!flow.execute(() -> {
-            NativeSendFlow.File file = null;
-            Bitmap[] preview = new Bitmap[1];
-            String said = null, refusal = null;
-            VideoInput input = null;
-            try {
-                input = early != null ? early : flow.open(uri, stated, watch);
-                VideoMaker.Result made = flow.convert(input, limit, encrypted, watch);
-                // One that was only in another format may weigh as much as before.
-                boolean sameSize = made.data.length() > input.length() * 0.9;
-                said = VideoRules.said(made.repacked || sameSize, made.width, made.height, input.length());
-                file = tools.diskForm(VideoRules.name(name), VideoRules.MP4, made.data, encrypted, preview);
-            } catch (Exception | LinkageError | OutOfMemoryError failed) {
-                refusal = VideoFlow.refusal(failed, limit);
-            }
-            // Nobody else has a recording, so one that cannot be sent is offered to the phone.
-            VideoInput lost = refusal != null && input != null && !watch.cancelled() && CaptureProvider.owns(uri)
-                    && ViewerActions.gallerySupported() ? input : null;
-            if (input != null && lost == null) input.close();
-            after.run();
-            NativeSendFlow.File ready = file;
-            String line = said, why = refusal;
-            activity.runOnUiThread(() -> {
-                tools.prepared(watch);
-                Runnable drop = () -> WebChatTools.wipe(ready);
-                if (ready == null || watch.cancelled()) {
-                    drop.run();
-                    if (lost != null) rescue(lost, why);
-                    else if (why != null && !watch.cancelled()) tools.note(why);
-                    return;
-                }
-                tools.whenFree(bar, thread, opened, () -> tools.confirmLarge(ready, preview[0], true, bar, thread,
-                        opened, encrypted, line), drop);
-            });
-        })) {
-            tools.prepared(watch);
-            if (early != null) early.close();
-            after.run();
-        }
-    }
-
-    /** Main thread. A recording that cannot be sent: kept in the gallery, or thrown away. Takes it over. */
-    private void rescue(VideoInput recording, String why) {
-        if (tools.gone() || MessengerSyncState.signingOut) {
-            tools.later(recording::close);
-            return;
-        }
-        String name = AttachmentExport.of("Video.mp4", VideoRules.MP4).galleryName(System.currentTimeMillis(),
-                java.util.TimeZone.getDefault());
-        boolean[] kept = {false};
-        AlertDialog question = new ChatQuestion(activity).setTitle("Save this recording?")
-                .setMessage(why + ". You can save it to this phone instead.")
-                .setNegativeButton("Discard", null)
-                .setPositiveButton("Save", (dialog, which) -> {
-                    kept[0] = flow.execute(() -> {
-                        boolean saved;
-                        try {
-                            saved = ViewerActions.saveToGallery(activity.getContentResolver(), recording::writeTo,
-                                    name, VideoRules.MP4);
-                        } finally { recording.close(); }
-                        activity.runOnUiThread(() -> tools.note(saved ? "Saved to gallery" : "Could not save to gallery"));
-                    });
-                }).create();
-        question.setCanceledOnTouchOutside(false);
-        question.setOnDismissListener(gone -> { if (!kept[0]) tools.later(recording::close); });
-        question.show();
-    }
-
-    // ---- one of several --------------------------------------------------------------------------
-
-    /**
-     * Off the main thread. The line of a confirm for several files about a video that will be converted at its
-     * turn, or words why it never can be. {@code preview} gets its first picture.
-     */
-    String expected(Uri uri, long stated, boolean encrypted, LargeAttachment.Watch watch, Bitmap[] preview)
-            throws IOException {
-        LargeAttachment.Watch quiet = watch == null ? new LargeAttachment.Watch() : watch;
-        try (VideoInput input = flow.open(uri, stated, quiet)) {
-            VideoRules.Facts facts = flow.facts(input, quiet);
-            String said = VideoRules.expected(facts, VideoRules.plan(facts, LargeAttachment.limit(encrypted),
-                    VideoFlow.toneMaps()).get(0), input.length(), LargeAttachment.limit(encrypted));
-            preview[0] = new AndroidVideo(input).preview();
-            return said;
-        }
-    }
-
-    /** Main thread. Converts a video at its turn in a batch. {@code done} gets the file, or null and why. */
-    void turn(Uri uri, String name, long stated, boolean encrypted, LargeAttachment.Watch watch,
-            java.util.function.BiConsumer<NativeSendFlow.File, String> done) {
-        long limit = LargeAttachment.limit(encrypted);
-        if (!flow.execute(() -> {
-            NativeSendFlow.File file = null;
-            String refusal = null;
-            try (VideoInput input = flow.open(uri, stated, watch)) {
-                VideoMaker.Result made = flow.convert(input, limit, encrypted, watch);
-                file = tools.diskForm(VideoRules.name(name), VideoRules.MP4, made.data, encrypted, null);
-            } catch (Exception | LinkageError | OutOfMemoryError failed) {
-                refusal = VideoFlow.refusal(failed, limit);
-                if (refusal == null) refusal = "Cancelled";
-            }
-            NativeSendFlow.File ready = file;
-            String why = refusal;
-            activity.runOnUiThread(() -> done.accept(ready, why));
-        })) done.accept(null, null);
     }
 
     // ---- to several chats ------------------------------------------------------------------------
@@ -264,7 +108,7 @@ final class VideoSends {
                     VideoMaker.Result made = video.share.make(encrypted,
                             limit -> flow.convert(video.input, limit, encrypted, watch));
                     MediaData mine = made == null ? null : made.data.share();
-                    if (mine != null) file = tools.diskForm(VideoRules.name(video.as.name), VideoRules.MP4, mine,
+                    if (mine != null) file = MediaForms.diskForm(VideoRules.name(video.as.name), VideoRules.MP4, mine,
                             encrypted, null);
                 }
             } catch (Exception | LinkageError | OutOfMemoryError failed) {

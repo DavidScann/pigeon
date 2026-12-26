@@ -10,6 +10,9 @@ import java.util.List;
  * words, or not at all; the limits themselves are enforced where a picked file is read, not here.
  */
 final class AttachChoices {
+    /** How many files go at once. */
+    static final int MOST = 10;
+
     enum Kind { CAMERA, PHOTOS, FILES, STICKERS, STICKER_FILE, TAKE_PHOTO, RECORD_VIDEO, CONTACT, LOCATION }
 
     static final class Choice {
@@ -31,7 +34,7 @@ final class AttachChoices {
     private static String most(boolean encrypted) { return LargeAttachment.limit(encrypted) / 1_000_000 + " MB"; }
 
     private static String several(boolean encrypted) {
-        return "Up to " + FileBatch.LIMIT + " at once, " + most(encrypted) + " each";
+        return "Up to " + MOST + " at once, " + most(encrypted) + " each";
     }
 
     static String heading(boolean encrypted) {

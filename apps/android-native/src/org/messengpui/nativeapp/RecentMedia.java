@@ -37,19 +37,28 @@ import java.util.function.Supplier;
 
 /**
  * The part of the attach sheet above its rows: the recent photos and videos of the phone, or the one row that
- * asks to show them. It sends nothing; Send hands the chosen addresses to whoever made it.
+ * asks to show them. Send and Edit hand the chosen addresses to whoever made it.
  *
  * <p>Everything it holds goes in {@link #close}.
  */
 final class RecentMedia {
     static final int REQUEST = 75;
+
+    interface Chosen {
+        /**
+         * @param small the pictures as the grid shows them, null for one that is not there
+         * @param look whether they are looked at first, rather than sent at once
+         */
+        void go(List<Uri> files, List<Bitmap> small, boolean look);
+    }
+
     private static final String PREFERENCES = "gallery", REFUSED = "refused";
     private static final long CACHE = 12L << 20;
 
     private final Activity activity;
     private final Palette palette;
     private final float density;
-    private final Consumer<List<Uri>> send;
+    private final Chosen chosen;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final LinearLayout view;
 
@@ -61,23 +70,24 @@ final class RecentMedia {
     private ContentObserver observer;
     private GridView grid;
     private Adapter adapter;
-    private Button button;
+    private Button button, look;
+    private LinearLayout foot;
     private int side, cellSide, columns;
     private boolean closed;
     private final List<GalleryCell> cells = new ArrayList<>();
 
     /** Puts the section into {@code sheet} below its heading. Nothing is read or asked unless allowed already. */
-    static RecentMedia add(Activity activity, Palette palette, LinearLayout sheet, Consumer<List<Uri>> send) {
-        RecentMedia made = new RecentMedia(activity, palette, send);
+    static RecentMedia add(Activity activity, Palette palette, LinearLayout sheet, Chosen chosen) {
+        RecentMedia made = new RecentMedia(activity, palette, chosen);
         sheet.addView(made.view, Math.min(1, sheet.getChildCount()), new LinearLayout.LayoutParams(-1, -2));
         made.render();
         return made;
     }
 
-    private RecentMedia(Activity activity, Palette palette, Consumer<List<Uri>> send) {
+    private RecentMedia(Activity activity, Palette palette, Chosen chosen) {
         this.activity = activity;
         this.palette = palette;
-        this.send = send;
+        this.chosen = chosen;
         density = activity.getResources().getDisplayMetrics().density;
         view = new LinearLayout(activity) {
             // Android's question and its settings both take the window's focus and give it back.
@@ -124,7 +134,8 @@ final class RecentMedia {
         area.addView(grid, new FrameLayout.LayoutParams(-1, -1));
         FrameLayout.LayoutParams low = new FrameLayout.LayoutParams(-1, px(48), Gravity.BOTTOM);
         low.setMargins(px(16), 0, px(16), px(8));
-        area.addView(button, low);
+        if (foot.getParent() != null) ((ViewGroup) foot.getParent()).removeView(foot);
+        area.addView(foot, low);
         view.addView(area, new LinearLayout.LayoutParams(-1, height()));
         if (first) model.start();
         else model.reload();
@@ -199,7 +210,7 @@ final class RecentMedia {
             }
             @Override public void picked() { refresh(); }
             @Override public void gone(int number) { note(GalleryModel.goneWords(number)); }
-        }, FileBatch.LIMIT);
+        }, AttachChoices.MOST);
 
         grid = new GridView(activity) {
             // The sheet scrolls as a whole; a drag that starts on the grid is the grid's.
@@ -217,16 +228,14 @@ final class RecentMedia {
         grid.setAdapter(adapter);
         grid.setRecyclerListener(cell -> drop((GalleryCell) cell));
 
-        button = new Button(activity);
-        button.setAllCaps(false);
-        button.setTextColor(palette.inkOn(palette.outgoing));
-        button.setTextSize(16);
-        button.setStateListAnimator(null);
-        GradientDrawable fill = new GradientDrawable();
-        fill.setCornerRadius(px(24));
-        fill.setColor(palette.outgoing);
-        button.setBackground(fill);
-        button.setOnClickListener(v -> sendSelected());
+        button = button(palette.outgoing, palette.inkOn(palette.outgoing), false);
+        look = button(palette.background, palette.ink, true);
+        look.setText("Edit");
+        foot = new LinearLayout(activity);
+        foot.addView(look, new LinearLayout.LayoutParams(0, -1, 1));
+        LinearLayout.LayoutParams wide = new LinearLayout.LayoutParams(0, -1, 2);
+        wide.setMarginStart(px(8));
+        foot.addView(button, wide);
 
         observer = new ContentObserver(main) {
             private final Runnable again = () -> { if (model != null) model.reload(); };
@@ -238,6 +247,21 @@ final class RecentMedia {
         };
         activity.getContentResolver().registerContentObserver(Uri.parse("content://" + MediaStore.AUTHORITY + "/external"),
                 true, observer);
+    }
+
+    private Button button(int color, int ink, boolean first) {
+        Button made = new Button(activity);
+        made.setAllCaps(false);
+        made.setTextColor(ink);
+        made.setTextSize(16);
+        made.setStateListAnimator(null);
+        GradientDrawable fill = new GradientDrawable();
+        fill.setCornerRadius(px(24));
+        fill.setColor(color);
+        if (first) fill.setStroke(px(1), palette.divider);
+        made.setBackground(fill);
+        made.setOnClickListener(v -> handOn(first));
+        return made;
     }
 
     private static ThreadPoolExecutor pool(int threads) {
@@ -252,17 +276,21 @@ final class RecentMedia {
         if (!model.toggle(item)) note(GalleryModel.tooMany(model.most()));
     }
 
-    private void sendSelected() {
+    private void handOn(boolean looked) {
         if (model == null || model.count() == 0) return;
-        List<Uri> chosen = new ArrayList<>(model.count());
-        for (GalleryModel.Item item : model.selected()) chosen.add(GallerySource.uri(item));
-        send.accept(chosen);
+        List<Uri> files = new ArrayList<>(model.count());
+        List<Bitmap> small = new ArrayList<>(model.count());
+        for (GalleryModel.Item item : model.selected()) {
+            files.add(GallerySource.uri(item));
+            small.add(thumbnails.get(item.key));
+        }
+        chosen.go(files, small, looked);
     }
 
     private void refresh() {
         if (model == null) return;
         int count = model.count();
-        button.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
+        foot.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
         // The last row can be scrolled clear of the button.
         int below = count > 0 ? px(64) : 0;
         if (grid.getPaddingBottom() != below) grid.setPadding(0, 0, 0, below);
@@ -357,7 +385,8 @@ final class RecentMedia {
         observer = null;
         grid = null;
         adapter = null;
-        button = null;
+        button = look = null;
+        foot = null;
     }
 
     void close() {

@@ -21,12 +21,8 @@ final class PhotoDraft {
     PhotoEdit edit;
     /** The steps as they were when the editor was opened, to go back to if it is left. */
     private List<PhotoEdit.Step> entry;
-    /** Typed under the picture in the confirm. */
-    String caption = "";
-    /** The photo quality chosen before opening the editor. */
-    boolean hd = true;
-    /** "View once" as it was left, for the question after editing. A new pick starts off. */
-    boolean once;
+    /** The picked file it is of, which owns it. */
+    MediaSends.Item item;
     int tool = NONE, color = 2, width = 1, size = 1, side = PhotoEdit.LEFT;
     /** A cut being framed, in view fractions, or null. */
     float[] frame;
@@ -35,7 +31,7 @@ final class PhotoDraft {
     /** Words typed and being placed, or null, and where their middle is. */
     String placing;
     float placeX = 0.5f, placeY = 0.5f;
-    /** The editor is up, or on its way up, and not the confirmation. */
+    /** The editor is up, or on its way up. */
     boolean editing;
 
     /** {@code file} becomes the draft's own, to wipe. */
@@ -91,7 +87,6 @@ final class PhotoDraft {
         file = null;
         edit = null;
         entry = null;
-        caption = "";
         settle();
     }
 }

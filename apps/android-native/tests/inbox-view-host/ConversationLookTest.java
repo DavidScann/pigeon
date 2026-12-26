@@ -457,7 +457,7 @@ public final class ConversationLookTest {
                 throw new AssertionError("not sent");
             }
             chat.adapter.waiting(flow.waiting(id -> false));
-            TextView body = (TextView) chat.row(1).getChildAt(3);
+            TextView body = (TextView) chat.row(1).getChildAt(4);
             check(((String) file[4]).contentEquals(body.getText())
                     && ("You. " + file[4] + ". Sending").contentEquals(body.getContentDescription()),
                     "names " + file[0]);
@@ -674,7 +674,7 @@ public final class ConversationLookTest {
         check(chat.adapter.capture(1, 0).receivedIndex == 0 && chat.adapter.capture(1, 0).clientId == null,
                 "coming back lands on the newest saved row");
         LinearLayout row = chat.row(1);
-        TextView body = (TextView) row.getChildAt(3);
+        TextView body = (TextView) row.getChildAt(4);
         check("on its way".contentEquals(body.getText())
                 && "You. on its way. Sending".contentEquals(body.getContentDescription())
                 && mark(row).state() == StateMark.SENDING && row.getPaddingEnd() == 8, "an empty ring under it");
@@ -693,6 +693,33 @@ public final class ConversationLookTest {
     }
 
     /** A held quick reaction is drawn by the held look's scale; every other message keeps its usual size. */
+    /** A photo stands in the chat as itself from the press on, with a ring that takes it back. */
+    private static void aPhotoOnItsWayShowsItself() {
+        Chat chat = new Chat(ours("a", 1, true, false));
+        NativeSendFlow flow = accepting(new HashMap<>());
+        String thread = "thread";
+        int[] stopped = {0};
+        NativeSendFlow.Trip trip = new NativeSendFlow.Trip() {
+            @Override public float done() { return .5f; }
+            @Override public boolean stoppable() { return true; }
+            @Override public void stop() { stopped[0]++; }
+            @Override public void again(NativeSendFlow.Waiting row) {}
+            @Override public void over() {}
+        };
+        flow.make(thread, NativeSendFlow.Thing.PHOTO, "caption", null, new android.graphics.drawable.GradientDrawable(), trip);
+        chat.adapter.waiting(flow.waiting(id -> false));
+        LinearLayout row = chat.row(1);
+        android.widget.FrameLayout frame = (android.widget.FrameLayout) row.getChildAt(3);
+        check(frame.getVisibility() == View.VISIBLE && "caption".contentEquals(((TextView) row.getChildAt(4)).getText()),
+                "the picture, and the caption under it");
+        check(frame.getChildAt(1).performClick() && stopped[0] == 1, "its ring takes it back");
+        flow.make(thread, NativeSendFlow.Thing.FILE, "", null, null, trip);
+        chat.adapter.waiting(flow.waiting(id -> false));
+        row = chat.row(2);
+        check(row.getChildAt(3).getVisibility() == View.GONE && row.getChildAt(4).getVisibility() == View.VISIBLE,
+                "a file without a picture says what it is");
+    }
+
     private static void aHeldEmojiIsDrawnLargerThanAnOrdinaryOne() {
         final String thumbs = new String(Character.toChars(0x1F44D));
         NativeInbox.Message plain = said("p", "ada", "Ada", 0, thumbs);
@@ -744,7 +771,7 @@ public final class ConversationLookTest {
             check(size == 0 ? flow.submit(thumbs) : flow.submitLarge("thread", thumbs, size), "sent at size " + size);
             Chat chat = new Chat(ours("a", 1, true, false));
             chat.adapter.waiting(flow.waiting(id -> false));
-            float waiting = ((TextView) chat.row(1).getChildAt(3)).getTextSize();
+            float waiting = ((TextView) chat.row(1).getChildAt(4)).getTextSize();
             check(waiting == usual * (size == 0 ? 1 : HoldToSize.scale(size)) && (size == 0 || waiting > last),
                     "on its way at size " + size + ": " + waiting);
             last = waiting;
@@ -752,7 +779,7 @@ public final class ConversationLookTest {
             outcomes.put(1L, new NativeSendFlow.Outcome("confirmed", null, 0));
             flow.refresh();
             chat.adapter.waiting(flow.waiting(id -> false));
-            check(((TextView) chat.row(1).getChildAt(3)).getTextSize() == waiting, "confirmed keeps size " + size);
+            check(((TextView) chat.row(1).getChildAt(4)).getTextSize() == waiting, "confirmed keeps size " + size);
             // The echo: the saved message, with the size the reader returns, takes its place.
             NativeInbox.Message echo = new NativeInbox.Message("b", GROUP, OWNER, thumbs, 2, null, null, null,
                     false, -1, null, false, NativeInbox.KIND_TEXT, false, false, null, null, false);
@@ -769,7 +796,7 @@ public final class ConversationLookTest {
         check(flow.submitLarge("thread", "hello", 3), "words sent as held");
         Chat chat = new Chat(ours("a", 1, true, false));
         chat.adapter.waiting(flow.waiting(id -> false));
-        check(((TextView) chat.row(1).getChildAt(3)).getTextSize() == 16, "words stay small");
+        check(((TextView) chat.row(1).getChildAt(4)).getTextSize() == 16, "words stay small");
     }
 
     public static void main(String[] args) {
@@ -778,6 +805,7 @@ public final class ConversationLookTest {
         aTapAndTalkBackSayHowFarAMessageGot();
         readersArePicturesUnderTheMessage();
         aMessageOnItsWayHasAnEmptyRing();
+        aPhotoOnItsWayShowsItself();
         aFileOnItsWayIsNamed();
         senderPicturesEndEachRun();
         recycledRowsNeverShowAnotherPerson();

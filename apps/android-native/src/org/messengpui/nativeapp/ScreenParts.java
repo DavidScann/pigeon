@@ -17,6 +17,18 @@ import android.widget.TextView;
 final class ScreenParts {
     private ScreenParts() {}
 
+    /**
+     * The box a picture of {@code width}x{@code height} gets: it fits inside {@code maxWidth}x{@code maxHeight},
+     * keeps its aspect ratio, and is never thinner than {@code minSide} (the picture is cropped to fill it).
+     * A missing size gives {@code fallback}'s ratio.
+     */
+    static int[] box(int width, int height, int maxWidth, int maxHeight, int minSide, int[] fallback) {
+        if (width <= 0 || height <= 0) { width = fallback[0]; height = fallback[1]; }
+        double scale = Math.min((double) maxWidth / width, (double) maxHeight / height);
+        int w = (int) Math.round(width * scale), h = (int) Math.round(height * scale);
+        return new int[]{Math.min(maxWidth, Math.max(minSide, w)), Math.min(maxHeight, Math.max(minSide, h))};
+    }
+
     static int dp(Context context, int n) {
         return Math.round(context.getResources().getDisplayMetrics().density * n);
     }

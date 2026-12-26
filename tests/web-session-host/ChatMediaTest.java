@@ -48,13 +48,13 @@ public final class ChatMediaTest {
 
         // Aspect boxes.
         int[] wide = {4, 3};
-        check(same(ChatMedia.box(400, 300, 260, 320, 56, wide), 260, 195), "landscape fits the width");
-        check(same(ChatMedia.box(300, 600, 260, 320, 56, wide), 160, 320), "portrait fits the height");
-        check(same(ChatMedia.box(100, 100, 260, 320, 56, wide), 260, 260), "small pictures scale up to the box");
-        check(same(ChatMedia.box(1000, 10, 260, 320, 56, wide), 260, 56), "very flat pictures keep a minimum side");
-        check(same(ChatMedia.box(0, 0, 260, 320, 56, wide), 260, 195), "unknown size uses the fallback ratio");
-        check(same(ChatMedia.box(-5, 7, 120, 120, 56, new int[]{1, 1}), 120, 120), "bad size uses the fallback");
-        check(Math.abs(ChatMedia.box(1920, 1080, 260, 320, 56, wide)[0] * 9 - ChatMedia.box(1920, 1080, 260, 320, 56, wide)[1] * 16) <= 16,
+        check(same(ScreenParts.box(400, 300, 260, 320, 56, wide), 260, 195), "landscape fits the width");
+        check(same(ScreenParts.box(300, 600, 260, 320, 56, wide), 160, 320), "portrait fits the height");
+        check(same(ScreenParts.box(100, 100, 260, 320, 56, wide), 260, 260), "small pictures scale up to the box");
+        check(same(ScreenParts.box(1000, 10, 260, 320, 56, wide), 260, 56), "very flat pictures keep a minimum side");
+        check(same(ScreenParts.box(0, 0, 260, 320, 56, wide), 260, 195), "unknown size uses the fallback ratio");
+        check(same(ScreenParts.box(-5, 7, 120, 120, 56, new int[]{1, 1}), 120, 120), "bad size uses the fallback");
+        check(Math.abs(ScreenParts.box(1920, 1080, 260, 320, 56, wide)[0] * 9 - ScreenParts.box(1920, 1080, 260, 320, 56, wide)[1] * 16) <= 16,
                 "video keeps its ratio");
         check(ChatMedia.defaultSize(NativeInbox.KIND_STICKER)[0] == 1 && ChatMedia.defaultSize(NativeInbox.KIND_VIDEO)[0] == 16
                 && ChatMedia.defaultSize(NativeInbox.KIND_IMAGE)[0] == 4, "default shapes");

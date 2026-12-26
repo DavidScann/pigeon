@@ -129,6 +129,44 @@ final class NativeSendBar {
     /** True while the box carries mention styling that may need removing. */
     private boolean styled;
 
+    /** Files that wait above the box and go with its text. */
+    interface Carried {
+        android.view.View view();
+        /** The chat whose files stand there, or null for none. */
+        void shows(String thread);
+        boolean any();
+        /** Sends them all: null when refused, else the words that none of them could carry. */
+        String send(String words);
+        void onChanged(Runnable listener);
+        void wear(int ground, int ink, int quiet);
+    }
+
+    private Carried carried;
+    private final LinearLayout status;
+
+    void carry(Carried files) {
+        carried = files;
+        status.addView(files.view());
+        if (look != null) files.wear(look.field, look.fieldInk, look.fieldHint);
+        files.onChanged(this::render);
+        render();
+    }
+
+    private boolean carrying() { return carried != null && !editing() && carried.any(); }
+
+    /** What stands in the box, for a screen over it that also takes the words. */
+    String words() { return editing() ? "" : input.getText().toString(); }
+
+    void words(String text) {
+        if (!ready() || editing() || text.equals(words())) return;
+        replaceInput(text);
+        input.setSelection(text.length());
+        changedDraft();
+        sendLabel();
+    }
+
+    void sendNow() { press(); }
+
     NativeSendBar(Context context, LinearLayout parent, float density, NativeSendFlow.Sender sender, Runnable changed) {
         this(context, parent, density, sender, changed, null);
     }
@@ -175,7 +213,7 @@ final class NativeSendBar {
         suggestions.setOrientation(LinearLayout.VERTICAL);
         suggestions.setBackgroundColor(palette.surface);
         suggestions.setVisibility(View.GONE);
-        LinearLayout status = new LinearLayout(context);
+        status = new LinearLayout(context);
         status.setOrientation(LinearLayout.VERTICAL);
         status.addView(line);
         status.addView(contextRow);
@@ -657,6 +695,7 @@ final class NativeSendBar {
         contextRow.setBackgroundColor(ground);
         contextText.setTextColor(ink);
         if (linkRow != null) linkRow.wear(ground, ink, next == null ? palette.muted : next.fieldHint);
+        if (carried != null) carried.wear(ground, ink, next == null ? palette.muted : next.fieldHint);
         line.setTextColor(quiet());
         holdHint.setTextColor(quiet());
     }
@@ -705,7 +744,7 @@ final class NativeSendBar {
     /** The mic shows while the box is empty or a recording is in flight. */
     private void refreshMic() {
         if (mic == null) return;
-        mic.setVisibility(flow.visible() && (recording || ready() && flow.canSend() && !editing() && input.getText().length() == 0)
+        mic.setVisibility(flow.visible() && (recording || ready() && flow.canSend() && !editing() && !carrying() && input.getText().length() == 0)
                 ? View.VISIBLE : View.GONE);
     }
 
@@ -774,17 +813,14 @@ final class NativeSendBar {
     /** Whether {@code target} is still the chat of generation {@code opened}, open and connected. */
     boolean holds(String target, long opened) { return generation() == opened && flow.reaches(target); }
 
-    /** Whether that chat is still the open one and only waits for a send on its way before taking a file. */
-    boolean awaiting(String target, long opened) { return holds(target, opened) && flow.sending() && !flow.canSend(); }
-
-    /** {@link #sendFile} for one of several files: its request number, or 0. */
-    long sendNumbered(String target, long opened, NativeSendFlow.File file) {
-        return sendFile(target, opened, file) ? flow.request() : 0;
+    /** Puts a file on its way into {@code queue}, with its row in the chat from now on. Null when it cannot be sent here now. */
+    NativeSendFlow.Waiting make(String target, NativeSendFlow.Thing thing, String caption, Object picture,
+            SendQueue queue, boolean slow, SendQueue.Maker maker) {
+        if (!ready() || recording) return null;
+        NativeSendFlow.Waiting row = queue.add(flow, target, thing, caption, answering(), picture, slow, maker);
+        answered(row != null);
+        return row;
     }
-
-    NativeSendFlow.Outcome outcome(long request) { return flow.outcome(request); }
-
-    boolean live() { return flow.live(); }
 
     private boolean handedOver(boolean accepted) {
         if (accepted && sent != null) sent.run();
@@ -870,7 +906,7 @@ final class NativeSendBar {
     /** Only an encrypted chat: a plain one has its cards made by the server. Names in a text leave it without. */
     private void linkChanged() {
         if (linkRow == null) return;
-        linkRow.text(ready() && encrypted() && !editing() && mentions.isEmpty() ? input.getText().toString() : null);
+        linkRow.text(ready() && encrypted() && !editing() && !carrying() && mentions.isEmpty() ? input.getText().toString() : null);
     }
 
     private void replaceInput(String value) {
@@ -1039,7 +1075,13 @@ final class NativeSendBar {
     /** An empty editor offers the chat emoji. An empty edit can never send one. */
     private void sendLabel() {
         boolean editing = editTarget != null;
-        boolean like = !editing && input.getText().length() == 0;
+        if (carried != null) {
+            carried.shows(flow.visible() ? thread : null);
+            carried.view().setVisibility(carrying() ? View.VISIBLE : View.GONE);
+            String hint = carrying() ? "Add a caption" : "Message";
+            if (input.getHint() == null || !hint.contentEquals(input.getHint())) input.setHint(hint);
+        }
+        boolean like = !editing && input.getText().length() == 0 && !carrying();
         String label = editing ? "Save edit" : like ? quickEmoji : "Send";
         if (!label.contentEquals(send.getText())) send.setText(label);
         send.setTextSize(like ? 23 : 16);
@@ -1345,6 +1387,18 @@ final class NativeSendBar {
             }
             return;
         }
+        if (carrying()) {
+            String left = carried.send(text.trim());
+            if (left == null) return;
+            // What none of the files could carry follows them as a message of its own.
+            if (left.isEmpty() || !submitDraft(text, 0)) {
+                if (left.isEmpty()) replaceInput("");
+                changedDraft();
+            }
+            quietUntil = flow.clock.getAsLong() + DOUBLE_TAP_MS;
+            render();
+            return;
+        }
         if (!text.isEmpty() && text.trim().isEmpty()) return;
         boolean symbol = text.isEmpty();
         long now = flow.clock.getAsLong();
@@ -1426,6 +1480,7 @@ final class NativeSendBar {
         send.setEnabled(enabled);
         send.setTextColor(enabled ? accent : quiet());
         sendLabel();
+        linkChanged();
         refreshPanel();
         changed.run();
     }

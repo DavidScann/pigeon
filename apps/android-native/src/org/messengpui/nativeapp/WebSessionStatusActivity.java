@@ -466,8 +466,8 @@ public final class WebSessionStatusActivity extends Activity {
         retainedViewer = null;
     }
 
+    /** The photo itself stays with the message box of its chat. */
     private void dropRetainedPhoto() {
-        if (retainedPhoto != null) retainedPhoto.release();
         retainedPhoto = null;
     }
 
@@ -843,6 +843,7 @@ public final class WebSessionStatusActivity extends Activity {
         loggedOut = false;
         signOutCleared = null;
         signOutRemoval = "";
+        MediaSends.forget();
         retainedInbox = null;
         dropRetainedViewer();
         dropRetainedPhoto();
@@ -1000,10 +1001,7 @@ public final class WebSessionStatusActivity extends Activity {
         if (details != null && resumed) inboxView.openDetails(details);
         PhotoDraft photo = retainedPhoto;
         retainedPhoto = null;
-        if (photo != null) {
-            if (resumed) chatTools.restorePhoto(photo);
-            else photo.release();
-        }
+        if (photo != null && resumed) chatTools.restorePhoto(photo);
         ViewerKept viewer = retainedViewer;
         retainedViewer = null;
         if (viewer == null) return;

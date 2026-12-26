@@ -406,11 +406,10 @@ public final class PhotoEditTest {
                 "Done puts the words down");
 
         List<PhotoEdit.Step> held = new ArrayList<>(draft.edit.steps());
-        draft.caption = "caption";
         draft.release();
         check(draft.released() && draft.copy() == null && draft.edit == null, "released");
         check(Arrays.equals(file, new byte[4]), "the picked file is wiped");
-        check(draft.caption.isEmpty() && draft.typing == null && draft.placing == null, "words gone");
+        check(draft.typing == null && draft.placing == null, "words gone");
         check(!draft.changed() && !draft.unsaved() && held.size() == 3, "nothing left to send");
         draft.finish();
         draft.revert();

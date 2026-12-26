@@ -53,8 +53,15 @@ final class NativeSendFlow {
         private Kind unsent;
         private List<Mentions.Span> mentions = Collections.emptyList();
         private LinkDraft.Card card;
-        /** A sticker's picture as the panel had it, for the drawn list, or null. */
+        /** A sticker's picture as the panel had it, or a photo's as it was picked, for the drawn list; or null. */
         Object picture;
+        /** For a file: how far it is, and the ways to stop it and to try again. Null for all else. */
+        Trip trip;
+        /** Still being read or made smaller: the session does not know of it yet. */
+        private Kind making;
+
+        /** Whether the file is still being made ready. */
+        boolean making() { return making != null; }
 
         private Waiting(String thread, long session, long request, String words, Thing thing, String reply,
                 long sentAtMs, long confirmedAt, String savedAs, int heldSize) {
@@ -67,6 +74,14 @@ final class NativeSendFlow {
         private Waiting confirmedAt(long now) {
             Waiting row = new Waiting(thread, session, request, words, thing, reply, sentAtMs, now, savedAs, heldSize);
             row.picture = picture;
+            return row;
+        }
+
+        /** The same row for another stage of its file. */
+        private Waiting stage(long session, long request, long sentAtMs) {
+            Waiting row = new Waiting(thread, session, request, words, thing, reply, sentAtMs, -1, null, heldSize);
+            row.picture = picture;
+            row.trip = trip;
             return row;
         }
 
@@ -89,6 +104,23 @@ final class NativeSendFlow {
          */
         boolean unsure() { return unsure; }
         private boolean unsure;
+    }
+
+    /** A file on its way, from the press on: it is made ready, handed over and uploaded. Main thread. */
+    interface Trip {
+        /** How far it is, 0 to 1, or below 0 while that is not known. */
+        float done();
+
+        /** Whether it can still be taken back. */
+        boolean stoppable();
+
+        void stop();
+
+        /** The person asked for one that never left to be sent again. {@code row} stands for it now. */
+        void again(Waiting row);
+
+        /** Its row is gone, or has been sent: nothing of it is needed any more. */
+        void over();
     }
 
     /** One request that has not ended. */
@@ -310,6 +342,8 @@ final class NativeSendFlow {
         private boolean progress;
         /** The progress words of the newest send that a screen reader was last given. */
         private String heard;
+        /** The open chats that draw these rows. A file can be handed over with none open. */
+        private final List<NativeSendFlow> open = new ArrayList<>();
     }
 
     private final Sender sender;
@@ -355,6 +389,9 @@ final class NativeSendFlow {
         tracked = sender == null ? new Tracking() : sender.tracking();
         this.changed = changed == null ? () -> { } : changed;
     }
+
+    /** The same sends with no chat of its own, for what goes on after the chat was left. */
+    NativeSendFlow apart() { return new NativeSendFlow(sender, null); }
 
     /** Whether the bar is shown: an allowed, checked, sendable conversation is open. */
     boolean visible() { return threadId != null && kind.sends(); }
@@ -446,7 +483,7 @@ final class NativeSendFlow {
     /** Learns which saved message each row will be, before a page is compared with them. */
     private void name() {
         for (Waiting row : tracked.waiting) {
-            if (row.savedAs == null && !row.unsent()) row.savedAs = sender.savedAs(row.session, row.request);
+            if (row.savedAs == null && !row.unsent() && !row.making()) row.savedAs = sender.savedAs(row.session, row.request);
         }
     }
 
@@ -551,12 +588,22 @@ final class NativeSendFlow {
     /** Whether this unsent row can be sent now: only over the route it was written for. */
     boolean canRetry(Waiting row) {
         return row != null && row.unsent() && tracked.waiting.contains(row) && canSend()
-                && row.thread.equals(threadId) && row.unsent == kind;
+                && row.thread.equals(threadId) && row.unsent == kind && (row.thing == null || row.trip != null);
     }
 
     /** The person asked for an unsent message to be sent again: one new request, on the terms of any press. */
     boolean retry(Waiting row) {
         if (!canRetry(row)) return false;
+        if (row.trip != null) {
+            tracked.waiting.remove(row);
+            Waiting next = row.stage(checkedConnection, 0, System.currentTimeMillis());
+            next.making = kind;
+            tracked.waiting.add(next);
+            settleLine();
+            fire();
+            next.trip.again(next);
+            return true;
+        }
         List<Mentions.Span> names = row.mentions;
         long id = !names.isEmpty()
                 ? sender.mention(threadId, kind, row.reply, row.words, Mentions.ids(names), Mentions.pairs(names))
@@ -571,7 +618,111 @@ final class NativeSendFlow {
 
     /** The person gave up on an unsent message. */
     void discard(Waiting row) {
-        if (row != null && row.unsent() && tracked.waiting.remove(row)) fire();
+        if (row == null || !row.unsent() || !tracked.waiting.remove(row)) return;
+        if (row.trip != null) {
+            row.trip.over();
+            settleLine();
+        }
+        fire();
+    }
+
+    /** What the line says of a file that did not go is over once its row is gone or tried again. */
+    private void settleLine() {
+        if (sending() || !Objects.equals(tracked.thread, threadId)) return;
+        tracked.trouble = tracked.unknown = tracked.confirmed = false;
+        tracked.row = null;
+        tell("", false);
+    }
+
+    // ---- files --------------------------------------------------------------------------------------
+
+    /**
+     * A file was sent off into the open chat: its row is there from now on, while the file is still being made
+     * ready. Null when nothing can be sent here now.
+     */
+    Waiting make(String target, Thing thing, String caption, String reply, Object picture, Trip trip) {
+        if (!canReact(target)) return null;
+        pauseTyping();
+        leaveRestore();
+        Waiting row = new Waiting(target, checkedConnection, 0, caption, thing, reply, System.currentTimeMillis(),
+                -1, null, 0);
+        row.picture = picture;
+        row.trip = trip;
+        row.making = kind;
+        tracked.waiting.add(row);
+        fire();
+        return row;
+    }
+
+    /** Whether the session can take a file for this row now. Its chat need not be open. */
+    boolean takes(Waiting row) {
+        return row.making != null && sender != null && sender.allowed() && sender.connection() != 0
+                && sender.online(row.making) && tracked.jobs.size() < MAX_JOBS;
+    }
+
+    /** Whether this row still waits for its file. Not once it was stopped or the account signed out. */
+    boolean wants(Waiting row) { return row.making != null && tracked.waiting.contains(row); }
+
+    /** Hands over the file of a row: one request, whose row takes its place. Null when it was refused. */
+    Waiting made(Waiting row, File file) {
+        if (!wants(row) || !takes(row) || !fits(file, row.making)) return null;
+        File answering = file.answering(row.reply);
+        long id = sender.sendFile(row.thread, row.making, answering);
+        if (id == 0) return null;
+        if (!sending()) tracked.trouble = false;
+        long session = sender.connection();
+        for (Job old : new ArrayList<>(tracked.jobs)) if (old.session != session) finish(old, "unconfirmed", "session_ended", 0);
+        Job job = new Job(id, session, sender.routeRevision(row.thread), row.thread, row.making, null, row.reply);
+        job.row = row.stage(session, id, row.sentAtMs);
+        int at = tracked.waiting.indexOf(row);
+        if (at >= 0) tracked.waiting.set(at, job.row);
+        tracked.jobs.add(job);
+        tracked.newest = id;
+        tracked.thread = row.thread;
+        if (!tracked.trouble) {
+            tracked.unknown = tracked.confirmed = false;
+            tracked.row = job.row;
+            tell(NativeE2eeText.sendState("queued", null, 0), true);
+        }
+        trimWaiting();
+        fire();
+        return job.row;
+    }
+
+    /** The request a row was handed over with, or 0. */
+    long numbered(Waiting row) { return row.request; }
+
+    /** The row with a better picture, in its place, or the same one when it is not there any more. */
+    Waiting show(Waiting row, Object picture) {
+        int at = tracked.waiting.indexOf(row);
+        if (at < 0 || row.confirmed()) return row;
+        Waiting better = row.stage(row.session, row.request, row.sentAtMs);
+        better.picture = picture;
+        better.making = row.making;
+        better.unsent = row.unsent;
+        better.savedAs = row.savedAs;
+        tracked.waiting.set(at, better);
+        for (Job job : tracked.jobs) if (job.row == row) job.row = better;
+        if (tracked.row == row) tracked.row = better;
+        fire();
+        return better;
+    }
+
+    /** The file of a row could not be made ready or handed over: the row stays, to be tried again or let go. */
+    void failed(Waiting row) {
+        int at = tracked.waiting.indexOf(row);
+        if (at < 0 || row.making == null) return;
+        Waiting kept = row.stage(row.session, 0, row.sentAtMs);
+        kept.unsent = row.making;
+        tracked.waiting.set(at, kept);
+        fire();
+    }
+
+    /** The person took a file back before it was handed over. */
+    void stopped(Waiting row) {
+        if (row.making == null || !tracked.waiting.remove(row)) return;
+        row.trip.over();
+        fire();
     }
 
     /** A conversation was opened. The bar appears only for an allowed conversation the session can send into. */
@@ -579,6 +730,7 @@ final class NativeSendFlow {
         pauseTyping();
         leaveRestore();
         generation++;
+        if (!tracked.open.contains(this)) tracked.open.add(this);
         threadId = thread == null || thread.isEmpty() ? null : thread;
         kind = Kind.READ_ONLY;
         checking = false;
@@ -615,6 +767,7 @@ final class NativeSendFlow {
     void close() {
         pauseTyping();
         generation++;
+        tracked.open.remove(this);
         checking = false;
         threadId = null;
         kind = Kind.READ_ONLY;
@@ -716,14 +869,18 @@ final class NativeSendFlow {
     }
 
     boolean submitFile(String target, File file) {
-        if (!canSend() || !threadId.equals(target) || !sender.allowed()
-                || file == null || !sized(file)
+        if (!canSend() || !threadId.equals(target) || !sender.allowed() || !fits(file, kind)) return false;
+        return accepted(sender.sendFile(target, kind, file), null, file.reply, thing(file), file.caption);
+    }
+
+    /** Whether a chat of this kind takes the file as it is. */
+    private static boolean fits(File file, Kind kind) {
+        return !(file == null || !sized(file, kind)
                 || file.sticker && !"image/webp".equals(file.mime)
                 || file.gif && (kind != Kind.ENCRYPTED || file.sticker || !"video/mp4".equals(file.mime))
                 || file.voiceNote && (file.sticker || file.gif || !("audio/ogg; codecs=opus".equals(file.mime) || "audio/mp4".equals(file.mime)))
                 || kind == Kind.ENCRYPTED && "image/gif".equals(file.mime)
-                || file.once && (kind != Kind.ENCRYPTED || !file.mayBeOnce() || !file.caption.isEmpty())) return false;
-        return accepted(sender.sendFile(target, kind, file), null, file.reply, thing(file), file.caption);
+                || file.once && (kind != Kind.ENCRYPTED || !file.mayBeOnce() || !file.caption.isEmpty()));
     }
 
     /**
@@ -749,14 +906,14 @@ final class NativeSendFlow {
     }
 
     /** Within what fits in memory, or for one sent from disk within its route's limit. */
-    private boolean sized(File file) {
+    private static boolean sized(File file, Kind kind) {
         if (file.large == null)
             return file.bytes != null && file.bytes.length > 0 && file.bytes.length <= AttachmentInput.LIMIT;
         return file.large.length() > 0 && file.large.length() <= LargeAttachment.limit(kind == Kind.ENCRYPTED)
                 && !file.sticker && !file.gif && !file.voiceNote && LargeAttachment.takes(file.mime);
     }
 
-    private static Thing thing(File file) {
+    static Thing thing(File file) {
         if (file.once) return file.mime.startsWith("video/") ? Thing.ONCE_VIDEO : Thing.ONCE_PHOTO;
         return file.sticker ? Thing.STICKER : file.voiceNote ? Thing.VOICE : file.gif ? Thing.GIF
                 : file.mime.startsWith("image/") ? Thing.PHOTO
@@ -884,9 +1041,10 @@ final class NativeSendFlow {
     /** Forgets the oldest rows of messages that left. Unsent ones are the only copy of their text. */
     private void trimWaiting() {
         int over = -MAX_WAITING;
-        for (Waiting row : tracked.waiting) if (!row.unsent()) over++;
+        for (Waiting row : tracked.waiting) if (!row.unsent() && !row.making()) over++;
         for (Iterator<Waiting> all = tracked.waiting.iterator(); over > 0 && all.hasNext();) {
-            if (all.next().unsent()) continue;
+            Waiting row = all.next();
+            if (row.unsent() || row.making()) continue;
             all.remove();
             over--;
         }
@@ -924,12 +1082,29 @@ final class NativeSendFlow {
         Waiting row = job.row;
         if (confirmed && at >= 0) {
             row = job.row.confirmedAt(clock.getAsLong());
+            if (job.row.trip != null) job.row.trip.over();
             tracked.waiting.set(at, row);
         } else if (!confirmed) {
             if (at >= 0) tracked.waiting.remove(at);
             // Refused is as good as never sent: nobody got it.
-            if (job.text == null || job.row == null || job.row.saved) { }
-            else if (NativeE2eeText.sendNotSent(state) || "rejected".equals(state)) giveBack(job, at);
+            boolean never = NativeE2eeText.sendNotSent(state) || "rejected".equals(state);
+            if (row != null && row.trip != null) {
+                if ("cancelled".equals(reason) && never) {
+                    row.trip.over();
+                    if (job.request == tracked.newest && !tracked.trouble) {
+                        tracked.row = null;
+                        tell("", false);
+                    }
+                    fire();
+                    return;
+                }
+                if (never && !row.saved) {
+                    Waiting kept = row.stage(row.session, 0, row.sentAtMs);
+                    kept.unsent = job.kind;
+                    tracked.waiting.add(at < 0 ? tracked.waiting.size() : at, kept);
+                } else row.trip.over();
+            } else if (job.text == null || job.row == null || job.row.saved) { }
+            else if (never) giveBack(job, at);
             else {
                 Waiting kept = job.row.unsent(job);
                 kept.unsure = true;
@@ -969,5 +1144,9 @@ final class NativeSendFlow {
         } else tracked.waiting.add(at < 0 ? tracked.waiting.size() : at, row);
     }
 
-    private void fire() { changed.run(); }
+    private void fire() {
+        changed.run();
+        // A file handed over without a chat open, or from another screen, moves the rows of those that are.
+        for (NativeSendFlow other : new ArrayList<>(tracked.open)) if (other != this) other.changed.run();
+    }
 }

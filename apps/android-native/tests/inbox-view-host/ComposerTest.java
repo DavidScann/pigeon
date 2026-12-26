@@ -37,6 +37,7 @@ public final class ComposerTest {
         withoutAPanel();
         whatCountsAsALink();
         theCardOfALink();
+        filesAboveTheBox();
         System.out.println("ComposerTest: " + assertions + " assertions passed");
     }
 
@@ -97,6 +98,62 @@ public final class ComposerTest {
         screen.input.setText(link);
         screen.linkRow().runDelayed();
         check(screen.links.size() == 4, "a plain chat asks nobody");
+    }
+
+    /** Files above the box, as {@link HeldRow} has them. */
+    private static final class Held implements NativeSendBar.Carried {
+        final View view = new View(new Context());
+        final List<String> sent = new ArrayList<>();
+        String thread, left = "";
+        int files;
+        Runnable changed;
+        @Override public View view() { return view; }
+        @Override public void shows(String thread) { this.thread = thread; }
+        @Override public boolean any() { return thread != null && files > 0; }
+        @Override public String send(String words) {
+            sent.add(words);
+            if (left != null) files = 0;
+            return left == null ? null : left.isEmpty() ? "" : words;
+        }
+        @Override public void onChanged(Runnable listener) { changed = listener; }
+        @Override public void wear(int ground, int ink, int quiet) {}
+    }
+
+    private static void filesAboveTheBox() {
+        Composer screen = new Composer();
+        Held held = new Held();
+        screen.bar.carry(held);
+        check(held.view.getVisibility() == View.GONE && "100".equals(held.thread), "nothing waits in the open chat");
+        held.files = 2;
+        held.changed.run();
+        check(held.view.getVisibility() == View.VISIBLE && "Send".contentEquals(screen.entry.getChildAt(screen.entry.getChildCount() - 1).getContentDescription()),
+                "an empty box sends files, not a reaction");
+        screen.send();
+        check(held.sent.size() == 1 && held.sent.get(0).isEmpty() && screen.sender.sent.isEmpty()
+                && held.view.getVisibility() == View.GONE, "they go without words");
+        held.files = 1;
+        held.changed.run();
+        screen.input.setText(" look ");
+        screen.send();
+        check("look".equals(held.sent.get(1)) && screen.input.getText().length() == 0 && screen.sender.sent.isEmpty(),
+                "the words go as the caption, once");
+        held.files = 1;
+        held.left = "words";
+        screen.input.setText("read this");
+        screen.send();
+        check(screen.sender.sent.size() == 1 && screen.sender.sent.get(0).equals("read this")
+                && screen.input.getText().length() == 0, "words no file can carry follow as a message");
+        held.files = 1;
+        held.left = null;
+        screen.input.setText("kept");
+        screen.send();
+        check("kept".contentEquals(screen.input.getText()) && held.files == 1 && screen.sender.sent.size() == 1, "refused: all stays");
+        screen.bar.startEdit("m", "old");
+        check(held.view.getVisibility() == View.GONE, "an edit has no files");
+        screen.bar.cancelEdit();
+        check(held.view.getVisibility() == View.VISIBLE, "and they are back after it");
+        screen.bar.open("200");
+        check(held.thread == null || !held.thread.equals("100"), "not under another chat");
     }
 
     private static final class Sender implements NativeSendFlow.Sender {

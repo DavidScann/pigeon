@@ -160,18 +160,6 @@ final class ChatMedia {
         return kind == NativeInbox.KIND_STICKER ? new int[]{1, 1} : kind == NativeInbox.KIND_VIDEO ? new int[]{16, 9} : new int[]{4, 3};
     }
 
-    /**
-     * The box a picture of {@code width}x{@code height} gets: it fits inside {@code maxWidth}x{@code maxHeight},
-     * keeps its aspect ratio, and is never thinner than {@code minSide} (the picture is cropped to fill it).
-     * A missing size gives {@code fallback}'s ratio.
-     */
-    static int[] box(int width, int height, int maxWidth, int maxHeight, int minSide, int[] fallback) {
-        if (width <= 0 || height <= 0) { width = fallback[0]; height = fallback[1]; }
-        double scale = Math.min((double) maxWidth / width, (double) maxHeight / height);
-        int w = (int) Math.round(width * scale), h = (int) Math.round(height * scale);
-        return new int[]{Math.min(maxWidth, Math.max(minSide, w)), Math.min(maxHeight, Math.max(minSide, h))};
-    }
-
     /** Negative cache entries must not grow with the entire conversation history. */
     static final class RecentFailures extends LinkedHashMap<String, Long> {
         private static final long serialVersionUID = 1L;
@@ -855,7 +843,7 @@ final class ChatMedia {
         int screen = activity.getResources().getDisplayMetrics().widthPixels;
         int maxWidth = sticker ? dp(STICKER_DP) : Math.max(dp(MIN_SIDE_DP), Math.min(Math.min(maxWidthPx, dp(PHOTO_WIDTH_DP)), screen * 7 / 10));
         int maxHeight = sticker ? dp(STICKER_DP) : dp(PHOTO_HEIGHT_DP);
-        int[] size = box(known == null ? 0 : known.width, known == null ? 0 : known.height, maxWidth, maxHeight,
+        int[] size = ScreenParts.box(known == null ? 0 : known.width, known == null ? 0 : known.height, maxWidth, maxHeight,
                 dp(MIN_SIDE_DP), defaultSize(kind));
         ViewGroup.LayoutParams params = view.getLayoutParams();
         if (params != null && (params.width != size[0] || params.height != size[1])) {
