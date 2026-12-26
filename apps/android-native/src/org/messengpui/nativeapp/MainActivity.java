@@ -232,7 +232,7 @@ public final class MainActivity extends Activity {
         logo.setOnClickListener(v -> logo.flap());
         logo.setOnLongClickListener(v -> { new AlertDialog.Builder(this).setTitle("Local offline demo").setMessage("Open sample chats backed by Rust on this device. This does not sign in and cannot send messages to Messenger.").setNegativeButton("Cancel", null).setPositiveButton("Open local demo", (dialog, which) -> enterDemo()).show(); return true; });
         PigeonName name = new PigeonName(this, night());
-        name.setAccessibilityHeading(true);
+        ScreenParts.heading(name);
         TextView about = loginText("As light as an avian messenger. Get it?", 44, quiet);
         loginSubmit = loginButton(LOG_IN);
         loginSubmit.setOnClickListener(v -> submitLogin());
