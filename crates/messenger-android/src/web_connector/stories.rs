@@ -201,10 +201,9 @@ impl Shared {
 
     /// Reacts to a story, not a note.
     pub(super) fn story_react(&self, story: &str, emoji: &str) -> i32 {
-        let card = lock(&self.stories).files.get(story).filter(|kept| kept.note.is_none())
-            .and_then(|kept| Some(kept.answer.as_ref()?.card.clone()));
-        let Some(card) = card else { return NOT_DONE };
-        self.change(|account| stories::react(account, &card, emoji))
+        let known = lock(&self.stories).files.get(story).is_some_and(|kept| kept.note.is_none() && kept.answer.is_some());
+        if !known { return NOT_DONE; }
+        self.change(|account| stories::react(account, story, emoji))
     }
 
     /// Answers a card in `thread`, the chat with its owner and with nobody else. In a plain chat the
@@ -220,7 +219,7 @@ impl Shared {
         };
         if owner == *account || text.trim().is_empty() || !with(inbox, account, thread, &owner) { return NOT_DONE; }
         let request = match send_kind(inbox, account, thread) {
-            SEND_PLAIN => return self.change(|account| stories::answer(account, &answer.card, text)),
+            SEND_PLAIN => return self.change(|account| stories::answer(account, story, text)),
             SEND_ENCRYPTED if note => {
                 let ends_ms = u64::try_from(answer.expires).unwrap_or_default().saturating_mul(1_000);
                 self.queue_e2ee_note_reply(thread, text, NoteReply { quoted: answer.quoted, ends_ms })
@@ -607,6 +606,7 @@ mod tests {
 
             server.answer(json!({"direct_message_reply": {"story": null}}));
             assert_eq!(shared.story_react("dGhlaXJz", stories::REACTIONS[0]), DONE);
+            assert!(format!("{:?}", server.asked().last()).contains("dGhlaXJz"), "by the story, not the number of its card");
             server.answer(json!({"xfb_rich_status_create": {"status": null}}));
             assert_eq!(shared.story_new_note("x", "FRIENDS", None), NOT_DONE);
             assert_eq!(shared.story_new_note("x", "FRIENDS", None), UNKNOWN, "no answer at all");
@@ -644,6 +644,7 @@ mod tests {
             assert_eq!((server.asked().len(), shared.take_commands()), (before, 0), "nothing left");
             server.answer(json!({"direct_message_reply": {"story": null}}));
             assert_eq!(shared.story_reply("dGhlaXJz", "1", "hi", None), DONE);
+            assert!(format!("{:?}", server.asked().last()).contains("dGhlaXJz"), "by the story, not the number of its card");
             assert_eq!((server.asked().len(), shared.take_commands()), (before + 1, 0));
             // In the encrypted chat it is queued as a message, and nothing is asked of the page.
             let done = std::thread::scope(|scope| {

@@ -330,24 +330,25 @@ pub fn delete_note(account: &str, note: &str) -> Option<Query> {
     number(note).then(|| change("9532619970198958", "useMWInboxTrayDeleteNoteMutation", account, json!({"rich_status_id": note})))
 }
 
-/// Answers a card in the owner's plain chat. The server writes the message.
-pub fn answer(account: &str, card: &str, text: &str) -> Option<Query> {
+/// Answers a story or note in the owner's plain chat. The server writes the message. `story` is
+/// [`Story::id`]: the number of its card is refused.
+pub fn answer(account: &str, story: &str, text: &str) -> Option<Query> {
     let text = text.trim();
-    (number(card) && !text.is_empty() && text.len() <= MAX_ANSWER_BYTES).then(|| {
+    (story_id(story) && !text.is_empty() && text.len() <= MAX_ANSWER_BYTES).then(|| {
         change("27836479672650087", "useStoriesSendReplyMutation", account,
-            json!({"message": text, "story_id": card, "story_reply_type": "TEXT"}))
+            json!({"message": text, "story_id": story, "story_reply_type": "TEXT"}))
     })
 }
 
 /// The emoji the page offers for a story.
 pub const REACTIONS: [&str; 7] = ["\u{1f44d}", "\u{2764}\u{fe0f}", "\u{1f606}", "\u{1f62e}", "\u{1f622}", "\u{1f621}", "\u{1f917}"];
 
-/// Reacts to a story, whichever kind of chat its owner is in.
-pub fn react(account: &str, card: &str, emoji: &str) -> Option<Query> {
-    (number(card) && REACTIONS.contains(&emoji)).then(|| {
+/// Reacts to a story, whichever kind of chat its owner is in. `story` as in [`answer`].
+pub fn react(account: &str, story: &str, emoji: &str) -> Option<Query> {
+    (story_id(story) && REACTIONS.contains(&emoji)).then(|| {
         change("27836479672650087", "useStoriesSendReplyMutation", account, json!({
             "lightweight_reaction_actions": {"offsets": [0], "reaction": emoji},
-            "message": emoji, "story_id": card, "story_reply_type": "LIGHT_WEIGHT"}))
+            "message": emoji, "story_id": story, "story_reply_type": "LIGHT_WEIGHT"}))
     })
 }
 
@@ -612,9 +613,10 @@ mod tests {
         assert_eq!((&sung(" ")["note_type"], &sung(" ")["description"]), (&json!("MUSIC_NOTE_MUSIC_ONLY"), &Value::Null));
         assert!(new_note("1", "x", Audience::Friends, "s", Some(("x", 0))).is_none());
         assert_eq!(input(delete_note("1", "77").unwrap())["rich_status_id"], "77");
-        assert_eq!(input(answer("1", "55", "hi").unwrap())["story_reply_type"], "TEXT");
-        let heart = input(react("1", "55", REACTIONS[1]).unwrap());
+        assert_eq!(input(answer("1", "VTpfSVNDOjU=", "hi").unwrap())["story_reply_type"], "TEXT");
+        let heart = input(react("1", "VTpfSVNDOjU=", REACTIONS[1]).unwrap());
         assert_eq!((&heart["story_reply_type"], &heart["lightweight_reaction_actions"]), (&json!("LIGHT_WEIGHT"), &json!({"offsets": [0], "reaction": REACTIONS[1]})));
+        assert_eq!(heart["story_id"], "VTpfSVNDOjU=");
         assert!(answer("1", "", "hi").is_none() && answer("1", "55", " ").is_none() && react("1", "55", "x").is_none());
         let story = input(new_story("1", "9", "s").unwrap());
         assert_eq!(story["attachments"], json!([{"photo": {"id": "9", "overlays": []}}]));
