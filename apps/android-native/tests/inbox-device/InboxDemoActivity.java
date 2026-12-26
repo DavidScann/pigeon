@@ -48,7 +48,10 @@ public final class InboxDemoActivity extends Activity {
         complete = false;
         Toast.makeText(getApplicationContext(), failed ? "Couldn’t prepare the local inbox."
                 : "Open local inbox · Local account ID is demo", Toast.LENGTH_SHORT).show();
-        if (!failed) startActivity(new Intent(this, MainActivity.class).putExtra("demo", true));
+        if (!failed) {
+            getSharedPreferences("native-rust-state", MODE_PRIVATE).edit().putBoolean("local_demo", true).apply();
+            startActivity(new Intent(this, MainActivity.class));
+        }
         finish();
     }
 }

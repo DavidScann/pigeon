@@ -87,8 +87,8 @@ public final class MainActivity extends Activity {
         colorBars(false);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         preferences = getSharedPreferences("native-rust-state", Context.MODE_PRIVATE);
-        demo = getIntent().getBooleanExtra("demo", false) || preferences.getBoolean("local_demo", false);
-        // A returning user needs neither the demo database nor the password form.
+        demo = preferences.getBoolean("local_demo", false);
+        // A returning user needs neither the demo database nor the login screen.
         if (saved == null && !demo && !MessengerSyncState.signingOut && SyncRestartReceiver.wanted(this)) {
             startActivity(new android.content.Intent(this, WebSessionStatusActivity.class)
                     .putExtra(WebSessionStatusActivity.EXTRA_CHATS, true));
