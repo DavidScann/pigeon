@@ -29,6 +29,7 @@ public final class JumpInChatTest {
         aPinWindowGoesBackToWhereTheReaderWas();
         aTurnedPhoneKeepsTheWindowAndItsWayBack();
         aWindowFollowsChangesAndGuardsItsRows();
+        messagesThatComeBetweenKeepTheWindowsPlace();
         theNewestEndOfAWindowIsTheChat();
         sendingReturnsToTheNewest();
         oneBubbleFromTapToSaved();
@@ -373,6 +374,23 @@ public final class JumpInChatTest {
                     && chat.h.button("Pin") == null && chat.h.button("Remove") == null,
                     "nothing is offered on rows that may be gone");
             check(chat.session.sent.size() == 1 && chat.reported() == chat.seen, "nothing more left the device");
+        }
+    }
+
+    /** Older history arrives in the middle of a window: more rows than it had stand between its ends. */
+    private static void messagesThatComeBetweenKeepTheWindowsPlace() {
+        try (Chat chat = window(NativeSendFlow.Kind.PLAIN)) {
+            int top = chat.h.rows.getChildAt(0).getTop();
+            NativeInbox.Message[] between = new NativeInbox.Message[30];
+            for (int i = 0; i < between.length; i++) between[i] = said("between" + i, "peer", 190 - i);
+            chat.change();
+            chat.h.pages(THREAD, page(null, NEWER_CURSOR, said("far", "peer", 100)),
+                    page("between", NEWEST_CURSOR, both(later(), between)),
+                    page(OLDER_CURSOR, null, said("far", "peer", 100), said("near", "local-owner", 90)));
+            chat.settle();
+            check(chat.h.adapter.find("between29") >= 0 && chat.h.adapter.find("near") >= 0, "read down to its oldest row");
+            check(chat.h.rows.getFirstVisiblePosition() == chat.at("far") && chat.h.rows.getChildAt(0).getTop() == top,
+                    "and the message stands where it stood");
         }
     }
 

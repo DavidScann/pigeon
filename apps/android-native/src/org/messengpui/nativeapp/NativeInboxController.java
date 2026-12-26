@@ -30,6 +30,8 @@ final class NativeInboxController implements AutoCloseable {
     private static final int DEEP_PAGE_SIZE = 100;
     /** How many of its newest rows a window tries to read from again. */
     private static final int WINDOW_ANCHORS = 8;
+    /** New rows among those shown that a refresh reads past to get back to where the reader is. */
+    private static final int MOST_BETWEEN = 2000;
 
     enum Screen { THREADS, SEARCH, HISTORY }
 
@@ -387,6 +389,8 @@ final class NativeInboxController implements AutoCloseable {
         final boolean newer, refresh;
         /** A refresh reads on until it has this many rows, so the reader keeps their place. */
         final int depth;
+        /** And until it is back at the oldest row shown, as new rows may stand between, or 0. */
+        final long back;
         final long generation;
         final BooleanSupplier stillAtTop;
         FutureTask<Void> waiter;
@@ -394,8 +398,9 @@ final class NativeInboxController implements AutoCloseable {
         Future<NativeInbox.Page> pageFuture;
 
         Request(Function<String, Future<NativeInbox.Page>> read, String cursor, Change type, long generation,
-                BooleanSupplier stillAtTop, int depth) {
+                BooleanSupplier stillAtTop, int depth, long back) {
             this.read = read;
+            this.back = back;
             this.cursor = cursor;
             this.depth = depth;
             newer = type == Change.READ_NEWER;
@@ -936,7 +941,6 @@ final class NativeInboxController implements AutoCloseable {
             // A detached or recycled result must never become a navigation target.
             if (screen != Screen.SEARCH || match == null || match.id == null
                     || origin != null && !origin.thread.equals(match.threadId)
-                    || match.serverMatch == NativeInbox.Message.MATCH_ELSEWHERE
                     || !shownResultsLocked().rows.contains(match)) return Change.IGNORE;
             if (match.serverMatch == NativeInbox.Message.MATCH_CHAT) return openLocked(match.threadId, null, true);
             return openLocked(match.threadId, match.id, true);
@@ -1269,9 +1273,11 @@ final class NativeInboxController implements AutoCloseable {
                         && historyMessageId != null && reader.readOnly();
                 // A window is read again whole, so that it keeps every row the reader can see.
                 if (window) depth = Math.max(depth, pane.rows.size());
+                long back = result == Change.REFRESH && screen == Screen.HISTORY && depth > 0 && reader.readOnly()
+                        && !pane.rows.isEmpty() ? pane.rows.get(pane.rows.size() - 1).timestampMs : 0;
                 pending = request = new Request(window ? windowLocked(depth) : readLocked(newer, depth),
                         newer ? source.newerCursor
-                        : source.nextCursor, result, changes.revision(), stillAtTop, depth);
+                        : source.nextCursor, result, changes.revision(), stillAtTop, depth, back);
             }
             state = changed = new State(this);
         }
@@ -1362,7 +1368,10 @@ final class NativeInboxController implements AutoCloseable {
                     pages.add(page);
                     read += page.messages.size();
                     cursor = page.nextCursor;
-                } while (cursor != null && !page.messages.isEmpty() && read < pending.depth);
+                } while (cursor != null && !page.messages.isEmpty()
+                        && (read < pending.depth || read < pending.depth + MOST_BETWEEN
+                                && page.messages.get(page.messages.size() - 1).timestampMs > pending.back
+                                && pending.back > 0));
             } catch (InterruptedException ignored) {
                 page = null;
                 Thread.currentThread().interrupt();
