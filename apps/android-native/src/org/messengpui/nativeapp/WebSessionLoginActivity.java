@@ -180,7 +180,7 @@ public final class WebSessionLoginActivity extends Activity {
      * two-factor or "was this you?" step finishes, so capture waits until the user has left those pages.
      */
     private void checkSignedIn(String url) {
-        if (captured || web == null || inSignInFlow(url)) return;
+        if (captured || web == null || url == null || !allowedNavigation(Uri.parse(url)) || inSignInFlow(url)) return;
         String header = CookieManager.getInstance().getCookie(COOKIE_URL);
         if (!WebSessionCookies.looksSignedIn(header)) return;
         captured = true;
@@ -249,7 +249,14 @@ public final class WebSessionLoginActivity extends Activity {
         }
         @Override public void onPageStarted(WebView view, String url, Bitmap favicon) {
             if (!captured) progress.setVisibility(View.VISIBLE);
-            if (url != null && allowedNavigation(Uri.parse(url))) page = url;
+            Uri uri = url == null ? null : Uri.parse(url);
+            if (allowedNavigation(uri)) page = url;
+            // A form sent to another host never reaches the method above.
+            else if (!captured && uri != null && ("http".equals(uri.getScheme()) || "https".equals(uri.getScheme()))) {
+                view.stopLoading();
+                progress.setVisibility(View.GONE);
+                return;
+            }
             checkSignedIn(url);
         }
         @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
