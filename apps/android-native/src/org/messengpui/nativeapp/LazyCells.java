@@ -16,6 +16,8 @@ final class LazyCells {
     private final boolean down;
     private final Binder binder;
     private final List<ImageView> cells = new ArrayList<>();
+    /** Told after each look, as when it was scrolled. */
+    Runnable moved = () -> { };
     private final List<StickerList.Item> items = new ArrayList<>();
 
     /** @param down whether {@code scroller} moves up and down, not sideways */
@@ -53,5 +55,6 @@ final class LazyCells {
                 if (cell.getDrawable() != null) cell.setImageDrawable(null);
             } else if (all || cell.getDrawable() == null) binder.bind(cell, items.get(i));
         }
+        moved.run();
     }
 }

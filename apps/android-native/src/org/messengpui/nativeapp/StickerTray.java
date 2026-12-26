@@ -49,25 +49,14 @@ final class StickerTray {
     private final Host host;
     private final ThreadPoolExecutor loader = new ThreadPoolExecutor(2, 2, 5, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(48), new ThreadPoolExecutor.AbortPolicy());
-    // At most 24 first frames at <=192px. Only a few small animated sources stay
-    // live. A selected sticker may still be larger than its cell.
+    // At most 24 first frames at <=192px. A selected sticker may still be larger than its cell.
     static final int CACHE_BYTES = 4 * 1024 * 1024;
-    private static final int ANIMATIONS = 4;
     static int gridEdge(int pixels) { return Math.max(1, Math.min(192, pixels)); }
-    static boolean animate(int sdk, int length) { return sdk >= 28 && length > 0 && length <= 128 * 1024; }
 
     private final LruCache<String,Bitmap> cache = new LruCache<String,Bitmap>(CACHE_BYTES) {
         @Override protected int sizeOf(String key, Bitmap value) { return value.getAllocationByteCount(); }
     };
-    private final LruCache<String,Drawable> animations = new LruCache<String,Drawable>(ANIMATIONS) {
-        @Override protected void entryRemoved(boolean evicted, String key, Drawable old, Drawable next) {
-            stop(old);
-            for (java.util.Map.Entry<ImageView,String> item : bound.entrySet()) {
-                ImageView cell = item.getKey();
-                if (cell != null && old == cell.getDrawable()) cell.setImageBitmap(cache.get(key));
-            }
-        }
-    };
+    private final StickerMotion motion;
     private final java.util.Set<String> visible = ConcurrentHashMap.newKeySet();
     private boolean choosing;
     private final ThreadPoolExecutor selection = new ThreadPoolExecutor(1, 1, 5, TimeUnit.SECONDS,
@@ -86,6 +75,7 @@ final class StickerTray {
         this.activity = activity;
         this.palette = palette;
         this.host = host;
+        motion = new StickerMotion(activity);
         loader.allowCoreThreadTimeOut(true);
         selection.allowCoreThreadTimeOut(true);
     }
@@ -136,6 +126,11 @@ final class StickerTray {
             }
         };
         grid.setAdapter(adapter);
+        motion.follow(grid);
+        grid.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(android.widget.AbsListView view, int state) {}
+            @Override public void onScroll(android.widget.AbsListView view, int first, int shown, int total) { motion.place(); }
+        });
         Runnable display = () -> {
             if (closed) return;
             none.setVisibility(entries.isEmpty() ? View.VISIBLE : View.GONE);
@@ -206,26 +201,28 @@ final class StickerTray {
         String previous = bound.put(cell, key);
         if (previous != null && !previous.equals(key) && !bound.containsValue(previous)) {
             visible.remove(previous);
-            stop(cell.getDrawable());
         }
+        motion.keep(cell, key);
         visible.add(key);
         Bitmap saved = cache.get(key);
-        Drawable animation = animations.get(key);
-        if (animation != null) { show(cell, animation); return; }
-        if (saved != null) { cell.setImageBitmap(saved); return; }
+        long session = host.handle();
+        if (motion.moving(cell, key)) return;
+        if (saved != null) {
+            cell.setImageBitmap(saved);
+            move(cell, key, session, entry);
+            return;
+        }
         if (held(key)) {
             cell.setImageDrawable(new LoadMark(palette.muted, dp(12)));
             cell.setContentDescription(cell.getContentDescription() + ". " + LoadMark.WORDS);
             return;
         }
         cell.setImageDrawable(null);
-        long session = host.handle();
         if (closed || session == 0 || !loading.add(key)) return;
         int edge = gridEdge(dp(EDGE_DP));
         try {
             loader.execute(() -> {
                 Bitmap decoded = null;
-                Drawable motion = null;
                 byte[] data = null;
                 int hash = 0;
                 try {
@@ -234,37 +231,34 @@ final class StickerTray {
                         if (data != null && !closed && visible.contains(key)) {
                             hash = Arrays.hashCode(data);
                             decoded = WebChatTools.sample(data, edge);
-                            if (decoded != null && animate(Build.VERSION.SDK_INT, data.length)) {
-                                Drawable image = Animated.decode(data, edge);
-                                if (image instanceof Animatable) motion = image;
-                            }
+                            if (decoded != null) motion.know(key, data);
                         }
                     }
-                } catch (RuntimeException | java.io.IOException | LinkageError | OutOfMemoryError ignored) {
-                    // Keep the first frame if the animation decoder was unavailable.
+                } catch (RuntimeException | LinkageError | OutOfMemoryError ignored) {
+                    // It says that it is unavailable.
                 } finally {
-                    // AnimatedImageDrawable continues reading the buffer until it is collected.
-                    if (data != null && motion == null) Arrays.fill(data, (byte)0);
+                    if (data != null) Arrays.fill(data, (byte)0);
                 }
                 Bitmap result = decoded;
-                Drawable active = motion;
                 int file = hash;
                 activity.runOnUiThread(() -> {
                     loading.remove(key);
                     if (closed || !visible.contains(key) || session != host.handle()) return;
                     if (result != null) cache.put(key, result);
-                    if (active != null) animations.put(key, active);
                     for (java.util.Map.Entry<ImageView,String> item : bound.entrySet()) {
                         ImageView view = item.getKey();
                         if (view == null || !key.equals(item.getValue())) continue;
-                        if (active != null) show(view, active);
-                        else if (result != null) view.setImageBitmap(result);
+                        if (result != null) {
+                            if (motion.moving(view, key)) continue;
+                            view.setImageBitmap(result);
+                            move(view, key, session, entry);
+                        }
                         else {
                             view.setImageResource(android.R.drawable.ic_menu_report_image);
                             view.setContentDescription("Sticker unavailable");
                         }
                     }
-                    if (result == null && active == null) unavailable.accept(entry);
+                    if (result == null) unavailable.accept(entry);
                     else readable.accept(entry, file);
                 });
             });
@@ -279,9 +273,8 @@ final class StickerTray {
         if (image instanceof Animatable) ((Animatable) image).stop();
     }
 
-    private static void show(ImageView cell, Drawable image) {
-        cell.setImageDrawable(image);
-        if (image instanceof Animatable && !((Animatable) image).isRunning()) ((Animatable) image).start();
+    private void move(ImageView cell, String key, long session, StickerRecents.Entry entry) {
+        if (session != 0) motion.offer(cell, key, () -> session == host.handle() ? host.read(session, entry) : null);
     }
 
     static final class Selection {
@@ -384,9 +377,9 @@ final class StickerTray {
         loader.shutdownNow();
         selection.shutdownNow();
         visible.clear();
+        motion.close();
         for (ImageView cell : bound.keySet()) if (cell != null) cell.setImageDrawable(null);
         bound.clear();
-        animations.evictAll();
         cache.evictAll();
     }
 

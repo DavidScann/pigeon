@@ -23,7 +23,10 @@ final class ChatClips {
      * An animated GIF or WebP, or null when the file has one frame or cannot be read. The decoder reads
      * {@code file} for as long as it lives; it is wiped when the picture stops.
      */
-    static ChatMotion.Mover picture(ImageView view, byte[] file) {
+    static ChatMotion.Mover picture(ImageView view, byte[] file) { return picture(view, file, ChatMotion.EDGE); }
+
+    /** {@code room} is how large it is drawn: a file at least twice as large is read at a fraction of its size. */
+    static ChatMotion.Mover picture(ImageView view, byte[] file, int room) {
         Drawable decoded;
         try {
             decoded = ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(file)), (decoder, info, from) -> {
@@ -32,7 +35,8 @@ final class ChatClips {
                     throw new IllegalArgumentException();
                 }
                 int edge = Math.max(width, height);
-                if (edge > ChatMotion.EDGE) decoder.setTargetSampleSize((edge + ChatMotion.EDGE - 1) / ChatMotion.EDGE);
+                int sample = room == ChatMotion.EDGE ? (edge + room - 1) / room : edge / room;
+                if (sample > 1) decoder.setTargetSampleSize(sample);
             });
         } catch (IOException | RuntimeException undecodable) { decoded = null; }
         if (!(decoded instanceof AnimatedImageDrawable)) {

@@ -2516,7 +2516,12 @@ final class WebChatTools implements NativeInboxView.Features {
         try {
             NativeInbox.execute(() -> {
                 StickerTray.Selection read = null;
-                try { read = StickerTray.listed(activity.getResources(), NativeCatalog.stickerPictureNative(session, sticker)); }
+                try {
+                    StickerFiles files = new StickerFiles(activity.getCacheDir());
+                    byte[] file = StickerShelf.file(files, session, sticker, true);
+                    if (file == null || !StickerTray.isWebp(file)) file = StickerShelf.file(files, session, sticker, false);
+                    read = StickerTray.listed(activity.getResources(), file);
+                }
                 catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) { /* Said below. */ }
                 StickerTray.Selection ready = read;
                 activity.runOnUiThread(() -> {

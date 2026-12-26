@@ -28,6 +28,7 @@ public final class StickerRecentsTest {
     }
 
     public static void main(String[] args) {
+        files();
         Files files = new Files();
         StickerRecents recents = files.open("a");
         check(recents.list().isEmpty(), "starts empty");
@@ -98,13 +99,35 @@ public final class StickerRecentsTest {
         check(StickerTray.gridEdge(0) == 1 && StickerTray.gridEdge(Integer.MAX_VALUE) == 192, "valid pixel bounds");
         check(StickerTray.gridEdge(420) * StickerTray.gridEdge(420) * 4 * StickerRecents.CAP <= StickerTray.CACHE_BYTES,
                 "a full tray of ARGB first frames fits the grid's byte budget");
-        check(!StickerTray.animate(27, 10) && !StickerTray.animate(28, 0) && StickerTray.animate(28, 131072)
-                && !StickerTray.animate(35, 131073), "animation size and API gate");
         check(!StickerTray.validDimensions(0, 1) && !StickerTray.validDimensions(1, -1)
                 && StickerTray.validDimensions(512, 512) && !StickerTray.validDimensions(32769, 100), "confirmation bounds");
         check(StickerTray.isWebp("RIFF0000WEBPmore".getBytes(java.nio.charset.StandardCharsets.US_ASCII))
                 && !StickerTray.isWebp(null) && !StickerTray.isWebp(new byte[16]), "encrypted sticker signature");
 
         System.out.println("StickerRecentsTest passed");
+    }
+
+    private static void files() {
+        try { keptFiles(); }
+        catch (java.io.IOException trouble) { throw new AssertionError(trouble); }
+    }
+
+    private static void keptFiles() throws java.io.IOException {
+        java.io.File cache = java.nio.file.Files.createTempDirectory("sticker-files").toFile();
+        int[] asked = {0};
+        java.util.function.Supplier<byte[]> ask = () -> { asked[0]++; return new byte[400]; };
+        StickerFiles files = new StickerFiles(cache, 1000);
+        check(files.get(7, true, ask).length == 400 && files.get(7, true, ask).length == 400 && asked[0] == 1, "asked for once");
+        check(files.get(7, false, () -> null) == null && files.get(7, false, ask) != null && asked[0] == 2, "a failure is not kept");
+        java.io.File dir = new java.io.File(cache, "stickers");
+        for (java.io.File file : dir.listFiles()) file.setLastModified(1000);
+        files.get(8, true, ask);
+        files.get(9, true, ask);
+        long total = 0;
+        for (java.io.File file : dir.listFiles()) total += file.length();
+        check(total <= 1000 && new java.io.File(dir, "9.moving").isFile(), "bounded, the oldest first: " + total);
+        StickerFiles.clear(cache);
+        check(!dir.exists(), "gone at Log out");
+        cache.delete();
     }
 }

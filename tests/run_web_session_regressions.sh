@@ -90,7 +90,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/NativeSendFlowTest.java" \
     "$web_repo/tests/web-session-host/NativeSendSettingTest.java" \
     "$web_repo/tests/web-session-host/PaletteTest.java" \
-    "$web_src/GifTranscoder.java" "$web_src/StickerRecents.java" "$web_src/StickerTray.java" \
+    "$web_src/GifTranscoder.java" "$web_src/StickerRecents.java" "$web_src/StickerTray.java" "$web_src/StickerFiles.java" "$web_src/StickerMotion.java" \
     "$web_repo/tests/web-session-host/GifTranscoderTest.java" \
     "$web_repo/tests/web-session-host/StickerRecentsTest.java" \
     "$web_repo/tests/web-session-host/AvatarDiskTest.java" \

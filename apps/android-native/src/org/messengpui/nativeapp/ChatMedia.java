@@ -427,11 +427,15 @@ final class ChatMedia {
      */
     private void offer(ImageView view, NativeInbox.Message row, String key, long handle, long token, Sized full) {
         boolean video = row.kind == NativeInbox.KIND_VIDEO && token == 0;
-        if (!canMove || handle == 0 || !video && (full == null || !full.moves)) {
+        // A sticker of a plain chat shows a still of its own; only its file says whether it moves.
+        boolean unread = plainSticker(row, token) && full == null;
+        if (!canMove || handle == 0 || !video && !unread && (full == null || !full.moves)) {
             motion.drop(view);
             return;
         }
-        motion.offer(view, key, () -> {
+        motion.offer(view, key, new ChatMotion.Clip() {
+            @Override public int cost() { return video ? ChatMotion.VIDEO_COST : 1; }
+            @Override public ChatMotion.Mover prepare() {
             if (disposed || handle != source.session()) return null;
             if (video && (!source.loop(handle, row) || source.size(handle, row) > ChatMotion.MAX_FILE)) return null;
             int era = moving.era();
@@ -439,7 +443,7 @@ final class ChatMedia {
             if (file == null) {
                 file = source.load(handle, row, token);
                 if (file == null) return null;
-                if (file.length > ChatMotion.MAX_FILE) {
+                if (file.length > ChatMotion.MAX_FILE || unread && !ChatMotion.animated(file)) {
                     Arrays.fill(file, (byte)0);
                     return null;
                 }
@@ -447,7 +451,12 @@ final class ChatMedia {
             }
             // The video's player wipes its copy. An animated picture reads its own for as long as it lives.
             return video ? ChatClips.video(view, file) : ChatClips.picture(view, file);
+            }
         });
+    }
+
+    private static boolean plainSticker(NativeInbox.Message row, long token) {
+        return token != 0 && row.kind == NativeInbox.KIND_STICKER;
     }
 
     /** Forgets a view that shows something else now, so queued work for it is skipped. */
@@ -489,7 +498,7 @@ final class ChatMedia {
             if (cached == null) view.setImageDrawable(new PictureMark(palette.muted));
             else view.setImageBitmap(cached.bitmap);
         }
-        if (!sparing) offer(view, row, key, handle, token, full);
+        if (!sparing && (cached != null || !plainSticker(row, token))) offer(view, row, key, handle, token, full);
         if (held && full == null && loadsFull(row.kind)) view.setForeground(new LoadMark());
         if (full == null && handle != 0 && retryAllowed(failedAt.get(key), now)
                 && DataSaver.starts(cached != null, token == 0, loadsFull(row.kind), held)
@@ -795,8 +804,8 @@ final class ChatMedia {
                         if (!full && loadsFull(row.kind) && held(row)) view.setForeground(new LoadMark());
                     }
                 }
-                if (moves && !(view instanceof Tile) && !saver.sparing()) {
-                    offer(view, row, key, source.session(), tokenOf(key), sized);
+                if ((moves || !full && plainSticker(row, tokenOf(key))) && !(view instanceof Tile) && !saver.sparing()) {
+                    offer(view, row, key, source.session(), tokenOf(key), full ? sized : null);
                     motion.place();
                 }
             }

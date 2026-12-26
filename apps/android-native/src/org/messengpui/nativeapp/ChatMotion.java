@@ -10,13 +10,15 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Which pictures of a chat move. At most {@link #LIMIT} at once, only while more than half on screen, and only
+ * Which pictures of a chat move. At most {@link #LIMIT} at once in a chat, only while more than half on screen, and only
  * where the phone allows motion; every other one keeps its still. A view that scrolls off or is given another
  * message loses its animation and decoder at once. New ones start a moment after the list comes to rest, so a
  * fling starts none. Nothing is scheduled when no view could move. Main thread only, but for {@link Clip}.
  */
 final class ChatMotion<V> {
-    static final int LIMIT = 2;
+    static final int LIMIT = 8;
+    /** A video holds a decoder of the phone, which has few: two may play at once. */
+    static final int VIDEO_COST = 3;
     static final long SETTLE_MS = 200;
     /** Marks a view laid over a still to move on, so that the row can carry it along. */
     static final Object OVERLAY = new Object();
@@ -40,6 +42,8 @@ final class ChatMotion<V> {
     interface Clip {
         /** On a worker: reads and decodes. Null when it does not move or cannot. */
         Mover prepare();
+        /** How many of the places it takes. */
+        default int cost() { return 1; }
     }
 
     interface Host<V> {
@@ -73,7 +77,14 @@ final class ChatMotion<V> {
     private final Set<String> stills = new LinkedHashSet<>();
     private final Runnable settle = this::fill;
 
-    ChatMotion(Host<V> host) { this.host = host; }
+    private final int limit;
+
+    ChatMotion(Host<V> host) { this(host, LIMIT); }
+
+    ChatMotion(Host<V> host, int limit) {
+        this.host = host;
+        this.limit = limit;
+    }
 
     /** {@code view} shows the message {@code key}, which may move. Bound again, it goes on as it was. */
     void offer(V view, String key, Clip clip) {
@@ -143,11 +154,14 @@ final class ChatMotion<V> {
         List<Map.Entry<V, Item>> waiting = new ArrayList<>();
         for (Map.Entry<V, Item> entry : items.entrySet()) {
             Item item = entry.getValue();
-            if (item.mover != null || item.starting) busy++;
+            if (item.mover != null || item.starting) busy += item.clip.cost();
             else if (host.shows(entry.getKey()) >= 0) waiting.add(entry);
         }
         waiting.sort((a, b) -> Integer.compare(host.shows(b.getKey()), host.shows(a.getKey())));
-        for (int i = 0; i < waiting.size() && busy < LIMIT; i++, busy++) {
+        for (int i = 0; i < waiting.size() && busy < limit; i++) {
+            int cost = waiting.get(i).getValue().clip.cost();
+            if (busy + cost > limit) continue;
+            busy += cost;
             start(waiting.get(i).getKey(), waiting.get(i).getValue());
         }
     }

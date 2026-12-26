@@ -52,7 +52,7 @@ final class StickerShelf {
     private final DataSaver saver;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService reads = Executors.newSingleThreadExecutor();
-    private final ThreadPoolExecutor pictures = new ThreadPoolExecutor(2, 2, 5, TimeUnit.SECONDS,
+    private final ThreadPoolExecutor pictures = new ThreadPoolExecutor(4, 4, 5, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(48), new ThreadPoolExecutor.AbortPolicy());
     private final LruCache<Long, Bitmap> cache = new LruCache<Long, Bitmap>(CACHE_BYTES) {
         @Override protected int sizeOf(Long key, Bitmap value) { return value.getAllocationByteCount(); }
@@ -60,6 +60,10 @@ final class StickerShelf {
     /** Tapped while pictures were held back, being fetched, and fetched in vain. */
     private final Set<Long> tapped = new HashSet<>(), loading = new HashSet<>(), broken = new HashSet<>();
     private boolean closed;
+    private final StickerMotion motion;
+    private final StickerFiles files;
+    /** Which sticker each cell shows. */
+    private final java.util.Map<ImageView, StickerList.Item> bound = new java.util.WeakHashMap<>();
     /** Every cover of a tray is wanted, so none is turned away as a sticker out of sight is. */
     private final ExecutorService covers = Executors.newFixedThreadPool(2);
 
@@ -68,6 +72,8 @@ final class StickerShelf {
         this.palette = palette;
         this.host = host;
         saver = new DataSaver(activity);
+        motion = new StickerMotion(activity);
+        files = new StickerFiles(activity.getCacheDir());
         pictures.allowCoreThreadTimeOut(true);
     }
 
@@ -129,7 +135,7 @@ final class StickerShelf {
                     cell.setScaleType(ImageView.ScaleType.FIT_CENTER);
                     cell.setPadding(dp(4), dp(4), dp(4), dp(4));
                 }
-                bind(cell, list.items.get(i), this::notifyDataSetChanged);
+                bind(cell, list.items.get(i));
                 return cell;
             }
         };
@@ -142,20 +148,26 @@ final class StickerShelf {
             view.setVerticalScrollBarEnabled(false);
             view.setSelector(android.R.color.transparent);
             view.setAdapter(adapter);
+            motion.follow(view);
             view.setOnItemClickListener((parent, cell, index, id) -> {
-                if (index >= 0 && index < list.items.size()) tap(cell, list.items.get(index).id, adapter::notifyDataSetChanged);
+                if (index >= 0 && index < list.items.size()) tap((ImageView) cell, list.items.get(index));
             });
         }
     }
 
-    /** Shows a sticker; {@code came} runs once its picture is there, or could not be had. */
-    private void bind(ImageView cell, StickerList.Item item, Runnable came) {
+    /** Shows a sticker, and its picture as soon as that is there. One that moves then starts to. */
+    private void bind(ImageView cell, StickerList.Item item) {
         long sticker = item.id;
+        String key = Long.toString(sticker);
+        bound.put(cell, item);
+        motion.keep(cell, key);
         String name = item.name.isEmpty() ? "Sticker" : "Sticker: " + item.name;
         Bitmap held = cache.get(sticker);
-        if (held != null) {
-            cell.setImageBitmap(held);
+        if (held != null || motion.moving(cell, key)) {
+            if (!motion.moving(cell, key)) cell.setImageBitmap(held);
             cell.setContentDescription(name);
+            long session = host.handle();
+            if (session != 0) motion.offer(cell, key, () -> file(files, session, sticker, true));
             return;
         }
         if (broken.contains(sticker)) {
@@ -170,10 +182,16 @@ final class StickerShelf {
         }
         cell.setImageDrawable(null);
         cell.setContentDescription(name + ". Loading");
-        fetch(sticker, came);
+        fetch(sticker);
     }
 
-    private void fetch(long sticker, Runnable came) {
+    /** Worker only. The file of a listed sticker, or null; for a moving one also when it stands still. */
+    static byte[] file(StickerFiles files, long session, long sticker, boolean moving) {
+        return files.get(sticker, moving, () -> moving ? NativeCatalog.movingStickerNative(session, sticker)
+                : NativeCatalog.stickerPictureNative(session, sticker));
+    }
+
+    private void fetch(long sticker) {
         long session = host.handle();
         if (closed || session == 0 || !loading.add(sticker)) return;
         int edge = StickerTray.gridEdge(dp(EDGE_DP));
@@ -181,7 +199,7 @@ final class StickerShelf {
             pictures.execute(() -> {
                 Bitmap decoded = null;
                 try {
-                    byte[] data = NativeCatalog.stickerPictureNative(session, sticker);
+                    byte[] data = file(files, session, sticker, false);
                     if (data != null) decoded = WebChatTools.sample(data, edge);
                 } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) { decoded = null; }
                 Bitmap made = decoded;
@@ -190,7 +208,8 @@ final class StickerShelf {
                     if (closed) return;
                     if (made != null) cache.put(sticker, made);
                     else broken.add(sticker);
-                    came.run();
+                    for (java.util.Map.Entry<ImageView, StickerList.Item> one : new java.util.ArrayList<>(bound.entrySet()))
+                        if (one.getKey() != null && one.getValue().id == sticker) bind(one.getKey(), one.getValue());
                 });
             });
         } catch (RejectedExecutionException full) {
@@ -325,6 +344,7 @@ final class StickerShelf {
         grid.view.setOnScrollListener(new AbsListView.OnScrollListener() {
             @Override public void onScrollStateChanged(AbsListView view, int state) {}
             @Override public void onScroll(AbsListView view, int first, int visible, int total) {
+                motion.place();
                 if (total > 0 && first + visible > total - 10 && grid.list.more() && !grid.list.failed()) load.run();
             }
         });
@@ -332,16 +352,19 @@ final class StickerShelf {
         show.run();
     }
 
-    private void tap(View cell, long sticker, Runnable again) {
+    private void tap(ImageView cell, StickerList.Item item) {
         if (closed) return;
+        long sticker = item.id;
         // What is on show decides, not the kept pictures: a long pack pushes those out of memory.
-        Drawable on = ((ImageView) cell).getDrawable();
-        if (on != null && !(on instanceof LoadMark) && !broken.contains(sticker)) host.chosen(sticker);
+        Drawable on = cell.getDrawable();
+        if (on != null && !(on instanceof LoadMark) && !broken.contains(sticker)) {
+            host.chosen(sticker);
+        }
         else {
             // Held back, or failed: a tap fetches it. Sending takes a second tap, on the picture.
             tapped.add(sticker);
             broken.remove(sticker);
-            again.run();
+            bind(cell, item);
         }
     }
 
@@ -354,7 +377,8 @@ final class StickerShelf {
         scroll.addView(line);
         StickerList list = new StickerList();
         LazyCells[] cells = new LazyCells[1];
-        cells[0] = new LazyCells(scroll, false, (cell, item) -> bind(cell, item, () -> cells[0].look(true)));
+        cells[0] = new LazyCells(scroll, false, this::bind);
+        cells[0].moved = motion::place;
         return new MediaSearch.Row() {
             @Override public View view() { return scroll; }
             @Override public boolean busy() { return list.busy(); }
@@ -362,6 +386,7 @@ final class StickerShelf {
             @Override public boolean empty() { return list.items.isEmpty(); }
             @Override public void ask(String words) {
                 list.reset();
+                for (int i = 0; i < line.getChildCount(); i++) motion.drop((ImageView) line.getChildAt(i));
                 cells[0].clear();
                 line.removeAllViews();
                 scroll.scrollTo(0, 0);
@@ -375,7 +400,7 @@ final class StickerShelf {
                         };
                         cell.setScaleType(ImageView.ScaleType.FIT_CENTER);
                         cell.setPadding(dp(4), dp(4), dp(4), dp(4));
-                        cell.setOnClickListener(view -> tap(cell, item.id, () -> cells[0].look(true)));
+                        cell.setOnClickListener(view -> tap(cell, item));
                         cells[0].add(cell, item);
                         line.addView(cell, new LinearLayout.LayoutParams(dp(EDGE_DP + 8), dp(EDGE_DP + 8)));
                     }
@@ -400,6 +425,8 @@ final class StickerShelf {
         reads.shutdownNow();
         pictures.shutdownNow();
         covers.shutdownNow();
+        motion.close();
+        bound.clear();
         cache.evictAll();
     }
 }

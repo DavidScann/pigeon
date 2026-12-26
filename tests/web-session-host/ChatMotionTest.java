@@ -19,7 +19,7 @@ public final class ChatMotionTest {
         View(int edge) { this.edge = edge; }
     }
 
-    private static final class Picture implements ChatMotion.Mover, ChatMotion.Clip {
+    private static class Picture implements ChatMotion.Mover, ChatMotion.Clip {
         int prepared, starts, stops;
         boolean running, still;
         @Override public ChatMotion.Mover prepare() {
@@ -75,6 +75,7 @@ public final class ChatMotionTest {
 
     public static void main(String[] args) {
         newestTwoMove();
+        videosTakeMoreRoom();
         leavingStops();
         rebinding();
         stillsAndLateResults();
@@ -84,9 +85,21 @@ public final class ChatMotionTest {
         System.out.println("ChatMotionTest: " + checks + " checks");
     }
 
+    private static void videosTakeMoreRoom() {
+        Phone phone = new Phone();
+        ChatMotion<View> motion = new ChatMotion<>(phone, 4);
+        class Video extends Picture { @Override public int cost() { return ChatMotion.VIDEO_COST; } }
+        Picture first = new Video(), second = new Video(), sticker = new Picture();
+        motion.offer(new View(500), "a", first);
+        motion.offer(new View(300), "b", second);
+        motion.offer(new View(100), "c", sticker);
+        phone.rest(motion);
+        check(first.running && !second.running && sticker.running, "one video, and a sticker in the room it leaves");
+    }
+
     private static void newestTwoMove() {
         Phone phone = new Phone();
-        ChatMotion<View> motion = new ChatMotion<>(phone);
+        ChatMotion<View> motion = new ChatMotion<>(phone, 2);
         motion.place();
         check(phone.timers.isEmpty(), "nothing is scheduled for a chat with nothing to move");
         View top = new View(100), middle = new View(300), bottom = new View(500);
@@ -99,7 +112,7 @@ public final class ChatMotionTest {
         motion.place();
         check(phone.timers.size() == 1, "one settle timer, restarted");
         phone.settle();
-        check(phone.work.size() == ChatMotion.LIMIT, "only as many are read as may move");
+        check(phone.work.size() == 2, "only as many are read as may move");
         phone.run();
         check(running(a, b, c) == 2 && b.running && c.running, "the two newest on screen move");
         check(a.prepared == 0, "the third is never read");
@@ -112,7 +125,7 @@ public final class ChatMotionTest {
 
     private static void leavingStops() {
         Phone phone = new Phone();
-        ChatMotion<View> motion = new ChatMotion<>(phone);
+        ChatMotion<View> motion = new ChatMotion<>(phone, 2);
         View top = new View(100), bottom = new View(500);
         Picture a = new Picture(), b = new Picture();
         motion.offer(top, "a", a);
@@ -140,7 +153,7 @@ public final class ChatMotionTest {
 
     private static void rebinding() {
         Phone phone = new Phone();
-        ChatMotion<View> motion = new ChatMotion<>(phone);
+        ChatMotion<View> motion = new ChatMotion<>(phone, 2);
         View view = new View(200);
         Picture a = new Picture(), b = new Picture();
         motion.offer(view, "a", a);
@@ -165,7 +178,7 @@ public final class ChatMotionTest {
 
     private static void stillsAndLateResults() {
         Phone phone = new Phone();
-        ChatMotion<View> motion = new ChatMotion<>(phone);
+        ChatMotion<View> motion = new ChatMotion<>(phone, 2);
         View one = new View(100), two = new View(200), three = new View(300);
         Picture a = new Picture(), b = new Picture(), still = new Picture();
         still.still = true;
@@ -209,7 +222,7 @@ public final class ChatMotionTest {
 
     private static void notAllowed() {
         Phone phone = new Phone();
-        ChatMotion<View> motion = new ChatMotion<>(phone);
+        ChatMotion<View> motion = new ChatMotion<>(phone, 2);
         View view = new View(200);
         Picture a = new Picture();
         phone.allowed = false;
