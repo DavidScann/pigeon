@@ -36,16 +36,32 @@ impl Connector {
         before_ms: i64,
         before_id: &str,
     ) -> Result<i64, ConnectorError> {
+        self.fetch_messages(FetchMessages::before, thread_key, before_ms, before_id)
+    }
+
+    /// Ask for the messages that follow the last one of a loaded range. The range of the answer
+    /// starts at `after_ms`.
+    pub fn fetch_newer_messages(
+        &mut self,
+        thread_key: i64,
+        after_ms: i64,
+        after_id: &str,
+    ) -> Result<i64, ConnectorError> {
+        self.fetch_messages(FetchMessages::after, thread_key, after_ms, after_id)
+    }
+
+    fn fetch_messages(
+        &mut self,
+        way: fn(i64, i64, String, String) -> FetchMessages,
+        thread_key: i64,
+        ms: i64,
+        id: &str,
+    ) -> Result<i64, ConnectorError> {
         self.check_plain(thread_key)?;
-        if before_ms <= 0 || before_id.is_empty() {
+        if ms <= 0 || id.is_empty() {
             return Err(RequestError::InvalidField("reference_message_id").into());
         }
-        let task = FetchMessages::before(
-            thread_key,
-            before_ms,
-            before_id.to_owned(),
-            self.sync_cursor(PLAIN),
-        );
+        let task = way(thread_key, ms, id.to_owned(), self.sync_cursor(PLAIN));
         self.open_task(&task, PendingKind::History)
     }
 

@@ -6,7 +6,7 @@
 //!
 //! - One request is open at a time, and never beside one for older history of the same chat: both
 //!   answers are ranges of that chat, and one taken for the other would hide a hole.
-//! - The page is saved as messages and never as a loaded range. It borders on nothing.
+//! - The range of the page is recorded apart from the newest one: see [`around`](super::around).
 
 use super::*;
 use messenger_protocol::connector::sent_about;
@@ -202,7 +202,9 @@ impl Shared {
             lookups.pinned.take_if(|pinned| *pinned == thread);
         }
         let scrolled = |thread| {
-            lock(&self.history).chats.iter().any(|c| c.thread == thread && matches!(c.stage, Stage::Waiting { .. }))
+            let history = lock(&self.history);
+            history.around.as_ref().is_some_and(|around| around.holds(thread, now))
+                || history.chats.iter().any(|c| c.thread == thread && matches!(c.stage, Stage::Waiting { .. }))
         };
         let read = {
             let lookups = &mut lock(&self.history).lookups;

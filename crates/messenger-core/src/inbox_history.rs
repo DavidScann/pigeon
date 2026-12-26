@@ -44,6 +44,16 @@ pub enum OlderHistory {
     },
 }
 
+/// The stretch around one message of a chat: where to continue in each direction.
+/// `None` when nothing is missing that way.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryEdges {
+    /// The first message of the stretch, unless it is the first of the chat.
+    pub older: Option<(i64, String)>,
+    /// The last message of the stretch, unless it goes on to the newest.
+    pub newer: Option<(i64, String)>,
+}
+
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
     if !state::exact(tx, "inbox_history_spans", DDL)? {
         tx.execute_batch(DDL)?;
@@ -65,6 +75,18 @@ fn spans(tx: &Transaction<'_>, thread: &str) -> Result<Vec<HistorySpan>, Storage
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The last message the server knows at or before a time. Local rows have other IDs.
+fn last_until(tx: &Transaction<'_>, thread: &str, ms: i64) -> Result<Option<(i64, String)>, StorageError> {
+    Ok(tx
+        .query_row(
+            "SELECT timestamp_ms,id FROM inbox_messages WHERE thread_id=?1 AND timestamp_ms BETWEEN 1 AND ?2
+            AND substr(id,1,4)='mid.' ORDER BY timestamp_ms DESC,id DESC LIMIT 1",
+            params![thread, ms],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
 }
 
 fn plain(tx: &Transaction<'_>, thread: &str) -> Result<bool, StorageError> {
@@ -97,19 +119,83 @@ impl InboxStore {
             return Err(error("input_invalid", "Too many history ranges"));
         }
         let tx = self.history_tx(account)?;
+        Self::join_spans(&tx, items)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Record a range delivered for a place further back, `to_newest` when the server has nothing
+    /// after it. The newest stretch is where older history continues, so it is recorded first when
+    /// it is not known: this range must not be taken for it.
+    pub fn save_history_around(
+        &mut self,
+        account: &str,
+        item: &HistorySpan,
+        to_newest: bool,
+    ) -> Result<(), StorageError> {
+        let tx = self.history_tx(account)?;
+        let mut item = item.clone();
+        let mut newest = spans(&tx, &item.thread)?.first().map(|span| span.max_ms);
+        if newest.is_none()
+            && let Some((ms, id)) = last_until(&tx, &item.thread, i64::MAX)?
+        {
+            let head =
+                HistorySpan { thread: item.thread.clone(), min_ms: ms, min_id: id, max_ms: ms, more: true };
+            Self::join_spans(&tx, &[head])?;
+            newest = Some(ms);
+        }
+        if to_newest {
+            item.max_ms = item.max_ms.max(newest.unwrap_or(0));
+        }
+        Self::join_spans(&tx, &[item])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Where history continues around the message sent at `at_ms`, or `None` for a chat that
+    /// cannot be asked about.
+    pub fn history_around(
+        &mut self,
+        account: &str,
+        thread: &str,
+        at_ms: i64,
+    ) -> Result<Option<HistoryEdges>, StorageError> {
+        valid_id(thread)?;
+        let tx = self.history_tx(account)?;
+        if !plain(&tx, thread)? {
+            return Ok(None);
+        }
+        let spans = spans(&tx, thread)?;
+        let Some(index) = spans.iter().position(|s| s.min_ms <= at_ms && at_ms <= s.max_ms) else {
+            let alone = last_until(&tx, thread, at_ms)?;
+            return Ok(alone.map(|at| HistoryEdges { older: Some(at.clone()), newer: Some(at) }));
+        };
+        let span = &spans[index];
+        Ok(Some(HistoryEdges {
+            older: span.more.then(|| (span.min_ms, span.min_id.clone())),
+            newer: if index == 0 {
+                None
+            } else {
+                let id = last_until(&tx, thread, span.max_ms)?.map_or_else(|| span.min_id.clone(), |(_, id)| id);
+                Some((span.max_ms, id))
+            },
+        }))
+    }
+
+    fn join_spans(tx: &Transaction<'_>, items: &[HistorySpan]) -> Result<(), StorageError> {
         for item in items {
             valid_id(&item.thread)?;
             valid_id(&item.min_id)?;
             if item.min_ms <= 0 || item.max_ms < item.min_ms {
                 return Err(error("input_invalid", "Invalid history range"));
             }
-            if !plain(&tx, &item.thread)? {
+            if !plain(tx, &item.thread)? {
                 continue;
             }
             let mut joined = item.clone();
             let mut kept = 1;
             // Newest first, so a join that reaches lower meets the next one in turn.
-            for old in spans(&tx, &item.thread)? {
+            for old in spans(tx, &item.thread)? {
                 if old.min_ms > joined.max_ms || joined.min_ms > old.max_ms {
                     kept += 1;
                     if kept <= MAX_SPANS {
@@ -133,7 +219,6 @@ impl InboxStore {
                 params![joined.thread, joined.min_ms, joined.min_id, joined.max_ms, joined.more],
             )?;
         }
-        tx.commit()?;
         Ok(())
     }
 

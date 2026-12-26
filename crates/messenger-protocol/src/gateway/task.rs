@@ -661,6 +661,19 @@ impl FetchMessages {
             cursor,
         }
     }
+
+    /// As [`Self::before`], for the messages that follow the given one.
+    pub fn after(
+        thread_key: i64,
+        reference_timestamp_ms: i64,
+        reference_message_id: String,
+        cursor: String,
+    ) -> Self {
+        Self {
+            direction: 1,
+            ..Self::before(thread_key, reference_timestamp_ms, reference_message_id, cursor)
+        }
+    }
 }
 
 impl Task for FetchMessages {

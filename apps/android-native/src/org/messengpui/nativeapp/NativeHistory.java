@@ -33,6 +33,12 @@ final class NativeHistory {
      * {@link #GONE}. With {@code ask} it is asked for first.
      */
     static native int messageNative(long handle, String thread, String id, boolean ask);
+    /**
+     * Asks for what is missing in a chat between two times, in the stretch around {@code atMs}, or only looks
+     * when that is zero. Answers the state and the times where that stretch starts and ends: zero for the
+     * first and the newest message of the chat.
+     */
+    static native long[] aroundNative(long handle, String thread, long topMs, long atMs, long bottomMs);
     static native int askChatsNative(long handle, long shownMs);
     static native int chatsStateNative(long handle);
 }

@@ -263,6 +263,8 @@ final class NativeInboxView {
          */
         default long askOlder(String thread, long shownMs) { return NativeHistory.UNAVAILABLE; }
         default long olderState(String thread) { return NativeHistory.UNAVAILABLE; }
+        /** What is missing around a place further back in a chat. See {@link NativeHistory#aroundNative}. */
+        default long[] around(String thread, long topMs, long atMs, long bottomMs) { return null; }
         /** Looks up one message that is not saved. See {@link NativeHistory#messageNative}. */
         default int findMessage(String thread, String id, boolean ask) { return NativeHistory.GONE; }
         /** As the two above, for an encrypted chat, whose older messages are in the account's secure storage. */
@@ -470,6 +472,8 @@ final class NativeInboxView {
     private long older;
     /** Whether this list has asked, and whether an answer still has to be read from the device. */
     private boolean olderAsked, growing;
+    /** The last answer about what is missing around a window, or null before it is asked. */
+    private long[] around;
 
     /** The signed-in chat list's pull sign and recent searches; null in the local inbox. */
     private PullRefresh pull;
@@ -1165,6 +1169,7 @@ final class NativeInboxView {
         if (changed) {
             olderAsked = growing = false;
             older = NativeHistory.UNAVAILABLE;
+            around = null;
         } else if (follow && (older & 7) == NativeHistory.UNAVAILABLE) {
             olderAsked = false; // The first rows can be what the server continues from.
         }
@@ -1532,9 +1537,13 @@ final class NativeInboxView {
             controller.loadMore(displayed.screen);
             return;
         }
-        if (displayed.selectedMessageId != null && pane.newerCursor != null
+        if (displayed.selectedMessageId != null && pane.newerCursor != null && !controller.atLateEdge()
                 && rows.getLastVisiblePosition() >= adapter.getCount() - 1 - AHEAD) {
             controller.loadNewerHistory();
+            return;
+        }
+        if (aroundWindow()) {
+            fillAround();
             return;
         }
         if (displayed.selectedMessageId != null && pane.newerCursor == null && rows.atEnd()) {
@@ -1555,6 +1564,38 @@ final class NativeInboxView {
         showStart();
     }
 
+    /** Whether the server can be asked for what is missing around the message a window was opened at. */
+    private boolean aroundWindow() {
+        return features != null && readOnly && displayed.screen == Screen.HISTORY && displayed.selectedMessageId != null
+                && !sealedOpen() && !(displayed.history.newerCursor == null && rows.atEnd()
+                        && (around == null || around[2] == 0) && !controller.endsEarly());
+    }
+
+    private int aroundState() { return around == null ? NativeHistory.UNAVAILABLE : (int) around[0]; }
+
+    private void askAround(long top, long at, long bottom) {
+        around = features.around(displayed.selectedThreadId, top, at, bottom);
+        if (around == null || !controller.windowEdges(displayed, around[1], around[2])) return;
+        growing = true;
+        rows.checkAfterLayout();
+    }
+
+    /** Loads what is missing near the rows on screen, a page at a time, before the reader gets there. */
+    private void fillAround() {
+        int first = rows.visiblePosition() - serverReach(), last = rows.getLastVisiblePosition() + serverReach();
+        int state = aroundState(), opened = adapter.find(displayed.selectedMessageId);
+        long at = opened < 0 ? 0 : adapter.time(opened);
+        // At either end of the rows, whatever is missing beyond is near.
+        long top = first <= 0 ? 0 : adapter.time(first), bottom = adapter.time(last);
+        if (bottom == 0) bottom = Long.MAX_VALUE;
+        if (at <= 0 || state == NativeHistory.LOADING) return;
+        boolean near = around == null || around[1] > 0 && top <= around[1] || around[2] > 0 && bottom >= around[2];
+        if (near && state != NativeHistory.FAILED) askAround(top, at, bottom);
+        else if (!near && state == NativeHistory.FAILED) around = null; // Coming back asks again.
+        showNotice();
+        showStart();
+    }
+
     private ChatStart chatStart;
 
     /**
@@ -1565,7 +1606,7 @@ final class NativeInboxView {
         NativeInboxController.Pane pane = displayed.active();
         NativeInbox.Message row = readOnly && features != null && displayed.screen == Screen.HISTORY ? threadRow(displayed) : null;
         if (row == null || !pane.loaded || pane.nextCursor != null || pane.rows.isEmpty()
-                || (older & 7) != NativeHistory.COMPLETE
+                || (state(row) & 7) != NativeHistory.COMPLETE
                         && !(row.encrypted && (older & 7) == NativeHistory.UNAVAILABLE)) {
             adapter.start(null);
             return;
@@ -1582,11 +1623,24 @@ final class NativeInboxView {
         adapter.start(chatStart);
     }
 
+    /** The answer about older rows, of a window or of the chat at its newest end. */
+    private long state(NativeInbox.Message row) {
+        if (displayed.selectedMessageId == null || row.encrypted) return older;
+        int state = aroundState();
+        return (state == NativeHistory.STORED || state == NativeHistory.LOADED) && around[1] == 0
+                ? NativeHistory.COMPLETE : NativeHistory.UNAVAILABLE;
+    }
+
     /** A request for older rows ended. {@code again} forgets earlier answers: the session is a new one. */
     void refreshOlder(boolean again) {
         if (disposed || !readOnly || displayed == null) return;
-        if (again) olderAsked = false;
-        else if (olderAsked && serverHasOlder()) {
+        if (again) {
+            olderAsked = false;
+            around = null;
+        } else if (around != null && aroundState() == NativeHistory.LOADING && displayed.selectedThreadId != null) {
+            askAround(0, 0, 0);
+            growing |= aroundState() == NativeHistory.LOADED;
+        } else if (olderAsked && serverHasOlder()) {
             boolean waiting = (older & 7) == NativeHistory.LOADING;
             older = sealedOpen() ? features.sealedState(olderThread()) : features.olderState(olderThread());
             growing |= waiting && (older & 7) == NativeHistory.LOADED;
@@ -1608,12 +1662,18 @@ final class NativeInboxView {
         if (server && (older & 7) == NativeHistory.LOADING && pane.nextCursor == null && oldestWithin(0)) {
             notice = state.screen == Screen.HISTORY ? "Loading older messages…" : "Loading older chats…";
         }
+        boolean window = readOnly && !failed && pane.loaded && state.selectedMessageId != null;
+        if (window && aroundState() == NativeHistory.LOADING && pane.nextCursor == null && oldestWithin(0)) {
+            notice = "Loading older messages…";
+        }
         if (!notice.contentEquals(status.getText())) status.setText(notice);
         status.setVisibility(notice.isEmpty() ? View.GONE : View.VISIBLE);
-        boolean refused = server && olderRefused();
+        boolean unfilled = window && aroundState() == NativeHistory.FAILED;
+        boolean refused = server && olderRefused() || unfilled;
         boolean unanswered = !failed && state.screen == Screen.SEARCH && state.server != null
                 && state.server.status == ServerSearch.Status.FAILED;
         String action = failed || unanswered ? "Retry" : !refused ? "Inbox updated · Refresh"
+                : unfilled ? "Couldn’t load more messages · Retry"
                 : state.screen == Screen.HISTORY ? "Couldn’t load older messages · Retry" : "Couldn’t load older chats · Retry";
         if (!action.contentEquals(retry.getText())) retry.setText(action);
         showAction(retry, !state.loading && !invalid
@@ -3135,6 +3195,10 @@ final class NativeInboxView {
         else if (olderRefused()) {
             older = askOlder(0);
             showNotice();
+        }
+        else if (displayed.selectedMessageId != null && aroundState() == NativeHistory.FAILED) {
+            around = null;
+            fillAround();
         }
         else controller.refreshUpdates(displayed, null);
     }

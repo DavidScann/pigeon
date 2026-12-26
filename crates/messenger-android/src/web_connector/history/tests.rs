@@ -5,12 +5,13 @@ use messenger_protocol::lightspeed::{MessageRange, MessageRangeLimit, ThreadsRan
 pub(super) struct Mock {
     refuse: bool,
     pub(super) messages: Vec<(i64, i64, String)>,
+    pub(super) after: Vec<(i64, i64, String)>,
     threads: Vec<(i64, i64, i64, i64)>,
 }
 
 impl Mock {
     fn task(&self) -> Option<i64> {
-        (!self.refuse).then_some((self.messages.len() + self.threads.len()) as i64)
+        (!self.refuse).then_some((self.messages.len() + self.after.len() + self.threads.len()) as i64)
     }
 }
 
@@ -18,6 +19,10 @@ impl HistoryGateway for Mock {
     fn messages(&mut self, thread: i64, before_ms: i64, before_id: &str) -> Option<i64> {
         self.messages
             .push((thread, before_ms, before_id.to_owned()));
+        self.task()
+    }
+    fn messages_after(&mut self, thread: i64, after_ms: i64, after_id: &str) -> Option<i64> {
+        self.after.push((thread, after_ms, after_id.to_owned()));
         self.task()
     }
     fn threads(&mut self, group: i64, parent: i64, thread: i64, before_ms: i64) -> Option<i64> {

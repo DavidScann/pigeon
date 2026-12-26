@@ -113,7 +113,7 @@ pub use receipts::{GroupRead, Receipt, SeenReader, VisibleHead};
 
 #[path = "inbox_history.rs"]
 mod history;
-pub use history::{HistorySpan, MAX_HISTORY_SPANS, OlderHistory};
+pub use history::{HistoryEdges, HistorySpan, MAX_HISTORY_SPANS, OlderHistory};
 
 #[path = "inbox_search_hits.rs"]
 mod search_hits;

@@ -1013,7 +1013,7 @@ final class NativeInboxController implements AutoCloseable {
     void becomeLive(State visible) {
         change(() -> {
             if (visible != state || !reader.readOnly() || screen != Screen.HISTORY || historyMessageId == null
-                    || request != null || !history.loaded || history.newerCursor != null
+                    || request != null || !history.loaded || history.newerCursor != null || endsEarly()
                     || history.error != NativeInbox.Error.NONE
                     || history.generation != changes.revision()) return Change.IGNORE;
             historyMessageId = null;
@@ -1130,9 +1130,59 @@ final class NativeInboxController implements AutoCloseable {
                 ? Change.READ : Change.IGNORE);
     }
 
+    /** The message of the window whose edges are known, and the times of those edges, or 0 for none. */
+    private String edged;
+    private long edgeFrom, edgeTo;
+    /** The later edge that rows were left out at: there is nothing to page on to. */
+    private long edgeMet;
+
+    /**
+     * Messages are missing before the first and after the second time around the message a window was opened
+     * at. Rows beyond are left out until those are there, as they would seem to follow. Returns whether the
+     * window has to be read again for that.
+     */
+    boolean windowEdges(State visible, long from, long to) {
+        synchronized (lock) {
+            if (closed || visible != state || visible.selectedMessageId == null) return false;
+            boolean moved = historyMessageId.equals(edged) && edgeMet > 0 && edgeMet != to;
+            if (!historyMessageId.equals(edged)) edgeMet = 0;
+            edged = historyMessageId;
+            edgeFrom = from;
+            edgeTo = to;
+            List<NativeInbox.Message> rows = history.rows;
+            return moved || !rows.isEmpty() && (to > 0 && rows.get(0).timestampMs > to
+                    || from > 0 && rows.get(rows.size() - 1).timestampMs < from);
+        }
+    }
+
+    /** Whether messages are missing after the last row of the window on show. */
+    boolean endsEarly() {
+        synchronized (lock) { return edgeTo > 0 && historyMessageId != null && historyMessageId.equals(edged); }
+    }
+
+    /** Whether all there is up to that place is on show. */
+    boolean atLateEdge() { synchronized (lock) { return endsEarly() && edgeMet == edgeTo; } }
+
+    /** The page without what lies beyond the edges of its window. The next refresh reads on from there. */
+    private NativeInbox.Page withinEdges(NativeInbox.Page page, boolean newer, String cursor) {
+        if (screen != Screen.HISTORY || historyMessageId == null || !historyMessageId.equals(edged)
+                || edgeFrom <= 0 && edgeTo <= 0) return page;
+        List<NativeInbox.Message> rows = new ArrayList<>();
+        boolean early = false, late = false;
+        for (NativeInbox.Message row : page.messages) {
+            if (edgeTo > 0 && row.timestampMs > edgeTo) late = true;
+            else if (edgeFrom > 0 && row.timestampMs < edgeFrom) early = true;
+            else rows.add(row);
+        }
+        if (!early && !late) return page;
+        if (late) edgeMet = edgeTo;
+        return new NativeInbox.Page(rows.toArray(new NativeInbox.Message[0]), early ? null : page.nextCursor,
+                late && newer ? cursor : page.newerCursor, 0);
+    }
+
     void loadNewerHistory() {
         change(() -> screen == Screen.HISTORY && historyMessageId != null && request == null
-                && history.newerCursor != null && history.error == NativeInbox.Error.NONE
+                && history.newerCursor != null && history.error == NativeInbox.Error.NONE && !atLateEdge()
                 ? Change.READ_NEWER : Change.IGNORE);
     }
 
@@ -1445,7 +1495,10 @@ final class NativeInboxController implements AutoCloseable {
                         && !reader.searchesChats() ? query : "";
                 Pane result = source;
                 if (page.isSuccess()) {
-                    for (NativeInbox.Page each : pages) result = result.merge(each, filter, pending.newer, pending.generation);
+                    for (NativeInbox.Page each : pages) {
+                        result = result.merge(withinEdges(each, pending.newer, pending.cursor), filter,
+                                pending.newer, pending.generation);
+                    }
                     if (screen == Screen.HISTORY && !source.loaded && !pending.refresh && firstUnread != null
                             && historyMessageId == null) {
                         int first = result.indexOf(firstUnread);

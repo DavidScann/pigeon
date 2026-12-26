@@ -30,6 +30,8 @@ public final class JumpInChatTest {
         aTurnedPhoneKeepsTheWindowAndItsWayBack();
         aWindowFollowsChangesAndGuardsItsRows();
         messagesThatComeBetweenKeepTheWindowsPlace();
+        aWindowFillsWhatIsMissingAroundIt();
+        aWindowEndsWhereMessagesAreMissing();
         theNewestEndOfAWindowIsTheChat();
         sendingReturnsToTheNewest();
         oneBubbleFromTapToSaved();
@@ -73,6 +75,9 @@ public final class JumpInChatTest {
         final NativeInboxViewTest.ScriptedSender session = new NativeInboxViewTest.ScriptedSender();
         final List<String> did = new ArrayList<>();
         Consumer<NativeInbox.Message> showInChat;
+        /** What the server is asked about the rows around a window, and what it says. */
+        final List<String> asked = new ArrayList<>();
+        long[] around;
         /** How many times the newest message had been reported as seen when a window was opened. */
         long seen;
 
@@ -93,6 +98,10 @@ public final class JumpInChatTest {
                 public void removeMessage(NativeInbox.Message row, boolean deviceOnly) { did.add("remove " + row.id); }
                 public void pinMessage(NativeInbox.Message row, boolean pin) { did.add("pin " + row.id); }
                 public void viewed(String thread, String messageId) { did.add("viewed " + messageId); }
+                public long[] around(String thread, long top, long at, long bottom) {
+                    if (at > 0) asked.add(top + " " + at + " " + bottom);
+                    return around;
+                }
                 public void jumps(Consumer<NativeInbox.Message> value) { showInChat = value; }
             };
             try {
@@ -391,6 +400,68 @@ public final class JumpInChatTest {
             check(chat.h.adapter.find("between29") >= 0 && chat.h.adapter.find("near") >= 0, "read down to its oldest row");
             check(chat.h.rows.getFirstVisiblePosition() == chat.at("far") && chat.h.rows.getChildAt(0).getTop() == top,
                     "and the message stands where it stood");
+        }
+    }
+
+    private static void aWindowFillsWhatIsMissingAroundIt() {
+        try (Chat chat = window(NativeSendFlow.Kind.PLAIN)) {
+            chat.asked.clear();
+            chat.around = new long[] {NativeHistory.LOADING, 90, 220};
+            chat.h.view.refreshOlder(true);
+            chat.settle();
+            check(chat.asked.size() == 1 && chat.asked.get(0).startsWith("0 100 "), "asked once: " + chat.asked);
+            chat.settle();
+            check(chat.asked.size() == 1, "and waits");
+            // The page came: the window is read again, a page deeper, and what is still missing is asked for.
+            chat.around = new long[] {NativeHistory.LOADED, 90, 0};
+            chat.h.view.refreshOlder(false);
+            chat.settle();
+            chat.around = new long[] {NativeHistory.STORED, 0, 0};
+            chat.h.pages(THREAD, page(null, NEWER_CURSOR, said("far", "peer", 100)),
+                    page(null, NEWEST_CURSOR, both(later(), said("far", "peer", 100), said("near", "local-owner", 90))));
+            chat.settle();
+            check(chat.asked.size() == 2, "the other way too: " + chat.asked);
+            check(chat.h.rows.getFirstVisiblePosition() == chat.at("far"), "the message stays where it is");
+            chat.settle();
+            check(chat.asked.size() == 2 && chat.h.retry.getVisibility() == View.GONE, "nothing is missing");
+
+            chat.around = new long[] {NativeHistory.FAILED, 90, 0};
+            chat.h.view.refreshOlder(true);
+            chat.settle();
+            check(chat.asked.size() == 3 && "Couldn’t load more messages · Retry".contentEquals(chat.h.retry.getText())
+                    && chat.h.retry.getVisibility() == View.VISIBLE, "a refusal is said, and not repeated");
+            chat.around = new long[] {NativeHistory.STORED, 0, 0};
+            chat.h.retry.performClick();
+            chat.settle();
+            check(chat.asked.size() == 4 && chat.h.retry.getVisibility() == View.GONE, "until asked again");
+        }
+    }
+
+    /** Pictures of months later can be saved while the words between are not: they do not seem to follow. */
+    private static void aWindowEndsWhereMessagesAreMissing() {
+        try (Chat chat = window(NativeSendFlow.Kind.PLAIN)) {
+            NativeInbox.Page target = page(null, NEWER_CURSOR, said("far", "peer", 100));
+            NativeInbox.Message[] saved = both(later(), said("far", "peer", 100), said("near", "local-owner", 90));
+            chat.around = new long[] {NativeHistory.LOADING, 95, 210};
+            chat.h.view.refreshOlder(true);
+            chat.settle();
+            chat.settle();
+            chat.h.pages(THREAD, target, page("older", null, saved));
+            chat.settle();
+            check(chat.h.adapter.find("later10") >= 0 && chat.h.adapter.find("later11") < 0
+                    && chat.h.adapter.find("near") < 0, "only what is known to follow");
+            chat.h.rows.setSelection(chat.h.adapter.getCount() - 1);
+            chat.settle();
+            check(chat.h.worker.isEmpty() && "far".equals(chat.state().selectedMessageId), "it waits at the edge");
+            chat.around = new long[] {NativeHistory.LOADED, 0, 0};
+            chat.h.view.refreshOlder(false);
+            chat.settle();
+            chat.h.pages(THREAD, target, page(null, NEWER_CURSOR, both(Arrays.copyOfRange(later(), 10, 20),
+                    said("far", "peer", 100), said("near", "local-owner", 90))));
+            chat.settle();
+            check(chat.h.adapter.find("near") >= 0 && chat.h.worker.size() == 1, "and goes on once they are there");
+            chat.h.complete(THREAD, NEWER_CURSOR, page(null, null, Arrays.copyOfRange(later(), 0, 10)));
+            check(chat.h.adapter.find("later20") >= 0, "to the newest");
         }
     }
 

@@ -14,6 +14,7 @@ use super::*;
 use messenger_core::sqlite::inbox::{HistorySpan, MAX_HISTORY_SPANS, OlderHistory};
 use messenger_protocol::lightspeed::RangeSource;
 
+mod around;
 mod lookups;
 
 const MAX_WAIT: Duration = Duration::from_secs(30);
@@ -120,16 +121,21 @@ pub(crate) struct Requests {
     chats: VecDeque<Chat>,
     list: List,
     lookups: lookups::Lookups,
+    around: Option<around::Around>,
 }
 
 trait HistoryGateway {
     fn messages(&mut self, thread: i64, before_ms: i64, before_id: &str) -> Option<i64>;
+    fn messages_after(&mut self, thread: i64, after_ms: i64, after_id: &str) -> Option<i64>;
     fn threads(&mut self, group: i64, parent: i64, thread: i64, before_ms: i64) -> Option<i64>;
 }
 
 impl HistoryGateway for Connector {
     fn messages(&mut self, thread: i64, before_ms: i64, before_id: &str) -> Option<i64> {
         self.fetch_older_messages(thread, before_ms, before_id).ok()
+    }
+    fn messages_after(&mut self, thread: i64, after_ms: i64, after_id: &str) -> Option<i64> {
+        self.fetch_newer_messages(thread, after_ms, after_id).ok()
     }
     fn threads(&mut self, group: i64, parent: i64, thread: i64, before_ms: i64) -> Option<i64> {
         self.fetch_older_threads(group, parent, thread, before_ms)
@@ -332,10 +338,11 @@ impl Shared {
         let mut changed = false;
         let mut queued = Vec::new();
         let mut history = lock(&self.history);
-        let Requests { chats, lookups, .. } = &mut *history;
+        let Requests { chats, lookups, around, .. } = &mut *history;
+        let held = |thread| lookups.holds(thread, now) || around.as_ref().is_some_and(|a| a.holds(thread, now));
         for chat in chats {
             match &chat.stage {
-                Stage::Queued if lookups.holds(chat.thread, now) => {}
+                Stage::Queued if held(chat.thread) => {}
                 Stage::Queued => queued.push((chat.thread, chat.shown_ms, chat.gap.is_some())),
                 Stage::Waiting { until, .. } if now >= *until => {
                     chat.stage = Stage::Done(Older::Failed, now, chat.stage.progress().1);
@@ -381,6 +388,7 @@ impl Shared {
                 chat.stage = stage;
             }
         }
+        changed |= self.dispatch_around(gateway, store, account, now);
         self.dispatch_lookups(gateway, store, account, now);
         changed |= self.dispatch_list(gateway, now);
         if changed {
@@ -442,12 +450,20 @@ impl Shared {
         let mut spans = Vec::new();
         let mut finished: Vec<(i64, Older, i64)> = Vec::new();
         let mut list_ended = false;
+        let mut islands = Vec::new();
+        let mut answered = None;
         {
             let mut history = lock(&self.history);
             for record in records {
+                if let Some(page) = history.around.as_mut().and_then(|around| around.arrived(record)) {
+                    answered = Some(page.moved);
+                    islands.push((page.span, page.to_newest));
+                    continue;
+                }
                 match record {
                     Record::MessageRange(range) if range.thread_key > 0 => {
                         if history.lookups.arrived(range) {
+                            islands.extend(read_range(range, None).0.map(|span| (span, false)));
                             continue;
                         }
                         let waiting = history.chats.iter().find_map(|c| match &c.stage {
@@ -517,7 +533,17 @@ impl Shared {
                 failed = true;
             }
         }
-        if finished.is_empty() && !list_ended {
+        for (span, to_newest) in islands {
+            let _writer = inbox_write_lock();
+            if let Err(error) = store.save_history_around(account, &span, to_newest) {
+                lock(&self.status).note_error(&format!("storage: history {}", error.code()));
+                answered = answered.map(|_| false);
+            }
+        }
+        if let Some(moved) = answered {
+            self.around_loaded(store, account, moved, now);
+        }
+        if finished.is_empty() && !list_ended && answered.is_none() {
             return;
         }
         {
@@ -553,11 +579,11 @@ impl Shared {
         let now = Instant::now();
         let changed = {
             let mut history = lock(&self.history);
-            let Requests { chats, list, lookups } = &mut *history;
+            let Requests { chats, list, lookups, around } = &mut *history;
             if lookups.answered(task, accepted) {
                 return;
             }
-            let mut changed = false;
+            let mut changed = !accepted && around.as_mut().is_some_and(|around| around.refused(task, now));
             for chat in chats {
                 if !accepted && matches!(chat.stage, Stage::Waiting { task: id, .. } if id == task)
                 {
@@ -589,6 +615,9 @@ impl Shared {
         let now = Instant::now();
         let mut history = lock(&self.history);
         history.lookups.clear();
+        if let Some(around) = &mut history.around {
+            around.end(now);
+        }
         for chat in &mut history.chats {
             if chat.stage.older() == Older::Loading {
                 chat.stage = Stage::Done(Older::Failed, now, chat.stage.progress().1);
@@ -666,7 +695,7 @@ mod jni_boundary {
     use super::{Older, Progress};
     use jni::{
         JNIEnv,
-        objects::{JClass, JString},
+        objects::{JClass, JLongArray, JString},
         sys::{jboolean, jint, jlong},
     };
     use std::{
@@ -765,6 +794,35 @@ mod jni_boundary {
         .ok()
         .flatten()
         .unwrap_or(2)
+    }
+
+    /// Ask for what is missing around a place in a chat, or only look with an `at_ms` of zero.
+    /// The state, and the times where the stretch around it starts and ends, zero for the first
+    /// and the newest message of the chat.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeHistory_aroundNative<'a>(
+        mut env: JNIEnv<'a>,
+        _class: JClass<'a>,
+        handle: jlong,
+        thread: JString<'a>,
+        top_ms: jlong,
+        at_ms: jlong,
+        bottom_ms: jlong,
+    ) -> JLongArray<'a> {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::super::session(handle as u64)?;
+            let thread = crate::inbox_jni::read_text(&mut env, &thread, 512).ok()?;
+            if at_ms > 0 {
+                shared.ask_around(&thread, top_ms, at_ms, bottom_ms, Instant::now());
+            }
+            let (older, from, to) = shared.around_state(&thread);
+            let out = env.new_long_array(3).ok()?;
+            env.set_long_array_region(&out, 0, &[older as jlong, from, to]).ok()?;
+            Some(out)
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
     }
 
     #[unsafe(no_mangle)]

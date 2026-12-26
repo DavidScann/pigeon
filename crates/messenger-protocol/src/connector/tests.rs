@@ -1848,6 +1848,19 @@ fn payload_of(task: &Value) -> Value {
 }
 
 #[test]
+fn newer_messages_are_asked_for_from_the_end_of_a_range() {
+    let mut h = harness();
+    h.connector.fetch_newer_messages(THREAD, 1_700_000_000_500, SERVER_MESSAGE_ID).unwrap();
+    assert_eq!(
+        payload_of(&sent_task(&h)),
+        json!({"thread_key": THREAD, "direction": 1,
+            "reference_timestamp_ms": 1_700_000_000_500_i64,
+            "reference_message_id": SERVER_MESSAGE_ID, "sync_group": 1, "cursor": ""})
+    );
+    assert!(h.connector.fetch_newer_messages(THREAD, 0, SERVER_MESSAGE_ID).is_err());
+}
+
+#[test]
 fn older_messages_are_asked_for_once_and_answered_with_records() {
     let mut h = harness();
     let task_id = h
