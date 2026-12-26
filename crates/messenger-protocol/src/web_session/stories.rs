@@ -84,8 +84,11 @@ pub struct Answer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sound {
     pub address: String,
-    /// The picture of the song, empty without one.
+    /// The picture of the song, empty when it was not stated, which is so for everybody's (seen live on
+    /// 2026-12-26). [`cover`] finds it among the songs of a search.
     pub cover: String,
+    /// The number of the song, empty when not stated.
+    pub track: String,
     pub from_ms: u32,
 }
 
@@ -248,6 +251,14 @@ pub struct Song {
 
 /// Songs by title or artist, or without a search the ones Messenger suggests.
 pub fn songs(search: &str) -> Query { music("24439058322365411", "useMWInboxTrayMusicNoteTypeaheadDataSourceQuery", search) }
+
+/// The cover of the song with this number, or else of one that is called the same and by the same artist.
+pub fn cover<'a>(songs: &'a [Song], track: &str, title: &str, artist: &str) -> Option<&'a str> {
+    let covered = || songs.iter().filter(|song| !song.cover.is_empty());
+    covered().find(|song| !track.is_empty() && (song.id == track || song.recording == track))
+        .or_else(|| covered().find(|song| song.title == title && song.artist == artist))
+        .map(|song| song.cover.as_str())
+}
 
 /// The same songs as the page's picker for stories asks for them: without the number a note needs, but
 /// with where the best parts of each start.
@@ -459,7 +470,8 @@ fn words(note: &Value) -> Option<Card> {
         let address = note.pointer("/music_metadata/license_music/0/audio_asset/progressive_download/0/url")?.as_str()?;
         let from_ms = note.pointer("/music_metadata/start_time_ms").and_then(Value::as_u64).and_then(|ms| u32::try_from(ms).ok()).unwrap_or(0);
         let cover = note.pointer("/music_metadata/license_music/0/cover_artwork/uri").and_then(Value::as_str).unwrap_or_default().to_owned();
-        (address.starts_with("https://") && address.len() <= 8_192).then(|| Sound { address: address.to_owned(), cover, from_ms })
+        let track = note.pointer("/music_metadata/license_music/0/id").and_then(Value::as_str).filter(|id| number(id)).unwrap_or_default().to_owned();
+        (address.starts_with("https://") && address.len() <= 8_192).then(|| Sound { address: address.to_owned(), cover, track, from_ms })
     });
     // A note of music alone repeats the song in its text.
     let alone = note.get("note_type").and_then(Value::as_str) == Some("MUSIC_NOTE_MUSIC_ONLY") && song.is_some();
@@ -576,7 +588,7 @@ mod tests {
         assert_eq!(cards[0].card, Card::Note { text: "hello".into(), song: None, sound: None, number: "77".into() });
         assert_eq!(cards[1].card, Card::Note { text: String::new(), song: song.clone(), sound: None, number: "77".into() });
         assert_eq!(cards[2].card, Card::Note { text: "my words".into(), song,
-            sound: Some(Sound { address: "https://a.fbcdn.net/song.mp4".into(), cover: "https://a.fbcdn.net/cover".into(), from_ms: 40_000 }), number: "77".into() });
+            sound: Some(Sound { address: "https://a.fbcdn.net/song.mp4".into(), cover: "https://a.fbcdn.net/cover".into(), track: String::new(), from_ms: 40_000 }), number: "77".into() });
         assert_eq!(cards.iter().map(|c| c.answer.as_ref().map(|a| a.quoted.as_str())).collect::<Vec<_>>(),
             [Some("hello"), Some("\u{1f3b5} Song\nSinger"), Some("\u{1f3b5} Song\nSinger\nmy words"), Some(""), Some("")]);
         let answer = cards[3].answer.as_ref().unwrap();
@@ -687,6 +699,18 @@ mod tests {
     }
 
     /// `STORIES_TRAY` and `STORIES_BUCKETS` name answers kept on this machine.
+    #[test]
+    fn a_cover_is_that_of_the_same_song() {
+        let song = |id: &str, recording: &str, title: &str, cover: &str| Song { id: id.into(), recording: recording.into(), title: title.into(),
+            artist: "Singer".into(), cover: cover.into(), address: String::new(), lasts_ms: 1, section: String::new() };
+        let songs = [song("1", "11", "Song", "a"), song("2", "22", "Song", "b"), song("3", "33", "Other", "")];
+        assert_eq!(cover(&songs, "2", "Song", "Singer"), Some("b"));
+        assert_eq!(cover(&songs, "22", "Song", "Singer"), Some("b"));
+        assert_eq!(cover(&songs, "9", "Song", "Singer"), Some("a"));
+        assert_eq!(cover(&songs, "", "Song", "Somebody"), None);
+        assert_eq!(cover(&songs, "3", "Other", "Singer"), None);
+    }
+
     #[test]
     #[ignore = "needs real answers"]
     fn real_answers_are_read() {

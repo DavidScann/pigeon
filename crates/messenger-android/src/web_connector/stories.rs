@@ -38,6 +38,8 @@ struct Kept {
     answer: Option<Answer>,
     /// The number of a note, empty when it was not stated. `None` for a story.
     note: Option<String>,
+    /// The song of a note whose cover was not stated: number, title and artist. Asked for once.
+    uncovered: Option<(String, String, String)>,
 }
 
 #[derive(Default)]
@@ -117,7 +119,7 @@ impl Shared {
         for (bucket, cards) in found {
             let Some(owner) = owners.get(&bucket) else { continue };
             for story in cards {
-                let mut kept = Kept { owner: owner.clone(), bucket: bucket.clone(), file: None, still: None, answer: story.answer, note: None };
+                let mut kept = Kept { owner: owner.clone(), bucket: bucket.clone(), file: None, still: None, answer: story.answer, note: None, uncovered: None };
                 let mut from = String::new();
                 let (kind, title, artist, text) = match story.card {
                     Card::Note { text, song, sound, number } => {
@@ -127,6 +129,7 @@ impl Shared {
                             from = sound.from_ms.to_string();
                             kept.file = Some(sound.address);
                             kept.still = Some(sound.cover).filter(|cover| !cover.is_empty());
+                            if kept.still.is_none() { kept.uncovered = Some((sound.track, title.clone(), artist.clone())); }
                         }
                         ("note", title, artist, text)
                     }
@@ -145,14 +148,25 @@ impl Shared {
         Some(lines)
     }
 
-    /// The photo or video of a listed story, the still of a video, or the cover of a note's song. One download.
+    /// The photo or video of a listed story, the still of a video, or the cover of a note's song. One download, and
+    /// one request before it for a cover that was not stated.
     fn story_file(&self, story: &str, still: bool) -> Option<Vec<u8>> {
         let address = {
-            let memory = lock(&self.stories);
-            let kept = memory.files.get(story)?;
+            let mut memory = lock(&self.stories);
+            let kept = memory.files.get_mut(story)?;
             if kept.note.is_some() {
-                let cover = kept.still.clone().filter(|_| still)?;
+                if !still { return None; }
+                let (known, uncovered) = (kept.still.clone(), kept.uncovered.take());
                 drop(memory);
+                let cover = match uncovered {
+                    Some((track, title, artist)) => {
+                        let songs = stories::parse_songs(&self.ask(&stories::songs(&format!("{title} {artist}")))?)?;
+                        let cover = stories::cover(&songs, &track, &title, &artist)?.to_owned();
+                        if let Some(kept) = lock(&self.stories).files.get_mut(story) { kept.still = Some(cover.clone()); }
+                        cover
+                    }
+                    None => known?,
+                };
                 return messenger_e2ee::media::plain_attachment(&cover);
             }
             if still { kept.still.clone() } else { kept.file.clone() }?
