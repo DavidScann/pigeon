@@ -43,6 +43,9 @@ final class NoteSong {
         }, 0));
     }
 
+    /** Reads how loud it is all along. Close it before this. */
+    SongShape shape(Context context, Runnable changed) { return new SongShape(context, pieces, from, changed); }
+
     /** Whether nothing would be heard, as media is turned all the way down. */
     static boolean muted(Context context) {
         AudioManager audio = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);

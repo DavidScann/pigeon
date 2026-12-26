@@ -139,6 +139,25 @@ public final class StoriesTest {
         check(SongTimeline.nearest(47_000, fitting, 2_000) == 48_000 && SongTimeline.nearest(44_000, fitting, 2_000) == -1, "a frame catches only near a point");
         check(SongTimeline.nearest(20_000, new int[] {10_000, 26_000}, 20_000) == 26_000, "the nearer one");
         pieces();
+        boolean[] read = new boolean[10];
+        StringBuilder order = new StringBuilder();
+        for (int slice; (slice = SongShape.next(read, 22_000, 10_000, true)) >= 0; read[slice] = true) order.append(slice);
+        check(order.toString().startsWith("456") && order.length() == 10, "the part first, then all around it");
+        check(SongShape.next(new boolean[] {false, true, true}, 5_000, 10_000, false) == -1, "only the part where data is paid for");
+        check(SongShape.against(0.2f, 0.2f, 0.4f) == 0 && SongShape.against(0.5f, 0.2f, 0.4f) == 1 && SongShape.against(0.1f, 0.1f, 0.1f) == 0.5f, "loud against the rest");
+        float[] steps = new float[40];
+        java.util.Arrays.fill(steps, 0.5f);
+        java.util.Arrays.fill(steps, 10, 20, -1);
+        java.util.Arrays.fill(steps, 30, 40, 0.1f);
+        check(SongShape.known(steps).length == 3 && Math.abs(SongShape.known(steps)[0] - 0.1f) < 0.001f, "what is not known does not count");
+        double[] sum = new double[2];
+        int[] count = new int[2];
+        SongShape.add(java.nio.ShortBuffer.wrap(new short[] {0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 7, 0}), 2, 80, 0, sum, count);
+        check(count[0] == 1 && count[1] == 1 && sum[1] == 10_000, "one channel, at its time");
+        check(Spring.LIVELY.getInterpolation(0) == 0 && Spring.LIVELY.getInterpolation(1) == 1 && Spring.CALM.lasts < 600, "a spring comes to rest");
+        float most = 0;
+        for (float at = 0; at < 1; at += 0.01f) most = Math.max(most, Spring.LIVELY.getInterpolation(at));
+        check(most > 1.02f && most < 1.1f, "and goes a little past it before");
 
         System.out.println("PASS " + checks + " stories assertions.");
     }

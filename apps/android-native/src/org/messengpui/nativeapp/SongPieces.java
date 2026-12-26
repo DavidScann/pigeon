@@ -58,11 +58,14 @@ final class SongPieces {
     }
 
     /** Waits for what has not come. Fills {@code into} unless the song ends first; -1 at its end or when it cannot be had. */
-    int readAt(long position, byte[] into, int offset, int count) {
+    int readAt(long position, byte[] into, int offset, int count) { return readAt(position, into, offset, count, true); }
+
+    /** With {@code heard} false what is played goes before this, and it is no matter when it cannot be had. */
+    int readAt(long position, byte[] into, int offset, int count, boolean heard) {
         if (count == 0) return 0;
         int read = 0;
         while (read < count) {
-            byte[] piece = position < 0 || length() >= 0 && position >= length() ? null : wait((int) (position / PIECE));
+            byte[] piece = position < 0 || length() >= 0 && position >= length() ? null : wait((int) (position / PIECE), heard);
             int within = (int) (position % PIECE) + 4;
             if (piece == null || within >= piece.length) break;
             int part = Math.min(count - read, piece.length - within);
@@ -73,17 +76,17 @@ final class SongPieces {
         return read == 0 ? -1 : read;
     }
 
-    private byte[] wait(int index) {
+    private byte[] wait(int index, boolean heard) {
         synchronized (this) { failed.remove(index); }
-        want(index, true);
+        want(index, heard);
         // The first piece is read again and again for the table in it, which says nothing about what comes next.
-        for (int next = 1; index > 0 && next <= AHEAD; next++) want(index + next, false);
+        for (int next = 1; heard && index > 0 && next <= AHEAD; next++) want(index + next, false);
         synchronized (this) {
             while (!closed && !have.containsKey(index) && !failed.contains(index)) {
                 try { wait(); }
                 catch (InterruptedException stopped) { return null; }
             }
-            if (failed.contains(index) && !closed) broken = true;
+            if (failed.contains(index) && !closed && heard) broken = true;
             return closed ? null : have.get(index);
         }
     }

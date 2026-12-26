@@ -5,6 +5,7 @@ import android.app.Dialog;
 import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.media.AudioManager;
 import android.text.Editable;
 import android.text.InputType;
@@ -16,8 +17,10 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
+import android.view.animation.PathInterpolator;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -57,6 +60,9 @@ final class SongPicker {
 
     /** Implementation choice: how long typing rests before a search is asked for. */
     private static final long REST_MS = 350;
+    /** As the pages of a chat come and go. */
+    private static final long IN_MS = 260, OUT_MS = 200;
+    private final PathInterpolator pace = new PathInterpolator(0.4f, 0, 0.2f, 1);
 
     private final Activity activity;
     private final Palette palette;
@@ -68,11 +74,15 @@ final class SongPicker {
     /** Two, so that a search does not wait for the best parts of the songs before it. */
     private final ExecutorService asking = Executors.newFixedThreadPool(2);
     private final Dialog dialog;
-    private final LinearLayout page, rows;
+    private final FrameLayout page;
+    private final LinearLayout rows;
     private final View browse;
     private final EditText box;
     private View part;
     private NoteSong playing;
+    private SongShape shape;
+    /** The mark of the song in the list that plays, or null. */
+    private SongMark sampled;
     /** Runs when the best parts of the songs have come while one is open. */
     private Runnable pointed = () -> {};
     private int turn;
@@ -109,8 +119,7 @@ final class SongPicker {
         this.handle = handle;
         this.note = note;
         this.chosen = chosen;
-        page = new LinearLayout(activity);
-        page.setOrientation(LinearLayout.VERTICAL);
+        page = new FrameLayout(activity);
         LinearLayout list = new LinearLayout(activity);
         list.setOrientation(LinearLayout.VERTICAL);
         browse = list;
@@ -131,7 +140,7 @@ final class SongPicker {
         rows.setPadding(0, 0, 0, dp(16));
         scroll.addView(rows);
         list.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        page.addView(list, new LinearLayout.LayoutParams(-1, -1));
+        page.addView(list, new FrameLayout.LayoutParams(-1, -1));
 
         dialog = new Dialog(activity) {
             @Override public void onBackPressed() {
@@ -233,6 +242,7 @@ final class SongPicker {
     }
 
     private void say(String words) {
+        if (part == null) quiet();
         rows.removeAllViews();
         TextView line = ScreenParts.text(activity, words, 16, palette.muted);
         ScreenParts.inCenter(line);
@@ -241,6 +251,7 @@ final class SongPicker {
     }
 
     private void list(List<Song> songs) {
+        if (part == null) quiet();
         rows.removeAllViews();
         ((ScrollView) rows.getParent()).scrollTo(0, 0);
         String under = "";
@@ -274,9 +285,41 @@ final class SongPicker {
         String below = song.artist.isEmpty() ? clock(song.lasts) : song.artist + " · " + clock(song.lasts);
         names.addView(line(below, 14, palette.muted));
         row.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+        SongMark mark = new SongMark(activity, palette, 14);
+        ScreenParts.touchable(mark);
+        mark.show(NoteSong.PAUSED);
+        mark.setFocusable(true);
+        mark.setBackground(new InsetDrawable(disc(), dp(4)));
+        mark.setContentDescription("Play " + song.title);
+        mark.setOnClickListener(v -> sample(song, mark));
+        LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(dp(48), dp(48));
+        end.setMarginStart(dp(8));
+        row.addView(mark, end);
         row.setContentDescription(song.title + ", " + below);
         row.setOnClickListener(v -> open(song));
         return row;
+    }
+
+    /** Plays the best part of a song from the list, or stops it. */
+    private void sample(Song song, SongMark mark) {
+        boolean stops = sampled == mark;
+        quiet();
+        if (stops) return;
+        sampled = mark;
+        long session = handle.getAsLong();
+        playing = new NoteSong(activity, index -> NativeStories.pieceNative(session, song.id, true, index),
+                song.points.length > 0 ? song.points[0] : song.from, new NoteSong.Told() {
+            @Override public void state(int state) {
+                mark.show(state);
+                mark.setContentDescription(SongMark.says(state) + " " + song.title);
+            }
+            @Override public void failed() {
+                playing = null;
+                quiet();
+                note.accept("Couldn’t play the song");
+            }
+        });
+        if (NoteSong.muted(activity)) note.accept("Media volume is off");
     }
 
     private TextView line(String words, int size, int color) {
@@ -314,6 +357,7 @@ final class SongPicker {
     }
 
     private void open(Song song) {
+        quiet();
         keyboardAway();
         LinearLayout view = new LinearLayout(activity);
         view.setOrientation(LinearLayout.VERTICAL);
@@ -325,7 +369,7 @@ final class SongPicker {
         start.gravity = Gravity.START;
         view.addView(back, start);
         ChatHeaderIcon.apply(back, ChatHeaderIcon.Icon.BACK, dp(48));
-        view.addView(cover(song, 208), new LinearLayout.LayoutParams(dp(208), dp(208)));
+        view.addView(cover(song, 176), new LinearLayout.LayoutParams(dp(176), dp(176)));
         TextView title = line(song.title, 22, palette.ink);
         ScreenParts.inCenter(title);
         title.setPadding(0, dp(16), 0, 0);
@@ -333,27 +377,41 @@ final class SongPicker {
         TextView artist = line(song.artist, 16, palette.muted);
         ScreenParts.inCenter(artist);
         view.addView(artist, new LinearLayout.LayoutParams(-1, -2));
-        SongMark mark = new SongMark(activity, palette, 22);
+        SongMark mark = new SongMark(activity, palette, 16);
         ScreenParts.touchable(mark);
+        mark.setBackground(disc());
         mark.setFocusable(true);
         mark.setOnClickListener(v -> { if (playing != null) playing.toggle(); });
-        LinearLayout.LayoutParams middle = new LinearLayout.LayoutParams(dp(56), dp(56));
-        middle.topMargin = dp(8);
-        view.addView(mark, middle);
         TextView place = ScreenParts.text(activity, "", 14, palette.muted);
         ScreenParts.inCenter(place);
-        view.addView(place, new LinearLayout.LayoutParams(-1, -2));
         Runnable told = () -> place.setText(clock(song.from) + " – " + clock(Math.min(song.lasts, song.from + NoteSong.PART_MS)));
         boolean[] picked = {false};
         SongTimeline bar = new SongTimeline(activity, palette, song.lasts, song.from, (ms, settled) -> {
             picked[0] = true;
             song.from = ms;
             told.run();
-            if (settled && playing != null) playing.move(ms);
+            if (!settled) return;
+            if (playing != null) playing.move(ms);
+            if (shape != null) shape.near(ms);
         });
-        LinearLayout.LayoutParams across = new LinearLayout.LayoutParams(-1, dp(88));
-        across.topMargin = dp(8);
-        view.addView(bar, across);
+        LinearLayout controls = new LinearLayout(activity);
+        controls.setGravity(Gravity.CENTER_VERTICAL);
+        controls.addView(bar.line, new LinearLayout.LayoutParams(0, dp(48), 1));
+        LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(dp(48), dp(48));
+        beside.setMarginStart(dp(8));
+        controls.addView(mark, beside);
+        LinearLayout.LayoutParams across = new LinearLayout.LayoutParams(-1, -2);
+        across.topMargin = dp(24);
+        view.addView(controls, across);
+        LinearLayout.LayoutParams close = new LinearLayout.LayoutParams(-1, dp(80));
+        close.topMargin = dp(8);
+        // From edge to edge, as the song goes on beyond them.
+        close.setMarginStart(-dp(16));
+        close.setMarginEnd(-dp(16));
+        view.addView(bar.wave, close);
+        LinearLayout.LayoutParams times = new LinearLayout.LayoutParams(-1, -2);
+        times.topMargin = dp(8);
+        view.addView(place, times);
         TextView done = ScreenParts.text(activity, "Done", 16, 0xffffffff);
         ScreenParts.inCenter(done);
         GradientDrawable pill = new GradientDrawable();
@@ -369,10 +427,21 @@ final class SongPicker {
         under.topMargin = dp(16);
         view.addView(done, under);
         ScrollView whole = new ScrollView(activity);
+        GradientDrawable sheet = new GradientDrawable();
+        sheet.setColor(palette.background);
+        float corner = dp(28);
+        sheet.setCornerRadii(new float[] {corner, corner, corner, corner, 0, 0, 0, 0});
+        whole.setBackground(sheet);
+        view.setClipToPadding(false);
+        view.setClipChildren(false);
         whole.addView(view);
         part = whole;
-        browse.setVisibility(View.GONE);
-        page.addView(whole, new LinearLayout.LayoutParams(-1, -1));
+        float way = page.getWidth() * (page.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? -1 : 1);
+        browse.animate().translationX(-way / 4).alpha(0).setDuration(IN_MS).setInterpolator(pace)
+                .withEndAction(() -> { if (part != null) browse.setVisibility(View.GONE); });
+        whole.setTranslationX(way);
+        whole.animate().translationX(0).setDuration(IN_MS).setInterpolator(pace);
+        page.addView(whole, new FrameLayout.LayoutParams(-1, -1));
         long session = handle.getAsLong();
         boolean[] heard = {false};
         pointed = () -> {
@@ -394,6 +463,9 @@ final class SongPicker {
                 if (state != NoteSong.PLAYING || heard[0]) return;
                 heard[0] = true;
                 near(song);
+                // After the sound itself, which it would slow down.
+                shape = playing.shape(activity, bar::draw);
+                bar.shape(shape);
             }
             @Override public void at(int ms) { bar.playhead(ms); }
             @Override public void failed() {
@@ -413,12 +485,28 @@ final class SongPicker {
     private void back() {
         pointed = () -> {};
         quiet();
-        page.removeView(part);
+        View gone = part;
         part = null;
+        float way = page.getWidth() * (page.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? -1 : 1);
+        gone.animate().translationX(way).setDuration(OUT_MS).setInterpolator(pace).withEndAction(() -> page.removeView(gone));
         browse.setVisibility(View.VISIBLE);
+        browse.setTranslationX(-way / 4);
+        browse.setAlpha(0);
+        browse.animate().translationX(0).alpha(1).setDuration(OUT_MS).setInterpolator(pace);
+    }
+
+    private GradientDrawable disc() {
+        GradientDrawable disc = new GradientDrawable();
+        disc.setShape(GradientDrawable.OVAL);
+        disc.setColor(palette.surface);
+        return disc;
     }
 
     private void quiet() {
+        if (sampled != null) sampled.show(NoteSong.PAUSED);
+        sampled = null;
+        if (shape != null) shape.close();
+        shape = null;
         if (playing != null) playing.close();
         playing = null;
     }
