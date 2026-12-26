@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**179 rows covering 118 implemented, 33 partial and 28 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
+**179 rows covering 118 implemented, 33 partial and 28 missing features.** Inventory based on the code on 2026-12-24.
 
 How to read it:
 
@@ -10,23 +10,6 @@ How to read it:
 - † marks a row whose wording may come from a test or from old code.
 
 Encrypted and unencrypted chats differ often; “plain” below means unencrypted.
-
-## Ten most used gaps that can be built offline
-
-Written before N31 to N34, which built all ten. The order is a judgment about everyday use, not a measurement. Sizes: S is under a day of agent work on known code, M touches several layers.
-
-| # | Gap | Size | What is known |
-| --- | --- | --- | --- |
-| 1 | Send several photos, videos or files at once | M | The picker asks for one file. Sharing into the app already sends several one after another (`ForwardFlow`); Android's picker has a multiple mode. |
-| 2 | Play voice messages in the conversation, with speed | M | Playback exists (`ChatPlayer`) but opens in a dialog. Android's player can set speed. |
-| 3 | Hold the microphone to record, release to send, slide to cancel | S | Recorder, review step and send path exist; only the gesture is new. |
-| 4 | Mark a chat unread from the chat list | S | Local unread marking exists for the offline inbox. Keep it on this device: the one known server task has a doubtful watermark (R12 §4). |
-| 5 | “Typing…” in the chat list, and who is typing in a group | M | Typing already arrives on both routes; the call to Java returns only yes or no. The sender's ID must be carried through. |
-| 6 | GIFs, stickers and pictures from the keyboard or clipboard into the composer | S | Android's content-insert API on the edit box; the attachment confirm and send path exists. |
-| 7 | Show a line for received encrypted view-once, location, contact, poll and invite messages | S | These are recognised and then dropped, so the chat silently misses a message. A placeholder needs no new protocol facts; showing their content is separate work. |
-| 8 | Unread filter on the chat list | S | Unread counts are already on every row. |
-| 9 | Notification bubbles | M | Android conversation APIs; the per-chat shortcuts they require exist (`ChatShortcuts`). |
-| 10 | Open `m.me` and `fb-messenger://` links in the matching chat | S | The reference package accepts both (`docs/native-android.md`). Numeric IDs only; a username would need a lookup with no known request. |
 
 ## Chat list
 
@@ -111,7 +94,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Send text | **yes**: behind “Allow sending” | `NativeSendBar.java:225` | live, owner |
 | Drafts kept per chat | **yes** | `NativeSendBar.java:784` | — |
 | Quick reaction button on an empty box | **yes** | `NativeSendBar.java:648` | live |
-| Hold the quick reaction to send it larger † | **partly**: sent in plain chats; a received one is drawn larger from an inferred position (R56), not yet seen on a device | `HoldToSize.java`, `gateway/task.rs` | live, facts |
+| Hold the quick reaction to send it larger † | **partly**: sent in plain chats; a received one is drawn larger from an inferred position, not yet seen on a device | `HoldToSize.java`, `gateway/task.rs` | live, facts |
 | @mentions in groups, with “everyone” | **yes** | `Mentions.java:17` | live |
 | Emoji picker with search, recents, skin tones | **yes** | `EmojiGrid.java`, `MediaSearch.java` | live |
 | Recent and favorite stickers | **yes** | `StickerTray.java:106` | live |
@@ -245,7 +228,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Turn Active Status on or off, appear offline | **partly**: the account's own setting is read live (December 24) and can be changed with Allow sending on (turned on live December 26) | `ActiveStatus.java`, `web_session/active_status.rs` | live |
 | Turn read receipts and typing off | **yes** | `SettingsRows.java:106` | live |
 | Block and unblock | **yes**: from a chat | `ChatDetails.java:189` | live |
-| List of blocked people | **partly**: people this app has seen, and a link to Facebook's own list when Messenger's cannot be read (the web endpoint answered our query with errors on December 24; the web client has no list either, R70) | `PeopleScreen.java` | facts |
+| List of blocked people | **partly**: people this app has seen, and a link to Facebook's own list when Messenger's cannot be read (the web endpoint answered our query with errors on December 24; the web client has no list either) | `PeopleScreen.java` | facts |
 | Restrict or ignore a person | **yes**: restrict and unrestrict from details, the long press menu and Settings; restrictions made elsewhere are not seen | `inbox_restrictions.rs`, `ChatManageFlow.java` | live |
 | Report a person or chat, report a problem | **no** | ref “Report a problem” | facts |
 | Who can message you (delivery settings) † | **partly**: a row that opens Facebook's settings, as the web client does | `SettingsRows.java` | outside |

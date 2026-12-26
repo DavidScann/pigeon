@@ -1,10 +1,7 @@
 # Connector route: web session and gateway LightSpeed
 
 Decision date: 2026-12-19. This supersedes the plan to finish the native
-`auth/login` password route first. The recommendation recorded in
-`orchestration/2026-12-17-connector-route-decision` was to recover the
-native viewer-query contract next. This decision replaces it, based on newer
-evidence below.
+`auth/login` password route first.
 
 ## Decision
 
@@ -232,7 +229,7 @@ participants) and the sender's contact name. The reader excludes withdrawn
 messages before limiting the result. Previews carry the media kind and at most
 400 Unicode characters of text plus an ellipsis. Java compares equal-time IDs
 in SQLite UTF-8 order and keeps up to six lines per chat for 43 chats. The
-optional [notification index](../evidence/native-android/daily-driver/README.md#notification-query-cost)
+optional notification index
 cost 1.61 MiB on a synthetic 50,000-message inbox. The service can still
 read notifications if the index is unavailable.
 
@@ -249,7 +246,7 @@ read notifications if the index is unavailable.
 
 Each conversation has one `MessagingStyle` notification on the high-importance
 "Messages" channel, grouped under a silent summary with **Reply** and **Mark as
-read** (see [message alerts](native-android.md#message-alerts)). Each poll updates
+read** (see message alerts). Each poll updates
 a conversation once with up to six recent messages. The lock screen shows only "New message". Tapping it opens the status
 screen on that conversation's history; opening a conversation in the inbox
 reader clears its notification.
@@ -275,7 +272,7 @@ summary, the current ring, the sync status and four recent missed calls.
 
 When previews are off, the snapshot omits bodies, names and media types
 before crossing JNI. Enabling them later leaves earlier private lines
-generic. The [host comparison and Android object checks](../evidence/native-android/daily-driver/README.md#active-notification-reads)
+generic. The host comparison and Android object checks
 use synthetic messages. Notification delivery on a live account remains open.
 
 **Mute messages on this device** offers 15 minutes, an hour, eight hours,

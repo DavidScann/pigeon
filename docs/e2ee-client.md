@@ -4,7 +4,7 @@ The emulator has received encrypted messages. On December 20, 2026, the server
 acknowledged one encrypted text and the sender’s iPhone decrypted its own copy.
 Recipient delivery and the newer send operations still need live verification.
 The research behind the implementation is in
-`orchestration/2026-12-20-e2ee-research/notes.md`; section numbers below
+`docs/e2ee-wire-notes.md`; section numbers below
 refer to it.
 
 ## Layers
@@ -295,7 +295,7 @@ The web-session thread starts the client on its own thread once the bootstrap pa
   unusable ids or text and refused changes count as `other`; decrypt failures are counted with their kind code.
   What a person sent but the client does not read (view-once media, location, live location, contacts, a new
   poll, a group invite, the newer camera photo or video) is `Content::Unshown` and is saved as a row of its own
-  [kind](native-android.md#messages-only-messenger-can-show-unverified-live), with no body and nothing from the
+  kind, with no body and nothing from the
   payload. The type is read from the field number; an empty or malformed field stays unsupported.
   A one-to-one chat's thread key is the other person's account ID, which is not the web thread key, so
   the message first lands under a key with no thread row. `adopt_orphan_messages` then moves it into
@@ -382,7 +382,7 @@ The web-session thread starts the client on its own thread once the bootstrap pa
     after a short pause, on leaving a thread or on activity pause. An existing
     draft must be durably cleared before the session receives a send. If the
     clear fails, the text stays available and the session gets no request.
-    See [signed-in drafts](native-android.md#signed-in-drafts-and-read-state).
+    See signed-in drafts.
 - **Not done.** No abandon-attempt UI, and
   a message is saved only after the client has already acknowledged it, so a failed inbox write loses it
   (`storage` error, client closed).
@@ -435,8 +435,6 @@ epoch chain in both directions, and messages the owner's devices wrote
 (encryption versions 0, 2, 3 and 4) with their reactions, edits and unsends.
 It also reads the copies a sender's own device wrote. It does not read echo
 documents or unencrypted records.
-Sources and gaps are listed in
-`orchestration/2026-12-20-daily-driver/reports/N28.md`.
 
 ## Privacy
 
