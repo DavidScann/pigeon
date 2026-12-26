@@ -1,6 +1,6 @@
 //! Offline application boundary for already-normalized received messages.
 //!
-//! This is reconstruction storage policy, not a recovered Messenger wire
+//! This is Pigeon's own storage policy, not a Messenger wire
 //! reducer. IDs and checkpoints are opaque UTF-8 strings: they convey neither
 //! authentication nor numeric ordering. A pristine store can instead opt into
 //! signed per-record progress with a caller-supplied baseline. These modes are
@@ -827,7 +827,7 @@ impl InboxStore {
 
     /// Apply one record under the same write lock as the progress check.
     /// An earlier start skips the entire record, including overlapping spans.
-    /// Local SQLite atomicity here is a reconstruction policy.
+    /// Local SQLite atomicity here is Pigeon's own policy.
     pub fn apply_record(
         &mut self, account: &str, sequence: i64, record: InboxRecord<'_>,
     ) -> Result<RecordDisposition, StorageError> {
