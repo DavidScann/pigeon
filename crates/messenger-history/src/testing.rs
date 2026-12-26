@@ -390,7 +390,7 @@ fn aes_256_gcm_published_vector() {
     );
 }
 
-// The check value in R27, section 4: the sender-backup salt. Nothing here uses it yet.
+// The check value for the sender-backup salt. Nothing here uses it yet.
 #[test]
 fn known_value_from_the_facts_report() {
     use sha2::Digest;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 session_repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-session_sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/home/user/Android/Sdk}}
+session_sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}
 session_android_jar=${ANDROID_JAR:-$session_sdk/platforms/android-35/android.jar}
 if [[ ! -f "$session_android_jar" ]]; then
     printf '%s\n' 'Android API 35 jar missing; set ANDROID_JAR to compile the production Android APIs.' >&2

@@ -19,7 +19,7 @@ run_check() {
     printf '\n# %s\n' "$*" | tee -a "$gate"
     "$@" >>"$gate" 2>&1 || { tail -n 45 "$gate" | cut -c1-240; exit 1; }
 }
-run_check cargo test --locked --offline --workspace --exclude messenger-gpui --features messenger-android/host-jni --quiet
+run_check cargo test --locked --offline --workspace --features messenger-android/host-jni --quiet
 awk '/^test result: ok/ {p+=$4;f+=$6;i+=$8} END{print "Rust",p,"passed",f,"failed",i,"ignored"}' "$gate"
 run_check python3 tests/test_native_android_build_manifest.py
 run_check bash apps/android-native/tests/run_regressions.sh

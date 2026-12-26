@@ -2,9 +2,8 @@
 //! `Armadillo.payload (1).applicationData (2).metadataSync (1).actions (2)`.
 //!
 //! These delete data, so only the field numbers two public schemas agree on are used:
-//! whatsmeow's `waArmadilloApplication/WAArmadilloApplication.proto` (commit 64f7de68, cited in
-//! reports/R38) and facebook/messaging_schemas `armadillo_application.proto` (commit 01740541,
-//! cited in reports/R27).
+//! whatsmeow's `waArmadilloApplication/WAArmadilloApplication.proto` (commit
+//! 64f7de68) and facebook/messaging_schemas `armadillo_application.proto` (commit 01740541).
 //! - `MetadataSyncAction`: `chatAction = 101`, `messageAction = 102`.
 //! - `SyncChatAction`: `chatID = 1`, `chatDelete = 102 { messageRange = 1 { lastMessageTimestamp = 1 } }`.
 //! - `SyncMessageAction`: `key = 1`, `messageDelete = 101 {}`.

@@ -56,7 +56,7 @@ for phase in write reopen; do
     java -Xcheck:jni -Djava.library.path="$inbox_target/debug" \
         -cp "$inbox_classes:$inbox_json:$inbox_android" \
         org.messengpui.nativeapp.NativeInboxWriterTest "$sequence_database" "$inbox_database" \
-        "$inbox_root/evidence/authentication/a05-successor-b05/compact-oracle.tsv" "$phase"
+        "$inbox_root/crates/messenger-protocol/tests/fixtures/compact-oracle.tsv" "$phase"
 done
 for database in "$inbox_database" "$sequence_database"; do
     for phase in write reopen; do

@@ -36,7 +36,7 @@ MAX_ENTRIES = 400
 MAX_POSITIONS = 200
 MAX_ARGUMENTS = 100_000
 
-# Positions of thread rows that are in doubt: this app's, and the phone app's (research R47).
+# Positions of thread rows that are in doubt: this app's, and the phone app's.
 DOUBTFUL = {
     "deleteThenInsertThread": (
         ("mute expiry", 14, 15), ("disappearing timer", 25, 30), ("unread count", 89, 152),

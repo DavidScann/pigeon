@@ -9,7 +9,7 @@ import subprocess
 import zipfile
 
 ROOT=Path(__file__).resolve().parents[3]
-SDK=Path('/home/user/Android/Sdk')
+SDK=Path(__import__('os').environ.get('ANDROID_HOME', Path.home()/'Android/Sdk'))
 TOOLS=SDK/'build-tools/35.0.0'
 JAR=SDK/'platforms/android-35/android.jar'
 

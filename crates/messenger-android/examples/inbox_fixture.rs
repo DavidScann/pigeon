@@ -6,7 +6,7 @@ use messenger_protocol::incoming_message::{NativeThreadKeyInput, ResolvedThreadC
 use std::{error::Error, path::Path};
 
 fn fixture(name: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-    let oracle = include_str!("../../../evidence/authentication/a05-successor-b05/compact-oracle.tsv");
+    let oracle = include_str!("../../messenger-protocol/tests/fixtures/compact-oracle.tsv");
     let hex = oracle
         .lines()
         .find_map(|line| {

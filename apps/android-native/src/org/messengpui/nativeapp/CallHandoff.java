@@ -19,9 +19,9 @@ import org.json.JSONObject;
  * They are tried in order and the next one is used when nothing handles the previous one:
  * <ol>
  * <li>{@code fb-messenger://user/<id>}: the installed Messenger declares a VIEW filter for the
- *     {@code fb-messenger} scheme with any host (package dump under {@code evidence/native-android/t27-collector}),
+ *     {@code fb-messenger} scheme with any host (read from its installed package),
  *     so it accepts this link. That {@code user/<id>} lands on the chat, not the home screen, is a guess.</li>
- * <li>{@code https://m.me/<id>}: the same dump shows Messenger claims the {@code m.me} host. Documented
+ * <li>{@code https://m.me/<id>}: that package also claims the {@code m.me} host. Documented
  *     by Meta for pages and profiles; a guess for a personal id.</li>
  * <li>The package's launch intent: opens Messenger on its own last screen, never wrong, never on the chat.</li>
  * <li>The Play Store page, when Messenger is not installed.</li>

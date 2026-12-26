@@ -25,7 +25,7 @@ whenever a new source is used.
 | Protocol Buffers encoding guide (protobuf.dev/programming-guides/encoding/) | Varint and length-delimited field encoding |
 | Docs of the `curve25519-dalek`, `sha2`, `hmac`, `hkdf`, `cbc`, `aes`, `zeroize`, `subtle` crates | API usage |
 | WhatsApp Security Whitepaper (public), sender-keys section | Concept only: per-group sender chain, signing key, hash-ratchet message keys, distribution over pairwise sessions. The document was not re-opened while writing the code; nothing was copied |
-| `orchestration/2026-12-20-e2ee-research/notes.md` (sections 3.2, 3.4, 4.4, 4.5, 8) | Messenger wire facts: version byte `0x33`, HKDF labels, 8-byte MAC, 33-byte identity keys |
+| `docs/e2ee-wire-notes.md` (sections 3.2, 3.4, 4.4, 4.5, 8) | Messenger wire facts: version byte `0x33`, HKDF labels, 8-byte MAC, 33-byte identity keys |
 
 ## Recalled interoperability facts (not read from code)
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 web_repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-web_sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/home/user/Android/Sdk}}
+web_sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}
 web_json=${JSON_JAR:-"$HOME/.gradle/caches/modules-2/files-2.1/org.json/json/20180813/8566b2b0391d9d4479ea225645c6ed47ef17fe41/json-20180813.jar"}
 web_android_jar=${ANDROID_JAR:-$web_sdk/platforms/android-35/android.jar}
 if [[ ! -f "$web_android_jar" ]]; then

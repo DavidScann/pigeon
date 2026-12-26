@@ -1,7 +1,6 @@
 /target/
 /.cache/
 /artifacts/
-/evidence/private/
 *.apk
 *.apks
 *.xapk
@@ -17,9 +16,9 @@
 *.tmp
 __pycache__/
 *.pyc
-/evidence/mobile-backend/proof/assets/*.ttf
 node_modules/
 /apps/android-native/build/
 /apps/android-native/.gradle/
 # Per-worker cargo target directories (CARGO_TARGET_DIR=$PWD/target-<name>).
 /target-*/
+/.commandcode/

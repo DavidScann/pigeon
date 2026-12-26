@@ -3,7 +3,7 @@
 //!
 //! Each message is sealed with a message encryption key; that key is sealed to the mailbox
 //! with a hybrid of X25519 and ML-KEM-768. Facts are from Meta's 1.1 paper and the public
-//! client named in `R27-encrypted-history-facts.md`, and are checked against copies sealed
+//! client whatsmeow, and are checked against copies sealed
 //! by that client.
 
 use core::fmt::Write;
