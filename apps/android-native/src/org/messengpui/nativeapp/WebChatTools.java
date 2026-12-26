@@ -2409,7 +2409,7 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private void confirmVoiceNote(NativeSendBar bar, String thread, long opened, byte[] bytes, long duration,
             byte[] shape) {
-        if (!bar.acceptsFile(thread, opened) || activity.isFinishing() || activity.isDestroyed()) {
+        if (bar.generation() != opened || activity.isFinishing() || activity.isDestroyed()) {
             Arrays.fill(bytes, (byte) 0);
             return;
         }
@@ -2424,7 +2424,7 @@ final class WebChatTools implements NativeInboxView.Features {
                         + android.text.format.Formatter.formatFileSize(activity, bytes.length)
                         + (bar.encrypted() ? "\nEnd-to-end encrypted" : "\nNo end-to-end encryption"))
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Send", (d, w) -> { if (!bar.sendFile(thread, opened, file)) note("Voice note was not queued"); })
+                .setPositiveButton("Send", (d, w) -> { if (bar.generation() != opened || !MediaSends.of(activity).send(bar, thread, file)) note("Voice note was not queued"); })
                 .create();
         playback = choice;
         choice.setOnDismissListener(d -> {

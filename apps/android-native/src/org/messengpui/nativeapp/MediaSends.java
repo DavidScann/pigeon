@@ -164,6 +164,24 @@ final class MediaSends implements SendQueue.World {
         return words;
     }
 
+    /** Sends one file that is ready, as a voice note is, and keeps it until it has gone. False when the chat takes nothing. */
+    boolean send(NativeSendBar bar, String thread, NativeSendFlow.File file) {
+        byte[] kept = file.bytes.clone();
+        NativeSendFlow.Waiting row = bar.make(thread, NativeSendFlow.thing(file), "", null, queue, false, new SendQueue.Maker() {
+            @Override public void make(LargeAttachment.Watch watch,
+                    java.util.function.BiConsumer<NativeSendFlow.File, String> done) {
+                done.accept(new NativeSendFlow.File(file.name, file.mime, kept.clone(), file.sticker, file.gif,
+                        file.voiceNote, file.width, file.height, file.thumbnail), null);
+            }
+            @Override public void close() { java.util.Arrays.fill(kept, (byte) 0); }
+            @Override public Object source() { return kept; }
+        });
+        if (row == null) return false;
+        main.removeCallbacks(tick);
+        tick();
+        return true;
+    }
+
     /**
      * The photos and videos that readers see as one, as from Messenger. The one that takes the words or the
      * answer stands on its own, and a chat without end-to-end encryption has no such thing.
