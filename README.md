@@ -1,7 +1,7 @@
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/pigeon-logo-on-black.svg">
-    <img src="assets/brand/pigeon-logo-on-white.svg" width="288" alt="Pigeon">
+    <img src="assets/brand/pigeon-logo-on-white.svg" width="429" alt="Pigeon">
   </picture>
 </h1>
 
