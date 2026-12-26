@@ -27,6 +27,15 @@ import org.messengpui.nativeapp.NativeInboxCompose.Snapshot;
 
 /** Drive the production view, adapter and controller with separate worker and UI queues. */
 public final class NativeInboxViewTest {
+    /**
+     * A part of the page by its place from the top: the bar, the search box with what is under it, the status, "Retry"
+     * and the rows, which are all in the {@link ListStage}, and then what is under them.
+     */
+    static View part(ViewGroup page, int at) {
+        ListStage stage = (ListStage) page.getChildAt(0);
+        return at < 4 ? stage.head().getChildAt(at) : at == 4 ? stage.getChildAt(0) : page.getChildAt(at - 4);
+    }
+
     private static final String THREADS = " threads/続き\n ";
     static final String HISTORY = " history:\u0000🧵 ";
     private static final String NEWER = " next reply:\u0000🪁 ";
@@ -157,7 +166,7 @@ public final class NativeInboxViewTest {
             if (featuresForNext != null && featuresForNext.hasSettings() && sender != null)
                 rootView = root = (LinearLayout) root.getChildAt(0);
             // Keep knowledge of the view hierarchy here, without adding production test hooks.
-            bar = (LinearLayout) root.getChildAt(0);
+            bar = (LinearLayout) part(root, 0);
             LinearLayout header = (LinearLayout) bar.getChildAt(0);
             back = (TextView) header.getChildAt(0);
             face = (TextView) header.getChildAt(1);
@@ -167,24 +176,24 @@ public final class NativeInboxViewTest {
             LinearLayout titles = (LinearLayout) header.getChildAt(2);
             title = (TextView) titles.getChildAt(0);
             banner = (TextView) (titles.getChildCount() > 2 ? titles.getChildAt(2) : bar.getChildAt(1));
-            LinearLayout searching = (LinearLayout) root.getChildAt(1);
+            LinearLayout searching = (LinearLayout) part(root, 1);
             LinearLayout editor = (LinearLayout) searching.getChildAt(0);
             searchMessages = (TextView) searching.getChildAt(1);
             search = (EditText) editor.getChildAt(0);
             submit = (TextView) editor.getChildAt(1);
-            status = (TextView) root.getChildAt(2);
-            retry = (TextView) root.getChildAt(3);
+            status = (TextView) part(root, 2);
+            retry = (TextView) part(root, 3);
             // A signed-in chat lays its arrow button over the list; the local inbox has the list alone.
-            View area = root.getChildAt(4);
+            View area = part(root, 4);
             down = area instanceof FrameLayout ? (LatestButton) ((FrameLayout) area).getChildAt(1) : null;
             rows = (ListView) (down == null ? area : ((FrameLayout) area).getChildAt(0));
             adapter = (NativeInboxAdapter) rows.getAdapter();
-            LinearLayout footer = (LinearLayout) root.getChildAt(5);
+            LinearLayout footer = (LinearLayout) part(root, 5);
             more = (TextView) footer.getChildAt(0);
             match = (TextView) footer.getChildAt(1);
             newer = (TextView) footer.getChildAt(2);
-            composition = (LinearLayout) root.getChildAt(6);
-            options = (LinearLayout) root.getChildAt(7);
+            composition = (LinearLayout) part(root, 6);
+            options = (LinearLayout) part(root, 7);
             if (firstLayout) drain();
         }
 
@@ -2117,8 +2126,8 @@ public final class NativeInboxViewTest {
         senderForNext = session;
         try (Inbox h = new Inbox()) {
             senderForNext = null;
-            check(h.rootView.getChildCount() == 9, "a send bar sits between the composer and the options");
-            LinearLayout bar = (LinearLayout) h.rootView.getChildAt(7);
+            check(h.rootView.getChildCount() == 5, "a send bar sits between the composer and the options");
+            LinearLayout bar = (LinearLayout) part(h.rootView, 7);
             TextView line = (TextView) ((LinearLayout) bar.getChildAt(0)).getChildAt(0);
             LinearLayout entry = (LinearLayout) bar.getChildAt(1);
             EditText input = (EditText) entry.getChildAt(0);
@@ -2180,7 +2189,7 @@ public final class NativeInboxViewTest {
             h.row(0, null).performClick();
             h.drain();
             h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
-            LinearLayout options = (LinearLayout) h.rootView.getChildAt(8);
+            LinearLayout options = (LinearLayout) part(h.rootView, 8);
             TextView body = (TextView) h.row(0, null).getChildAt(4);
             body.performLongClick();
             check(h.overlay() == null, "nothing before the thread is known to be sendable");
@@ -2190,7 +2199,7 @@ public final class NativeInboxViewTest {
             check("Reply,More".equals(labels(h.bar())), "reply, with a bump under More: " + labels(h.bar()));
             check("\u2764\uFE0F,\uD83D\uDE06,\uD83D\uDE2E,\uD83D\uDE22,\uD83D\uDE21,\uD83D\uDC4D,+".equals(labels(h.pill())),
                     "six reactions in order and a plus: " + labels(h.pill()));
-            LinearLayout hiddenBar = (LinearLayout)h.rootView.getChildAt(7);
+            LinearLayout hiddenBar = (LinearLayout)part(h.rootView, 7);
             check(hiddenBar.getVisibility()==View.INVISIBLE, "the composer keeps its place, out of sight");
             ((LinearLayout)hiddenBar.getChildAt(1)).getChildAt(1).performClick();
             h.view.refreshSend();
@@ -2284,7 +2293,7 @@ public final class NativeInboxViewTest {
         senderForNext = group;
         try (Inbox h = new Inbox()) {
             senderForNext = null;
-            LinearLayout bar = (LinearLayout) h.rootView.getChildAt(7);
+            LinearLayout bar = (LinearLayout) part(h.rootView, 7);
             h.complete(null, null, page(null, SECOND, FIRST));
             h.row(0, null).performClick();
             h.drain();
@@ -2294,7 +2303,7 @@ public final class NativeInboxViewTest {
         }
         // No sender at all: the view is unchanged.
         try (Inbox h = new Inbox()) {
-            check(h.rootView.getChildCount() == 8, "no bar without a sender");
+            check(h.rootView.getChildCount() == 4, "no bar without a sender");
         }
     }
 
@@ -2329,7 +2338,7 @@ public final class NativeInboxViewTest {
                 NativeInbox.Message own = new NativeInbox.Message("mine",SECOND.threadId,"local-owner","own text",20);
                 h.complete(SECOND.threadId,null,page(null,own,OLDER));
                 session.checks.remove(0).accept(route);
-                LinearLayout bar=(LinearLayout)h.rootView.getChildAt(7);
+                LinearLayout bar=(LinearLayout)part(h.rootView, 7);
                 LinearLayout panel=(LinearLayout)((LinearLayout)bar.getChildAt(0)).getChildAt(1);
                 TextView quote=(TextView)panel.getChildAt(0);
                 LinearLayout entry=(LinearLayout)bar.getChildAt(1);
@@ -2426,7 +2435,7 @@ public final class NativeInboxViewTest {
                     && old.getContentDescription().toString().endsWith("Jan 1, 1970"), "the date with its year");
 
             // The times are redrawn when the day turns, and the wait is set again each time.
-            View header = ((LinearLayout) h.rootView.getChildAt(0)).getChildAt(0);
+            View header = ((LinearLayout) part(h.rootView, 0)).getChildAt(0);
             check(header.runDelayed() && header.runDelayed(), "waits for the next day");
 
             check(headerAction(h, SETTINGS) == null, "no gear: Settings is under Menu");
@@ -2560,7 +2569,7 @@ public final class NativeInboxViewTest {
     }
 
     private static TextView unreadButton(Inbox h) {
-        LinearLayout searching = (LinearLayout) h.rootView.getChildAt(1);
+        LinearLayout searching = (LinearLayout) part(h.rootView, 1);
         return (TextView) ((LinearLayout) searching.getChildAt(0)).getChildAt(2);
     }
 
@@ -2875,7 +2884,7 @@ public final class NativeInboxViewTest {
             }
             far.performClick();
             h.drain();
-            LinearLayout options = (LinearLayout) h.rootView.getChildAt(8);
+            LinearLayout options = (LinearLayout) part(h.rootView, 8);
             check(options.getVisibility() == View.VISIBLE && h.worker.isEmpty(), "no history is read");
             check(((TextView) ((LinearLayout) options.getChildAt(0)).getChildAt(0)).getText().toString()
                     .equals("Not on this phone"), "said so");
@@ -3041,10 +3050,10 @@ public final class NativeInboxViewTest {
             check(row.getChildCount() == 2 && text.contentEquals(line.getText()) && line.getBackground() == null
                     && !line.isTextSelectable() && avatars.isEmpty(), "a plain centred line and nothing else");
             check(line.getGravity() == android.view.Gravity.CENTER, "centred");
-            LinearLayout options = (LinearLayout) h.rootView.getChildAt(8);
+            LinearLayout options = (LinearLayout) part(h.rootView, 8);
             check(!line.performLongClick() && !row.performLongClick() && !line.performClick()
                     && !row.performClick() && options.getVisibility() == View.GONE && h.overlay() == null, "no actions");
-            LinearLayout bar = (LinearLayout) h.rootView.getChildAt(7);
+            LinearLayout bar = (LinearLayout) part(h.rootView, 7);
             LinearLayout panel = (LinearLayout) ((LinearLayout) bar.getChildAt(0)).getChildAt(1);
             dragReply(row, 80, 0, 80);
             dragReply(row, -80, 0, 80);
@@ -3242,7 +3251,7 @@ public final class NativeInboxViewTest {
             NativeInbox.Message voice = new NativeInbox.Message("fixed", SECOND.threadId, "peer", "", 3, null,
                     NativeInbox.Activity.EMPTY, null, false, -1, null, false, NativeInbox.KIND_VOICE, false, false, null, null);
             h.complete(SECOND.threadId, null, page(null, mine, gone, voice));
-            LinearLayout options = (LinearLayout) h.rootView.getChildAt(8);
+            LinearLayout options = (LinearLayout) part(h.rootView, 8);
 
             // A tap opens a link, or shows when the message was sent.
             LinearLayout row = h.row(2, null);
@@ -3370,7 +3379,7 @@ public final class NativeInboxViewTest {
             gone.card = post;
             NativeInbox.Message plain = new NativeInbox.Message("plain", SECOND.threadId, "peer", "words", 1);
             h.complete(SECOND.threadId, null, page(null, mine, texted, only, gone, plain));
-            LinearLayout options = (LinearLayout) h.rootView.getChildAt(8);
+            LinearLayout options = (LinearLayout) part(h.rootView, 8);
 
             LinearLayout row = h.row(2, null);
             TextView body = (TextView) row.getChildAt(4);
@@ -3708,7 +3717,7 @@ public final class NativeInboxViewTest {
         try (Inbox h = new Inbox()) {
             featuresForNext = null;
             h.complete(null, null, page(null, SECOND, FIRST));
-            LinearLayout header = (LinearLayout) ((LinearLayout) h.rootView.getChildAt(0)).getChildAt(0);
+            LinearLayout header = (LinearLayout) ((LinearLayout) part(h.rootView, 0)).getChildAt(0);
             TextView compose = (TextView) header.getChildAt(header.getChildCount() - 1);
             check("New message".contentEquals(compose.getContentDescription()), "compose has a description");
             action(compose, true);
@@ -3850,7 +3859,7 @@ public final class NativeInboxViewTest {
     }
 
     private static TextView headerAction(Inbox h, String description) {
-        LinearLayout header = (LinearLayout) ((LinearLayout) h.rootView.getChildAt(0)).getChildAt(0);
+        LinearLayout header = (LinearLayout) ((LinearLayout) part(h.rootView, 0)).getChildAt(0);
         for (int i = 0; i < header.getChildCount(); i++) {
             View child = header.getChildAt(i);
             if (child instanceof TextView && child.getContentDescription() != null
@@ -4118,7 +4127,7 @@ public final class NativeInboxViewTest {
             h.drain();
             check("Back to Message requests".contentEquals(h.back.getContentDescription()), "Back names the list");
             h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
-            LinearLayout bar = (LinearLayout) h.rootView.getChildAt(7);
+            LinearLayout bar = (LinearLayout) part(h.rootView, 7);
             session.checks.remove(0).accept(Kind.REQUEST);
             TextView held = (TextView) h.rootView.getChildAt(h.rootView.getChildCount() - 2);
             check(bar.getVisibility() == View.GONE && held.getVisibility() == View.VISIBLE
@@ -4220,7 +4229,7 @@ public final class NativeInboxViewTest {
                 h.drain();
                 h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
                 session.checks.remove(0).accept(route);
-                LinearLayout bar = (LinearLayout) h.rootView.getChildAt(7);
+                LinearLayout bar = (LinearLayout) part(h.rootView, 7);
                 LinearLayout context = (LinearLayout) ((LinearLayout)bar.getChildAt(0)).getChildAt(1);
                 LinearLayout entry = (LinearLayout) bar.getChildAt(1);
                 EditText input = (EditText) entry.getChildAt(0);
@@ -4282,7 +4291,7 @@ public final class NativeInboxViewTest {
             h.drain();
             h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
             session.checks.remove(0).accept(Kind.PLAIN);
-            LinearLayout bar = (LinearLayout) h.rootView.getChildAt(7);
+            LinearLayout bar = (LinearLayout) part(h.rootView, 7);
             LinearLayout list = (LinearLayout) ((LinearLayout) bar.getChildAt(0)).getChildAt(2);
             LinearLayout entry = (LinearLayout) bar.getChildAt(1);
             EditText input = (EditText) entry.getChildAt(5);
@@ -4423,7 +4432,7 @@ public final class NativeInboxViewTest {
             check("Reply,Edit,Unsend,More".equals(labels(h.bar())), "own message: " + labels(h.bar()));
             h.tap("Edit");
             check(h.overlay() == null, "closes on edit");
-            LinearLayout bar = (LinearLayout) h.rootView.getChildAt(7);
+            LinearLayout bar = (LinearLayout) part(h.rootView, 7);
             LinearLayout entry = (LinearLayout) bar.getChildAt(1);
             EditText input = (EditText) entry.getChildAt(0);
             TextView send = (TextView) entry.getChildAt(1);
@@ -5216,7 +5225,7 @@ public final class NativeInboxViewTest {
             session.checks.remove(0).accept(Kind.ENCRYPTED);
             check(restrictedAsked.equals(java.util.Collections.singletonList(SECOND.threadId)),
                     "the open chat's restricted line is asked for once, where it can be written in");
-            LinearLayout root = (LinearLayout) h.rootView.getChildAt(7);
+            LinearLayout root = (LinearLayout) part(h.rootView, 7);
             EditText input = (EditText)((LinearLayout) root.getChildAt(1)).getChildAt(5);
             input.setText("local typing");
             input.setSelection(2,7);
@@ -5516,7 +5525,7 @@ public final class NativeInboxViewTest {
             h.drain();
             h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
             session.checks.remove(0).accept(Kind.ENCRYPTED);
-            LinearLayout bar = (LinearLayout) h.rootView.getChildAt(7);
+            LinearLayout bar = (LinearLayout) part(h.rootView, 7);
             ((LinearLayout) bar.getChildAt(1)).getChildAt(6).performClick();
             View panel = bar.getChildAt(2);
             check(panel.getVisibility() == View.VISIBLE, "the panel is open");

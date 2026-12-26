@@ -90,7 +90,7 @@ final class MessageOverlayViewTest {
                 NativeInboxViewTest.featuresForNext = null;
             }
             if (!off) session.checks.remove(0).accept(route);
-            composer = (LinearLayout) h.rootView.getChildAt(7);
+            composer = (LinearLayout) NativeInboxViewTest.part(h.rootView, 7);
             View.posted.clear();
         }
 

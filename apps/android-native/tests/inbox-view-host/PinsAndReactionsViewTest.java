@@ -330,7 +330,7 @@ public final class PinsAndReactionsViewTest {
         /** The composer's box, wherever the signed-in layout puts it. */
         android.widget.EditText box() {
             List<TextView> found = new ArrayList<>();
-            texts(h.rootView.getChildAt(7), found);
+            texts(NativeInboxViewTest.part(h.rootView, 7), found);
             for (TextView text : found)
                 if (text instanceof android.widget.EditText) return (android.widget.EditText) text;
             throw new AssertionError("no composer");
@@ -338,7 +338,7 @@ public final class PinsAndReactionsViewTest {
 
         void sendTyped(String words) {
             box().setText(words);
-            described(h.rootView.getChildAt(7), "Send").performClick();
+            described(NativeInboxViewTest.part(h.rootView, 7), "Send").performClick();
         }
 
         @Override public void close() { h.close(); }

@@ -158,12 +158,12 @@ public final class GesturesTest {
 
         /** The recent searches, over the list. */
         RecentPanel panel() {
-            FrameLayout area = (FrameLayout) h.rootView.getChildAt(4);
+            FrameLayout area = (FrameLayout) NativeInboxViewTest.part(h.rootView, 4);
             return (RecentPanel) area.getChildAt(3);
         }
 
         PullRefresh sign() {
-            return (PullRefresh) ((FrameLayout) h.rootView.getChildAt(4)).getChildAt(2);
+            return (PullRefresh) ((FrameLayout) NativeInboxViewTest.part(h.rootView, 4)).getChildAt(2);
         }
 
         @Override public void close() { h.close(); }

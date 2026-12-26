@@ -362,6 +362,7 @@ final class NativeInboxView {
     private final boolean readOnly;
     /** The header with the line under it, which a theme colors whole. */
     private final LinearLayout topBar;
+    private final ListStage stage;
     private int barGround;
     /** Lets the page before this one go, once the new one has something to show. */
     private Runnable entering;
@@ -607,7 +608,6 @@ final class NativeInboxView {
         LinearLayout bar = topBar = new LinearLayout(context);
         bar.setOrientation(LinearLayout.VERTICAL);
         bar.addView(header, new LinearLayout.LayoutParams(-1, -2));
-        page.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         banner = label("", 12, palette.banner, false);
         ScreenParts.fromStart(banner);
         banner.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -692,14 +692,11 @@ final class NativeInboxView {
             }, features::avatar);
             searching.addView(storyRow.view, new LinearLayout.LayoutParams(-1, -2));
         }
-        page.addView(searching, new LinearLayout.LayoutParams(-1, -2));
         status = label("", 14, palette.muted, false);
         status.setPadding(dp(16), dp(8), dp(16), dp(8));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        page.addView(status);
         retry = action("Retry", this::retryOrRefresh);
         retry.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        page.addView(retry, new LinearLayout.LayoutParams(-1, -2));
 
         rows = new InboxList(context);
         rows.setDivider(null);
@@ -755,9 +752,14 @@ final class NativeInboxView {
             corner.bottomMargin = dp(8);
             corner.setMarginEnd(dp(8));
             area.addView(down, corner);
-            page.addView(area, new LinearLayout.LayoutParams(-1, 0, 1));
+            stage = new ListStage(context, area, rows, rows);
             if (features != null) addListGestures(area);
-        } else page.addView(rows, new LinearLayout.LayoutParams(-1, 0, 1));
+        } else stage = new ListStage(context, rows, rows, rows);
+        stage.head().addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        stage.head().addView(searching, new LinearLayout.LayoutParams(-1, -2));
+        stage.head().addView(status);
+        stage.head().addView(retry, new LinearLayout.LayoutParams(-1, -2));
+        page.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout footer = new LinearLayout(context);
         footer.setGravity(Gravity.CENTER_VERTICAL);
         newer = action("Load newer", this::loadNewer);
@@ -1589,6 +1591,7 @@ final class NativeInboxView {
         FrameLayout.LayoutParams top = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         top.topMargin = dp(4);
         area.addView(pull, top);
+        stage.overRows(pull);
         rows.pull = pull;
         recents = new RecentPanel(context, density, palette, new RecentPanel.Host() {
             @Override public void open(String thread) { openRecent(thread); }
@@ -1627,6 +1630,10 @@ final class NativeInboxView {
 
     /** The bar, the Menu page and the numbers, as the screen on show has them. */
     private void showTabs() {
+        // What is over the chats goes up with them, but not while something is looked for.
+        stage.floats(readOnly && !disposed && displayed != null && displayed.screen == Screen.THREADS
+                && (displayed.list == ThreadList.CHATS || displayed.list == ThreadList.UNREAD)
+                && !searchInUse && !NativeInboxController.hasQueryText(query(displayed)));
         if (tabs == null || disposed || displayed == null) return;
         boolean list = onChatList();
         boolean searching = searchInUse || NativeInboxController.hasQueryText(query(displayed));
@@ -2749,7 +2756,7 @@ final class NativeInboxView {
         return "";
     }
 
-    private static final class InboxList extends ListView {
+    private static final class InboxList extends ListView implements ListStage.Place {
         private boolean keepsEnd;
         /** How many rows the last layout had. */
         private int laidOut = -1;
@@ -2861,6 +2868,10 @@ final class NativeInboxView {
             super.onScrollChanged(x, y, oldX, oldY);
             checkAfterLayout();
         }
+
+        @Override public void put(int row, int top) { restorePosition(row, top); }
+
+        @Override public boolean moves() { return pendingPosition >= 0; }
 
         int visiblePosition() {
             return pendingPosition >= 0 ? pendingPosition : getFirstVisiblePosition();

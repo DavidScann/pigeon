@@ -40,6 +40,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Long press a chat: mute, delete, leave, block, info | **partly**: no report | `ChatDetails.java`, `WebChatTools.java` | facts, live |
 | Swipe a chat for actions | **yes**: a swipe opens the row's own menu | `SwipeRow.java` | — |
 | Mark a chat read or unread | **yes**: unread also reaches the account, except for a restricted person's chat | `ChatDetails.java`, `gateway/unread.rs` | live |
+| Search box and people scroll away with the chats | **yes** | `ListStage.java` | live |
 | Unread filter | **yes** | `NativeInboxView.java:417` | — |
 | Archive a chat | **yes**: plain and encrypted, with unarchive | `ChatManageFlow.java`, `gateway/archive.rs` | live, facts |
 | Archived chats list | **yes** | `SettingsRows.java:92` | live |

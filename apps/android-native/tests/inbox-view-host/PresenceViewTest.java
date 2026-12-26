@@ -95,7 +95,7 @@ public final class PresenceViewTest {
 
         /** The row of active people, under the search box. */
         HorizontalScrollView people() {
-            ViewGroup searching = (ViewGroup) h.rootView.getChildAt(1);
+            ViewGroup searching = (ViewGroup) NativeInboxViewTest.part(h.rootView, 1);
             for (int i = 0; i < searching.getChildCount(); i++)
                 if (searching.getChildAt(i) instanceof HorizontalScrollView)
                     return (HorizontalScrollView) searching.getChildAt(i);

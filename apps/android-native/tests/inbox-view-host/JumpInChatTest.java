@@ -167,7 +167,7 @@ public final class JumpInChatTest {
         TextView send;
 
         EditBox(Chat chat) {
-            find((View) chat.h.rootView.getChildAt(7));
+            find((View) NativeInboxViewTest.part(chat.h.rootView, 7));
         }
 
         private void find(View view) {
@@ -273,7 +273,7 @@ public final class JumpInChatTest {
             check(chat.h.latest.getVisibility() == View.GONE && chat.h.match.getVisibility() == View.GONE
                     && chat.h.find.getVisibility() == View.GONE, "no search words or buttons");
             check(!chat.banner().contains("newer") && !chat.banner().contains("loaded"), "no count: " + chat.banner());
-            check(chat.h.rootView.getChildAt(7).getVisibility() == View.VISIBLE && chat.input().box.isEnabled(),
+            check(NativeInboxViewTest.part(chat.h.rootView, 7).getVisibility() == View.VISIBLE && chat.input().box.isEnabled(),
                     "the composer stays");
             check(chat.h.adapter.find("later20") >= 0, "rows still load toward the newest");
             check(chat.h.down.getVisibility() == View.VISIBLE, "with the arrow to it");
