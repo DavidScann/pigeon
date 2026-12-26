@@ -54,7 +54,7 @@ final class StoryFeed {
     private volatile Set<String> named = Collections.emptySet();
     private List<Stories.Person> people = new ArrayList<>();
     private long session, dueAt;
-    private boolean loading, disposed;
+    private boolean loading, disposed, settled;
     private StoryScreen showing;
     /** What the account had up before a change that is on its way. */
     private List<Stories.Card> before;
@@ -100,6 +100,15 @@ final class StoryFeed {
         if (!kept.equals(answered())) preferences(activity).edit().putStringSet(ANSWERED, kept).apply();
     }
 
+    /** Whether more of the row is still on its way for the first time. */
+    boolean coming() { return !disposed && !settled && chosen(activity); }
+
+    private void settle() {
+        if (settled) return;
+        settled = true;
+        host.changed();
+    }
+
     /** Everyone the server named for the row, or null while this is off. Asks again when it is time. */
     List<Stories.Person> people() {
         if (disposed || !chosen(activity)) {
@@ -112,6 +121,7 @@ final class StoryFeed {
         if (handle != session) {
             session = handle;
             dueAt = 0;
+            settled = false;
         }
         if (!loading && handle != 0 && SystemClock.elapsedRealtime() >= dueAt && host.ready()) load(handle);
         return people;
@@ -169,6 +179,7 @@ final class StoryFeed {
     private void arrived(long handle, List<Stories.Person> found) {
         loading = false;
         dueAt = SystemClock.elapsedRealtime() + (found == null ? RETRY_MS : host.sparing() ? SPARING_MS : FRESH_MS);
+        if (found == null) settle();
         if (found == null || !current(handle)) return;
         // What was there stays until the new cards come, so the row does not blink.
         Map<String, List<Stories.Card>> held = new HashMap<>();
@@ -193,6 +204,7 @@ final class StoryFeed {
         if (!current(handle) || of != people) return;
         if (at == groups.size()) {
             forget(of);
+            settle();
             return;
         }
         read(handle, groups.get(at), () -> {

@@ -30,8 +30,31 @@ public final class PresenceViewTest {
         theActiveRowIsThereOnlyWithSomebody();
         theOpenChatSaysItUnderTheName();
         theRowOfNotesAndStoriesTakesItsPlace();
+        theRowsPlaceIsHeldWhileItComes();
         aChatThatMovesIsSeenToMove();
         System.out.println("PASS " + assertions + " presence view assertions.");
+    }
+
+    private static void theRowsPlaceIsHeldWhileItComes() {
+        android.content.Context context = new android.content.Context();
+        List<Stories.Person> nobody = Collections.emptyList();
+        List<Stories.Person> one = Collections.singletonList(new Stories.Person("5", "Ann", false, false));
+        StoryRow first = new StoryRow(context, Palette.LIGHT, 1, p -> {}, p -> {}, (view, id) -> {});
+        first.show(nobody, true);
+        check(first.view.getVisibility() == View.GONE, "no place is held for a row that never was");
+        context.preferencesForTest.computeIfAbsent("stories", key -> new java.util.HashMap<>()).put("row_tall", "140");
+        try {
+            StoryRow row = new StoryRow(context, Palette.LIGHT, 1, p -> {}, p -> {}, (view, id) -> {});
+            LinearLayout people = (LinearLayout) row.view.getChildAt(0);
+            row.show(nobody, true);
+            check(row.view.getVisibility() == View.VISIBLE && people.getMinimumHeight() == 140, "as tall as the last time");
+            row.show(one, true);
+            check(people.getChildCount() == 1 && people.getMinimumHeight() == 140, "and still while the notes come");
+            row.show(one, false);
+            check(people.getMinimumHeight() == 0, "then as tall as it is");
+            row.show(nobody, false);
+            check(row.view.getVisibility() == View.GONE, "nobody, no row");
+        } finally { context.preferencesForTest.remove("stories"); }
     }
 
     /** What the signed-in features know of who is active. */

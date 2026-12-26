@@ -69,6 +69,8 @@ final class NativeInboxView {
     interface Features {
         /** Everyone named for the row of notes and stories, or null while that row is off. */
         default List<Stories.Person> stories() { return null; }
+        /** Whether more of them is on its way for the first time. */
+        default boolean storiesComing() { return false; }
         /** Opens the note of a person of the row; the own one can be written there. */
         default void openNote(Stories.Person person, java.util.function.Consumer<String> message) {}
         /** Opens the stories of a person of the row, else their note, else their chat. */
@@ -3307,7 +3309,7 @@ final class NativeInboxView {
         }
         storyPeople = stories == null ? Collections.<Stories.Person>emptyList()
                 : Stories.row(stories, names, minutes, System.currentTimeMillis() / 1_000);
-        storyRow.show(storyPeople);
+        storyRow.show(storyPeople, stories != null && features.storiesComing());
     }
 
     private void showBanner() {

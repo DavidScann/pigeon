@@ -1206,6 +1206,7 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void forgetSearch(String thread) { RecentSearches.remove(activity, account, thread); }
 
     @Override public List<Stories.Person> stories() { return stories.people(); }
+    @Override public boolean storiesComing() { return stories.coming(); }
 
     @Override public void openNote(Stories.Person person, java.util.function.Consumer<String> message) {
         stories.openNote(person, message);

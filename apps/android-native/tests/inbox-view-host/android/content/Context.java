@@ -26,6 +26,7 @@ public class Context {
                 (self, method, args) -> {
             if ("getString".equals(method.getName()))
                 return file.containsKey(args[0]) ? file.get(args[0]) : (String) args[1];
+            if ("getInt".equals(method.getName())) return file.containsKey(args[0]) ? Integer.valueOf(file.get(args[0])) : args[1];
             if (!"edit".equals(method.getName())) throw new UnsupportedOperationException(method.getName());
             return java.lang.reflect.Proxy.newProxyInstance(Context.class.getClassLoader(),
                     new Class<?>[] {android.content.SharedPreferences.Editor.class}, (editor, call, values) -> {

@@ -1,6 +1,7 @@
 package org.messengpui.nativeapp;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
@@ -17,6 +18,10 @@ import java.util.function.Consumer;
 
 /** The row above the chats: each picture with its note over it, a ring for a story and a dot for who is active. */
 final class StoryRow {
+    private static final String TALL = "row_tall";
+    /** Implementation choice: how long the place is held when nothing comes, as without a connection. */
+    private static final long WAIT_MS = 15_000;
+
     final HorizontalScrollView view;
     private final LinearLayout people;
     private final Context context;
@@ -25,6 +30,9 @@ final class StoryRow {
     private final Consumer<Stories.Person> open, note;
     private final BiConsumer<TextView, String> picture;
     private List<Object> shown = new ArrayList<>();
+    /** How tall the row was the last time, so that it does not push the chats down as it comes. */
+    private final int before;
+    private boolean waited;
 
     StoryRow(Context context, Palette palette, float density, Consumer<Stories.Person> open, Consumer<Stories.Person> note,
             BiConsumer<TextView, String> picture) {
@@ -40,11 +48,24 @@ final class StoryRow {
         people.setPadding(dp(8), dp(4), dp(8), dp(4));
         view.addView(people);
         view.setVisibility(View.GONE);
+        before = context.getSharedPreferences("stories", Context.MODE_PRIVATE).getInt(TALL, 0);
+        view.postDelayed(() -> {
+            waited = true;
+            if (shown.isEmpty()) view.setVisibility(View.GONE);
+        }, WAIT_MS);
     }
 
     private int dp(int n) { return Math.round(density * n); }
 
-    void show(List<Stories.Person> row) {
+    /** {@code coming} while more of it is on its way. */
+    void show(List<Stories.Person> row, boolean coming) {
+        boolean held = coming && !waited && before > 0;
+        people.setMinimumHeight(held ? before : 0);
+        if (row.isEmpty() && held) {
+            if (people.getChildCount() == 0) for (int i = 0; i < 5; i++) people.addView(blank(), new LinearLayout.LayoutParams(dp(88), before - dp(8)));
+            view.setVisibility(View.VISIBLE);
+            return;
+        }
         List<Object> now = new ArrayList<>();
         boolean notes = false;
         for (Stories.Person person : row) {
@@ -52,10 +73,33 @@ final class StoryRow {
             notes |= person.own || !person.note().isEmpty();
         }
         view.setVisibility(row.isEmpty() ? View.GONE : View.VISIBLE);
+        if (!coming && !row.isEmpty()) people.post(this::remember);
         if (now.equals(shown)) return;
         shown = now;
         people.removeAllViews();
         for (Stories.Person person : row) people.addView(one(person, notes), new LinearLayout.LayoutParams(dp(88), -2));
+    }
+
+    private void remember() {
+        int tall = 0;
+        for (int i = 0; i < people.getChildCount(); i++) tall = Math.max(tall, people.getChildAt(i).getHeight());
+        if (tall == 0) return;
+        tall += people.getPaddingTop() + people.getPaddingBottom();
+        SharedPreferences kept = context.getSharedPreferences("stories", Context.MODE_PRIVATE);
+        if (kept.getInt(TALL, 0) != tall) kept.edit().putInt(TALL, tall).apply();
+    }
+
+    /** Where a picture will be. */
+    private View blank() {
+        FrameLayout column = new FrameLayout(context);
+        View circle = new View(context);
+        GradientDrawable ground = new GradientDrawable();
+        ground.setCornerRadius(dp(28));
+        ground.setColor(palette.surface);
+        circle.setBackground(ground);
+        FrameLayout.LayoutParams middle = new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER);
+        column.addView(circle, middle);
+        return column;
     }
 
     private View one(Stories.Person person, boolean notes) {
