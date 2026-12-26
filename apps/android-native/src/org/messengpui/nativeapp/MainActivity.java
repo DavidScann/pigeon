@@ -236,7 +236,7 @@ public final class MainActivity extends Activity {
         TextView about = loginText("As light as an avian messenger. Get it?", 44, quiet);
         loginSubmit = loginButton(LOG_IN);
         loginSubmit.setOnClickListener(v -> submitLogin());
-        TextView note = loginText("Pigeon does not see or store your credentials.", 38, quiet);
+        TextView note = loginText("Pigeon does not see or store your password.", 38, quiet);
         linkSource(note);
         View[] rows = {logo, name, about, loginSubmit, note};
         float logoTop = fullHeight * .24f, buttonTop = fullHeight - 400;

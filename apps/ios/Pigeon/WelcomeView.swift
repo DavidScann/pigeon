@@ -31,7 +31,7 @@ struct WelcomeView: View {
     }
 
     @ViewBuilder private var note: some View {
-        let promise = "Pigeon does not see or store your credentials."
+        let promise = "Pigeon does not see or store your password."
         if let url = URL(string: Self.source), !Self.source.isEmpty {
             VStack(spacing: 4) { Text(promise); Link("Here’s the source code.", destination: url) }
         } else {
