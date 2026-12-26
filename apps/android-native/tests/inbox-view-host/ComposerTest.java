@@ -128,6 +128,7 @@ public final class ComposerTest {
         held.changed.run();
         check(held.view.getVisibility() == View.VISIBLE && "Send".contentEquals(screen.entry.getChildAt(screen.entry.getChildCount() - 1).getContentDescription()),
                 "an empty box sends files, not a reaction");
+        check(screen.airplane, "and the key is drawn as for text");
         screen.send();
         check(held.sent.size() == 1 && held.sent.get(0).isEmpty() && screen.sender.sent.isEmpty()
                 && held.view.getVisibility() == View.GONE, "they go without words");
@@ -240,6 +241,9 @@ public final class ComposerTest {
             sender.checks.remove(0).accept(Kind.ENCRYPTED);
         }
 
+        boolean airplane;
+        @Override public void styleComposer(TextView attach, TextView emoji, TextView mic, TextView send, boolean recording,
+                boolean hasText, boolean editing) { airplane = hasText; }
         final List<String> links = new ArrayList<>();
         final List<java.util.function.BooleanSupplier> wanted = new ArrayList<>();
         final List<Consumer<LinkDraft.Card>> cards = new ArrayList<>();

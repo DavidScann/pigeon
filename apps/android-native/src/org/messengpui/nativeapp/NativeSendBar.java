@@ -471,7 +471,7 @@ final class NativeSendBar {
     /** Whether Send is now the quick reaction of a plain chat that can take it. */
     private boolean sizes() {
         return ready() && flow.kind() == NativeSendFlow.Kind.PLAIN && flow.canSend() && !recording && !choosing
-                && !editing() && quote == null && input.getText().length() == 0;
+                && !editing() && !carrying() && quote == null && input.getText().length() == 0;
     }
 
     private void showSizing() {
@@ -1096,7 +1096,7 @@ final class NativeSendBar {
         if (features == null || send == null || send.getLayoutParams() == null) return;
         boolean folded = folded(), open = panelOpen();
         features.styleComposer(folded ? null : attach, open ? null : emojis, mic, send, recording,
-                input.getText().length() > 0, editing());
+                input.getText().length() > 0 || carrying(), editing());
         features.styleTools(camera, gallery);
         if (folded) features.styleFold(attach);
         if (open) features.styleKeyboardKey(emojis);
