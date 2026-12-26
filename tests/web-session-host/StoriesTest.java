@@ -115,6 +115,12 @@ public final class StoriesTest {
         check(place(1_080, 1_920).equals("0 0 1080 1920"), "a page as it is");
         check(place(200, 100).equals("0 690 1080 1230"), "a wide one in the middle");
         check(place(100, 400).equals("300 0 780 1920"), "a tall one in the middle");
+        // One on its way and the one it became say the same, but only the second can be deleted.
+        me.cards = Collections.singletonList(new Stories.Card("", 5, true, false, "note", "", "", -1, "hi"));
+        List<Object> sent = Stories.look(me);
+        me.cards = Collections.singletonList(new Stories.Card("note-5", 5, true, false, "note", "", "", -1, "hi"));
+        check(!Stories.look(me).equals(sent) && Stories.look(me).equals(Stories.look(me)), "the row takes the one that arrived");
+
         System.out.println("PASS " + checks + " stories assertions.");
     }
 }

@@ -227,9 +227,11 @@ final class Stories {
         return found;
     }
 
-    /** What makes a row look different, to draw it again only then. */
+    /** What makes a row look or open differently, to draw it again only then. */
     static List<Object> look(Person person) {
-        return Arrays.asList(person.id, person.name, person.note(), person.ring(), person.unseenStory(), person.minutes, person.own);
+        List<String> cards = new ArrayList<>();
+        if (person.cards != null) for (Card card : person.cards) cards.add(card.id);
+        return Arrays.asList(cards, person.id, person.name, person.note(), person.ring(), person.unseenStory(), person.minutes, person.own);
     }
 
     /** An audience of a note as Messenger names it. */
