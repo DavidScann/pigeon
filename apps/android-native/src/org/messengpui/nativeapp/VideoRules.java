@@ -24,7 +24,11 @@ final class VideoRules {
     /** How much of the limit is aimed at, which leaves room for the container and an encoder that runs over. */
     static final double FILL = 0.90;
     /** At 1280 x 720 and at 854 x 480: under this a picture of that size is worthless, and above that nothing is gained. */
-    static final int HD_FLOOR = 1_200_000, SD_FLOOR = 350_000, HD_MOST = 5_000_000;
+    static final int HD_FLOOR = 1_200_000, SD_FLOOR = 350_000, HD_MOST = 3_500_000;
+    /** A picked video up to this goes as it is: the upload is short, and making it smaller would take as long. */
+    static final long LIGHT_BYTES = 10L * 1000 * 1000;
+    /** A heavier one that its chat would take is made smaller only when no more than this much of it is left. */
+    static final double WORTH = 0.7;
     private static final long HD_PIXELS = 1280 * 720, SD_PIXELS = 854 * 480;
     private static final int LEAST = 100_000;
 
@@ -98,12 +102,13 @@ final class VideoRules {
 
     /**
      * Whether a video is not sent as it is: one over {@code limit}, or one picked as a video in a container that
-     * is not sent as a video. Every other one goes as it did before.
+     * is not sent as a video, or heavy enough that a smaller one is sooner there. {@link #plan} then looks whether
+     * it would be much smaller. One sent as a file goes as it is.
      *
      * @param size in bytes, or -1 when unknown, which is taken as within the limit
      */
     static boolean wants(String mime, String name, long size, long limit, boolean asVideo) {
-        return isVideo(mime, name) && (size > limit || asVideo && !MP4.equals(mime));
+        return isVideo(mime, name) && (size > limit || asVideo && (!MP4.equals(mime) || size > LIGHT_BYTES));
     }
 
     /** The name of the MP4 made from a file of this name. */
@@ -171,6 +176,7 @@ final class VideoRules {
         if (!facts.hdr && (AVC.equals(facts.video) || HEVC.equals(facts.video))
                 && (facts.audio == null || AAC.equals(facts.audio)) && facts.bytes > 0 && facts.bytes <= limit * 0.98)
             attempts.add(new Attempt(true, 0, 0, 0, 0, 0, false));
+        boolean fits = !attempts.isEmpty();
         if (facts.hdr && !toneMaps) {
             if (attempts.isEmpty()) throw new Refused(NO_HDR);
             return attempts;
@@ -200,6 +206,12 @@ final class VideoRules {
             if (!hd && lower >= floor(small)) add(attempts, small, lower, fps, encodeSound, facts.hdr);
         }
         if (attempts.isEmpty()) throw new Refused(tooLong(limit));
+        if (fits && attempts.size() > 1 && facts.bytes > LIGHT_BYTES) {
+            Attempt smaller = attempts.get(1);
+            double left = (smaller.videoBps + (double) sound) * facts.durationUs / 8e6;
+            // As it is remains the last way, should this phone fail to make it smaller.
+            if (left <= facts.bytes * WORTH) attempts.add(attempts.remove(0));
+        }
         return attempts;
     }
 
@@ -282,8 +294,8 @@ final class VideoRules {
 
     /** The same before it is made, from the first way that will be tried. */
     static String expected(Facts facts, Attempt first, long from, long limit) {
-        // One that fits is converted for its format alone.
-        if (first.repack || from <= limit) return "Will be made into an MP4 from " + megabytes(from) + ".";
+        // A light one is converted for its format alone.
+        if (first.repack || from <= Math.min(limit, LIGHT_BYTES)) return "Will be made into an MP4 from " + megabytes(from) + ".";
         int[] size = shown(first.width, first.height, facts.rotation);
         return "Will be made smaller to " + size[0] + " \u00d7 " + size[1] + " from " + megabytes(from) + ".";
     }

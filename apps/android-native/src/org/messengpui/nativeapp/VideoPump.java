@@ -233,7 +233,8 @@ final class VideoPump {
         VideoCodecs.Codec encoder;
         final VideoCodecs.Packet decoded = new VideoCodecs.Packet();
         private final VideoCodecs.Packet read = new VideoCodecs.Packet();
-        private boolean fed;
+        /** Read by whoever feeds it. */
+        boolean fed;
 
         Recoded(boolean video, VideoCodecs.Track source, VideoCodecs.Codec decoder) {
             super(video);
@@ -281,7 +282,46 @@ final class VideoPump {
         }
     }
 
+    /**
+     * Reads the pictures and hands them to the decoder beside the thread that draws and writes, which would else
+     * wait for every read. It alone touches their track and the decoder's input. Closed before either.
+     */
+    private static final class Feeder implements Closeable {
+        private final Recoded lane;
+        private volatile boolean stop;
+        private volatile Throwable failure;
+        private final Thread thread = new Thread(this::run, "video-feed");
+
+        Feeder(Recoded lane) { this.lane = lane; }
+
+        private void run() {
+            try {
+                while (!stop && !lane.fed) if (!lane.feed()) pause();
+            } catch (IOException | RuntimeException | Error failed) { failure = failed; }
+        }
+
+        /** Its failure is the attempt's. */
+        void check() throws IOException {
+            Throwable failed = failure;
+            if (failed == null) return;
+            if (failed instanceof IOException) throw (IOException) failed;
+            if (failed instanceof Error) throw (Error) failed;
+            throw (RuntimeException) failed;
+        }
+
+        @Override public void close() {
+            stop = true;
+            boolean interrupted = false;
+            while (thread.isAlive()) {
+                try { thread.join(); }
+                catch (InterruptedException again) { interrupted = true; }
+            }
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
     private final class Picture extends Recoded {
+        private final Feeder feeder = keep(new Feeder(this));
         private final VideoCodecs.Screen screen;
         private final VideoRules.Pace pace;
         private boolean waiting, decodedAll, told;
@@ -293,10 +333,12 @@ final class VideoPump {
             this.screen = screen;
             this.encoder = encoder;
             pace = new VideoRules.Pace(fps);
+            feeder.thread.start();
         }
 
         @Override boolean step() throws IOException {
-            boolean moved = feed();
+            feeder.check();
+            boolean moved = false;
             if (waiting) {
                 if (screen.arrived()) {
                     screen.draw(pendingUs);

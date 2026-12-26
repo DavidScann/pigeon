@@ -18,10 +18,12 @@ import java.nio.ByteBuffer;
  * buffer that is not there yet is nothing, and the caller comes back.
  *
  * <p>Implementation choices: AVC with a key frame every two seconds, AAC LC, and the lower of the two codec
- * priorities, since nobody watches this happen.
+ * priorities, which gives way to what is on screen, at the fastest rate the codec has.
  */
 final class AndroidVideo implements VideoCodecs {
     private static final int BACKGROUND = 1;
+    /** Asks the codecs for as many pictures a second as they manage, not for the speed the video plays at. */
+    private static final int FAST = Short.MAX_VALUE;
 
     private final VideoInput input;
 
@@ -244,6 +246,16 @@ final class AndroidVideo implements VideoCodecs {
         format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
         format.setInteger(MediaFormat.KEY_PRIORITY, BACKGROUND);
+        format.setInteger(MediaFormat.KEY_OPERATING_RATE, FAST);
+        try { return videoEncoder(format); }
+        catch (RuntimeException refused) {
+            // Some codecs take no rate they cannot reach.
+            format.setInteger(MediaFormat.KEY_OPERATING_RATE, fps);
+            return videoEncoder(format);
+        }
+    }
+
+    private static Codec videoEncoder(MediaFormat format) throws IOException {
         Coder coder = new Coder(MediaCodec.createEncoderByType(VideoRules.AVC));
         boolean started = false;
         try {
@@ -266,10 +278,19 @@ final class AndroidVideo implements VideoCodecs {
         // The turn is written into the file, so the pictures are left as they are coded.
         format.setInteger(MediaFormat.KEY_ROTATION, 0);
         format.setInteger(MediaFormat.KEY_PRIORITY, BACKGROUND);
+        format.setInteger(MediaFormat.KEY_OPERATING_RATE, FAST);
         if (toneMap) {
             if (Build.VERSION.SDK_INT < 31) throw new VideoRules.Refused(VideoRules.NO_HDR);
             format.setInteger(MediaFormat.KEY_COLOR_TRANSFER_REQUEST, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
         }
+        try { return videoDecoder(format, screen, toneMap); }
+        catch (RuntimeException refused) {
+            format.setInteger(MediaFormat.KEY_OPERATING_RATE, VideoRules.FPS);
+            return videoDecoder(format, screen, toneMap);
+        }
+    }
+
+    private static Codec videoDecoder(MediaFormat format, Screen screen, boolean toneMap) throws IOException {
         Coder coder = new Coder(MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)));
         coder.pictures = true;
         coder.toneMapped = toneMap;

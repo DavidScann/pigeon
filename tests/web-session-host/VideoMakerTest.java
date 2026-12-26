@@ -164,7 +164,7 @@ public final class VideoMakerTest {
             @Override public void close() { closed(this); }
         }
 
-        /** A decoder or an encoder, with a queue as short as a real one's. */
+        /** A decoder or an encoder, with a queue as short as a real one's. One thread may feed it while another takes. */
         private class Machine implements Codec {
             static final int DEPTH = 4;
             final String name;
@@ -186,7 +186,7 @@ public final class VideoMakerTest {
                 onOutput = name + ".output";
             }
 
-            void push(long time, int size, boolean end) {
+            synchronized void push(long time, int size, boolean end) {
                 // One that puts nothing out takes no more once it is full.
                 if (queued == DEPTH) return;
                 int at_ = (head + queued) % DEPTH;
@@ -198,10 +198,12 @@ public final class VideoMakerTest {
 
             @Override public ByteBuffer input() throws IOException {
                 call(onInput);
-                if (closed) throw new IllegalStateException();
-                if (queued == DEPTH) return null;
-                in.clear();
-                return in;
+                synchronized (this) {
+                    if (closed) throw new IllegalStateException();
+                    if (queued == DEPTH) return null;
+                    in.clear();
+                    return in;
+                }
             }
 
             @Override public void queue(int size, long timeUs, boolean end) throws IOException {
@@ -215,6 +217,10 @@ public final class VideoMakerTest {
 
             @Override public int output(Packet packet) throws IOException {
                 call(onOutput);
+                return take(packet);
+            }
+
+            private synchronized int take(Packet packet) {
                 if (closed || given >= 0) throw new IllegalStateException();
                 if (late > 0) {
                     late--;
@@ -239,7 +245,7 @@ public final class VideoMakerTest {
 
             @Override public Object format() { return name + " out"; }
 
-            @Override public void release(int index, boolean render) throws IOException {
+            @Override public synchronized void release(int index, boolean render) throws IOException {
                 if (given < 0) throw new IllegalStateException();
                 given = -1;
                 head = (head + 1) % DEPTH;
@@ -275,7 +281,7 @@ public final class VideoMakerTest {
 
             Pictures() { super("videoDecoder"); }
 
-            @Override public void release(int index, boolean render) throws IOException {
+            @Override public synchronized void release(int index, boolean render) throws IOException {
                 long time = times_[head];
                 if (render) {
                     if (screen.waiting) throw new IllegalStateException("a picture over another");
@@ -602,7 +608,7 @@ public final class VideoMakerTest {
 
     private static void repacked() throws Exception {
         Fake codecs = new Fake();
-        codecs.bytes = 20_000_000;
+        codecs.bytes = 9_000_000;
         codecs.video = "video/hevc";
         VideoMaker.Result made = make(codecs, PLAIN);
         check(made.repacked && codecs.encoders.isEmpty(), "moved without encoding");
@@ -613,7 +619,7 @@ public final class VideoMakerTest {
         clean(codecs, "repacked");
         // A writer that will not take the streams: encoded instead.
         codecs = new Fake();
-        codecs.bytes = 20_000_000;
+        codecs.bytes = 9_000_000;
         codecs.at = "add";
         codecs.how = Fault.THROWS;
         codecs.times = 1;

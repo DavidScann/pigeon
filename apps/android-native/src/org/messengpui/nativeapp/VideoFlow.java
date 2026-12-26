@@ -23,7 +23,7 @@ final class VideoFlow {
 
     private final Activity activity;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final VideoMaker maker = new VideoMaker(() -> Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND));
+    private final VideoMaker maker = new VideoMaker(() -> Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT));
 
     VideoFlow(Activity activity) { this.activity = activity; }
 

@@ -50,7 +50,11 @@ public final class VideoRulesTest {
 
     private static void which() {
         check(!VideoRules.wants("video/mp4", "a.mp4", PLAIN, PLAIN, false), "an MP4 at the limit goes as it is");
-        check(!VideoRules.wants("video/mp4", "a.mp4", PLAIN, PLAIN, true), "also picked as a video");
+        check(!VideoRules.wants("video/mp4", "a.mp4", VideoRules.LIGHT_BYTES, PLAIN, true),
+                "a light one picked as a video goes as it is");
+        check(VideoRules.wants("video/mp4", "a.mp4", VideoRules.LIGHT_BYTES + 1, ENCRYPTED, true),
+                "a heavy one is looked at, however much the chat takes");
+        check(!VideoRules.wants("video/mp4", "a.mp4", ENCRYPTED, ENCRYPTED, false), "but not one sent as a file");
         check(VideoRules.wants("video/mp4", "a.mp4", PLAIN + 1, PLAIN, false), "one byte over is converted");
         check(!VideoRules.wants("video/mp4", "a.mp4", PLAIN + 1, ENCRYPTED, false), "each chat has its own limit");
         for (String type : new String[] {"video/quicktime", "video/3gpp", "video/webm", "video/x-matroska"}) {
@@ -115,7 +119,7 @@ public final class VideoRulesTest {
                     long bytes = (one.videoBps + (long) (one.audioBps == 0 ? 128_000 : one.audioBps)) * seconds / 8;
                     check(bytes <= limit * 92 / 100, "fits with room for the container: " + seconds + "s " + limit);
                     check(one.videoBps >= VideoRules.floor(new int[] {one.width, one.height}), "never under the floor");
-                    check(one.videoBps <= 5_000_000, "never wasteful");
+                    check(one.videoBps <= 3_500_000, "never wasteful");
                     check(one.fps == 30, "the frame rate kept");
                 }
             }
@@ -164,7 +168,7 @@ public final class VideoRulesTest {
 
     private static void ways() throws Exception {
         VideoRules.Facts mov = facts(30, 1920, 1080);
-        mov.bytes = 20_000_000;
+        mov.bytes = 9_000_000;
         List<VideoRules.Attempt> ways = plan(mov, PLAIN);
         check(ways.get(0).repack && !ways.get(1).repack, "only the container is wrong: moved, else encoded");
         mov.video = "video/hevc";
@@ -179,7 +183,7 @@ public final class VideoRulesTest {
         mov.video = "video/avc";
         mov.bytes = PLAIN;
         check(!plan(mov, PLAIN).get(0).repack, "nor one with no room for the container");
-        mov.bytes = 20_000_000;
+        mov.bytes = 9_000_000;
         mov.hdr = true;
         ways = plan(mov, PLAIN);
         check(!ways.get(0).repack && ways.get(0).toneMap, "HDR is brought to normal colour");
@@ -187,6 +191,17 @@ public final class VideoRulesTest {
         mov.hdr = false;
         check(!plan(mov, PLAIN).get(1).toneMap, "normal colour is left alone");
         check(VideoRules.plan(mov, PLAIN, false).get(0).repack, "an old Android still moves streams");
+        // A minute of 4K that an encrypted chat would take whole.
+        VideoRules.Facts heavy = facts(60, 3840, 2160);
+        heavy.bytes = 90_000_000;
+        ways = plan(heavy, ENCRYPTED);
+        check(!ways.get(0).repack && ways.get(0).width == 1280 && ways.get(0).videoBps == 3_500_000,
+                "made smaller, since that is sooner there");
+        check(ways.get(ways.size() - 1).repack && ways.size() == 3, "as it is, should every other way fail");
+        VideoRules.Facts slim = facts(60, 1280, 720);
+        slim.bytes = 20_000_000;
+        slim.videoBps = 2_600_000;
+        check(plan(slim, ENCRYPTED).get(0).repack, "not one that would stay about as heavy");
     }
 
     private static void lengths() {
