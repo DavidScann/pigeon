@@ -541,6 +541,12 @@ public final class NativeInboxViewTest {
             h.drain();
             h.more.performClick();
             h.complete(null, THREADS, page(null));
+            check(h.search.length() > 0, "the list is still searched");
+            h.view.back();
+            check(h.search.length() == 0 && h.exits == 0, "Back ends the search and stays");
+            h.drain();
+            check(h.controller.state().query.isEmpty(), "with the whole list");
+            h.complete(null, null, page(null));
             h.view.back();
             h.search.setText("after disposal");
             h.back.performClick();

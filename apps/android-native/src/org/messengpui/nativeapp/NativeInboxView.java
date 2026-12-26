@@ -3120,6 +3120,13 @@ final class NativeInboxView {
             if (waitForDraft(NativeInboxEditor.Destination.BACK)) return;
         }
         State state = controller.state();
+        // A search in the chat list ends before the app is left.
+        if (state.screen == Screen.THREADS && sameRoute(state) && search.length() > 0) {
+            searchInUse = false;
+            search.clearFocus();
+            search.setText("");
+            return;
+        }
         if (tabbed && controller.menuTab() && state.screen == Screen.THREADS && state.list == ThreadList.CHATS) {
             showChats();
             return;
