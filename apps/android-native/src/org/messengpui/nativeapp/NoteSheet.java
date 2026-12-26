@@ -182,7 +182,7 @@ final class NoteSheet {
     private void listen() {
         if (closed) return;
         long handle = host.handle();
-        song = new NoteSong(activity, index -> NativeStories.pieceNative(handle, note.id, false, index), note.from, new NoteSong.Told() {
+        song = new NoteSong(activity, index -> NativeStories.pieceNative(handle, note.tune != null ? note.tune : note.id, note.tune != null, index), note.from, new NoteSong.Told() {
             @Override public void state(int state) {
                 mark.show(state);
                 ((View) mark.getParent()).setContentDescription(SongMark.says(state) + " " + note.song());

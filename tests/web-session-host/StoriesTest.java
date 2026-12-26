@@ -121,6 +121,12 @@ public final class StoriesTest {
         me.cards = Collections.singletonList(new Stories.Card("note-5", 5, true, false, "note", "", "", -1, "hi"));
         check(!Stories.look(me).equals(sent) && Stories.look(me).equals(Stories.look(me)), "the row takes the one that arrived");
 
+        Stories.Card sentNote = new Stories.Card("", 5, true, false, "note", "Song", "", 1_500, "hi");
+        check(!sentNote.arrived(sentNote) && new Stories.Card("note-6", 5, true, false, "note", "Song", "", 1_500, "hi").arrived(sentNote),
+                "what was sent is waited for");
+        check(!new Stories.Card("note-6", 5, true, false, "note", "Song", "", -1, "hi").arrived(sentNote)
+                && !new Stories.Card("note-5", 5, true, false, "note", "Song", "", 0, "old").arrived(sentNote), "with its song, and not the one before");
+
         List<SongPicker.Song> songs = SongPicker.read(new String[] {"9\t194107\tFor you\tOverdose\tnatori", "8\t20000\t\tShort\t", "7\tx\t\tBad\t", "6"});
         check(songs.size() == 2 && songs.get(0).title.equals("Overdose") && songs.get(0).latest() == 164_107, "songs, and how late a part may start");
         check(songs.get(1).artist.isEmpty() && songs.get(1).latest() == 0 && SongPicker.read(null).isEmpty(), "a short one starts at its beginning");

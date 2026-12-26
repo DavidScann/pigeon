@@ -3,6 +3,8 @@ package org.messengpui.nativeapp;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.widget.TextView;
 import java.util.ArrayList;
@@ -54,7 +56,13 @@ final class StoryFeed {
     private volatile Set<String> named = Collections.emptySet();
     private List<Stories.Person> people = new ArrayList<>();
     private long session, dueAt;
+    /** Implementation choices: how often a new note is looked for, and how long between. */
+    private static final int LOOKS = 4;
+    private static final long LOOK_MS = 4_000;
+
     private boolean loading, disposed, settled;
+    /** The own note that was sent and that the server has not told of yet. */
+    private Stories.Card sent;
     private StoryScreen showing;
     /** What the account had up before a change that is on its way. */
     private List<Stories.Card> before;
@@ -154,15 +162,30 @@ final class StoryFeed {
     }
 
     /** Reads what the account has up again, after a change to it. */
-    private void again() {
+    private void again() { again(LOOKS); }
+
+    private void again(int looks) {
         long handle = host.handle();
         if (!current(handle)) return;
         run(() -> {
             Stories.Person own = own(handle);
-            if (own == null) return;
             activity.runOnUiThread(() -> {
                 if (!current(handle)) return;
+                if (own == null) {
+                    later(looks);
+                    return;
+                }
                 Runnable swap = () -> {
+                    if (sent != null) {
+                        Stories.Card note = own.noteCard();
+                        if (note != null && note.arrived(sent)) sent = null;
+                        else {
+                            // The server does not tell of it yet: what was sent stays, and is heard, until it does.
+                            later(looks);
+                            if (looks > 0) return;
+                            sent = null;
+                        }
+                    }
                     // The row may have been read anew meanwhile.
                     for (int i = 0; i < people.size(); i++) if (people.get(i).own) people.remove(i--);
                     people.add(0, own);
@@ -172,6 +195,10 @@ final class StoryFeed {
                 else swap.run();
             });
         });
+    }
+
+    private void later(int looks) {
+        if (looks > 0) new Handler(Looper.getMainLooper()).postDelayed(() -> again(looks - 1), LOOK_MS);
     }
 
     private boolean current(long handle) { return !disposed && handle == session && chosen(activity); }
@@ -297,8 +324,13 @@ final class StoryFeed {
         for (Stories.Person person : people) {
             if (!person.own) continue;
             List<Stories.Card> cards = new ArrayList<>(person.stories());
-            if (text != null) cards.add(0, new Stories.Card("", System.currentTimeMillis() / 1000, true, false, "note",
-                    song == null ? "" : song.title, song == null ? "" : song.artist, -1, text));
+            sent = null;
+            if (text != null) {
+                sent = new Stories.Card("", System.currentTimeMillis() / 1000, true, false, "note",
+                        song == null ? "" : song.title, song == null ? "" : song.artist, song == null ? -1 : song.from, text);
+                sent.tune = song == null ? null : song.id;
+                cards.add(0, sent);
+            }
             before = person.cards;
             person.cards = cards;
             host.changed();
@@ -306,6 +338,7 @@ final class StoryFeed {
     }
 
     private void undo() {
+        sent = null;
         for (Stories.Person person : people) if (person.own) person.cards = before;
         if (!disposed) host.changed();
     }

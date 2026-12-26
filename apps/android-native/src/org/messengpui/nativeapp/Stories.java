@@ -34,6 +34,8 @@ final class Stories {
         final boolean answer;
         /** Where in its recording a note's song starts, in milliseconds, or -1 when it cannot be played. */
         final int from;
+        /** The number of the listed song that was just picked for it, while the server's own note is on its way. */
+        String tune;
 
         Card(String id, long at, boolean seen, boolean answer, String kind, String title, String artist, int from, String text) {
             this.id = id;
@@ -52,6 +54,11 @@ final class Stories {
 
         /** What a note says: its words, else its song. */
         String words() { return !text.isEmpty() ? text : title.isEmpty() ? "" : "♪ " + song(); }
+
+        /** Whether this is what became of {@code sent}, which the server may take a while to tell of. */
+        boolean arrived(Card sent) {
+            return note() && !id.isEmpty() && text.equals(sent.text) && title.equals(sent.title) && (sent.from < 0 || from >= 0);
+        }
 
         String song() { return artist.isEmpty() ? title : title + " · " + artist; }
     }
