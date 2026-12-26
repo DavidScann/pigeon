@@ -10,11 +10,9 @@ final class JoinFlow {
     static final long POLL_MS = 300, TIMEOUT_MS = 60_000;
 
     static final String BUTTON = "Join group chat";
-    /** The title and the second sentence are Messenger's words. */
     static final String QUESTION = "Join group chat?";
-    static final String ABOUT = "If you join, you and other members will be able to make group calls and may see "
-            + "info like Active Status and when messages have been seen.\n\nThe group’s members will see that you "
-            + "joined. Its name can’t be shown before you join.";
+    static final String ABOUT = "Everyone in the group sees that you joined, and may see when you’re active and what "
+            + "you’ve read.\n\nPigeon can’t show the group’s name before you join.";
     static final String JOINING = "Joining chat…";
     static final String FAILED = "Couldn’t join group";
     static final String NOT_CONFIRMED = "Not confirmed. You may or may not have joined. It will not be sent "

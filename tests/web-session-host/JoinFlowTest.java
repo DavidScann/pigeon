@@ -50,8 +50,8 @@ public final class JoinFlowTest {
         Fake fake = new Fake();
         JoinFlow flow = flow(fake);
         flow.ask();
-        check(fake.text.startsWith(JoinFlow.QUESTION) && fake.text.contains("will see that you joined")
-                && fake.text.contains("name can’t be shown") && fake.canJoin && !fake.browser);
+        check(fake.text.startsWith(JoinFlow.QUESTION) && fake.text.contains("sees that you joined")
+                && fake.text.contains("can’t show the group’s name") && fake.canJoin && !fake.browser);
         check(fake.joins.isEmpty() && fake.task == null && !flow.sent());
 
         // A refusal sends nothing and leaves the button.
