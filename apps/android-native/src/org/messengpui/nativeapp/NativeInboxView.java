@@ -1959,11 +1959,13 @@ final class NativeInboxView {
     }
 
     private void toLatest() {
-        if (current() && displayed.screen == Screen.HISTORY) toNewest();
+        if (current() && displayed.screen == Screen.HISTORY) toNewest(true);
     }
 
     /** The newest message, from wherever in its chat the reader is: after a send, or on request. */
-    private void toNewest() {
+    private void toNewest() { toNewest(false); }
+
+    private void toNewest(boolean falling) {
         if (!readOnly || disposed) return;
         State state = controller.state();
         if (state.screen != Screen.HISTORY) return;
@@ -1971,7 +1973,8 @@ final class NativeInboxView {
         boolean here = state.selectedMessageId == null && current();
         jumping = null;
         controller.showNewest();
-        if (here) rows.followEnd();
+        if (here && falling) rows.fallToEnd();
+        else if (here) rows.followEnd();
         placeButton();
     }
 
@@ -2782,6 +2785,10 @@ final class NativeInboxView {
          */
         private static final long REST_MS = 1000;
         private boolean resting, owed;
+        /** How long the way to the newest message is drawn, and how much of the screen it fills at most. */
+        private static final long FALL_MS = 250;
+        private static final float FALL_SHARE = 0.6f;
+        private ValueAnimator falling;
         private float restX, restY;
         private int restWidth, restHeight;
         private final Runnable letGo = this::letGo;
@@ -2842,15 +2849,67 @@ final class NativeInboxView {
 
         /** Whether the list ends on screen, or within {@code slack} of it. */
         boolean nearEnd(int slack) {
-            if (getCount() == 0 || pendingEnd || pendingPosition >= 0) return atEnd();
+            if (getCount() == 0 || pendingEnd || pendingPosition >= 0 || falling != null) return atEnd();
             View last = getChildAt(getChildCount() - 1);
             return last != null && getLastVisiblePosition() == getCount() - 1
                     && last.getBottom() <= getHeight() - getListPaddingBottom() + slack;
         }
 
         void glide(int position, int top) {
+            stopFall();
             cancelPosition();
             smoothScrollToPositionFromTop(position, top);
+        }
+
+        /**
+         * Goes to the end, and lets the last stretch slide in. The list is there at once and is only drawn from
+         * further up, so the way takes equally long from anywhere, and a finger stops it where it is.
+         */
+        void fallToEnd() {
+            int most = Math.round(getHeight() * FALL_SHARE), way = most;
+            if (pendingPosition < 0 && getChildCount() > 0 && getLastVisiblePosition() == getCount() - 1) {
+                way = Math.min(most, getChildAt(getChildCount() - 1).getBottom()
+                        - getHeight() + getListPaddingBottom());
+            }
+            followEnd();
+            if (way <= 0 || !ValueAnimator.areAnimatorsEnabled()) return;
+            int length = way;
+            ValueAnimator fall = ValueAnimator.ofFloat(0, 1);
+            falling = fall;
+            fall.setDuration(FALL_MS);
+            fall.setInterpolator(share -> 1 - (1 - share) * (1 - share) * (1 - share));
+            int[] gone = {0};
+            fall.addUpdateListener(animation -> {
+                if (falling != fall) return;
+                int now = Math.round(length * (Float) animation.getAnimatedValue());
+                scrollListBy(now - gone[0]);
+                gone[0] = now;
+                if (animation.getAnimatedFraction() < 1) return;
+                falling = null;
+                // A message or a picture may have come in on the way.
+                if (!atEnd()) followEnd();
+            });
+            getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                @Override public boolean onPreDraw() {
+                    if (falling == fall && pendingPosition >= 0) return true;
+                    getViewTreeObserver().removeOnPreDrawListener(this);
+                    if (falling != fall) return true;
+                    scrollListBy(-length);
+                    fall.start();
+                    return true;
+                }
+            });
+        }
+
+        private void stopFall() {
+            ValueAnimator fall = falling;
+            falling = null;
+            if (fall != null) fall.cancel();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            stopFall();
+            super.onDetachedFromWindow();
         }
 
         private void checkAfterLayout() {
@@ -2893,6 +2952,7 @@ final class NativeInboxView {
         }
 
         void restorePosition(int position, int top) {
+            stopFall();
             pendingMatch = -1;
             pendingEnd = false;
             pendingPosition = position;
@@ -2919,6 +2979,7 @@ final class NativeInboxView {
         @Override public boolean dispatchTouchEvent(MotionEvent event) {
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
+                stopFall();
                 cancelPosition();
                 if (onTouch != null) onTouch.run();
                 rest(event);
@@ -2946,7 +3007,8 @@ final class NativeInboxView {
         }
 
         boolean atEnd() {
-            return atEnd(getHeight());
+            // On its way there counts, for the arrow and for the place that is kept.
+            return falling != null || atEnd(getHeight());
         }
 
         private boolean atEnd(int height) {
@@ -2989,7 +3051,7 @@ final class NativeInboxView {
             int match = pendingMatch;
             // A picture that has loaded makes its row taller. The children still have their old places here.
             boolean stay = keepsEnd && !end && pendingPosition < 0 && match < 0 && getChildCount() > 0
-                    && getCount() == laidOut && atEnd();
+                    && getCount() == laidOut && atEnd(getHeight());
             pendingMatch = -1;
             pendingEnd = false;
             if (pendingPosition >= 0 && pendingPosition < getCount()) {
@@ -3004,7 +3066,7 @@ final class NativeInboxView {
                 setSelectionFromTop(match, 0);
                 super.layoutChildren();
             }
-            if (stay && !atEnd()) {
+            if (stay && !atEnd(getHeight())) {
                 setSelectionFromTop(getCount() - 1, 0);
                 super.layoutChildren();
                 end = true;

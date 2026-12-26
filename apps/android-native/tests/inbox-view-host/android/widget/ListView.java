@@ -64,6 +64,10 @@ public class ListView extends ViewGroup {
         firstVisiblePosition = position;
         syntheticFirstChild.setTop(getListPaddingTop() + y);
     }
+    private int scrolledBy;
+    /** How far the rows were moved in all. They keep their place in the double. */
+    public int scrolledByForTest() { return scrolledBy; }
+    public void scrollListBy(int y) { scrolledBy += y; }
     public void setSelectionFromTop(int position, int y) {
         firstVisiblePosition = position;
         syntheticFirstChild.setTop(getListPaddingTop() + y);

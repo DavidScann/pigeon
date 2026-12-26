@@ -36,6 +36,7 @@ public final class JumpInChatTest {
         aConfirmedMessageThatNeverComesLeavesWords();
         aRefusedOrUnknownSendKeepsItsWords();
         arrowButtonCountsWhatArrived();
+        arrowFallsTheLastStretch();
         arrowButtonTouches();
         notificationEndsAtTheNewest();
         headerLine();
@@ -588,6 +589,46 @@ public final class JumpInChatTest {
             check(chat.state().selectedMessageId == null && chat.h.worker.isEmpty()
                     && chat.h.rows.getFirstVisiblePosition() == chat.h.adapter.getCount() - 1
                     && chat.h.down.getVisibility() == View.GONE, "the arrow leaves a window for the newest");
+        }
+    }
+
+    private static void arrowFallsTheLastStretch() {
+        try (Chat chat = new Chat(run(30, null))) {
+            chat.scrollTo("m3");
+            chat.h.down.performClick();
+            chat.settle();
+            int last = chat.h.adapter.getCount() - 1, before = chat.h.rows.scrolledByForTest();
+            check(chat.h.rows.getFirstVisiblePosition() == last && chat.h.down.getVisibility() == View.GONE,
+                    "at the end, and the arrow gone, before anything moves");
+            chat.h.rows.getViewTreeObserver().preDrawForTest();
+            android.animation.ValueAnimator fall = android.animation.ValueAnimator.lastForTest;
+            int way = before - chat.h.rows.scrolledByForTest();
+            check(way > 0 && way < chat.h.rows.getHeight() && fall.isRunning() && fall.getDuration() <= 250,
+                    "less than a screen, and short: " + way);
+            fall.advanceForTest(0.5f);
+            check(chat.h.rows.scrolledByForTest() == before - way + Math.round(way / 2f), "half way");
+            fall.advanceForTest(1);
+            check(chat.h.rows.scrolledByForTest() == before, "all the way");
+
+            chat.scrollTo("m3");
+            before = chat.h.rows.scrolledByForTest();
+            android.animation.ValueAnimator.enabledForTest = false;
+            chat.h.down.performClick();
+            chat.settle();
+            chat.h.rows.getViewTreeObserver().preDrawForTest();
+            check(chat.h.rows.scrolledByForTest() == before && chat.h.rows.getFirstVisiblePosition() == last,
+                    "with animations off it only jumps");
+            android.animation.ValueAnimator.enabledForTest = true;
+
+            chat.scrollTo("m3");
+            chat.h.down.performClick();
+            chat.settle();
+            chat.h.rows.getViewTreeObserver().preDrawForTest();
+            fall = android.animation.ValueAnimator.lastForTest;
+            chat.h.rows.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 5, 5, 0, 1));
+            check(!fall.isRunning(), "a finger stops it");
+        } finally {
+            android.animation.ValueAnimator.enabledForTest = true;
         }
     }
 
