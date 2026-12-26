@@ -387,7 +387,7 @@ public final class ChatFixtureActivity extends Activity {
         android.media.MediaMetadataRetriever meta = new android.media.MediaMetadataRetriever();
         try {
             meta.setDataSource(ChatPlayer.source(result.mp4));
-            android.graphics.Bitmap thumb = WebChatTools.videoPreview(meta, result.width, result.height);
+            android.graphics.Bitmap thumb = MediaForms.videoPreview(meta, result.width, result.height);
             if (android.os.Build.VERSION.SDK_INT >= 27 && (thumb == null || thumb.getWidth() > 480
                     || thumb.getHeight() > 480 || GifTranscoder.jpeg(thumb).length == 0))
                 throw new IllegalStateException();
