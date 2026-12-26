@@ -49,6 +49,13 @@ def source_identity():
     return records, hashlib.sha256(joined.encode()).hexdigest()
 
 
+def shipped_version():
+    """The version name of a build of this checkout. A file Git does not know is built in too, so it counts as an edit."""
+    release = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+    edited = git("status", "--porcelain", "-uall", "--", "Cargo.toml", "Cargo.lock", "crates", "apps/android-native", "tools/native-android-build")
+    return version_name(release, git("tag", "--points-at", "HEAD").split(), git("rev-parse", "--short=8", "HEAD"), bool(edited))
+
+
 def git(*args):
     done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
     return done.stdout.strip() if done.returncode == 0 else ""
@@ -149,10 +156,7 @@ def main():
             run(aapt2, "compile", "--dir", resource_dir, "-o", build / "resources")
             resource_args = [str(path) for path in sorted((build / "resources").rglob("*.flat"))]
         base = build / "resources.apk"
-        release = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
-        version = version_name(release, git("tag", "--points-at", "HEAD").split(), git("rev-parse", "--short=8", "HEAD"),
-                               bool(git("status", "--porcelain", "-uno")))
-        run(aapt2, "link", "-I", android_jar, "--manifest", tool(app / "AndroidManifest.xml"), "--min-sdk-version", "26", "--target-sdk-version", "35", "--version-code", version_code(), "--version-name", version, "--replace-version", "--rename-manifest-package", PACKAGE, "--rename-resources-package", PACKAGE, "--java", build / "generated", "-o", base, *resource_args)
+        run(aapt2, "link", "-I", android_jar, "--manifest", tool(app / "AndroidManifest.xml"), "--min-sdk-version", "26", "--target-sdk-version", "35", "--version-code", version_code(), "--version-name", shipped_version(), "--replace-version", "--rename-manifest-package", PACKAGE, "--rename-resources-package", PACKAGE, "--java", build / "generated", "-o", base, *resource_args)
         sources = sorted((app / "src").rglob("*.java")) + sorted((build / "generated").rglob("*.java"))
         if not sources:
             raise SystemExit("No Android Java sources found")
