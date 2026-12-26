@@ -4185,7 +4185,22 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void openMedia(NativeInbox.Message row) {
         long session = source.session();
         if (session == 0 || row.unsent) { note("Reconnect to open this attachment"); return; }
-        openPart(session, row, null, false);
+        if (!MediaAlbum.shows(row.kind)) { openPart(session, row, null, false); return; }
+        // The viewer is up at once and fetches what it shows itself; no box comes before it.
+        long opened = ++mediaGeneration;
+        try {
+            LOOKS.execute(() -> {
+                NativeWebSession.Part[] parts = null;
+                try { parts = source.parts(session, row); }
+                catch (RuntimeException | LinkageError unavailable) { /* Said by the other way of opening it. */ }
+                NativeWebSession.Part[] found = parts;
+                activity.runOnUiThread(() -> {
+                    if (gone() || opened != mediaGeneration || session != source.session()) return;
+                    if (found != null && found.length == 1 && MediaAlbum.shows(found[0].kind)) view(session, row, found, found[0]);
+                    else openPart(session, row, null, false);
+                });
+            });
+        } catch (RejectedExecutionException closing) { /* The screen is going away. */ }
     }
 
     /**
