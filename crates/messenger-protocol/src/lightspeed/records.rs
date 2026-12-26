@@ -510,6 +510,9 @@ pub struct AttachmentRef {
     pub index: Option<u32>,
     pub filename: Option<String>,
     pub url: Option<String>,
+    /// The page of the site that gives a new address once that one is over, as sent. See
+    /// [`crate::web_session::file_address`].
+    pub fallback: Option<String>,
     pub mime: Option<String>,
     pub thread_key: Option<i64>,
     pub message_id: String,
@@ -1779,6 +1782,8 @@ fn attachment(
     Ok(Record::Attachment(AttachmentRef {
         card,
         kind, url, mime, attachment_id, preview_url, index, filename,
+        // Right after the address itself.
+        fallback: matches!(kind, AttachmentKind::Generic | AttachmentKind::Blob).then(|| value(playable + 1)).flatten(),
         thread_key: a.opt_i64(thread_at)?,
         message_id: a.string(message_at)?,
         playable_ms: match kind {

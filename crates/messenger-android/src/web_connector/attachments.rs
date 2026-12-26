@@ -38,6 +38,9 @@ pub(super) struct Link {
     /// How long a video plays, as its row said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playable_ms: Option<u32>,
+    /// The page to ask for a new address, when it is not the usual one for the kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
     /// Local selection token. Replacing a link invalidates stale UI choices.
     #[serde(skip)]
     pub token: i64,
@@ -61,6 +64,7 @@ impl Link {
                 !address.chars().any(char::is_control)
                     && messenger_e2ee::media::avatar_url(address).is_some()
             })
+            && self.fallback.as_deref().is_none_or(messenger_protocol::web_session::file_address::valid)
             && !self.url.chars().any(char::is_control)
             && messenger_e2ee::media::avatar_url(&self.url).is_some()
     }
@@ -91,6 +95,7 @@ fn merge(parts: &mut Vec<Link>, mut part: Link) {
             .or_else(|| existing.attachment_id.clone());
         part.index = part.index.or(existing.index);
         part.playable_ms = part.playable_ms.or(existing.playable_ms);
+        part.fallback = part.fallback.or_else(|| existing.fallback.clone());
         part.filename = part.filename.or_else(|| existing.filename.clone());
         if part.kind == Some(MessageKind::Sticker.code()) {
             part.sticker = part.sticker.or(existing.sticker);
@@ -99,7 +104,10 @@ fn merge(parts: &mut Vec<Link>, mut part: Link) {
         if part == *existing {
             return;
         }
-        part.token = 0;
+        // A newer address of the same attachment: what was chosen or is being played goes on.
+        if part.attachment_id.is_none() || part.attachment_id != existing.attachment_id || part.kind != existing.kind {
+            part.token = 0;
+        }
         *existing = part;
     } else {
         parts.push(part);
@@ -175,6 +183,21 @@ impl Links {
                 part.token = HELD_TOKENS + self.held_next;
             }
         }
+    }
+
+    /// A newer address of a part, or of its still. The part stays the same one.
+    pub(super) fn renew(&mut self, thread: &str, id: &str, token: i64, address: &str, still: bool) {
+        let key = (thread.to_owned(), id.to_owned());
+        let saved = self.entries.get_mut(&key);
+        let was_saved = saved.is_some();
+        let Some(part) = saved.or_else(|| self.held.get_mut(&key))
+            .and_then(|parts| parts.iter_mut().find(|part| part.token == token && token > 0)) else { return };
+        if still {
+            part.preview = Some(address.to_owned());
+        } else {
+            part.url = address.to_owned();
+        }
+        self.dirty |= was_saved;
     }
 
     pub(super) fn release_held(&mut self) {

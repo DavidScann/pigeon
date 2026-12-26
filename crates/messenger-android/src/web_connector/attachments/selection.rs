@@ -43,7 +43,7 @@ impl Shared {
         thread: &str,
         id: &str,
         token: i64,
-        fetch: impl FnOnce(&str) -> Option<Vec<u8>>,
+        fetch: impl Fn(&str) -> Option<Vec<u8>>,
     ) -> Option<Zeroizing<Vec<u8>>> {
         let (kind, encrypted) = self.attachment_kind(thread, id)?;
         if encrypted
@@ -54,15 +54,15 @@ impl Shared {
         {
             return None;
         }
-        let url = {
+        let resolve = || {
             let pictures = lock(&self.pictures);
             let first = pictures.attachments.shown(thread, id).first()?;
             if token <= 0 || first.token != token || first.display_kind(kind) != kind {
                 return None;
             }
-            first.preview.clone()?
+            Some(first.clone())
         };
-        let bytes = Zeroizing::new(fetch(&url)?);
+        let bytes = Zeroizing::new(self.while_good(thread, id, kind, &resolve()?, true, fetch)?);
         if self.attachment_kind(thread, id)? != (kind, false) {
             return None;
         }
@@ -75,9 +75,23 @@ impl Shared {
         id: &str,
         primary: MessageKind,
         token: Option<i64>,
-        fetch: impl FnOnce(&str) -> Option<Vec<u8>>,
+        fetch: impl Fn(&str) -> Option<Vec<u8>>,
     ) -> Option<Zeroizing<Vec<u8>>> {
         self.plain_checked(thread, id, primary, token, |url| fetch(url).map(Zeroizing::new))
+    }
+
+    /// Fetches a part of a message, or its still, and once more from a new address when the one it has was
+    /// refused. One that says it is over is not tried first.
+    fn while_good<T>(&self, thread: &str, id: &str, kind: MessageKind, link: &Link, still: bool,
+        fetch: impl Fn(&str) -> Option<T>) -> Option<T> {
+        let address = if still { link.preview.as_deref()? } else { &link.url };
+        let renew = || self.renew_plain(thread, id, link, kind, still);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_secs());
+        if renewal::over(address, now) && let Some(fresh) = renew() {
+            return fetch(&fresh);
+        }
+        messenger_e2ee::media::clear_status();
+        fetch(address).or_else(|| if renewal::refused() { fetch(&renew()?) } else { None })
     }
 
     /// [`plain_bytes`](Self::plain_bytes) for whatever form the fetch gives the part in.
@@ -87,7 +101,7 @@ impl Shared {
         id: &str,
         primary: MessageKind,
         token: Option<i64>,
-        fetch: impl FnOnce(&str) -> Option<T>,
+        fetch: impl Fn(&str) -> Option<T>,
     ) -> Option<T> {
         let resolve = || {
             let pictures = lock(&self.pictures);
@@ -105,7 +119,7 @@ impl Shared {
             )
         };
         let choice = resolve()?;
-        let data = fetch(&choice.url)?;
+        let data = self.while_good(thread, id, choice.display_kind(primary), &choice, false, fetch)?;
         // A concurrent replacement can keep the exact same type and position.
         // Never deliver a stale part, or silently switch to the new one.
         (resolve()?.token == choice.token && !self.stop.load(Ordering::Acquire)).then_some(data)
@@ -220,7 +234,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn item_choice_never_follows_a_new_address_or_falls_back_to_the_first() {
+    fn item_choice_never_follows_another_file_or_falls_back_to_the_first() {
         let shared = Shared::new(false);
         let key = ("42".to_owned(), "a".to_owned());
         let remember = |name: &str, index: u32| {
@@ -251,10 +265,18 @@ mod tests {
         assert_eq!(fetch("42", Some(token)).unwrap().as_slice(), [2]);
         assert!(fetch("43", Some(token)).is_none());
         assert!(fetch("42", Some(0)).is_none());
+        // A new address of the same attachment leaves the choice standing.
+        let newer = shared.plain_bytes("42", "a", MessageKind::Image, Some(token), |_| {
+            remember("second-newer", 1);
+            Some(vec![2])
+        });
+        assert_eq!(newer.unwrap().as_slice(), [2]);
         assert!(
             shared
                 .plain_bytes("42", "a", MessageKind::Image, Some(token), |_| {
-                    remember("new", 1);
+                    let mut other = lock(&shared.pictures).attachments.parts("42", "a")[1].clone();
+                    other.kind = Some(MessageKind::Video.code());
+                    lock(&shared.pictures).attachments.remember(key.clone(), other);
                     Some(vec![2])
                 })
                 .is_none()
@@ -274,5 +296,33 @@ mod tests {
                 })
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_refused_address_is_renewed_once_and_kept() {
+        const PAGE: &str = "/messaging/lightspeed/media_fallback/?entity_id=7&entity_type=7";
+        let shared = Shared::new(false);
+        lock(&shared.status).phase = Phase::Live;
+        let asked = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&asked);
+        shared.renewals.open(Box::new(move |page| {
+            count.fetch_add(1, Ordering::Relaxed);
+            (page == PAGE).then(|| "https://example.fbcdn.net/today?oe=ffffffff".to_owned())
+        }));
+        let remember = |id: &str, part: &str, kind: MessageKind| lock(&shared.pictures).attachments.remember(
+            ("42".to_owned(), id.to_owned()),
+            Link { url: "https://example.fbcdn.net/old?oe=1".into(), kind: Some(kind.code()), attachment_id: Some(part.into()), ..Link::default() },
+        );
+        remember("a", "7", MessageKind::Video);
+        let token = lock(&shared.pictures).attachments.parts("42", "a")[0].token;
+        let fetch = |id: &str, kind| shared.plain_bytes("42", id, kind, None, |url| url.contains("today").then(|| vec![1]));
+        assert_eq!(fetch("a", MessageKind::Video).unwrap().as_slice(), [1]);
+        assert_eq!(fetch("a", MessageKind::Video).unwrap().as_slice(), [1]);
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+        assert_eq!(lock(&shared.pictures).attachments.parts("42", "a")[0].token, token);
+        // One the site has nothing for: asked for as a video and as a GIF, and then left alone for a while.
+        remember("b", "8", MessageKind::Video);
+        assert!(fetch("b", MessageKind::Video).is_none() && fetch("b", MessageKind::Video).is_none());
+        assert_eq!(asked.load(Ordering::Relaxed), 3);
     }
 }

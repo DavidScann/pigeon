@@ -23,6 +23,7 @@ mod history;
 pub(crate) mod restore;
 mod join;
 mod message_search;
+mod renewal;
 mod shared_media;
 pub(crate) mod stickers;
 mod stories;
@@ -494,6 +495,7 @@ pub(crate) struct Shared {
     restore_ids: OnceLock<restore::Ids>,
     message_search: Mutex<message_search::Requests>,
     shared_media: Mutex<shared_media::Requests>,
+    renewals: renewal::Renewals,
     join: Mutex<join::Requests>,
     manage: Mutex<manage::Requests>,
     chat_pins: Mutex<pinned_chats::Requests>,
@@ -527,7 +529,7 @@ pub(crate) fn lock<L: Lock>(value: &L) -> L::Guard<'_> { value.hold() }
 impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Watched::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
-            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), restore: Mutex::default(), unlinked: Mutex::default(), unlinked_cards: Mutex::new(messenger_e2ee::unlinked::Stock::for_cards()), restore_ids: OnceLock::new(), message_search: Mutex::default(), shared_media: Mutex::default(), join: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(), chat_pins: Mutex::default(), presence: Mutex::default(), full_contacts: Mutex::default(),
+            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), restore: Mutex::default(), unlinked: Mutex::default(), unlinked_cards: Mutex::new(messenger_e2ee::unlinked::Stock::for_cards()), restore_ids: OnceLock::new(), message_search: Mutex::default(), shared_media: Mutex::default(), renewals: Default::default(), join: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(), chat_pins: Mutex::default(), presence: Mutex::default(), full_contacts: Mutex::default(),
             e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), synced_themes: Mutex::default(), reads: OnceLock::new(), catalog: Mutex::default(), stories: Mutex::default(), story_photos: OnceLock::new(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default(), waker: Waker::new() }
     }
 
@@ -959,8 +961,14 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
     let mut connector = Connector::new(&cookies, &bootstrap);
     let uploads = messenger_protocol::web_session::upload::PlainUploads::new(bootstrap.host, &cookies, &bootstrap.page).ok();
     // All of them ask the same host, so they share its connections, the one that brought the page among them.
-    let (lists, stories) = (http.clone(), http.clone());
+    let (lists, stories, files) = (http.clone(), http.clone(), http.clone());
     let mut outbox = plain::Outbox::new(uploads, http);
+    if let Ok(asking) = messenger_protocol::web_session::file_address::FileAddress::new(bootstrap.host, &cookies) {
+        shared.renewals.open(Box::new(move |page| {
+            let answer = messenger_protocol::connector::Http::get(&files, &asking.url(page)?, asking.headers()).ok()?;
+            answer.header("location").filter(|_| matches!(answer.status, 301 | 302)).map(str::to_owned)
+        }));
+    }
     if let Ok(session) = GraphqlSession::new(bootstrap.host, &cookies, &bootstrap.page) {
         let _ = shared.reads.set(catalog::Reads::new(session, Box::new(move |request| {
             lists.post_graphql(request, messenger_protocol::web_session::catalog::MAX_ANSWER_BYTES).ok()
@@ -2733,7 +2741,7 @@ mod tests {
             let records = [Record::Message(message("m",42,None)),Record::Attachment(AttachmentRef { card: None, timestamp_ms: None, playable_ms: None,
                 kind:AttachmentKind::Sticker,thread_key:Some(thread), message_id:"m".into(),
                 url:Some(url.into()), mime:Some("image/webp".into()),
-                index:None, attachment_id:None, filename:None, preview_url:None,
+                index:None, attachment_id:None, filename:None, preview_url:None, fallback:None,
             })];
             assert!(!format!("{records:?}").contains(url));
             assert_eq!(incoming.apply_page(&shared,&mut store,"7",&records,&[],vec![], &mut 0).unwrap().0,added);

@@ -142,6 +142,7 @@ fn file(id: &str, at: i64, mime: &str) -> AttachmentRef {
         message_id: id.into(),
         timestamp_ms: Some(at),
         playable_ms: None,
+        fallback: None,
         card: None,
     }
 }

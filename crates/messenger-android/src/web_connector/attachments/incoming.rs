@@ -157,6 +157,7 @@ impl Group {
             attachment_id: a.attachment_id.clone(),
             filename: a.filename.clone().filter(|s| valid_id(s)),
             playable_ms: a.playable_ms.filter(|_| kind == MessageKind::Video),
+            fallback: renewal::kept_page(a.fallback.as_deref(), a.attachment_id.as_deref(), kind),
             ..Link::default()
         };
         if part.valid() {
@@ -702,7 +703,7 @@ mod tests {
     }
 
     fn part(id: &str, thread: i64, index: u32, mime: &str) -> Record {
-        Record::Attachment(AttachmentRef { card: None, timestamp_ms: None, playable_ms: None,
+        Record::Attachment(AttachmentRef { card: None, timestamp_ms: None, playable_ms: None, fallback: None,
             kind: AttachmentKind::Blob,
             preview_url: Some(format!("https://example.fbcdn.net/preview-{index}")),
             thread_key: Some(thread),
@@ -1014,14 +1015,10 @@ mod tests {
         let parts = f.parts("a");
         assert_eq!(parts.len(), 3);
         assert_eq!(parts[1].index, Some(1));
-        assert_ne!(parts[1].token, initial[0].token);
+        // The same attachment, so what was chosen or is playing goes on from the new address.
+        assert_eq!(parts[1].token, initial[0].token);
+        assert_ne!(parts[1].url, initial[0].url);
         assert_eq!(parts[2].token, initial[1].token);
-        assert!(
-            lock(&f.shared.pictures)
-                .attachments
-                .selected("42", "a", initial[0].token)
-                .is_none()
-        );
         let file = EncryptedFileStore::new(&f.root, "7", &[4; 32])
             .unwrap()
             .plain_links();

@@ -7,6 +7,7 @@ pub mod stories;
 pub mod cat;
 pub mod catalog;
 pub mod cookies;
+pub mod file_address;
 pub mod gif_search;
 pub mod graphql;
 pub mod icdc;
