@@ -150,10 +150,31 @@ public final class StoriesTest {
         java.util.Arrays.fill(steps, 10, 20, -1);
         java.util.Arrays.fill(steps, 30, 40, 0.1f);
         check(SongShape.known(steps).length == 3 && Math.abs(SongShape.known(steps)[0] - 0.1f) < 0.001f, "what is not known does not count");
+        int[] grey = new int[4], red = {0xff808080, 0xffc01010, 0xff000000, 0xffffffff};
+        java.util.Arrays.fill(grey, 0xff777777);
+        check(NoteStage.color(grey, 7) == 7, "a grey cover gives no color");
+        check((NoteStage.color(red, 7) >> 16 & 255) >= 189 && (NoteStage.color(red, 7) & 255) < 40, "the vivid color of a cover");
         double[] sum = new double[2];
         int[] count = new int[2];
         SongShape.add(java.nio.ShortBuffer.wrap(new short[] {0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 7, 0}), 2, 80, 0, sum, count);
         check(count[0] == 1 && count[1] == 1 && sum[1] == 10_000, "one channel, at its time");
+        for (int band = 0; band < SongBands.COUNT; band++) {
+            // Half a second of one tone at 44,100 a second, both channels.
+            int hertz = new int[] {60, 350, 1_500, 8_000}[band];
+            short[] tone = new short[44_100];
+            for (int i = 0; i < tone.length; i++) tone[i] = (short) (10_000 * Math.sin(2 * Math.PI * hertz * (i / 2) / 44_100));
+            SongBands bands = new SongBands(4);
+            bands.add(java.nio.ShortBuffer.wrap(tone), 2, 44_100, -100_000);
+            float[][] heard = new float[SongBands.COUNT][6];
+            for (float[] line : heard) java.util.Arrays.fill(line, -1);
+            bands.into(heard, 1);
+            int strongest = 0;
+            for (int i = 1; i < SongBands.COUNT; i++) if (heard[i][2] > heard[strongest][2]) strongest = i;
+            check(strongest == band, "a tone of " + hertz + " shows in its own bar");
+            check(heard[band][0] == -1 && heard[band][5] == -1 && heard[band][4] > 0, "only the steps that were heard");
+        }
+        float[] range = SongBands.range(new float[] {-1, 0.1f, 0.2f, 0.3f, -1});
+        check(range[0] == 0.1f && range[1] == 0.3f && SongBands.range(new float[] {-1})[1] == 1, "a band against its own usual");
         check(Spring.LIVELY.getInterpolation(0) == 0 && Spring.LIVELY.getInterpolation(1) == 1 && Spring.CALM.lasts < 600, "a spring comes to rest");
         float most = 0;
         for (float at = 0; at < 1; at += 0.01f) most = Math.max(most, Spring.LIVELY.getInterpolation(at));

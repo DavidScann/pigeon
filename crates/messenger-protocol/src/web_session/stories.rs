@@ -84,6 +84,8 @@ pub struct Answer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sound {
     pub address: String,
+    /// The picture of the song, empty without one.
+    pub cover: String,
     pub from_ms: u32,
 }
 
@@ -158,7 +160,7 @@ pub fn seen(bucket: &str, story: &str) -> Option<Query> {
 /// The account's own bucket, which the tray leaves out. It is there with nothing in it, too.
 pub fn own(account: &str) -> Query {
     Query::new("26819715681063277", "useStoriesViewerBucketsPaginationQuery", json!({"bucketsCount": 1, "cursor": null,
-        "hideSelfBucket": false, "id": account, "isFbNotesIncluded": true, "pinnedIDs": [], "scale": 1,
+        "hideSelfBucket": false, "id": account, "isFbNotesIncluded": true, "pinnedIDs": [], "scale": 3,
         "showNavPane": true, "storiesTrayType": "TOP_OF_FEED_TRAY"}))
 }
 
@@ -455,7 +457,8 @@ fn words(note: &Value) -> Option<Card> {
     let sound = song.as_ref().and_then(|_| {
         let address = note.pointer("/music_metadata/license_music/0/audio_asset/progressive_download/0/url")?.as_str()?;
         let from_ms = note.pointer("/music_metadata/start_time_ms").and_then(Value::as_u64).and_then(|ms| u32::try_from(ms).ok()).unwrap_or(0);
-        (address.starts_with("https://") && address.len() <= 8_192).then(|| Sound { address: address.to_owned(), from_ms })
+        let cover = note.pointer("/music_metadata/license_music/0/cover_artwork/uri").and_then(Value::as_str).unwrap_or_default().to_owned();
+        (address.starts_with("https://") && address.len() <= 8_192).then(|| Sound { address: address.to_owned(), cover, from_ms })
     });
     // A note of music alone repeats the song in its text.
     let alone = note.get("note_type").and_then(Value::as_str) == Some("MUSIC_NOTE_MUSIC_ONLY") && song.is_some();
@@ -545,7 +548,7 @@ mod tests {
                 "permalink_info": {"uri": "https://www.facebook.com/s"}},
             "story_overlays": [{"__typename": "StoryOverlayText"}, overlay], "attachments": [{"media": media}]}});
         let song = json!({"license_music": [{"title": {"text": "Song"}, "display_artist": {"text": "Singer"}}]});
-        let heard = json!({"start_time_ms": 40_000, "license_music": [{"title": {"text": "Song"}, "display_artist": {"text": "Singer"},
+        let heard = json!({"start_time_ms": 40_000, "license_music": [{"title": {"text": "Song"}, "display_artist": {"text": "Singer"}, "cover_artwork": {"uri": "https://a.fbcdn.net/cover"},
             "audio_asset": {"progressive_download": [{"url": "https://a.fbcdn.net/song.mp4"}]}}]});
         let photo = json!({"__typename": "Photo", "image": {"uri": "https://a.fbcdn.net/i"}});
         let video = json!({"__typename": "Video", "preferred_thumbnail": {"image": {"uri": "https://a.fbcdn.net/s"}},
@@ -570,7 +573,7 @@ mod tests {
         assert_eq!(cards[0].card, Card::Note { text: "hello".into(), song: None, sound: None, number: "77".into() });
         assert_eq!(cards[1].card, Card::Note { text: String::new(), song: song.clone(), sound: None, number: "77".into() });
         assert_eq!(cards[2].card, Card::Note { text: "my words".into(), song,
-            sound: Some(Sound { address: "https://a.fbcdn.net/song.mp4".into(), from_ms: 40_000 }), number: "77".into() });
+            sound: Some(Sound { address: "https://a.fbcdn.net/song.mp4".into(), cover: "https://a.fbcdn.net/cover".into(), from_ms: 40_000 }), number: "77".into() });
         assert_eq!(cards.iter().map(|c| c.answer.as_ref().map(|a| a.quoted.as_str())).collect::<Vec<_>>(),
             [Some("hello"), Some("\u{1f3b5} Song\nSinger"), Some("\u{1f3b5} Song\nSinger\nmy words"), Some(""), Some("")]);
         let answer = cards[3].answer.as_ref().unwrap();

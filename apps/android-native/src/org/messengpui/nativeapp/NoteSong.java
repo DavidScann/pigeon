@@ -43,8 +43,8 @@ final class NoteSong {
         }, 0));
     }
 
-    /** Reads how loud it is all along. Close it before this. */
-    SongShape shape(Context context, Runnable changed) { return new SongShape(context, pieces, from, changed); }
+    /** Reads how loud it is, all along or only the part. Close it before this. */
+    SongShape shape(Context context, Runnable changed, boolean whole) { return new SongShape(context, pieces, from, whole, changed); }
 
     /** Whether nothing would be heard, as media is turned all the way down. */
     static boolean muted(Context context) {

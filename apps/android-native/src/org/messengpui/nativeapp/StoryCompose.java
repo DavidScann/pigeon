@@ -39,6 +39,9 @@ final class StoryCompose {
         void note(String text);
         /** Something was put up, or may have been. */
         void changed();
+        /** The account itself, or null before it was read. */
+        Stories.Person me();
+        void face(TextView view, String person);
         /** This note is on its way. */
         void sent(String text, SongPicker.Song song);
         /** It did not go. */
@@ -106,6 +109,47 @@ final class StoryCompose {
         return row;
     }
 
+    private TextView pill(String label) {
+        TextView view = new TextView(activity) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+        };
+        view.setText(label);
+        view.setTextSize(14);
+        view.setTextColor(palette.ink);
+        view.setGravity(Gravity.CENTER);
+        view.setPadding(dp(16), 0, dp(16), 0);
+        GradientDrawable ground = new GradientDrawable();
+        ground.setCornerRadius(dp(24));
+        ground.setColor(palette.surface);
+        view.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(palette.divider), ground, null));
+        view.setFocusable(true);
+        return view;
+    }
+
+    private View face(Stories.Person me) {
+        TextView face = ScreenParts.text(activity, me == null ? "" : NativeInboxAdapter.initial(me.name), 40, Color.WHITE);
+        ScreenParts.inCenter(face);
+        GradientDrawable ground = new GradientDrawable();
+        ground.setCornerRadius(dp(56));
+        ground.setColor(me == null ? palette.surface : NativeInboxAdapter.avatarColor(me.id));
+        face.setBackground(ground);
+        face.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        if (me != null) host.face(face, me.face());
+        return face;
+    }
+
+    private void cover(SongPicker.Song song, Dialog dialog, NoteStage stage) {
+        worker.execute(() -> {
+            android.graphics.Bitmap picture = null;
+            try {
+                byte[] bytes = NativeStories.coverNative(host.handle(), song.id);
+                picture = bytes == null ? null : WebChatTools.sample(bytes, dp(48));
+            } catch (RuntimeException | LinkageError | OutOfMemoryError failed) { /* It goes without. */ }
+            android.graphics.Bitmap got = picture;
+            activity.runOnUiThread(() -> { if (open == dialog) stage.cover(got); });
+        });
+    }
+
     private Button button(String label) {
         Button button = new Button(activity);
         button.setText(label);
@@ -128,13 +172,13 @@ final class StoryCompose {
     private void write(String words, SongPicker.Song tune) {
         LinearLayout sheet = new LinearLayout(activity);
         sheet.setOrientation(LinearLayout.VERTICAL);
-        sheet.setPadding(dp(16), dp(16), dp(16), dp(16));
-        TextView title = ScreenParts.text(activity, "New note", 22, palette.ink);
-        ScreenParts.heading(title);
-        sheet.addView(title);
+        sheet.setPadding(dp(16), dp(24), dp(16), dp(16));
+        Stories.Person me = host.me();
+        NoteStage stage = new NoteStage(activity, palette, me == null ? palette.link : NativeInboxAdapter.avatarColor(me.id), face(me));
+        // Written where it will stand.
         EditText box = new EditText(activity);
         box.setHint("Share a note…");
-        box.setTextSize(16);
+        box.setTextSize(22);
         box.setTextColor(palette.ink);
         box.setHintTextColor(palette.muted);
         box.setSaveEnabled(false);
@@ -143,44 +187,37 @@ final class StoryCompose {
         box.setMaxLines(3);
         box.setHorizontallyScrolling(false);
         box.setFilters(new InputFilter[] {new InputFilter.LengthFilter(Stories.NOTE_LIMIT)});
-        GradientDrawable field = new GradientDrawable();
-        field.setCornerRadius(dp(24));
-        field.setColor(palette.surface);
-        box.setBackground(field);
-        box.setPadding(dp(16), dp(12), dp(16), dp(12));
-        LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(-1, -2);
-        under.topMargin = dp(16);
-        sheet.addView(box, under);
-        TextView count = ScreenParts.text(activity, "0/" + Stories.NOTE_LIMIT, 12, palette.muted);
-        count.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_END);
-        count.setPadding(dp(16), dp(4), dp(16), 0);
+        box.setBackground(null);
+        box.setPadding(dp(4), dp(4), dp(4), dp(4));
+        ScreenParts.inCenter(box);
+        box.setMinimumWidth(dp(160));
+        box.setMinHeight(dp(48));
+        stage.paper.addView(box, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams over = new LinearLayout.LayoutParams(-2, -2);
+        over.gravity = Gravity.CENTER_HORIZONTAL;
+        sheet.addView(stage, over);
+        NoteStage.unclipped(sheet);
+        TextView count = ScreenParts.text(activity, "", 12, palette.muted);
+        ScreenParts.inCenter(count);
         sheet.addView(count, new LinearLayout.LayoutParams(-1, -2));
 
-        LinearLayout music = new LinearLayout(activity);
-        music.setGravity(Gravity.CENTER_VERTICAL);
-        TextView add = ScreenParts.text(activity, "", 16, palette.link);
-        add.setGravity(Gravity.CENTER_VERTICAL);
-        add.setSingleLine(true);
-        // After the line count, which takes its place.
-        add.setMinHeight(dp(48));
-        add.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        add.setFocusable(true);
-        music.addView(add, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout choices = new LinearLayout(activity);
+        choices.setGravity(Gravity.CENTER);
+        TextView add = pill("");
+        choices.addView(add, new LinearLayout.LayoutParams(-2, dp(48)));
+        TextView change = pill("…");
+        change.setEnabled(false);
+        LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(-2, dp(48));
+        beside.setMarginStart(dp(8));
+        choices.addView(change, beside);
+        LinearLayout.LayoutParams row = new LinearLayout.LayoutParams(-1, -2);
+        row.topMargin = dp(8);
+        row.bottomMargin = dp(16);
+        sheet.addView(choices, row);
         TextView without = ScreenParts.text(activity, "✕", 16, palette.muted);
         ScreenParts.inCenter(without);
         without.setContentDescription("Remove music");
         without.setFocusable(true);
-        music.addView(without, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        sheet.addView(music, new LinearLayout.LayoutParams(-1, -2));
-        TextView who = ScreenParts.text(activity, "Loading…", 14, palette.muted);
-        who.setPadding(0, dp(8), 0, dp(8));
-        sheet.addView(who, new LinearLayout.LayoutParams(-1, -2));
-        TextView change = ScreenParts.text(activity, "Change", 14, palette.link);
-        change.setGravity(Gravity.CENTER_VERTICAL);
-        change.setMinHeight(dp(48));
-        change.setFocusable(true);
-        change.setVisibility(View.INVISIBLE);
-        sheet.addView(change, new LinearLayout.LayoutParams(-2, -2));
         Button share = button("Share");
         share.setEnabled(false);
         sheet.addView(share, new LinearLayout.LayoutParams(-1, dp(48)));
@@ -206,16 +243,29 @@ final class StoryCompose {
         String[] audience = {null, null};
         SongPicker.Song[] song = {tune};
         Runnable refresh = () -> {
-            count.setText(box.length() + "/" + Stories.NOTE_LIMIT);
+            // Said once it matters.
+            int left = Stories.NOTE_LIMIT - box.length();
+            count.setText(left > 15 ? "" : String.valueOf(left));
+            count.setContentDescription(left > 15 ? null : left + " characters left");
             share.setEnabled(audience[0] != null && (song[0] != null || !box.getText().toString().trim().isEmpty()));
-            add.setText("♪ " + (song[0] == null ? "Add music" : song[0].artist.isEmpty() ? song[0].title : song[0].title + " · " + song[0].artist));
-            without.setVisibility(song[0] == null ? View.GONE : View.VISIBLE);
+            add.setText(song[0] == null ? "♪ Add music" : "♪ Change music");
             if (audience[0] == null) return;
-            String name = Stories.audience(audience[0]);
-            who.setText((audience[0].equals("PUBLIC") ? "Anyone" : audience[0].equals("CUSTOM") ? "Only the people you chose" : name)
-                    + " can see your note on Messenger and Facebook for 24 hours.");
-            change.setVisibility(View.VISIBLE);
+            change.setEnabled(true);
+            change.setText((audience[0].equals("PUBLIC") ? "Anyone" : audience[0].equals("CUSTOM") ? "Custom" : Stories.audience(audience[0])) + " ▾");
+            change.setContentDescription("Who can see your note for 24 hours: " + Stories.audience(audience[0]));
         };
+        Runnable tuned = () -> {
+            SongPicker.Song now = song[0];
+            LinearLayout line = stage.song(now == null ? "" : now.title, now == null ? "" : now.artist, without);
+            if (line != null) {
+                stage.mark.still();
+                cover(now, dialog, stage);
+            }
+            stage.nod();
+            refresh.run();
+        };
+        if (tune != null) tuned.run();
+        stage.enter();
         box.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
@@ -225,12 +275,12 @@ final class StoryCompose {
             if (picker != null) return;
             picker = new SongPicker(activity, palette, host::handle, host::note, chosen -> {
                 song[0] = chosen;
-                refresh.run();
+                tuned.run();
             }, () -> picker = null);
         });
         without.setOnClickListener(v -> {
             song[0] = null;
-            refresh.run();
+            tuned.run();
         });
         change.setOnClickListener(v -> {
             List<String> codes = new ArrayList<>(Arrays.asList("CONTACTS", "FRIENDS", "PUBLIC"));
@@ -258,7 +308,7 @@ final class StoryCompose {
                 if (code != null) usual = code;
                 if (open != dialog || code == null && audience[0] != null) return;
                 if (code == null) {
-                    who.setText("Couldn’t load who can see your note.");
+                    host.note("Couldn’t load who can see your note.");
                     return;
                 }
                 // What the person chose meanwhile stays.

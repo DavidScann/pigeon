@@ -285,8 +285,7 @@ final class SongPicker {
         String below = song.artist.isEmpty() ? clock(song.lasts) : song.artist + " · " + clock(song.lasts);
         names.addView(line(below, 14, palette.muted));
         row.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
-        SongMark mark = new SongMark(activity, palette, 14);
-        ScreenParts.touchable(mark);
+        SongMark mark = new SongMark(activity, palette, 18);
         mark.show(NoteSong.PAUSED);
         mark.setFocusable(true);
         mark.setBackground(new InsetDrawable(disc(), dp(4)));
@@ -312,7 +311,9 @@ final class SongPicker {
             @Override public void state(int state) {
                 mark.show(state);
                 mark.setContentDescription(SongMark.says(state) + " " + song.title);
+                if (state == NoteSong.PLAYING && shape == null) shape = playing.shape(activity, () -> {}, false);
             }
+            @Override public void at(int ms) { if (shape != null) mark.hear(shape.bands(ms)); }
             @Override public void failed() {
                 playing = null;
                 quiet();
@@ -377,8 +378,7 @@ final class SongPicker {
         TextView artist = line(song.artist, 16, palette.muted);
         ScreenParts.inCenter(artist);
         view.addView(artist, new LinearLayout.LayoutParams(-1, -2));
-        SongMark mark = new SongMark(activity, palette, 16);
-        ScreenParts.touchable(mark);
+        SongMark mark = new SongMark(activity, palette, 20);
         mark.setBackground(disc());
         mark.setFocusable(true);
         mark.setOnClickListener(v -> { if (playing != null) playing.toggle(); });
@@ -464,10 +464,13 @@ final class SongPicker {
                 heard[0] = true;
                 near(song);
                 // After the sound itself, which it would slow down.
-                shape = playing.shape(activity, bar::draw);
+                shape = playing.shape(activity, bar::draw, true);
                 bar.shape(shape);
             }
-            @Override public void at(int ms) { bar.playhead(ms); }
+            @Override public void at(int ms) {
+                bar.playhead(ms);
+                if (shape != null) mark.hear(shape.bands(ms));
+            }
             @Override public void failed() {
                 playing = null;
                 mark.setVisibility(View.INVISIBLE);
@@ -495,11 +498,11 @@ final class SongPicker {
         browse.animate().translationX(0).alpha(1).setDuration(OUT_MS).setInterpolator(pace);
     }
 
-    private GradientDrawable disc() {
+    private android.graphics.drawable.Drawable disc() {
         GradientDrawable disc = new GradientDrawable();
         disc.setShape(GradientDrawable.OVAL);
         disc.setColor(palette.surface);
-        return disc;
+        return new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(palette.divider), disc, null);
     }
 
     private void quiet() {

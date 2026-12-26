@@ -33,7 +33,7 @@ struct Kept {
     owner: String,
     bucket: String,
     file: Option<String>,
-    /// The still of a video.
+    /// The still of a video, or the cover of a note's song.
     still: Option<String>,
     answer: Option<Answer>,
     /// The number of a note, empty when it was not stated. `None` for a story.
@@ -126,6 +126,7 @@ impl Shared {
                         if let Some(sound) = sound {
                             from = sound.from_ms.to_string();
                             kept.file = Some(sound.address);
+                            kept.still = Some(sound.cover).filter(|cover| !cover.is_empty());
                         }
                         ("note", title, artist, text)
                     }
@@ -144,12 +145,16 @@ impl Shared {
         Some(lines)
     }
 
-    /// The photo or video of a listed story, or the still of a video. One download.
+    /// The photo or video of a listed story, the still of a video, or the cover of a note's song. One download.
     fn story_file(&self, story: &str, still: bool) -> Option<Vec<u8>> {
         let address = {
             let memory = lock(&self.stories);
             let kept = memory.files.get(story)?;
-            if kept.note.is_some() { return None; }
+            if kept.note.is_some() {
+                let cover = kept.still.clone().filter(|_| still)?;
+                drop(memory);
+                return messenger_e2ee::media::plain_attachment(&cover);
+            }
             if still { kept.still.clone() } else { kept.file.clone() }?
         };
         messenger_e2ee::media::story_file(&address)

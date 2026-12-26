@@ -3,6 +3,7 @@ package org.messengpui.nativeapp;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
+import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
@@ -45,7 +46,9 @@ final class NoteSheet {
     private final Stories.Person person;
     private final Stories.Card note;
     private final Dialog dialog;
-    private SongMark mark;
+    private final NoteStage stage;
+    private final SongMark mark;
+    private SongShape shape;
     private NoteSong song;
     private boolean closed;
 
@@ -64,16 +67,15 @@ final class NoteSheet {
         sheet.setOrientation(LinearLayout.VERTICAL);
         sheet.setPadding(dp(16), dp(16), dp(16), dp(16));
         sheet.addView(heading());
-        View bubble = bubble();
+        stage = new NoteStage(activity, palette, NativeInboxAdapter.avatarColor(person.id), face(112, 40));
+        mark = stage.mark;
+        write();
         LinearLayout.LayoutParams over = new LinearLayout.LayoutParams(-2, -2);
         over.gravity = Gravity.CENTER_HORIZONTAL;
-        over.topMargin = dp(24);
-        sheet.addView(bubble, over);
-        LinearLayout.LayoutParams large = new LinearLayout.LayoutParams(dp(112), dp(112));
-        large.gravity = Gravity.CENTER_HORIZONTAL;
-        large.topMargin = dp(8);
-        large.bottomMargin = dp(24);
-        sheet.addView(face(112, 40), large);
+        over.topMargin = dp(16);
+        over.bottomMargin = dp(8);
+        sheet.addView(stage, over);
+        NoteStage.unclipped(sheet);
         dialog = AttachSheet.show(activity, palette, activity.getResources().getDisplayMetrics().density, sheet);
         LockGate.guard(dialog.getWindow());
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
@@ -81,6 +83,7 @@ final class NoteSheet {
         dialog.setVolumeControlStream(AudioManager.STREAM_MUSIC);
         dialog.setOnDismissListener(d -> {
             closed = true;
+            quiet();
             if (song != null) song.close();
             done.run();
         });
@@ -89,6 +92,7 @@ final class NoteSheet {
         sheet.setFocusableInTouchMode(true);
         sheet.setDefaultFocusHighlightEnabled(false);
         sheet.requestFocus();
+        stage.enter();
         opened();
         if (note.from >= 0) listen();
     }
@@ -126,57 +130,40 @@ final class NoteSheet {
         return who;
     }
 
-    private View bubble() {
-        LinearLayout bubble = new LinearLayout(activity);
-        bubble.setOrientation(LinearLayout.VERTICAL);
-        bubble.setGravity(Gravity.CENTER);
-        bubble.setPadding(dp(16), dp(12), dp(16), dp(12));
-        GradientDrawable paper = new GradientDrawable();
-        paper.setCornerRadius(dp(20));
-        paper.setColor(palette.dark ? palette.surface : palette.background);
-        paper.setStroke(Math.max(1, dp(1)), palette.divider);
-        bubble.setBackground(paper);
+    private void write() {
         if (!note.text.isEmpty()) {
             TextView text = ScreenParts.text(activity, note.text, 22, palette.ink);
             ScreenParts.inCenter(text);
             text.setTextIsSelectable(false);
-            bubble.addView(text, new LinearLayout.LayoutParams(-2, -2));
+            stage.paper.addView(text, new LinearLayout.LayoutParams(-2, -2));
         }
-        if (!note.title.isEmpty()) {
-            LinearLayout line = new LinearLayout(activity) {
-                @Override public CharSequence getAccessibilityClassName() {
-                    return note.from >= 0 ? "android.widget.Button" : super.getAccessibilityClassName();
-                }
-            };
-            line.setGravity(Gravity.CENTER_VERTICAL);
-            line.setMinimumHeight(dp(48));
-            mark = new SongMark(activity, palette, 16);
-            line.addView(mark, new LinearLayout.LayoutParams(dp(32), dp(32)));
-            LinearLayout names = new LinearLayout(activity);
-            names.setOrientation(LinearLayout.VERTICAL);
-            TextView title = ScreenParts.text(activity, note.title, 16, palette.ink);
-            title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-            title.setMaxLines(2);
-            title.setEllipsize(TextUtils.TruncateAt.END);
-            names.addView(title);
-            if (!note.artist.isEmpty()) {
-                TextView artist = ScreenParts.text(activity, note.artist, 14, palette.muted);
-                artist.setSingleLine(true);
-                artist.setEllipsize(TextUtils.TruncateAt.END);
-                names.addView(artist);
-            }
-            line.addView(names, new LinearLayout.LayoutParams(-2, -2, 1));
-            if (note.from >= 0) {
-                line.setFocusable(true);
-                line.setContentDescription("Play " + note.song());
-                line.setOnClickListener(v -> {
-                    if (song != null) song.toggle();
-                    else listen();
-                });
-            } else line.setContentDescription(note.song());
-            bubble.addView(line, new LinearLayout.LayoutParams(-2, -2));
-        }
-        return bubble;
+        View line = stage.song(note.title, note.artist, null);
+        if (line == null) return;
+        mark.still();
+        line.setContentDescription(note.song());
+        if (note.from < 0) return;
+        line.setFocusable(true);
+        line.setContentDescription("Play " + note.song());
+        line.setOnClickListener(v -> {
+            stage.nod();
+            if (song != null) song.toggle();
+            else listen();
+        });
+        long handle = host.handle();
+        worker.execute(() -> {
+            Bitmap picture = null;
+            try {
+                byte[] bytes = note.tune != null ? NativeStories.coverNative(handle, note.tune) : NativeStories.fileNative(handle, note.id, true);
+                picture = bytes == null ? null : WebChatTools.sample(bytes, dp(48));
+            } catch (RuntimeException | LinkageError | OutOfMemoryError failed) { /* It goes without. */ }
+            Bitmap got = picture;
+            activity.runOnUiThread(() -> { if (!closed) stage.cover(got); });
+        });
+    }
+
+    private void quiet() {
+        if (shape != null) shape.close();
+        shape = null;
     }
 
     private void listen() {
@@ -186,9 +173,13 @@ final class NoteSheet {
             @Override public void state(int state) {
                 mark.show(state);
                 ((View) mark.getParent()).setContentDescription(SongMark.says(state) + " " + note.song());
+                if (state != NoteSong.PLAYING) stage.hear(null);
+                else if (shape == null) shape = song.shape(activity, () -> {}, false);
             }
+            @Override public void at(int ms) { stage.hear(shape == null ? null : shape.bands(ms)); }
             @Override public void failed() {
                 song = null;
+                quiet();
                 state(NoteSong.PAUSED);
                 host.note("Couldn’t play the song");
             }

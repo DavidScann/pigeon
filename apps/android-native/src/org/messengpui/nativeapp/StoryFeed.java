@@ -81,6 +81,11 @@ final class StoryFeed {
             @Override public void note(String text) { host.note(text); }
             @Override public void changed() { again(); }
             @Override public void sent(String text, SongPicker.Song song) { mine(text, song); }
+            @Override public Stories.Person me() {
+                for (Stories.Person person : people) if (person.own) return person;
+                return null;
+            }
+            @Override public void face(TextView view, String person) { host.face(view, person); }
             @Override public void failed() { undo(); }
         });
     }

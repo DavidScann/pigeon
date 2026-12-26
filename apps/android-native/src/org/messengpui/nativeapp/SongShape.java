@@ -31,17 +31,19 @@ final class SongShape {
     /** Written by the reader, and read once {@link #changed} ran. */
     private volatile float[] levels = {};
     private volatile float quiet, loud = 1;
+    /** A row per band of {@link SongBands}, and what is quiet and loud in each. */
+    private volatile Tones tones;
     private int near;
     private boolean closed;
 
     /** {@code changed} runs on the main thread when more is known. */
-    SongShape(Context context, SongPieces pieces, int from, Runnable changed) {
+    SongShape(Context context, SongPieces pieces, int from, boolean all, Runnable changed) {
         this.pieces = pieces;
         this.changed = changed;
         near = from;
         ConnectivityManager network = context.getSystemService(ConnectivityManager.class);
         // All of a song is about a megabyte. Where that is paid for, only what is listened to is read.
-        whole = network != null && !network.isActiveNetworkMetered();
+        whole = all && network != null && !network.isActiveNetworkMetered();
         Thread reader = new Thread(this::read, "song-shape");
         reader.setPriority(Thread.MIN_PRIORITY);
         reader.setDaemon(true);
@@ -73,6 +75,26 @@ final class SongShape {
             count++;
         }
         return count == 0 ? -1 : against(sum / count, quiet, loud);
+    }
+
+    /** How strong each band of {@link SongBands} is, from 0 to 1 against its own usual, or null where it is not known. */
+    float[] bands(int ms) {
+        Tones now = tones;
+        int step = ms / STEP_MS;
+        if (now == null || step < 0 || step >= now.all[0].length || now.all[0][step] < 0) return null;
+        float[] bands = new float[SongBands.COUNT];
+        for (int i = 0; i < bands.length; i++) bands[i] = against(now.all[i][step], now.range[i][0], now.range[i][1]);
+        return bands;
+    }
+
+    private static final class Tones {
+        final float[][] all, range;
+
+        Tones(float[][] all) {
+            this.all = all;
+            range = new float[all.length][];
+            for (int i = 0; i < all.length; i++) range[i] = SongBands.range(all[i]);
+        }
     }
 
     static float against(float level, float quiet, float loud) {
@@ -111,6 +133,8 @@ final class SongShape {
             int lasts = (int) (format.getLong(MediaFormat.KEY_DURATION) / 1_000);
             float[] all = new float[lasts / STEP_MS + 1];
             Arrays.fill(all, -1);
+            float[][] rows = new float[SongBands.COUNT][all.length];
+            for (float[] row : rows) Arrays.fill(row, -1);
             boolean[] done = new boolean[lasts / SLICE_MS + 1];
             decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
             decoder.configure(format, null, null, 0);
@@ -123,7 +147,12 @@ final class SongShape {
                     slice = next(done, near, NoteSong.PART_MS, whole);
                 }
                 float[] now = all.clone();
-                slice(file, decoder, slice, now);
+                SongBands bands = new SongBands(STEPS);
+                slice(file, decoder, slice, now, bands);
+                float[][] more = new float[rows.length][];
+                for (int i = 0; i < rows.length; i++) more[i] = rows[i].clone();
+                bands.into(more, slice * STEPS);
+                rows = more;
                 done[slice] = true;
                 all = now;
                 float[] known = known(all);
@@ -131,6 +160,7 @@ final class SongShape {
                 quiet = known[known.length / 20];
                 loud = known[known.length - 1 - known.length / 50];
                 levels = all;
+                tones = new Tones(rows);
                 main.post(() -> { if (!closed()) changed.run(); });
             }
         } catch (Exception | OutOfMemoryError unreadable) {
@@ -158,7 +188,7 @@ final class SongShape {
         return known;
     }
 
-    private void slice(MediaExtractor file, MediaCodec decoder, int slice, float[] all) {
+    private void slice(MediaExtractor file, MediaCodec decoder, int slice, float[] all, SongBands bands) {
         long start = slice * SLICE_MS * 1_000L, end = start + SLICE_MS * 1_000L;
         double[] sum = new double[STEPS];
         int[] count = new int[STEPS];
@@ -185,8 +215,10 @@ final class SongShape {
             ByteBuffer bytes = decoder.getOutputBuffer(out);
             if (bytes != null && plain && about.size > 0) {
                 bytes.position(about.offset).limit(about.offset + about.size);
-                add(bytes.order(ByteOrder.nativeOrder()).asShortBuffer(), format.getInteger(MediaFormat.KEY_CHANNEL_COUNT),
-                        format.getInteger(MediaFormat.KEY_SAMPLE_RATE), about.presentationTimeUs - start, sum, count);
+                ShortBuffer sound = bytes.order(ByteOrder.nativeOrder()).asShortBuffer();
+                int channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT), rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                add(sound, channels, rate, about.presentationTimeUs - start, sum, count);
+                bands.add(sound, channels, rate, about.presentationTimeUs - start);
             }
             decoder.releaseOutputBuffer(out, false);
             if (ended) break;

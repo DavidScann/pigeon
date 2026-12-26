@@ -59,6 +59,7 @@ final class AttachSheet {
         Dialog dialog = new Dialog(activity);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         ScrollView scroll = new ScrollView(activity);
+        scroll.setClipChildren(false);
         scroll.addView(content);
         dialog.setContentView(scroll);
         GradientDrawable background = new GradientDrawable();
