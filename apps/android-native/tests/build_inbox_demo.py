@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Build a separate, offline Inbox test APK from one local production build.
 
-From the repository root, with the production build tools and debug key present,
-run this command with a fresh output directory outside the production tree.
+From the repository root, with the production build tools present, run this command with a fresh output directory outside the production tree.
 
     python3 apps/android-native/tests/build_inbox_demo.py --production artifacts/native-android-b19 --output artifacts/native-android-b20/checks/delivery/component/demo
 
@@ -25,12 +24,15 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[3]
 TESTS = ROOT / "apps/android-native/tests"
+sys.path.insert(0, str(ROOT / "tools/native-android-build"))
+from build import development_key  # noqa: E402
 JAVA = "org.messengpui.nativeapp"
 PRODUCTION = "moe.saltcute.pigeon"
 ABIS = ("arm64-v8a", "x86_64")
@@ -116,8 +118,7 @@ def build(production, work, chat=False):
     platform = sdk / "platforms/android-35/android.jar"
     tools = sdk / "build-tools/35.0.0"
     aapt, d8, align, signer = (tools / tool for tool in ("aapt2", "d8", "zipalign", "apksigner"))
-    key = ROOT / ".cache/native-android/debug.keystore"
-    require(key.is_file(), "Run the local production build first to create the debug key")
+    key = development_key()
 
     def source(name):
         path = production / name

@@ -81,11 +81,16 @@ def signing(folder):
         return ["--ks", folder / "first.keystore", "--ks-key-alias", "androiddebugkey", "--ks-pass", f"file:{folder / 'first.password'}",
                 "--next-signer", "--ks", folder / "release.p12", "--ks-key-alias", "pigeon", "--ks-pass", f"file:{folder / 'password'}",
                 "--lineage", folder / "lineage", "--rotation-min-sdk-version", "28"]
+    return ["--ks", development_key(), "--ks-key-alias", "androiddebugkey", "--ks-pass", "pass:android", "--key-pass", "pass:android"]
+
+
+def development_key():
+    """The key of this checkout, made the first time it is needed."""
     key = ROOT / ".cache/native-android/debug.keystore"
     key.parent.mkdir(parents=True, exist_ok=True)
     if not key.exists():
         run("keytool", "-genkeypair", "-keystore", key, "-storepass", "android", "-keypass", "android", "-alias", "androiddebugkey", "-dname", "CN=Pigeon development build", "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000")
-    return ["--ks", key, "--ks-key-alias", "androiddebugkey", "--ks-pass", "pass:android", "--key-pass", "pass:android"]
+    return key
 
 
 def zip_add(archive, source, name):
