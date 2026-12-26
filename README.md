@@ -74,6 +74,18 @@ Make a short branch off `main`, one logical change per commit, each of which bui
 text, IDs, cookies or anything of Meta's into code, tests or issues. `crates/messenger-signal` is written without
 reading GPL or AGPL code; see [its record](crates/messenger-signal/CLEAN-ROOM.md) before changing it.
 
+### Design and motion
+
+Design decisions and animations follow the platforms' own guidelines: Google's
+[Material Design](https://m3.material.io), [accessibility](https://developer.android.com/guide/topics/ui/accessibility/apps)
+and [haptics](https://developer.android.com/develop/ui/views/haptics/haptics-principles) on Android, and Apple's
+[Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines) on iOS. In short:
+
+- Motion has a purpose, is quick, and never makes anyone wait. Small things take 50–200 ms.
+- With animations turned off everything still works, and motion or colour is never the only sign of something.
+- Every gesture has a plain button that does the same, at least 48 dp (Android) or 44 pt (iOS) in size.
+- Text has a contrast of at least 4.5:1 in light, dark and every chat theme, and follows the system's text size.
+
 ## License
 
 [AGPL-3.0-or-later](LICENSE), except `crates/messenger-e2ee/src/tokens.rs`, whose tables come from
