@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline Android native build: Rust JNI + Android Views, no Gradle or WebView."""
+"""Offline Android build: Rust through JNI and Android Views, without Gradle."""
 import argparse
 import hashlib
 import json
@@ -193,7 +193,7 @@ def main():
         "git_head": git("rev-parse", "HEAD"),
         "sdk": str(sdk), "ndk": str(ndk), "build_tools": args.build_tools, "platform": args.platform,
         "libraries": native, "apk": None if apk is None else {"path": str(apk.relative_to(ROOT)), "sha256": digest(apk), "bytes": apk.stat().st_size},
-        "architecture": "Android Views and Rust through JNI, with account-scoped inbox sync and opt-in sending",
+        "architecture": "Android Views and Rust through JNI, with account-scoped inbox sync and sending",
     }
     if args.skip_native:
         metadata["reused_native"] = True
