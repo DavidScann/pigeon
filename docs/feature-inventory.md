@@ -189,7 +189,7 @@ Encrypted and unencrypted chats differ often; “plain” below means unencrypte
 | Leave group | **yes** | `ChatDetails.java:191` | live |
 | Make or remove admins | **partly**: plain groups; roles show once the server resends them | `ChatManager.java`, `gateway/admin.rs` | live, facts |
 | Approve people who ask to join | **partly**: an admin sees and switches the setting; no list of requests | `ChatDetails.java`, `gateway/admin.rs` | live, facts |
-| Invite link and QR code for a group | **partly**: shown, copied, shared and drawn as a code; a link joins its group after a question; an admin can reset it (task 427, not tried live); not created | `InviteLink.java`, `JoinFlow.java`, `QrCode.java` | live, facts |
+| Invite link and QR code for a group | **partly**: shown, copied, shared and drawn as a code; a link joins its group after a question; an admin can reset it (not tried live); not created | `InviteLink.java`, `JoinFlow.java`, `QrCode.java` | live, facts |
 | Send messages in encrypted groups | **yes**: tried only on synthetic data | `NativeSendBar.java:33` | live |
 | Mute @mention and reply notifications separately † | **yes**: a muted group can still tell of them; not of @everyone | `NotificationPlanner.java`, `inbox_notify.rs` | live |
 | Communities and channels | **no** | ref “Suggested channel” | facts, owner |
@@ -235,7 +235,7 @@ Encrypted and unencrypted chats differ often; “plain” below means unencrypte
 | Secure storage and chat restore | **partly**: restore with the PIN works, with photos and stickers (seen live December 25); this app does not turn storage on, change the PIN or use a 40-character code | `RestoreScreen.java`, `web_connector/restore.rs` | owner, live |
 | App lock | **yes** | `AppLock.java`, `LockGate.java` | — |
 | Data saver | **yes**: on metered networks pictures load on a tap | `DataSaver.java` | live |
-| Language choice | **partly**: English text only; logged-out language sheet | `MainActivity.java:87` | owner |
+| Language choice | **partly**: English text only | — | owner |
 | Name and profile picture shown in Settings | **yes** | `SettingsScreen.java:19` | — |
 | Your QR code and message link | **yes**: made from the saved username or account number | `OwnLink.java` | facts |
 | Change name, photo or avatar † | **no** | ref “Create avatar audio message” | facts |
@@ -245,7 +245,7 @@ Encrypted and unencrypted chats differ often; “plain” below means unencrypte
 | Feature | State here | Proof | Needs |
 | --- | --- | --- | --- |
 | Sign in, including checkpoints | **yes**: Facebook's own web page | `WebSessionLoginActivity.java:40` | — |
-| Create account and recover password | **partly**: screens stop at an offline boundary | `MainActivity.java:607` | owner |
+| Create account and recover password | **partly**: on Facebook's own web page | `WebSessionLoginActivity.java` | owner |
 | Switch between accounts | **no** | ref “Switch accounts” | owner |
 | Log out | **yes** | `SettingsRows.java:115` | — |
 | Upload or sync phone contacts | **no** | ref “Upload contacts” | facts, owner |
