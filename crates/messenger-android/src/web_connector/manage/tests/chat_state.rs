@@ -258,7 +258,7 @@ fn only_an_admin_changes_roles_of_someone_still_listed() {
         contact_id: 8,
         nickname: Some(String::new()),
         is_admin: false,
-        delivered_watermark_ms: None,
+        read_watermark_ms: None, delivered_watermark_ms: None,
     })]);
     assert_eq!(f.state(request), "sent");
     f.observe(&[role(GROUP, 8, false)]);

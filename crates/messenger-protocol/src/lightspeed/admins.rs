@@ -120,6 +120,7 @@ mod tests {
             contact_id,
             nickname: nickname.map(Into::into),
             is_admin,
+            read_watermark_ms: None,
             delivered_watermark_ms: None,
         })
     }

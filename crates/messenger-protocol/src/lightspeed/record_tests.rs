@@ -1081,6 +1081,9 @@ fn delivery_positions_come_as_a_row_of_their_own_and_with_a_participant() {
     };
     let rows = [(0, int(THREAD)), (1, int(PEER)), (4, int(T0))];
     assert_eq!(joined(row(7, &rows)).delivered_watermark_ms, Some(T0));
+    assert_eq!(joined(row(7, &rows)).read_watermark_ms, None);
+    let both = joined(row(7, &[(0, int(THREAD)), (1, int(PEER)), (2, int(T0 - 5)), (3, int(T0 + 9)), (4, int(T0))]));
+    assert_eq!((both.read_watermark_ms, both.delivered_watermark_ms), (Some(T0 - 5), Some(T0)));
     assert_eq!(joined(vec![int(THREAD), int(PEER)]).delivered_watermark_ms, None);
     // Something else in that place still adds the participant.
     let odd = joined(row(7, &[(0, int(THREAD)), (1, int(PEER)), (4, json!("synthetic"))]));

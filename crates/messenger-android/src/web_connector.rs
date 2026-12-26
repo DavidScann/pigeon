@@ -2285,7 +2285,7 @@ mod tests {
         let shared = Shared::new(false);
         let Record::Thread(group) = thread(17,2,"") else {unreachable!()};
         let joined = |id, watermark| Record::ParticipantAdded(ThreadParticipant { thread_key: 17, contact_id: id,
-            nickname: None, is_admin: false, delivered_watermark_ms: watermark });
+            nickname: None, is_admin: false, read_watermark_ms: None, delivered_watermark_ms: watermark });
         let (threads,_) = map_records(&[Record::Thread(group)]);
         let message = |id: &str, at| InboxMessage { id: id.into(), thread_id: "17".into(), sender_id: "7".into(),
             body: "synthetic".into(), timestamp_ms: at };
@@ -2303,6 +2303,28 @@ mod tests {
         shared.plain_activity(&mut store,"7",&[receipt(10,Some(200))]);
         assert!(state(&store,"b") && !state(&store,"c"));
         assert_eq!(lock(&shared.status).changes,2);
+        assert!(lock(&shared.outgoing).is_empty());
+        drop(store);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn member_rows_of_a_group_say_who_read_it_while_we_were_away() {
+        let path = std::env::temp_dir().join(format!("messengpui-member-reads-{}",rand::random::<u64>()));
+        std::fs::create_dir(&path).unwrap();
+        let mut store = InboxStore::open(&path.join("db"),"7").unwrap();
+        let shared = Shared::new(false);
+        let (threads,_) = map_records(&[thread(17,2,"")]);
+        let message = |id: &str, at| InboxMessage { id: id.into(), thread_id: "17".into(), sender_id: "7".into(),
+            body: "synthetic".into(), timestamp_ms: at };
+        persist(&mut store,"7",&threads,&[message("a",100), message("b",200)],&mut 0).unwrap();
+        let joined = |id, read, received| Record::ParticipantAdded(ThreadParticipant { thread_key: 17, contact_id: id,
+            nickname: None, is_admin: false, read_watermark_ms: read, delivered_watermark_ms: received });
+        let rows = [joined(7, Some(900), Some(900)), joined(9, Some(100), Some(200)), joined(10, None, Some(200))];
+        persist_metadata(&mut store,"7",&map_directory(&rows),&[]).unwrap();
+        shared.plain_activity(&mut store,"7",&rows);
+        let state = |id: &str| { let d = store.message_detail(id).unwrap(); (d.delivered, d.seen) };
+        assert_eq!((state("a"), state("b")), ((true, true), (true, false)), "our own position counts for nothing");
         assert!(lock(&shared.outgoing).is_empty());
         drop(store);
         std::fs::remove_dir_all(path).unwrap();
@@ -2360,13 +2382,13 @@ mod tests {
 
     fn participant(thread: i64, id: i64) -> Record {
         Record::ParticipantAdded(ThreadParticipant { thread_key: thread, contact_id: id,
-            nickname: None, is_admin: false , delivered_watermark_ms: None})
+            nickname: None, is_admin: false , read_watermark_ms: None, delivered_watermark_ms: None})
     }
 
     #[test]
     fn a_full_participant_row_sets_or_clears_the_nickname_after_adding() {
         let row = |nickname: Option<&str>| Record::ParticipantAdded(ThreadParticipant {
-            thread_key: 42, contact_id: 7, nickname: nickname.map(Into::into), is_admin: false , delivered_watermark_ms: None});
+            thread_key: 42, contact_id: 7, nickname: nickname.map(Into::into), is_admin: false , read_watermark_ms: None, delivered_watermark_ms: None});
         let add = ParticipantChange::Add { thread_id: "42".into(), contact_id: "7".into() };
         let named = |name: Option<&str>| ParticipantChange::Nickname {
             thread_id: "42".into(), contact_id: "7".into(), name: name.map(Into::into) };

@@ -625,7 +625,7 @@ fn the_servers_rows_confirm_the_matching_command_only() {
             thread_key,
             contact_id,
             nickname: None,
-            is_admin: false, delivered_watermark_ms: None,
+            is_admin: false, read_watermark_ms: None, delivered_watermark_ms: None,
         })
     };
     let removed = |contact_id| Record::ParticipantRemoved {
@@ -1001,7 +1001,7 @@ fn only_a_full_row_with_that_name_confirms_a_nickname() {
             thread_key: GROUP,
             contact_id,
             nickname: nickname.map(Into::into),
-            is_admin: false, delivered_watermark_ms: None,
+            is_admin: false, read_watermark_ms: None, delivered_watermark_ms: None,
         })
     };
     for (value, shown) in [("Sammy", Some("Sammy")), ("", Some(""))] {

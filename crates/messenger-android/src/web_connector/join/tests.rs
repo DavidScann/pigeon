@@ -122,7 +122,7 @@ fn added(thread_key: i64, contact_id: i64) -> Record {
         contact_id,
         nickname: None,
         is_admin: false,
-        delivered_watermark_ms: None,
+        read_watermark_ms: None, delivered_watermark_ms: None,
     })
 }
 

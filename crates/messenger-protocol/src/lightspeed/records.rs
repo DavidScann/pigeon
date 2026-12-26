@@ -46,7 +46,7 @@
 //! | `verifyContactRowExists` | [`Contact`] | 0 ID, 2 picture, 3 name |
 //! | `deleteThenInsertContact` | [`Contact`] | 0 ID, 2 picture, 5 large picture, 9 name, 43 username (tail) |
 //! | `upsertTheme` | [`ThemeRow`] | 0 theme ID, 2 fallback color, 3 reverse radial, 8 background address; a row without an ID stays unhandled |
-//! | `addParticipantIdToGroupThread` | [`ThreadParticipant`] | 0 thread, 1 contact, 4 delivered watermark (tail), 5 nickname (tail), 6 admin flag (tail) |
+//! | `addParticipantIdToGroupThread` | [`ThreadParticipant`] | 0 thread, 1 contact, 2 read watermark (tail), 4 delivered watermark (tail), 5 nickname (tail), 6 admin flag (tail) |
 //! | `removeParticipantFromThread` | `ParticipantRemoved` | 0 thread, 1 contact |
 //! | `removeAllParticipantsForThread` | `ParticipantsCleared` | 0 thread |
 //! | `upsertReaction` | [`ReactionUpdate`] | 0 thread, 1 time, 2 message, 3 actor, 4 emoji |
@@ -624,6 +624,8 @@ pub struct ThreadParticipant {
     /// Empty when this person has no nickname in the thread; `None` when the row did not say.
     pub nickname: Option<String>,
     pub is_admin: bool,
+    /// This person has read up to this time.
+    pub read_watermark_ms: Option<i64>,
     /// Messages up to this time have reached one of this person's devices.
     pub delivered_watermark_ms: Option<i64>,
 }
@@ -1177,6 +1179,7 @@ impl Record {
                     nickname: a.opt_string(5)?.or_else(|| (values.len() > 5).then(String::new)),
                     is_admin: a.flag(6)?,
                     // A column we only read for a mark never costs us the membership row.
+                    read_watermark_ms: a.opt_i64(2).unwrap_or(None),
                     delivered_watermark_ms: a.opt_i64(4).unwrap_or(None),
                 })
             }

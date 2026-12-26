@@ -407,7 +407,11 @@ impl Shared {
                     }
                 }
                 Record::DeliveryReceipt(r) => delivered.extend(delivery(r.thread_key, r.contact_id, r.delivered_watermark_ms)),
-                Record::ParticipantAdded(p) => delivered.extend(delivery(p.thread_key, p.contact_id, p.delivered_watermark_ms)),
+                // The member rows of a chat say how far each has read and received: what came while we were away.
+                Record::ParticipantAdded(p) => {
+                    group_reads.extend(delivery(p.thread_key, p.contact_id, p.read_watermark_ms));
+                    delivered.extend(delivery(p.thread_key, p.contact_id, p.delivered_watermark_ms));
+                }
                 _ => {}
             }
         }
