@@ -823,7 +823,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         }
         TextView circle = (TextView) row.getChildAt(0);
         InitialDrawable.fill(circle, member.id, member.shown());
-        avatar.accept(circle, member.id);
+        avatar.accept(circle, NativeInboxAdapter.PERSON + member.id);
         LinearLayout names = (LinearLayout) row.getChildAt(1);
         ((TextView) names.getChildAt(0)).setText(shown(member));
         // The real name stays readable under a nickname, and who runs a plain group is said there.

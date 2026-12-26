@@ -10,13 +10,13 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * One person's page, full screen. {@link PersonPage} decides what is there. Nothing is fetched: the name and
- * the groups are what is saved here, and Facebook opens only on a tap of "View profile".
+ * One person's page, full screen. {@link PersonPage} decides what is there. Only the picture may be
+ * fetched: the name and the groups are what is saved here, and Facebook opens only on a tap of "View profile".
  */
 final class PersonScreen {
     /** What the page borrows from the chat. Called on the main thread. */
     interface Host {
-        /** Paints the saved picture, if there is one. Never asks the server for it. */
+        /** Paints their picture, if there is one. */
         void picture(TextView view, String id);
         /** Opens a chat, closing what is above it. */
         void openChat(String thread);

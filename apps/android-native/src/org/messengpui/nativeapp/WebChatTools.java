@@ -1677,7 +1677,7 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     private final class PersonHost implements PersonScreen.Host {
-        public void picture(TextView view, String id) { media.savedAvatar(view, id); }
+        public void picture(TextView view, String id) { media.avatar(view, NativeInboxAdapter.PERSON + id); }
         public void openChat(String thread) { if (!disposed) jumpTo(thread); }
         public void call(String thread, boolean video) { if (!disposed) WebChatTools.this.call(thread, video); }
         public void newGroup(String id, String name) {

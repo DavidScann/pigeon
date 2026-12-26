@@ -263,7 +263,7 @@ final class PeopleScreen {
                 if (button != null) button.setContentDescription(buttonLabel() + " " + now.shown());
             }
             person = now;
-            picture.accept(circle, now.id);
+            picture.accept(circle, NativeInboxAdapter.PERSON + now.id);
         }
 
         @Override public CharSequence getAccessibilityClassName() {
