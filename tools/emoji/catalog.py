@@ -68,7 +68,7 @@ def main():
         f" * Every emoji of Unicode {version}, by section and in Unicode's order: pure data, so a host test can check it.",
         " * Made by tools/emoji/catalog.py from Unicode's emoji-test.txt and the English annotations of CLDR; do not edit.",
         " *",
-        " * <p>Data copyright © 1991-2025 Unicode, Inc., under the Unicode License v3 (https://www.unicode.org/license.txt).",
+        " * <p>Data copyright © 1991-2025 Unicode, Inc., under the Unicode License v3 (see THIRD-PARTY-NOTICES.txt).",
         " */",
         "final class EmojiCatalog {",
         "    private EmojiCatalog() { }", "",

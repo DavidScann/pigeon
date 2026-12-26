@@ -14,7 +14,7 @@ General Public License as published by the Free Software Foundation, either vers
 | `crates/messenger-history/src/copies.rs`, `crates/messenger-history/src/enrol.rs` | Written by following [mautrix/meta](https://github.com/mautrix/meta), copyright (C) Tulir Asokan and the other mautrix-meta authors | AGPL-3.0-or-later |
 | `crates/messenger-e2ee/src/tokens.rs` | Tables from [whatsmeow](https://github.com/tulir/whatsmeow), copyright Tulir Asokan and contributors | [MPL-2.0](crates/messenger-e2ee/LICENSE-MPL-2.0) |
 | `crates/messenger-history/src/pin.rs` | Written by following [bytemare/opaque](https://github.com/bytemare/opaque) and its `voprf` and `cryptotools`, copyright (c) 2020 Bytemare | [MIT](crates/messenger-history/LICENSE-MIT-opaque) |
-| The names in `EmojiCatalog.java` | Unicode CLDR, copyright (C) Unicode, Inc. | [Unicode License v3](https://www.unicode.org/license.txt) |
+| The emoji and their names in `EmojiCatalog.java` | Unicode's emoji-test.txt and CLDR annotations, copyright © 1991-2025 Unicode, Inc. | [Unicode License v3](THIRD-PARTY-NOTICES.txt) |
 
 The libraries built into the app, with their notices and licenses, are in
 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). Pass that file on together with the app.
