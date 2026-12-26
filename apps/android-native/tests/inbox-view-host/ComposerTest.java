@@ -686,16 +686,15 @@ public final class ComposerTest {
         c.voice.clear();
         touch(mic, android.view.MotionEvent.ACTION_DOWN, 0, 0);
         check(mic.runDelayed() && c.voice.equals(java.util.Arrays.asList("hold 100")), "held past the delay");
-        check(hint.getVisibility() == View.VISIBLE && hint.getText().toString().startsWith("Slide left to cancel, up to lock"),
-                "how it goes on: " + hint.getText());
+        check(hint.getVisibility() == View.GONE, "the bar says how it goes on, and the chat does not move");
         check(c.record().shows.equals("held") && c.entry.getAlpha() == 0, "the bar lies over the box");
         c.bar.voiceHeard(.5f, "0:03");
         check(c.record().heard == 1 && c.record().clock.equals("0:03"), "the sound and the time go on");
         touch(mic, android.view.MotionEvent.ACTION_MOVE, -200, 0);
-        check(hint.getText().toString().contains("Release to cancel") && c.record().leaving, "slid away");
+        check(hint.getText().toString().isEmpty() && c.record().leaving, "slid away");
         touch(mic, android.view.MotionEvent.ACTION_UP, -200, 0);
         check(c.voice.equals(java.util.Arrays.asList("hold 100", "discard"))
-                && hint.getText().toString().equals("Recording deleted") && c.sender.sent.isEmpty()
+                && View.announced.remove("Recording deleted") && c.sender.sent.isEmpty()
                 && !c.record().showing() && c.entry.getAlpha() == 1, "nothing kept, and the box is back");
 
         c.voice.clear();
@@ -737,7 +736,7 @@ public final class ComposerTest {
         mic.runDelayed();
         touch(mic, android.view.MotionEvent.ACTION_CANCEL, 0, 0);
         check(c.voice.equals(java.util.Arrays.asList("hold 100", "discard"))
-                && hint.getText().toString().equals("Recording deleted"), "a lost touch, not a release");
+                && View.announced.remove("Recording deleted"), "a lost touch, not a release");
 
         // Leaving the chat or the screen before the delay: the timer starts nothing.
         for (boolean away : new boolean[] {false, true}) {

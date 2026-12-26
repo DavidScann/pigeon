@@ -58,8 +58,9 @@ def main():
         javac = ("javac", "--release", "8", "-Xlint:-options", "-encoding", "UTF-8",
                  "-classpath", android, "-d")
         # Catch Android API mismatches independently of the host doubles.
-        # These two only the drawn recording bar needs, which has a double.
-        run(*javac, api, *production, source / "ChatHeaderIcon.java", source / "VoiceRecorder.java")
+        # These three only the drawn recording bar needs, which has a double.
+        run(*javac, api, *production, source / "ChatHeaderIcon.java", source / "VoiceRecorder.java",
+            source / "PageMotion.java")
 
         doubles = sorted((host / "android").rglob("*.java"))
         for relative, content in SHIMS.items():

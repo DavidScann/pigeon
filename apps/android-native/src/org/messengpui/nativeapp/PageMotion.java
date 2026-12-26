@@ -30,7 +30,8 @@ final class PageMotion {
      * Material 3's curves: what moves on the screen, what comes in, which is nearly there after a few frames, and
      * what leaves. Its times for small parts are 50 to 200 ms, and nothing here is longer but a whole page.
      */
-    private static final Interpolator SETTLE = new PathInterpolator(0.2f, 0, 0, 1),
+    /** Material's curves: for what stays on the screen, what comes and what goes. */
+    static final Interpolator SETTLE = new PathInterpolator(0.2f, 0, 0, 1),
             ENTER = new PathInterpolator(0.05f, 0.7f, 0.1f, 1), LEAVE = new PathInterpolator(0.3f, 0, 1, 1);
 
     private PageMotion() {}

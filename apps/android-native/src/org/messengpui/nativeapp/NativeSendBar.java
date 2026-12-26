@@ -355,7 +355,7 @@ final class NativeSendBar {
             input.setOnClickListener(v -> { if (panel.open()) panel.toKeyboard(); });
         }
         if (features != null) {
-            record = new RecordBar(context, palette, density, new RecordBar.Control() {
+            record = new RecordBar(context, palette, density, entry, new RecordBar.Control() {
                 @Override public void discard() { features.voiceDiscard(); }
                 @Override public void stop() { features.voiceStop(); }
                 @Override public void play() { features.voicePlay(); }
@@ -384,15 +384,19 @@ final class NativeSendBar {
                 button.setPressed(false);
                 button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                 hideSoftInput();
-                record.locked();
+                record.locked(pressedX);
             }
             @Override public void finish() {
                 holdHint.setVisibility(View.GONE);
+                record.ends(RecordBar.SENT);
                 features.voiceSend();
             }
             @Override public void discard(boolean tooShort) {
+                record.ends(RecordBar.DELETED);
                 features.voiceDiscard();
-                flash(tooShort ? "Hold longer to record, or tap" : "Recording deleted");
+                if (tooShort) flash("Hold longer to record, or tap");
+                // Seen falling into the bin, so only said.
+                else root.announceForAccessibility("Recording deleted");
             }
         }, dp(96), dp(72));
         holdTimer = () -> { hold.held(System.nanoTime() / 1_000_000L); showHold(); };
@@ -517,12 +521,7 @@ final class NativeSendBar {
 
     private void showHold() {
         if (!hold.holding()) return;
-        holdHint.removeCallbacks(hideHint);
-        String words = hold.leaving() ? "Release to cancel recording"
-                : (mic.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? "Slide right" : "Slide left") + " to cancel, up to lock. Release to send.";
-        if (!words.contentEquals(holdHint.getText())) holdHint.setText(words);
         record.slid(hold.sideways(), hold.upwards(), hold.leaving());
-        holdHint.setVisibility(View.VISIBLE);
     }
 
     /** Says for a moment why nothing was kept. */
@@ -746,7 +745,6 @@ final class NativeSendBar {
         if (mic == null) return;
         if (isRecording && !was) {
             closePanel();
-            entry.setAlpha(0);
             entry.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             // The panel is closed, so the bar comes to lie right over the row above it.
             int tall = Math.max(entry.getHeight(), dp(64));
@@ -757,7 +755,7 @@ final class NativeSendBar {
             if (hold.holding()) record.held(pressedX, pressedY);
             else {
                 hideSoftInput();
-                record.locked();
+                record.locked(mic);
             }
         } else if (!isRecording) {
             if (hold.holding()) {
@@ -765,7 +763,6 @@ final class NativeSendBar {
                 holdHint.setVisibility(View.GONE);
             }
             record.hide();
-            entry.setAlpha(1);
             entry.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         }
         refreshMic();
