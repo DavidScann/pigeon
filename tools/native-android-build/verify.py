@@ -121,6 +121,7 @@ def verify(directory, abi, head, sources, digest):
         certs[first] = found[0]
     version = shipped_version()
     refuse_other_keys(version, certs)
+    require("reused_native" not in metadata, "The library was not built with this APK")
     run(tools / "zipalign", "-c", "-P", "16", "4", apk)
     badging = run(tools / "aapt2", "dump", "badging", apk).splitlines()
     require(badging[0].startswith("package: name='moe.saltcute.pigeon' ") and "compileSdkVersion='35'" in badging[0],

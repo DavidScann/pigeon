@@ -195,6 +195,8 @@ def main():
         "libraries": native, "apk": None if apk is None else {"path": str(apk.relative_to(ROOT)), "sha256": digest(apk), "bytes": apk.stat().st_size},
         "architecture": "Android Views and Rust through JNI, with account-scoped inbox sync and opt-in sending",
     }
+    if args.skip_native:
+        metadata["reused_native"] = True
     if args.shape_recorder:
         metadata["shape_recorder"] = True
     (output / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n")
