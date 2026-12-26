@@ -10,7 +10,7 @@ import subprocess
 import zipfile
 from pathlib import Path
 
-from build import ROOT, source_identity
+from build import ROOT, shipped_version, source_identity, version_code
 
 
 def require(condition, message):
@@ -104,10 +104,12 @@ def verify(directory, abi, head, sources, digest):
     shown = run(tools / "apksigner", "verify", "--min-sdk-version", "28", "--print-certs", apk)
     certs = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$", shown, re.MULTILINE)
     require(len(certs) == 1, "Expected a single signer")
+    version = shipped_version()
     run(tools / "zipalign", "-c", "-P", "16", "4", apk)
     badging = run(tools / "aapt2", "dump", "badging", apk).splitlines()
     require(badging[0].startswith("package: name='moe.saltcute.pigeon' ") and "compileSdkVersion='35'" in badging[0],
             "Unexpected application or compile SDK")
+    require(f" versionCode='{version_code()}' versionName='{version}' " in badging[0], "Unexpected version")
     manifest = run(tools / "aapt2", "dump", "xmltree", "--file", "AndroidManifest.xml", apk)
     require(exported_components(manifest) == EXPORTED, "Unexpected exported component")
     require(":autoVerify" not in manifest, "Links must not be claimed as verified")
@@ -133,7 +135,7 @@ def verify(directory, abi, head, sources, digest):
         dex = archive.read("classes.dex")
         require(b"ChatFixtureActivity" not in dex and b"InboxSeed" not in dex, "Test activity in production")
     return dict(path=str(apk.resolve().relative_to(ROOT)), apk_sha256=sha(data), apk_bytes=len(data),
-                cert_sha256=certs[0], library_sha256=sha(library), dex_sha256=sha(dex), git_head=head,
+                cert_sha256=certs[0], version=version, library_sha256=sha(library), dex_sha256=sha(dex), git_head=head,
                 source_sha256=digest, signed_zip_alignment=True, library_offset=offset, native_16k=True,
                 load_segments=segments, badging=[badging[0], *required])
 
