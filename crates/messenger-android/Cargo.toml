@@ -22,7 +22,6 @@ zeroize = "=1.9.2"
 
 [dev-dependencies]
 base64 = "=0.22.1"
-flate2 = "1.1"
 
 # Optional host JNI exposes the same boundary to the real Java/JVM regression harness.
 [features]

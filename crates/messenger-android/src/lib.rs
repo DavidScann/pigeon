@@ -15,11 +15,6 @@ mod inbox_jni;
 mod inbox_reader;
 mod inbox_notify;
 mod call_target;
-#[cfg(any(target_os = "android", feature = "host-jni"))]
-mod inbox_writer;
-mod authentication;
-mod session;
-pub mod incoming_message;
 mod web_connector;
 mod e2ee_store;
 #[cfg(any(target_os = "android", feature = "host-jni", test))]
@@ -31,9 +26,6 @@ mod e2ee_connector;
 pub mod app_bridge;
 mod e2ee_group_lines;
 mod e2ee_poll_votes;
-
-/// Compatibility exports of shared protocol code, independent of local JSON/JNI commands.
-pub use messenger_protocol::{auth_codec, auth_form, auth_request};
 
 use messenger_core::{ChatStore, CoreError, MAX_MESSAGE_CHARS};
 use serde::{Deserialize, Serialize};
@@ -238,51 +230,13 @@ pub fn dispatch(snapshot: &str, action: &str) -> String {
     }
 }
 
-#[cfg(any(target_os = "android", feature = "host-jni"))]
-mod candidate_jni {
-    use jni::{
-        JNIEnv,
-        objects::{JByteArray, JClass, JString},
-        sys::{JNI_FALSE, JNI_TRUE, jboolean},
-    };
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-    use zeroize::Zeroizing;
-
-    /// The host recovery test needs the same local check as Android. Login and
-    /// access to the native candidate registry remain Android-only JNI calls.
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCore_authValidateCandidate(
-        mut env: JNIEnv<'_>,
-        _class: JClass<'_>,
-        account: JString<'_>,
-        bytes: JByteArray<'_>,
-    ) -> jboolean {
-        let valid = catch_unwind(AssertUnwindSafe(|| {
-            if account.is_null() || bytes.is_null()
-                || !env.get_array_length(&bytes)
-                    .is_ok_and(|len| len > 0 && len as usize <= super::session::MAX_BYTES)
-            {
-                return false;
-            }
-            let Ok(account) = env.get_string(&account) else { return false };
-            let account: String = account.into();
-            let Ok(bytes) = env.convert_byte_array(&bytes).map(Zeroizing::new) else { return false };
-            super::session::validate(&account, &bytes)
-        }));
-        match valid {
-            Ok(true) => JNI_TRUE,
-            _ => JNI_FALSE,
-        }
-    }
-}
-
 #[cfg(target_os = "android")]
 mod android {
     use serde_json::json;
     use jni::{
         JNIEnv,
         objects::{JClass, JString},
-        sys::{jboolean, jbyteArray, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE},
+        sys::{jboolean, jlong, jstring, JNI_FALSE, JNI_TRUE},
     };
     use std::{
         panic::{AssertUnwindSafe, catch_unwind},
@@ -296,53 +250,6 @@ mod android {
 
     fn output_text(env: &mut JNIEnv<'_>, output: String) -> jstring {
         match env.new_string(output) { Ok(value) => value.into_raw(), Err(_) => ptr::null_mut() }
-    }
-
-    /// Bounded blocking authentication transport. Java owns background/lifecycle delivery policy.
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCore_authLogin(
-        mut env: JNIEnv<'_>, _class: JClass<'_>, identifier: JString<'_>, password: JString<'_>, configuration_path: JString<'_>,
-    ) -> jstring {
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let identifier = zeroize::Zeroizing::new(input_text(&mut env, identifier).map_err(|_| ())?);
-            let password = zeroize::Zeroizing::new(input_text(&mut env, password).map_err(|_| ())?);
-            let path = input_text(&mut env, configuration_path).map_err(|_| ())?;
-            Ok::<_, ()>(super::authentication::login(&identifier, &password, std::path::Path::new(&path)))
-        }));
-        let output = match result { Ok(Ok(value)) => value, _ => super::authentication::Outcome::RequestFailed.json() };
-        output_text(&mut env, output)
-    }
-
-    /// V2 returns only [version, fixed status, opaque single-use candidate handle].
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCore_authPrepareLogin(
-        mut env: JNIEnv<'_>, _class:JClass<'_>,identifier:JString<'_>,password:JString<'_>,path:JString<'_>,user_agent:JString<'_>,
-    )->jlongArray {
-        use super::authentication::Outcome;
-        let outcome=catch_unwind(AssertUnwindSafe(|| {
-            let id=zeroize::Zeroizing::new(input_text(&mut env,identifier).map_err(|_|())?);
-            let password=zeroize::Zeroizing::new(input_text(&mut env,password).map_err(|_|())?);
-            let path=input_text(&mut env,path).map_err(|_|())?;
-            let user_agent=input_text(&mut env,user_agent).map_err(|_|())?;
-            Ok::<_,()>(super::authentication::prepare_login_with_user_agent(&id,&password,std::path::Path::new(&path),&user_agent))
-        }));
-        let (status,handle)=match outcome {Ok(Ok(Outcome::Candidate(id)))=>(0,id),Ok(Ok(Outcome::MissingConfiguration))=>(1,0),Ok(Ok(Outcome::InvalidConfiguration))=>(2,0),Ok(Ok(Outcome::InvalidInput))=>(3,0),Ok(Ok(Outcome::ServerRejected))=>(5,0),Ok(Ok(Outcome::UnsupportedChallenge))=>(6,0),Ok(Ok(Outcome::UnvalidatedResponse))=>(7,0),_=>(4,0)};
-        let array=env.new_long_array(3).ok();
-        match array {Some(array) if env.set_long_array_region(&array,0,&[2,status,handle as jlong]).is_ok()=>array.into_raw(),_=>{if handle!=0{super::session::discard(handle);}ptr::null_mut()}}
-    }
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCore_authCandidateAccount(mut env:JNIEnv<'_>,_class:JClass<'_>,handle:jlong)->jstring {
-        let account=catch_unwind(AssertUnwindSafe(||u64::try_from(handle).ok().and_then(super::session::account_for)));
-        match account {Ok(Some(value))=>output_text(&mut env,value.to_string()),_=>ptr::null_mut()}
-    }
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCore_authTakeCandidate(env:JNIEnv<'_>,_class:JClass<'_>,handle:jlong)->jbyteArray {
-        let candidate=catch_unwind(AssertUnwindSafe(||u64::try_from(handle).ok().and_then(super::session::take)));
-        match candidate {Ok(Some(value))=>env.byte_array_from_slice(&value.bytes).map(|v|v.into_raw()).unwrap_or(ptr::null_mut()),_=>ptr::null_mut()}
-    }
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCore_authDiscardCandidate(_env:JNIEnv<'_>,_class:JClass<'_>,handle:jlong)->jboolean {
-        match catch_unwind(AssertUnwindSafe(||u64::try_from(handle).ok().is_some_and(super::session::discard))){Ok(true)=>JNI_TRUE,_=>JNI_FALSE}
     }
 
     /// Legacy snapshot-in/snapshot-out contract retained for compatibility; this JNI call owns no handle.

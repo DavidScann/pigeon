@@ -9,10 +9,6 @@ run this command with a fresh output directory outside the production tree.
 The result is OUTPUT/inbox-demo.apk. Choose Chats → Open local inbox and enter
 demo. The first thread is Riverside Night Market. On builds with message search,
 coffee returns 50 + 8 messages and lantern opens a history of 50 + 11 messages.
-Add --packets for the separate Packet test package. It starts empty. Use Apply
-partial packet, Retry full packet and Replay packet in order. Open Chats → Open
-local inbox → 7 → Open at any time to inspect the result. Search for lighthouse
-or picnic. Each launcher preserves its own inbox across restarts and updates.
 Use --chat for the signed-in layout with a synthetic database, a sender that
 always refuses and no network. Its permissions are for data saver, app lock, one
 made-up notification that a bubble can come from, and reading the emulator's own
@@ -20,8 +16,6 @@ gallery in the attach sheet. It accepts a single-ABI production build.
 The Menu tab under its chat list leads to Message requests, Archive, Spam and
 Settings, with made-up values; Dark mode works there, and Log out only asks and
 writes a log line.
-Use --updates for a separate Update test. Apply the same packet while reading
-the production inbox. The controls are compiled into the test launcher only.
 """
 
 import argparse
@@ -109,16 +103,10 @@ def check_offsets(apk, archive, abis=ABIS):
             print(f"{abi} signed library offset {offset}")
 
 
-def build(production, work, packets=False, updates=False, chat=False):
+def build(production, work, chat=False):
     if chat:
         package, label = "org.messengpui.chatfixture", "Offline chat test"
         launcher, fixture = "ChatFixtureActivity", "inbox_state_fixture"
-    elif updates:
-        package, label = "org.messengpui.updatedemo", "Update test"
-        launcher, fixture = "UpdateDemoActivity", "inbox_packet_fixture"
-    elif packets:
-        package, label = "org.messengpui.packetdemo", "Packet test"
-        launcher, fixture = "PacketDemoActivity", "inbox_packet_fixture"
     else:
         package, label = "org.messengpui.inboxdemo", "Inbox test"
         launcher, fixture = "InboxDemoActivity", "inbox_demo_fixture"
@@ -304,8 +292,6 @@ def build(production, work, packets=False, updates=False, chat=False):
     launcher_classes.mkdir()
     source_dir = TESTS / "inbox-device"
     sources = [source_dir / "InboxSeed.java", source_dir / f"{launcher}.java"]
-    if packets or updates:
-        sources.append(source_dir / "PacketDemo.java")
     run("javac", "-encoding", "UTF-8", "--release", "8", "-classpath",
         os.pathsep.join(map(str, [platform, production / "build/classes"])),
         "-d", launcher_classes, *sources)
@@ -349,10 +335,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--production", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--chat", action="store_true", help="Show the web inbox with an offline sender")
-    mode.add_argument("--packets", action="store_true", help="Build the offline packet test launcher")
-    mode.add_argument("--updates", action="store_true", help="Apply packets to an open inbox")
+    parser.add_argument("--chat", action="store_true", help="Show the web inbox with an offline sender")
     args = parser.parse_args()
     production = args.production.resolve(strict=True)
     output = args.output.resolve()
@@ -363,7 +346,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         os.environ.update(CARGO_NET_OFFLINE="true", RUSTUP_NO_UPDATE_CHECK="1", CARGO_BUILD_JOBS="2",
                           TMPDIR=temporary)
-        signed = build(production, Path(temporary), args.packets, args.updates, args.chat)
+        signed = build(production, Path(temporary), args.chat)
         result = output / signed.name
         os.link(signed, result)
         print(f"{result}  SHA-256 {sha(result.read_bytes())}")

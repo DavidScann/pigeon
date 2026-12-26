@@ -7,13 +7,6 @@ public final class NativeCore {
     public static native String dispatch(String snapshot, String action);
 
     /** Blocking login transport: call only on the login worker. Result contains no session authority. */
-    public static native String authLogin(String identifier, String password, String configurationPath);
-    // V2 native status/handle only. Candidate content is consumed by the private backend.
-    static native long[] authPrepareLogin(String identifier, String password, String configurationPath, String userAgent);
-    static native String authCandidateAccount(long handle);
-    static native byte[] authTakeCandidate(long handle);
-    static native boolean authDiscardCandidate(long handle);
-    static native boolean authValidateCandidate(String account, byte[] candidate);
 
     /** Opaque process-local session; its contents remain owned by Rust. */
     public static native String openSession(String snapshot);

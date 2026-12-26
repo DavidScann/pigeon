@@ -19,7 +19,7 @@ use super::{
     page::BootstrapPage,
     request::{FetchKind, HeaderNames, RequestBuildError, WebHost, browser_headers},
 };
-use crate::auth_form::encode_pairs;
+use crate::form::encode_pairs;
 
 /// Used when an operation names no caller class.
 pub const DEFAULT_CALLER_CLASS: &str = "RelayModern";

@@ -28,8 +28,7 @@ import org.json.JSONObject;
 
 /** Android Views shell. The local demo is a projection of the shared Rust ChatStore. */
 public final class MainActivity extends Activity {
-    /** The public repository. Empty until it is public: a private one answers "not found". */
-    private static final String SOURCE_CODE = "";
+    private static final String SOURCE_CODE = "https://github.com/DavidScann/pigeon";
     private static final int BLUE = Color.rgb(8, 102, 255);
     private static final int INK = Color.rgb(17, 17, 17), QUIET = Color.rgb(104, 106, 110);
     private static final String LOG_IN = "Log in with Facebook";
@@ -51,10 +50,7 @@ public final class MainActivity extends Activity {
     private FrameLayout loginRoot;
     private ScrollView loginScroller;
     private TextView loginSubmit;
-    private NativeLoginCoordinator loginCoordinator;
-    private long loginAttachment;
     private boolean loginResumed;
-    private AlertDialog loginResultDialog;
     private ListView chatRows;
     private NativeChatAdapters.Chats chatAdapter;
     private final NativeListViewport chatViewport=new NativeListViewport();
@@ -99,7 +95,6 @@ public final class MainActivity extends Activity {
             finish();
             return;
         }
-        loginCoordinator = NativeLoginSession.get(this);
         if (saved == null || !saved.containsKey("native.navigation.demo")) {
             if (demo) enterDemo(); else showLogin();
             return;
@@ -193,7 +188,6 @@ public final class MainActivity extends Activity {
 
     private void showLogin() {
         closeLocalInbox();
-        detachLogin();
         uiRequests.next();
         detachComposer();
         demo = false;
@@ -243,13 +237,12 @@ public final class MainActivity extends Activity {
         loginSubmit = loginButton(LOG_IN);
         loginSubmit.setOnClickListener(v -> submitLogin());
         TextView note = loginText("Pigeon does not see or store your credentials.", 38, quiet);
-        if (!SOURCE_CODE.isEmpty()) linkSource(note);
+        linkSource(note);
         View[] rows = {logo, name, about, loginSubmit, note};
         float logoTop = fullHeight * .24f, buttonTop = fullHeight - 400;
         float[] tops = {logoTop, logoTop + 316, logoTop + 500, buttonTop, buttonTop + 170};
         float[] heights = {276, 160, 64, 132, 110};
         for (int i = 0; i < rows.length; i++) place(loginRoot, rows[i], i == 0 ? 402 : 72, tops[i], i == 0 ? 276 : 936, heights[i]);
-        attachLogin();
         if (largeAuthText()) {
             prepareLargeAuthText(loginRoot);
             flowLargeAuthRows(loginRoot, rows, tops, heights, new float[]{0, 60, 24, 90, 40});
@@ -264,29 +257,10 @@ public final class MainActivity extends Activity {
     }
     /** Personal chats use Meta's web session; the password is typed on Meta's page, never here. */
     private void submitLogin() {
-        if(loginAttachment==0 || demo || !"login".equals(authRoute))return;
+        if(!loginResumed || demo || !"login".equals(authRoute))return;
         hideAuthKeyboard();
         // The status screen signs in first when no session is saved, then connects read-only.
         startActivity(new android.content.Intent(this, WebSessionStatusActivity.class));
-    }
-    private void attachLogin(){
-        if(loginCoordinator==null || loginSubmit==null || loginAttachment!=0 || !loginResumed || demo || !"login".equals(authRoute))return;
-        loginAttachment=loginCoordinator.attach((busy,result)->{
-            if(isDestroyed() || demo || !"login".equals(authRoute))return;
-            loginSubmit.setEnabled(!busy);loginSubmit.setAlpha(busy?.55f:1f);
-            loginSubmit.setText(busy?"Signing in…":LOG_IN);
-            loginSubmit.setContentDescription(busy?"Signing in":LOG_IN);
-            if(result!=null){
-                if(loginResultDialog!=null)loginResultDialog.dismiss();
-                loginResultDialog=new AlertDialog.Builder(MainActivity.this).setTitle("Sign in")
-                    .setMessage(result.message()).setPositiveButton("Close",null).show();
-            }
-        });
-    }
-    private void detachLogin(){
-        if(loginCoordinator!=null && loginAttachment!=0)loginCoordinator.detach(loginAttachment);
-        loginAttachment=0;
-        if(loginResultDialog!=null){loginResultDialog.dismiss();loginResultDialog=null;}
     }
     private void hideAuthKeyboard() {
         View focus = getCurrentFocus();
@@ -487,7 +461,6 @@ public final class MainActivity extends Activity {
     }
     private void enterDemo() {
         colorBars(false);
-        detachLogin();
         if (core == null) core = NativeCoreSession.get(this);
         navigateFromChats(CoreCommand.init(), () -> {
             demo = true;
@@ -501,7 +474,6 @@ public final class MainActivity extends Activity {
         loginResumed=false;
         if (inboxView != null) inboxView.flushDraft();
         dismissInboxPrompt();
-        detachLogin();
         setChatNavigationPending(true);
         uiRequests.next();
         if (core != null) core.flush(null);
@@ -511,11 +483,9 @@ public final class MainActivity extends Activity {
         super.onResume();
         loginResumed=true;
         if(resumedBefore && demo && inboxView == null)enterDemo();
-        if(!demo && "login".equals(authRoute))attachLogin();
         resumedBefore=true;
     }
     @Override protected void onDestroy() {
-        detachLogin();
         uiRequests.next();
         detachComposer();
         closeLocalInbox();
