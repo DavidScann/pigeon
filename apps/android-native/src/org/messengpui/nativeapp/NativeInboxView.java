@@ -71,6 +71,8 @@ final class NativeInboxView {
         default List<Stories.Person> stories() { return null; }
         /** Whether more of them is on its way for the first time. */
         default boolean storiesComing() { return false; }
+        /** The list is no longer in front: a tapped story that is still on its way does not open over what is. */
+        default void storiesLeft() {}
         /** Opens the note of a person of the row; the own one can be written there. */
         default void openNote(Stories.Person person, java.util.function.Consumer<String> message) {}
         /** Opens the stories of a person of the row, else their note, else their chat. */
@@ -3363,6 +3365,7 @@ final class NativeInboxView {
             for (NativeInbox.Message row : displayed.threads.rows)
                 if (features.activePerson(row.threadId)) active.add(row);
         }
+        if (!list) features.storiesLeft();
         List<Stories.Person> stories = list ? features.stories() : null;
         // One row or the other: that of stories has the active people in it too.
         activeRow.show(stories == null ? active : Collections.<NativeInbox.Message>emptyList());

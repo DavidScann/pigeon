@@ -51,6 +51,24 @@ public final class StoriesTest {
         check(order(all, minutes, 0).equals("DABC"), "someone with nothing up is there while active");
     }
 
+    /** The row of the last start. */
+    private static void kept() {
+        List<Stories.Person> all = Stories.people(new String[] {"8\tMe\t0\t1", "1\tAn\t1\t0", "3\tCy\t1\t0"});
+        all.get(0).own = true;
+        all.get(1).thread = "e2ee";
+        Stories.fill(all.subList(0, 2), new String[] {"8\tn\t90000\t1\t0\tnote\tSong\tBand\t1500\tone\ttab\nand line",
+                "1\told\t10\t0\t1\tphoto\t\t\t\t", "1\tnew\t90000\t0\t1\tphoto\t\t\t\t"}, Collections.emptySet());
+        String text = Stories.keep(all);
+        List<Stories.Person> back = Stories.kept(text, 90_001);
+        check(back.size() == 3 && back.get(0).own && Stories.look(back.get(0)).equals(Stories.look(all.get(0))), "a note comes back as it was");
+        check(back.get(0).noteCard().from == 1_500 && back.get(1).thread.equals("e2ee") && back.get(1).readBy == 0, "with its song, unread by this session");
+        check(back.get(1).cards.size() == 1 && back.get(1).cards.get(0).id.equals("new") && back.get(1).unseenStory(), "without what has ended");
+        check(back.get(2).cards == null && back.get(2).ring(), "one whose cards never came is as the tray says");
+        check(Stories.kept(text, 900_000).get(0).cards.isEmpty() && Stories.kept("P\tx\u0001C\ty\u0001", 0).isEmpty(), "nothing old, nothing broken");
+        all.get(0).cards = Collections.singletonList(new Stories.Card("", 5, true, false, "note", "", "", -1, "hi"));
+        check(Stories.kept(Stories.keep(all), 6).get(0).cards.isEmpty(), "one still on its way is not kept");
+    }
+
     private static boolean both(String title, String text) {
         return new Stories.Card("a", 0, true, false, "note", title, "", -1, text).both();
     }
@@ -89,6 +107,7 @@ public final class StoriesTest {
         check(Stories.viewable(row).equals(Collections.singletonList(an)), "the viewer goes through those with a story");
 
         order();
+        kept();
 
         String[] many = new String[100];
         for (int i = 0; i < many.length; i++) many[i] = i + "\tP\t1\t0";

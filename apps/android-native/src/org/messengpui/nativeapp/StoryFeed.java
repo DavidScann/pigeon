@@ -14,8 +14,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 
@@ -26,7 +28,9 @@ import java.util.function.Consumer;
 final class StoryFeed {
     /** Implementation choice: how old the row may grow, and how soon a failure is tried again. */
     static final long FRESH_MS = 10 * 60_000, SPARING_MS = 30 * 60_000, RETRY_MS = 70_000;
-    private static final String KEY = "shown", ANSWERED = "answered";
+    private static final String KEY = "shown", ANSWERED = "answered", ROW = "row";
+    /** Implementation choice: how long a tap on a kept story waits for the session, and on a note, which can be read without. */
+    private static final long WAIT_MS = 8_000, NOTE_WAIT_MS = 1_500;
 
     interface Host {
         /** The session, or 0. */
@@ -35,6 +39,8 @@ final class StoryFeed {
         boolean ready();
         boolean sparing();
         void face(TextView view, String person);
+        /** These people's pictures can be read from now on. */
+        void faces(Set<String> people);
         /** The one-to-one chat with a person, or null. Called on a worker. */
         String chat(String person);
         /** Looks for a person there is no chat with yet, to start one. */
@@ -49,8 +55,11 @@ final class StoryFeed {
 
     private final Activity activity;
     private final Host host;
-    /** Two, so that a tapped story does not wait for the row. */
-    private final ExecutorService workers = Executors.newFixedThreadPool(2);
+    private final String account;
+    /** How many groups of cards are read at a time. */
+    private static final int LANES = 2;
+    /** One more, so that a tapped story does not wait for the row. */
+    private final ExecutorService workers = Executors.newFixedThreadPool(LANES + 1);
     private final Set<String> opened = new HashSet<>();
     /** Whom the last list named, read by the workers that fetch faces. */
     private volatile Set<String> named = Collections.emptySet();
@@ -60,7 +69,10 @@ final class StoryFeed {
     private static final int LOOKS = 4;
     private static final long LOOK_MS = 4_000;
 
-    private boolean loading, disposed, settled;
+    private boolean loading, disposed, settled, restored;
+    /** Whose card was tapped before this session had read it, and what then opens it. */
+    private String wanted;
+    private Runnable opening;
     /** The own note that was sent and that the server has not told of yet. */
     private Stories.Card sent;
     private StoryScreen showing;
@@ -72,8 +84,9 @@ final class StoryFeed {
     private final ExecutorService changes = Executors.newSingleThreadExecutor();
     private final StoryCompose compose;
 
-    StoryFeed(Activity activity, Palette palette, Host host) {
+    StoryFeed(Activity activity, String account, Palette palette, Host host) {
         this.activity = activity;
+        this.account = account;
         this.host = host;
         this.palette = palette;
         compose = new StoryCompose(activity, palette, this::change, new StoryCompose.Host() {
@@ -96,6 +109,35 @@ final class StoryFeed {
 
     private static SharedPreferences preferences(Context context) {
         return context.getSharedPreferences("stories", Context.MODE_PRIVATE);
+    }
+
+    /** The row of one account as it was last, to show at once at the next start. */
+    private static SharedPreferences row(Context context, String account) {
+        return context.getSharedPreferences("stories-" + account, Context.MODE_PRIVATE);
+    }
+
+    /** Drops the kept row, at sign-out. */
+    static void forget(Context context, String account) { row(context, account).edit().clear().commit(); }
+
+    private void keep() {
+        // Not once the account is leaving: its session is gone from the host first.
+        if (session != 0 && host.handle() == session && current(session)) row(activity, account).edit().putString(ROW, Stories.keep(people)).apply();
+    }
+
+    private void restore() {
+        restored = true;
+        String all = row(activity, account).getString(ROW, null);
+        if (all == null) return;
+        people = Stories.kept(all, System.currentTimeMillis() / 1_000);
+        mark(people);
+    }
+
+    private void mark(List<Stories.Person> group) {
+        Set<String> answered = answered();
+        for (Stories.Person person : group) {
+            Stories.Card note = person.noteCard();
+            if (note != null) note.answered = answered.contains(note.id);
+        }
     }
 
     /** The notes answered from here, by card. The server's list does not say. */
@@ -128,8 +170,11 @@ final class StoryFeed {
             people = new ArrayList<>();
             named = Collections.emptySet();
             dueAt = 0;
+            // Turned off: nothing of it stays.
+            if (!disposed && row(activity, account).contains(ROW)) row(activity, account).edit().clear().apply();
             return null;
         }
+        if (!restored) restore();
         long handle = host.handle();
         if (handle != session) {
             session = handle;
@@ -142,14 +187,19 @@ final class StoryFeed {
 
     private void load(long handle) {
         loading = true;
+        // Beside the others, not after them.
+        FutureTask<Stories.Person> own = new FutureTask<>(() -> own(handle));
+        run(own);
         run(() -> {
             String[] lines = null;
             try { lines = NativeStories.trayNative(handle); }
             catch (RuntimeException | LinkageError failed) { /* Tried again later. */ }
             List<Stories.Person> found = Stories.people(lines);
             if (found != null) {
-                Stories.Person own = own(handle);
-                if (own != null) found.add(0, own);
+                Stories.Person me = null;
+                try { me = own.get(); }
+                catch (InterruptedException | ExecutionException failed) { /* The row goes without. */ }
+                if (me != null) found.add(0, me);
             }
             if (found != null) for (Stories.Person person : found) person.thread = host.chat(person.id);
             activity.runOnUiThread(() -> arrived(handle, found));
@@ -195,6 +245,7 @@ final class StoryFeed {
                     for (int i = 0; i < people.size(); i++) if (people.get(i).own) people.remove(i--);
                     people.add(0, own);
                     host.changed();
+                    keep();
                 };
                 if (own.up) read(handle, Collections.singletonList(own), swap);
                 else swap.run();
@@ -211,39 +262,81 @@ final class StoryFeed {
     private void arrived(long handle, List<Stories.Person> found) {
         loading = false;
         dueAt = SystemClock.elapsedRealtime() + (found == null ? RETRY_MS : host.sparing() ? SPARING_MS : FRESH_MS);
-        if (found == null) settle();
+        if (found == null) {
+            settle();
+            serve(null);
+        }
         if (found == null || !current(handle)) return;
         // What was there stays until the new cards come, so the row does not blink.
-        Map<String, List<Stories.Card>> held = new HashMap<>();
+        Map<String, Stories.Person> held = new HashMap<>();
         for (Stories.Person person : people) {
             if (person.cards == null) continue;
-            held.put(person.id, person.cards);
+            held.put(person.id, person);
             for (Stories.Card card : person.cards) if (card.seen) opened.add(card.id);
         }
         Set<String> names = new HashSet<>();
         for (Stories.Person person : found) {
             names.add(person.id);
-            if (person.up) person.cards = held.get(person.id);
+            Stories.Person was = person.up ? held.get(person.id) : null;
+            if (was == null) continue;
+            person.cards = was.cards;
+            person.readBy = was.readBy;
         }
         named = names;
         people = found;
+        host.faces(names);
         host.changed();
-        cards(handle, found, Stories.groups(found), 0);
+        List<List<Stories.Person>> groups = Stories.groups(found);
+        int[] left = {groups.size()};
+        if (groups.isEmpty()) whole(found);
+        for (int lane = 0; lane < LANES; lane++) cards(handle, found, groups, lane, left);
     }
 
-    /** One group after another, each shown as it comes. */
-    private void cards(long handle, List<Stories.Person> of, List<List<Stories.Person>> groups, int at) {
-        if (!current(handle) || of != people) return;
-        if (at == groups.size()) {
-            forget(of);
-            settle();
-            return;
-        }
+    /** Every {@link #LANES}th group, one after another, each shown as it comes. */
+    private void cards(long handle, List<Stories.Person> of, List<List<Stories.Person>> groups, int at, int[] left) {
+        if (at >= groups.size() || !current(handle) || of != people) return;
         read(handle, groups.get(at), () -> {
             if (of != people) return;
             host.changed();
-            cards(handle, of, groups, at + 1);
+            if (--left[0] == 0) whole(of);
+            else cards(handle, of, groups, at + LANES, left);
         });
+    }
+
+    private void whole(List<Stories.Person> of) {
+        forget(of);
+        settle();
+        keep();
+        serve(null);
+    }
+
+    /** Opens the card that was tapped once it can be; {@code read} are the people just read, null when no more come. */
+    private void serve(List<Stories.Person> read) {
+        if (opening == null) return;
+        boolean here = read == null;
+        if (read != null) for (Stories.Person person : read) here |= person.id.equals(wanted);
+        if (!here) return;
+        Runnable open = opening;
+        opening = null;
+        open.run();
+    }
+
+    /** Whether this session cannot open what the row shows of them. */
+    private boolean old(Stories.Person person) {
+        return person.up && person.cards != null && !person.cards.isEmpty() && person.readBy != host.handle();
+    }
+
+    /** Has {@code open} run with the same person once this session has read them, or as they are if it does not. */
+    private void await(Stories.Person person, long most, Consumer<Stories.Person> open) {
+        wanted = person.id;
+        Runnable once = () -> {
+            for (Stories.Person now : people) if (now.id.equals(person.id)) {
+                open.accept(now);
+                return;
+            }
+        };
+        opening = once;
+        new Handler(Looper.getMainLooper()).postDelayed(() -> { if (opening == once && !disposed) serve(null); }, most);
     }
 
     private void read(long handle, List<Stories.Person> group, Runnable then) {
@@ -257,12 +350,10 @@ final class StoryFeed {
             activity.runOnUiThread(() -> {
                 if (!current(handle)) return;
                 Stories.fill(group, got, opened);
-                Set<String> answered = answered();
-                for (Stories.Person person : group) {
-                    Stories.Card note = person.noteCard();
-                    if (note != null) note.answered = answered.contains(note.id);
-                }
+                if (got != null) for (Stories.Person person : group) person.readBy = handle;
+                mark(group);
                 then.run();
+                serve(group);
             });
         });
     }
@@ -270,6 +361,21 @@ final class StoryFeed {
     /** Opens what this person has up, going on to the others of the row, or else their chat. */
     void open(Stories.Person person, List<Stories.Person> row, Consumer<String> message) {
         if (busy()) return;
+        opening = null;
+        if (old(person)) {
+            await(person, person.noteCard() != null && !person.hasStory() ? NOTE_WAIT_MS : WAIT_MS, now -> {
+                if (old(now)) {
+                    if (now.hasStory()) host.note("Couldn’t load story");
+                    else if (!busy() && now.noteCard() != null) sheet(now, message);
+                } else {
+                    // The same row, in the order it was shown in.
+                    List<Stories.Person> next = new ArrayList<>();
+                    for (Stories.Person was : row) for (Stories.Person one : people) if (one.id.equals(was.id)) next.add(one);
+                    open(now, next, message);
+                }
+            });
+            return;
+        }
         if (person.own) {
             own(person);
             return;
@@ -284,6 +390,7 @@ final class StoryFeed {
             return;
         }
         List<Stories.Person> viewable = Stories.viewable(row);
+        viewable.removeIf(this::old);
         if (!viewable.contains(person)) {
             if (person.noteCard() != null) openNote(person, message);
             else message(person, message);
@@ -303,6 +410,16 @@ final class StoryFeed {
             else host.note("Turn on Allow sending in Settings first.");
             return;
         }
+        opening = null;
+        if (old(person)) {
+            // Without a connection its words can still be read.
+            await(person, NOTE_WAIT_MS, now -> { if (!busy() && now.noteCard() != null) sheet(now, message); });
+            return;
+        }
+        sheet(person, message);
+    }
+
+    private void sheet(Stories.Person person, Consumer<String> message) {
         sheet = NoteSheet.show(activity, palette, person, this::run, new NoteSheet.Host() {
             @Override public long handle() { return host.handle(); }
             @Override public void face(TextView view, String id) { host.face(view, id); }
@@ -395,7 +512,9 @@ final class StoryFeed {
             @Override public void message(Stories.Person to) { StoryFeed.this.message(to, message); }
         }, () -> {
             showing = null;
-            if (!disposed) host.changed();
+            if (disposed) return;
+            host.changed();
+            keep();
         });
     }
 
@@ -419,7 +538,11 @@ final class StoryFeed {
         catch (RejectedExecutionException closed) { /* The screen has gone. */ }
     }
 
+    /** Another screen is in front: a card that was tapped and is not here yet stays closed. */
+    void left() { opening = null; }
+
     void pause() {
+        opening = null;
         if (showing != null) showing.dismiss();
         if (sheet != null) sheet.dismiss();
     }

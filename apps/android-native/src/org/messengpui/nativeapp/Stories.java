@@ -75,6 +75,8 @@ final class Stories {
         String thread;
         /** Null until they have been read. */
         List<Card> cards;
+        /** The session that read the cards, and that alone can open them; 0 for those kept from an earlier start. */
+        long readBy;
         /** The account itself, which is always in the row and first. */
         boolean own;
         /** Since they were active, 0 for now, -1 for longer than an hour or not known. */
@@ -154,13 +156,62 @@ final class Stories {
         for (Person person : asked) cards.put(person.id, new ArrayList<>());
         for (String line : lines) {
             String[] part = line.split("\t", 10);
-            List<Card> own = part.length == 10 ? cards.get(part[0]) : null;
-            if (own == null) continue;
-            try { own.add(new Card(part[1], Long.parseLong(part[2]), part[3].equals("1") || opened.contains(part[1]), part[4].equals("1"),
-                    part[5], part[6], part[7], part[8].isEmpty() ? -1 : Integer.parseInt(part[8]), part[9])); }
-            catch (NumberFormatException unreadable) { /* Left out. */ }
+            List<Card> own = cards.get(part[0]);
+            Card card = own == null ? null : card(part, opened);
+            if (card != null) own.add(card);
         }
         for (Person person : asked) person.cards = cards.get(person.id);
+    }
+
+    /** Between the lines of a kept row; a note may have line breaks. */
+    private static final String END = "\u0001";
+    /** How long a note or a story is up, in seconds. */
+    private static final long UP = 86_400;
+
+    /** The row as text, for {@link #kept} to read at the next start. Cards still on their way are left out. */
+    static String keep(List<Person> people) {
+        StringBuilder all = new StringBuilder();
+        for (Person person : people) {
+            all.append(String.join("\t", "P", person.id, person.name, flag(person.up), flag(!person.unseenStory()), flag(person.own),
+                    flag(person.cards != null), person.thread == null ? "" : person.thread)).append(END);
+            if (person.cards != null) for (Card card : person.cards) if (!card.id.isEmpty())
+                all.append(String.join("\t", "C", card.id, Long.toString(card.at), flag(card.seen), flag(card.answer), card.kind,
+                        card.title, card.artist, card.from < 0 ? "" : Integer.toString(card.from), card.text)).append(END);
+        }
+        return all.toString();
+    }
+
+    private static String flag(boolean on) { return on ? "1" : "0"; }
+
+    /** What {@link #keep} wrote, without what has ended since. A line that does not read is left out. */
+    static List<Person> kept(String all, long now) {
+        List<Person> found = new ArrayList<>();
+        Person person = null;
+        for (String line : all.split(END)) {
+            if (line.startsWith("P\t")) {
+                String[] part = line.split("\t", -1);
+                person = null;
+                if (part.length != 8) continue;
+                person = new Person(part[1], part[2], part[3].equals("1"), part[4].equals("1"));
+                person.own = part[5].equals("1");
+                if (part[6].equals("1")) person.cards = new ArrayList<>();
+                if (!part[7].isEmpty()) person.thread = part[7];
+                found.add(person);
+            } else if (line.startsWith("C\t") && person != null && person.cards != null) {
+                Card card = card(line.split("\t", 10), Collections.<String>emptySet());
+                if (card != null && now - card.at < UP) person.cards.add(card);
+            }
+        }
+        return found;
+    }
+
+    /** Null for one that does not read. */
+    private static Card card(String[] part, Set<String> opened) {
+        if (part.length != 10) return null;
+        try {
+            return new Card(part[1], Long.parseLong(part[2]), part[3].equals("1") || opened.contains(part[1]), part[4].equals("1"),
+                    part[5], part[6], part[7], part[8].isEmpty() ? -1 : Integer.parseInt(part[8]), part[9]);
+        } catch (NumberFormatException unreadable) { return null; }
     }
 
     /** Those with something up, in groups of as many as one request may name. */

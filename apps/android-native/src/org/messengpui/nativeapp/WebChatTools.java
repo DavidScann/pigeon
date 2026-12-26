@@ -218,13 +218,14 @@ final class WebChatTools implements NativeInboxView.Features {
         videos = new VideoSends(activity, this);
         stickerSaver = new DataSaver(activity);
         presence = new ChatPresence(activity);
-        stories = new StoryFeed(activity, palette, new StoryFeed.Host() {
+        stories = new StoryFeed(activity, account, palette, new StoryFeed.Host() {
             @Override public long handle() { return WebChatTools.this.handle(); }
             @Override public boolean ready() {
                 return screen != null && MessengerSyncState.watching(screen) && MessengerSyncState.get().live();
             }
             @Override public boolean sparing() { return stickerSaver.sparing(); }
             @Override public void face(TextView view, String person) { media.avatar(view, person); }
+            @Override public void faces(java.util.Set<String> people) { media.named(people); }
             @Override public String chat(String person) {
                 try { return NativePeople.findChatNative(inboxPath(), WebChatTools.this.account, person); }
                 catch (RuntimeException | LinkageError failed) { return null; }
@@ -1209,6 +1210,7 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public List<Stories.Person> stories() { return stories.people(); }
     @Override public boolean storiesComing() { return stories.coming(); }
+    @Override public void storiesLeft() { stories.left(); }
 
     @Override public void openNote(Stories.Person person, java.util.function.Consumer<String> message) {
         stories.openNote(person, message);

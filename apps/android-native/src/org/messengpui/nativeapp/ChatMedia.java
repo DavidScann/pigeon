@@ -35,6 +35,7 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -214,6 +215,9 @@ final class ChatMedia {
     private final Set<String> asked = new HashSet<>();
     private final ThreadPoolExecutor loader = new ThreadPoolExecutor(2, 2, 10, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(20), new ThreadPoolExecutor.AbortPolicy());
+    /** Pictures of people without a chat, for the row of stories: whatever they take, a chat never waits for them. */
+    private final ThreadPoolExecutor strangerLoader = new ThreadPoolExecutor(2, 2, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    private final Set<String> fetching = ConcurrentHashMap.newKeySet();
     private final android.util.LruCache<String, Sized> thumbnails = new android.util.LruCache<String, Sized>(THUMBNAIL_CACHE_BYTES) {
         @Override protected int sizeOf(String key, Sized value) { return value.bitmap.getAllocationByteCount(); }
     };
@@ -281,6 +285,7 @@ final class ChatMedia {
         canMove = Build.VERSION.SDK_INT >= 28 && memory != null && !memory.isLowRamDevice();
         disk = new AvatarDisk(activity.getCacheDir(), account);
         loader.allowCoreThreadTimeOut(true);
+        strangerLoader.allowCoreThreadTimeOut(true);
         MessageExpiry.onRemoved(forgetPictures);
     }
 
@@ -292,6 +297,7 @@ final class ChatMedia {
         forgetMotion();
         local.shutdownNow();
         loader.shutdownNow();
+        strangerLoader.shutdownNow();
         failedAt.clear();
         shown.clear();
         pictures.clear();
@@ -1083,7 +1089,16 @@ final class ChatMedia {
     /** Finds the picture of a person this session has no chat with, on a worker. */
     void strangers(java.util.function.BiFunction<Long, String, byte[]> value) { strangers = value; }
 
-    /** Held in memory only, and asked for again no sooner than any other. */
+    /** These people can be looked up now: a picture that could not be had before is tried again. */
+    void named(Set<String> people) {
+        for (String person : people)
+            if (failedAt.remove("a:" + person) != null && pictures.containsValue(person)) want(person, avatars.get(person));
+    }
+
+    /** What the picture of a person without a chat is kept as: no version of it is known. */
+    private static final long STRANGER = 1;
+
+    /** Kept as any other, and asked for again no sooner. */
     private boolean strangerAvatar(long handle, long revision, String person, Avatar cached) {
         java.util.function.BiFunction<Long, String, byte[]> from = strangers;
         long now = System.currentTimeMillis();
@@ -1091,11 +1106,49 @@ final class ChatMedia {
             deliver(person, cached.bitmap, 0, cached.saved, handle, revision);
             return true;
         }
-        byte[] data = from == null ? null : from.apply(handle, person);
+        AvatarDisk.Entry kept = disk.read(person, STRANGER);
+        if (kept != null) {
+            Bitmap bitmap;
+            try { bitmap = WebChatTools.sample(kept.jpeg, AVATAR_EDGE); }
+            finally { Arrays.fill(kept.jpeg, (byte)0); }
+            if (bitmap != null && !avatarStale(kept.saved, now)) {
+                try { deliver(person, round(bitmap), 0, kept.saved, handle, revision); }
+                finally { bitmap.recycle(); }
+                return true;
+            }
+            if (bitmap != null) bitmap.recycle();
+        }
+        if (from == null) return false;
+        // Not on the workers that a chat's own pictures wait for.
+        if (!fetching.add(person)) return true;
+        try {
+            strangerLoader.execute(() -> {
+                boolean loaded = false;
+                try { loaded = currentAvatar(handle, revision) && fetchStranger(handle, revision, person, from); }
+                catch (RuntimeException | LinkageError | OutOfMemoryError ignored) { }
+                finally { fetching.remove(person); }
+                if (!loaded) activity.runOnUiThread(() -> failedAt.put("a:" + person, System.currentTimeMillis()));
+            });
+        } catch (RejectedExecutionException closed) {
+            fetching.remove(person);
+            return false;
+        }
+        return true;
+    }
+
+    private boolean fetchStranger(long handle, long revision, String person, java.util.function.BiFunction<Long, String, byte[]> from) {
+        byte[] data = from.apply(handle, person);
         Bitmap square = data == null ? null : square(data);
         if (square == null) return false;
-        try { deliver(person, round(square), 0, now, handle, revision); }
-        finally { square.recycle(); }
+        try {
+            deliver(person, round(square), 0, System.currentTimeMillis(), handle, revision);
+            ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+            if (square.compress(Bitmap.CompressFormat.JPEG, 85, encoded) && currentAvatar(handle, revision))
+                disk.write(person, STRANGER, encoded.toByteArray());
+        } finally {
+            square.recycle();
+            Arrays.fill(data, (byte)0);
+        }
         return true;
     }
 
