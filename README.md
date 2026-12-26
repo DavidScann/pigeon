@@ -1,8 +1,11 @@
-<img src="assets/brand/pigeon.svg" width="96" alt="">
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/pigeon-logo-on-black.svg">
+    <img src="assets/brand/pigeon-logo-on-white.svg" width="288" alt="Pigeon">
+  </picture>
+</h1>
 
-# Pigeon
-
-A light, native Messenger client for Android. As light as an avian messenger. Get it?
+<p align="center">A light, native Messenger client for Android.<br>As light as an avian messenger. Get it?</p>
 
 The interface is plain Android views, and everything behind it is Rust. An iPhone app is being built on the
 same core.

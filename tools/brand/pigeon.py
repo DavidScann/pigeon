@@ -347,6 +347,15 @@ final class PigeonName extends View {{
                 '<polygon points="%s" fill="%s" stroke="%s" stroke-width="%g" stroke-linejoin="round"/>' % (
                     " ".join(f"{x:g},{y:g}" for x, y in points), colors[shade], colors[shade], NAME_ROUND * 2)
                 for shade, points in faces) + "</svg>\n")
+    # The bird over its name, for pages. Its parts are the ones written above.
+    inside = lambda path: path.read_text().split(">", 1)[1].rsplit("</svg>", 1)[0]
+    for title, shade in (("on-white", "light"), ("on-black", "dark")):
+        bird = "".join(inside(catalog / f"{part}.imageset/{shade}.svg") for part in ("Bird", "Wing"))
+        name = inside(brand / f"pigeon-name-{title}.svg")
+        (brand / f"pigeon-logo-{title}.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="288" height="272" viewBox="0 0 72 68">'
+            f'<g transform="translate(13 -3)">{bird}</g>'
+            f'<g transform="translate({36 - wide * .99:g} 44) scale(1.98)">{name}</g></svg>\n')
     # iOS shows the whole square, where Android cuts to the middle 72 of 108: hence the larger canvas, moved back.
     side, off = 1536, -256
     for name, names in LAYERS.items():
