@@ -10,7 +10,7 @@ import java.util.List;
  * {@link ChatManageFlow#options}; this only places it, beside the choices kept on this device.
  *
  * <p>Implementation choice: the grouping and order are not taken from a capture of Messenger. Labels
- * are the reference app's own where one fits.
+ * are Messenger's own where one fits.
  */
 final class ChatDetails {
     /** Where a button or row sits. A choice shown after a tap keeps its row's ID. */

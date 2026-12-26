@@ -1,7 +1,7 @@
 //! The task behind asking the server for one chat's photos, files or links.
 //!
 //! **Unverified on a live account.** The label, queue name and payload keys were read from the
-//! reference app's stored procedures. None has crossed the wire from this project.
+//! Messenger's stored procedures. None has crossed the wire from this project.
 //!
 //! | Label | Queue | Payload |
 //! | --- | --- | --- |

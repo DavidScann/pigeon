@@ -111,7 +111,7 @@ final class NativeE2eeText {
     }
 
     /**
-     * How far one of our saved messages got, in the reference app's words.
+     * How far one of our saved messages got, in Messenger's words.
      *
      * @param seenBy the line naming who read it in a group, or null
      */

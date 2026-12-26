@@ -1,7 +1,7 @@
 //! The lines an encrypted group shows for what its notices say changed, and the line any
 //! encrypted chat shows for a screenshot.
 //!
-//! The words are the reference app's where it has them; lists, counts and "someone" for a person
+//! The words are Messenger's where it has them; lists, counts and "someone" for a person
 //! without a stored name are our own. A line is saved with the chat's events (`inbox_events`),
 //! apart from messages, so it is never a last message, unread or notified. Lines name people and
 //! chats: nothing here logs or formats them outside the line itself.

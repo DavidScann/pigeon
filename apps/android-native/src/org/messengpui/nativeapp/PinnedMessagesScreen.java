@@ -16,7 +16,7 @@ import java.util.concurrent.RejectedExecutionException;
  * the message in the chat.
  *
  * <p>Implementation choice: the arrangement is not taken from a capture of Messenger. The title is the
- * reference app's.
+ * Messenger's.
  */
 final class PinnedMessagesScreen {
     static final String TITLE = "Pinned messages", FAILED = "Couldn’t load pinned messages. Tap to try again.";

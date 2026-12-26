@@ -6,7 +6,7 @@ import java.util.List;
 /**
  * What the attachment sheet of a chat offers, and what each choice asks the system picker for. No Android types.
  *
- * <p>Labels are the reference app's own, except "Sticker file", which it has no words for. A limit is said in a few
+ * <p>Labels are Messenger's own, except "Sticker file", which it has no words for. A limit is said in a few
  * words, or not at all; the limits themselves are enforced where a picked file is read, not here.
  */
 final class AttachChoices {

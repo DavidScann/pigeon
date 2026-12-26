@@ -12,7 +12,7 @@ import java.util.function.LongFunction;
 
 /**
  * The rows of {@link PinnedMessagesScreen}. The empty text, "Unpin" and "Message unavailable" are the
- * reference app's words.
+ * Messenger's words.
  */
 final class PinnedList {
     static final String EMPTY_TITLE = "No pinned messages",

@@ -2,7 +2,7 @@ package org.messengpui.nativeapp;
 
 /**
  * What the screen "Restore chat history" says and offers at each stage. No Android types. The stages and
- * steps are numbered as in {@code restore.rs}. Titles and the first explanation are the reference app's.
+ * steps are numbered as in {@code restore.rs}. Titles and the first explanation are Messenger's.
  */
 final class RestoreHistory {
     static final int UNKNOWN = 0, WORKING = 1, READY = 2, JOINED = 3, NO_BACKUP = 4, NO_PIN = 5, FEW_TRIES = 6,

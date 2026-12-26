@@ -1,7 +1,7 @@
 //! Joining a group by its invite link (label 433).
 //!
 //! **Unverified on a live account.** The label, queue name and payload keys are read from the
-//! reference app's stored procedures; the request has not crossed the wire from this project.
+//! Messenger's stored procedures; the request has not crossed the wire from this project.
 
 use super::{json::JsonObject, request::RequestError, task::Task};
 use std::fmt;
@@ -59,7 +59,7 @@ impl Task for JoinByLink<'_> {
         if !valid_link_hash(self.link_hash) {
             return Err(RequestError::InvalidField("link_hash"));
         }
-        // Joining, never a request to join. What else the reference app says of where the tap
+        // Joining, never a request to join. What else Messenger says of where the tap
         // came from is left empty.
         Ok(JsonObject::new()
             .string("link_hash", self.link_hash)

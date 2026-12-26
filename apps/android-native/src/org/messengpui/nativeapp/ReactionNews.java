@@ -14,7 +14,7 @@ import org.messengpui.nativeapp.NotificationPlanner.Notice;
  * nothing is carried over a restart. Both times come from different clocks, so a phone far ahead of
  * the server announces none, which is the side to err on.
  *
- * <p>Implementation choice: the wording is the reference app's; the age bound is not.
+ * <p>Implementation choice: the wording is Messenger's; the age bound is not.
  */
 final class ReactionNews {
     /** How the line about a reaction is identified, apart from any message ID. */

@@ -372,7 +372,7 @@ final class NativeInbox {
             return personName(senderName, senderId);
         }
 
-        /** For a person whose name is not saved. The wording is in the reference app. */
+        /** For a person whose name is not saved. The wording is in Messenger. */
         static final String NAMELESS = "Facebook user";
 
         /** A name to show for a person. An account number is never one; the local demo's IDs are words, and are. */

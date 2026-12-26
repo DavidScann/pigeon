@@ -3,7 +3,7 @@
 //! **Unverified on a live account.** Label `49` on the thread-key queue, with the read watermark
 //! put one millisecond before the chat's last activity. Two public sources agree on the label and
 //! fields, and one of them on that value. An encrypted chat has its own shape, read from the
-//! reference app: the same two fields, an offline threading ID, and sync group 95.
+//! Messenger: the same two fields, an offline threading ID, and sync group 95.
 
 use super::{json::JsonObject, request::RequestError, task::Task};
 use std::fmt;
@@ -16,7 +16,7 @@ pub struct MarkThreadUnread {
     /// The chat's last activity, in Unix milliseconds.
     pub last_activity_ms: i64,
     /// The offline threading ID of an encrypted chat's request; `None` for a plain chat. The
-    /// field is read from the reference app, its form as a string is inferred.
+    /// field is read from Messenger, its form as a string is inferred.
     pub encrypted: Option<i64>,
 }
 

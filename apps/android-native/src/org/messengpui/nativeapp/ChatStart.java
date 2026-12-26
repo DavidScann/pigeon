@@ -11,7 +11,7 @@ import android.widget.TextView;
 
 /**
  * What stands above the first message of a chat: its picture and name, "View profile" for a person, and the
- * word on encryption. Words from the reference app. One view for each opened chat.
+ * word on encryption. Words from Messenger. One view for each opened chat.
  */
 final class ChatStart {
     static final String PROFILE = "View profile";

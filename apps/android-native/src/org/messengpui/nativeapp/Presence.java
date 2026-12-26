@@ -8,7 +8,7 @@ import java.util.Map;
  * Who is active, as far as this account was told, and the words for it. No Android types, so a host
  * test can drive it. Nothing here, or anywhere, tells anyone that the user is active.
  *
- * <p>Implementation choice: the words are the reference app's own; that the line stops after 23
+ * <p>Implementation choice: the words are Messenger's own; that the line stops after 23
  * hours is this client's.
  */
 final class Presence {

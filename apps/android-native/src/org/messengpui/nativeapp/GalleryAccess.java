@@ -18,7 +18,7 @@ final class GalleryAccess {
     static final String SHOW = "Show recent photos here";
     static final String SHOW_NOTE = "Android asks first";
     static final String REFUSED_NOTE = "Not allowed. Android's picker under Photos & videos still works.";
-    /** The reference app's own words. */
+    /** Messenger's label. */
     static final String SELECTED_NOTE = "You've given Pigeon access to a selected number of photos and videos.";
     static final String SELECT_MORE = "Select more photos";
 

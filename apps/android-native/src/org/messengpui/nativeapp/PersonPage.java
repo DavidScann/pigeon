@@ -8,7 +8,7 @@ import java.util.List;
  * What one person's page holds: their saved name, the chat actions that exist, the group chats shared with
  * them that are saved here, and the address of their public profile. No Android types.
  *
- * <p>Implementation choice: the order is this client's own; labels are the reference app's where one fits.
+ * <p>Implementation choice: the order is this client's own; labels are Messenger's where one fits.
  */
 final class PersonPage {
     static final String MESSAGE = "Message", AUDIO = "Audio call", VIDEO = "Video call",

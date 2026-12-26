@@ -603,7 +603,7 @@ pub struct Contact {
     /// What the web client shows where a whole name is too long. Position from public definitions.
     pub first_name: Option<String>,
     /// Whether the account blocked this person, from the row's blocked-by-viewer column: 1 and 2
-    /// yes, 0 no, and `None` for anything else, which says nothing. The reference app's own
+    /// yes, 0 no, and `None` for anything else, which says nothing. Messenger's own
     /// queries take these three values; how 1 and 2 differ is not known. **The
     /// column's position is one public source's and is unverified.**
     pub blocked: Option<bool>,

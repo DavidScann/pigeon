@@ -47,7 +47,7 @@ import java.util.function.Consumer;
  */
 final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
     private static final String MORE = "More people";
-    /** The reference app's own heading. */
+    /** Messenger's heading. */
     private static final String SUGGESTED = "Suggested";
 
     private final Activity activity;

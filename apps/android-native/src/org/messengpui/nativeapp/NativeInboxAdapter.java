@@ -2005,14 +2005,14 @@ final class NativeInboxAdapter extends BaseAdapter {
                 || !previous.senderId.equals(message.senderId);
     }
 
-    /** Who sent on what, in the reference app's wording. */
+    /** Who sent on what, in Messenger's wording. */
     static String forwardLine(NativeInbox.Message message, String author) {
         int kind = message.wordKind();
         return author + " forwarded " + (kind == NativeInbox.KIND_GIF ? "a GIF" : kind == NativeInbox.KIND_VIDEO ? "a video"
                 : kind == NativeInbox.KIND_IMAGE ? "an image" : "a message");
     }
 
-    /** Who answered whom, in the reference app's wording. */
+    /** Who answered whom, in Messenger's wording. */
     private String replyLine(NativeInbox.Message message, Reply reference, boolean own, String author) {
         if (message.replyLine != null) return message.replyLine;
         boolean bumped = message.kind == NativeInbox.KIND_BUMPED;

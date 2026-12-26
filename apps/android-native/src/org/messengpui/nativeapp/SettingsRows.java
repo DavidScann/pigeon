@@ -10,7 +10,7 @@ import java.util.List;
  * what a row asks for; {@link SettingsList} draws it.
  *
  * <p>Implementation choice: the grouping and order are not taken from a capture of Messenger. Labels
- * are the reference app's own where one fits. Messenger has one Active Status switch for the account,
+ * are Messenger's own where one fits. Messenger has one Active Status switch for the account,
  * which also decides whether others' status is shown; this app keeps its own choice to look at others'
  * on top of it, and follows the account's once that is known.
  */

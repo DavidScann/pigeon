@@ -11,7 +11,7 @@ import java.util.List;
  * tests can load it.
  */
 final class MessageActions {
-    /** Listed in the order they are offered. The labels are the reference app's where it has them. */
+    /** Listed in the order they are offered. The labels are Messenger's where it has them. */
     enum Action {
         REPLY("Reply"), COPY("Copy"), FORWARD("Forward"), EDIT("Edit"), UNSEND("Unsend"),
         SHARE("Share"), COPY_LINK("Copy link"), PIN("Pin"), UNPIN("Unpin"), REMIND("Set a reminder"), BUMP("Bump"),

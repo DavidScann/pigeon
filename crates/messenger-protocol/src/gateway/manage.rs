@@ -243,7 +243,7 @@ pub struct SetUserBlock<'a> {
 }
 
 /// Restrict or unrestrict a person on the account (label 367). No `sync_group`. The values are
-/// read from the reference app's own request and have never crossed the wire from this project:
+/// read from Messenger's own request and have never crossed the wire from this project:
 /// **0 restricts and 1 unrestricts**, the other way round from blocking.
 pub struct SetUserRestriction<'a> {
     pub contact_id: i64,

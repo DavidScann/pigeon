@@ -16,7 +16,7 @@ import android.widget.TextView;
  * pass to the message under them. Sizes are in dp, so large text cannot clip them.
  */
 final class LatestButton extends TextView {
-    /** The reference app's words. */
+    /** Messenger's label. */
     static final String LABEL = "Scroll to latest message";
     static final int SIZE_DP = 48;
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
