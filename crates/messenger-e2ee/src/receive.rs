@@ -365,6 +365,7 @@ fn message_event(route: &Route, decoded: DecodedMessage, id: &str, timestamp: Op
         from_me: route.from_me,
         is_group: route.is_group,
         forwarded: decoded.application.is_forwarded == Some(true),
+        set: decoded.application.photo_set(),
         reply_to: decoded.application.quoted.and_then(|q| q.stanza_id),
         ephemeral: decoded.application.ephemeral,
         content: decoded.content,

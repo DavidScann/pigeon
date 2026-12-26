@@ -143,7 +143,7 @@ mod hot_emoji;
 pub use hot_emoji::{HotEmoji, MAX_HOT_EMOJI_BYTES, MAX_HOT_EMOJI_SIZE, MAX_HOT_EMOJI_UPDATES};
 #[path = "inbox_extras.rs"]
 mod extras;
-pub use extras::{EarlierUpdate, MAX_EXTRAS, ReplyExtra};
+pub use extras::{EarlierUpdate, MAX_EXTRAS, ReplyExtra, SetPlace};
 #[path = "inbox_cards.rs"]
 mod cards;
 pub use cards::{MAX_CARDS_PER_MESSAGE, MessageCard, PlainCard};

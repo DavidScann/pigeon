@@ -91,7 +91,7 @@ mod jni_boundary {
                 (!bytes.is_empty() && bytes.len() <= MAX_THUMBNAIL && width > 0 && height > 0).then(|| Upload {
                     kind: MediaKind::Image, mime: "image/jpeg".into(), name: String::new(), bytes,
                     width: width as u32, height: height as u32, thumbnail: Zeroizing::default(),
-                    gif: false, voice_note: false, seconds: 0, view_once: false,
+                    gif: false, voice_note: false, seconds: 0, view_once: false, set: None,
                 })
             };
             shared.queue_e2ee_linked(&thread, &text, Linked { card, picture, reply }).map(|request| request as jlong)

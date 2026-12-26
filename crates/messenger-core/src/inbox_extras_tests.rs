@@ -124,6 +124,27 @@ fn a_forwarded_mark_needs_a_live_message_of_that_chat() {
 }
 
 #[test]
+fn pictures_sent_together_are_known_until_they_go() {
+    let dir = Dir::new();
+    let mut store = dir.store();
+    let place = |thread: &str, id: &str, index| SetPlace {
+        thread_id: thread.into(), message_id: id.into(), set_id: "SET".into(), index };
+    for id in ["one", "two"] { save(&mut store, SEALED, id, "", 20); }
+    assert_eq!(store.mark_sets(ME, &[place(CHAT, "one", 0), place(SEALED, "none", 0)]).unwrap(), 0);
+    assert_eq!(store.mark_sets(ME, &[place(SEALED, "one", 0), place(SEALED, "two", 1), place(SEALED, "two", 1)]).unwrap(), 2);
+    assert_eq!(detail(&store, "two").set, Some(("SET".into(), 1)));
+    store.apply_changes(ME, &[InboxChange::Unsend { message_id: "one".into(), sender_id: PEER.into() }]).unwrap();
+    assert_eq!(detail(&store, "one").set, None);
+    drop(store);
+    // An inbox from before sets were kept gets their table, and its other marks stay.
+    Connection::open(dir.0.join("db")).unwrap().execute_batch("DROP TRIGGER inbox_sets_deleted; DROP TRIGGER inbox_sets_unsent_added;
+        DROP TRIGGER inbox_sets_unsent_set; DROP TABLE inbox_sets").unwrap();
+    let mut store = dir.store();
+    assert_eq!(store.mark_sets(ME, &[place(SEALED, "two", 1)]).unwrap(), 1);
+    assert!(detail(&store, "two").set.is_some());
+}
+
+#[test]
 fn earlier_texts_from_the_server_join_an_edited_plain_message_once() {
     let dir = Dir::new();
     let mut store = dir.store();

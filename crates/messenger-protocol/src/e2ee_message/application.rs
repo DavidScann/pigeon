@@ -72,8 +72,47 @@ pub struct ApplicationMeta {
     pub thread_type: Option<ThreadType>,
     /// `groupID = 13`.
     pub group_id: Option<String>,
+    /// `groupSize = 14`.
+    pub group_size: Option<u32>,
+    /// `groupIndex = 15`, absent for the first.
+    pub group_index: Option<u32>,
     /// `chatEphemeralSetting (1)`: the sender's disappearing message setting.
     pub ephemeral: Option<EphemeralSetting>,
+}
+
+/// One of several pictures or videos sent together. Each is a message of its own.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PhotoSet {
+    /// The same for all of them.
+    pub id: String,
+    pub size: u32,
+    /// Its place among them, from 0.
+    pub index: u32,
+}
+
+impl PhotoSet {
+    /// Most characters of an ID, and most pictures, that are believed.
+    const MAX_ID: usize = 64;
+    const MAX_SIZE: u32 = 1_000;
+
+    /// `None` for what is alone or makes no sense.
+    pub fn new(id: &str, size: u32, index: u32) -> Option<Self> {
+        let named = (1..=Self::MAX_ID).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_graphic());
+        (named && (2..=Self::MAX_SIZE).contains(&size) && index < size).then(|| Self { id: id.to_owned(), size, index })
+    }
+}
+
+impl fmt::Debug for PhotoSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PhotoSet").field("size", &self.size).field("index", &self.index).finish_non_exhaustive()
+    }
+}
+
+impl ApplicationMeta {
+    /// The set the message is one of.
+    pub fn photo_set(&self) -> Option<PhotoSet> {
+        PhotoSet::new(self.group_id.as_deref()?, self.group_size?, self.group_index.unwrap_or(0))
+    }
 }
 
 /// `EphemeralSetting`, as stated. What an absent or unknown value means is the
@@ -100,6 +139,8 @@ impl fmt::Debug for ApplicationMeta {
             .field("franking_version", &self.franking_version)
             .field("thread_type", &self.thread_type)
             .field("group_id", &Redacted(&self.group_id))
+            .field("group_size", &self.group_size)
+            .field("group_index", &self.group_index)
             .field("ephemeral", &self.ephemeral)
             .finish()
     }
@@ -234,6 +275,9 @@ fn decode_metadata(r: &mut Reader<'_>) -> Result<ApplicationMeta, WireError> {
             }
             11 => out.thread_type = Some(ThreadType::from_i32(f.int32()?)),
             13 => out.group_id = Some(f.owned_string()?),
+            // Only how it is laid out: a badly formed one must not cost the message.
+            14 => out.group_size = f.uint32().ok(),
+            15 => out.group_index = f.uint32().ok(),
             _ => {}
         }
     }

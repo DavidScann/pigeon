@@ -57,6 +57,9 @@ final class NativeSendFlow {
         Object picture;
         /** For a file: how far it is, and the ways to stop it and to try again. Null for all else. */
         Trip trip;
+        /** The pictures it is sent together with and its place among them, or null and 0. */
+        String set;
+        int setIndex;
         /** Still being read or made smaller: the session does not know of it yet. */
         private Kind making;
 
@@ -74,6 +77,8 @@ final class NativeSendFlow {
         private Waiting confirmedAt(long now) {
             Waiting row = new Waiting(thread, session, request, words, thing, reply, sentAtMs, now, savedAs, heldSize);
             row.picture = picture;
+            row.set = set;
+            row.setIndex = setIndex;
             return row;
         }
 
@@ -82,6 +87,8 @@ final class NativeSendFlow {
             Waiting row = new Waiting(thread, session, request, words, thing, reply, sentAtMs, -1, null, heldSize);
             row.picture = picture;
             row.trip = trip;
+            row.set = set;
+            row.setIndex = setIndex;
             return row;
         }
 
@@ -121,6 +128,9 @@ final class NativeSendFlow {
 
         /** Its row is gone, or has been sent: nothing of it is needed any more. */
         void over();
+
+        /** The pictures it is sent together with, as {@link File#set}, or null. */
+        default String set() { return null; }
     }
 
     /** One request that has not ended. */
@@ -156,6 +166,8 @@ final class NativeSendFlow {
         final boolean once;
         /** The message it answers, or null. */
         final String reply;
+        /** The pictures it is sent together with, as "ID size index", or null. */
+        final String set;
         final int width, height;
         File(String name, String mime, byte[] bytes, boolean sticker, int width, int height, byte[] thumbnail) {
             this(name, mime, bytes, sticker, false, false, width, height, thumbnail);
@@ -165,14 +177,16 @@ final class NativeSendFlow {
         }
         File(String name, String mime, byte[] bytes, boolean sticker, boolean gif, boolean voiceNote,
                 int width, int height, byte[] thumbnail) {
-            this(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, "", null, false, null);
+            this(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, "", null, false, null, null);
         }
         /** One sent from disk. */
         File(String name, String mime, MediaData large, int width, int height, byte[] thumbnail) {
-            this(name, mime, new byte[0], false, false, false, width, height, thumbnail, "", large, false, null);
+            this(name, mime, new byte[0], false, false, false, width, height, thumbnail, "", large, false, null, null);
         }
         private File(String name, String mime, byte[] bytes, boolean sticker, boolean gif, boolean voiceNote,
-                int width, int height, byte[] thumbnail, String caption, MediaData large, boolean once, String reply) {
+                int width, int height, byte[] thumbnail, String caption, MediaData large, boolean once, String reply,
+                String set) {
+            this.set = set;
             this.reply = reply;
             this.once = once;
             this.name = name; this.mime = mime; this.bytes = bytes; this.sticker = sticker;
@@ -191,12 +205,17 @@ final class NativeSendFlow {
         File withCaption(String words) {
             if (words == null || words.isEmpty()) return this;
             if (sticker || voiceNote || !supportsCaption(mime)) return null;
-            return new File(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, words, large, once, reply);
+            return new File(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, words, large, once, reply, set);
         }
 
         /** The same buffers as an answer to one message of the chat; null for none. */
         File answering(String message) {
-            return new File(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, caption, large, once, message);
+            return new File(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, caption, large, once, message, set);
+        }
+
+        /** The same buffers as one of several pictures; null for one alone. */
+        File among(String pictures) {
+            return new File(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, caption, large, once, reply, pictures);
         }
 
         /** Whether "View once" can be asked for this one. */
@@ -208,7 +227,7 @@ final class NativeSendFlow {
         /** The same buffers, to be opened once and with no caption; null where that cannot be asked. */
         File once() {
             return mayBeOnce()
-                    ? new File(name, mime, bytes, false, false, false, width, height, thumbnail, "", large, true, reply) : null;
+                    ? new File(name, mime, bytes, false, false, false, width, height, thumbnail, "", large, true, reply, null) : null;
         }
     }
 
@@ -648,6 +667,11 @@ final class NativeSendFlow {
                 -1, null, 0);
         row.picture = picture;
         row.trip = trip;
+        String[] among = trip.set() == null ? null : trip.set().split(" ");
+        if (among != null) {
+            row.set = among[0];
+            row.setIndex = Integer.parseInt(among[2]);
+        }
         row.making = kind;
         tracked.waiting.add(row);
         fire();

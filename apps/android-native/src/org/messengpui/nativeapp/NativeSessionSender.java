@@ -202,7 +202,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
                         MediaFiles.in(new File(inboxPath).getParentFile()), forwarded)
                 : NativeWebSession.sendMediaNative(snapshot.handle, route(kind), thread, file.name, file.mime, file.bytes,
                         file.sticker, file.gif, file.voiceNote, file.width, file.height, file.thumbnail, file.caption,
-                        file.once, forwarded, file.reply);
+                        file.once, forwarded, file.reply, file.set);
         sent(snapshot, request);
         return request;
     }

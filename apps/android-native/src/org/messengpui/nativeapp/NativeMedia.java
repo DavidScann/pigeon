@@ -31,7 +31,7 @@ final class NativeMedia implements MediaTransfer.Calls {
             // Taken over and closed by the native side, whatever it answers.
             return sendNative(session, route, thread, file.name, file.mime, file.voiceNote, copy.detachFd(),
                     file.large.length(), files.directory.getAbsolutePath(), file.width, file.height,
-                    file.thumbnail, file.caption, file.once, forwarded, file.reply);
+                    file.thumbnail, file.caption, file.once, forwarded, file.reply, file.set);
         } catch (IOException gone) { return 0; }
     }
 
@@ -42,7 +42,7 @@ final class NativeMedia implements MediaTransfer.Calls {
     private static native long sendNative(long session, int route, String thread, String name, String mime,
             boolean voiceNote, int descriptor, long length, String directory, int width, int height,
             byte[] thumbnail, String caption, boolean viewOnce, boolean forwarded,
-            String reply);
+            String reply, String set);
     /**
      * A piece of a video, of {@link MediaPieces#VIDEO} bytes, as {@link MediaPieces.Source} has it. Null too when
      * it can only be had whole. Blocks.

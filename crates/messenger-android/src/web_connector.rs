@@ -1502,7 +1502,7 @@ mod jni_boundary {
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, route: jint, thread: JString<'_>, name: JString<'_>,
         mime: JString<'_>, bytes: JByteArray<'_>, sticker: jboolean, gif: jboolean, voice_note: jboolean,
         width: jint, height: jint, thumbnail: JByteArray<'_>, caption: JString<'_>, view_once: jboolean,
-        forwarded: jboolean, reply: JString<'_>,
+        forwarded: jboolean, reply: JString<'_>, set: JString<'_>,
     ) -> jlong {
         use messenger_e2ee::media::{kind_for, mp4_seconds, Upload, MAX_BYTES};
         use messenger_protocol::e2ee_message::MediaKind;
@@ -1529,6 +1529,7 @@ mod jni_boundary {
                 return shared.queue_plain_file(&thread,file,reply).map(|v| v as jlong);
             }
             if route != super::SEND_ENCRYPTED { return None; }
+            let set = crate::inbox_jni::photo_set(&mut env, &set)?;
             let kind = kind_for(&mime, sticker!=JNI_FALSE, gif!=JNI_FALSE, voice_note!=JNI_FALSE)?;
             if !(0..=32768).contains(&width) || !(0..=32768).contains(&height) || env.get_array_length(&thumbnail).ok()? > 32768 {return None;}
             let bytes = Zeroizing::new(env.convert_byte_array(&bytes).ok()?);
@@ -1539,7 +1540,7 @@ mod jni_boundary {
             } else { 0 };
             let file = Upload {kind, name, mime, width:width as u32, height:height as u32,
                 thumbnail: Zeroizing::new(env.convert_byte_array(&thumbnail).ok()?), bytes, seconds,
-                gif: gif!=JNI_FALSE, voice_note: voice_note!=JNI_FALSE, view_once: view_once!=JNI_FALSE};
+                gif: gif!=JNI_FALSE, voice_note: voice_note!=JNI_FALSE, view_once: view_once!=JNI_FALSE, set};
             match reply {
                 Some(reply) => shared.enqueue_reply(&thread, &caption, file, reply),
                 None => shared.enqueue(&thread, &caption, Some(file), forwarded!=JNI_FALSE),

@@ -63,11 +63,12 @@ final class NativeWebSession {
 
     /**
      * One confirmed attachment on the checked route. {@code forwarded} is told to readers of an encrypted chat only. Encrypted GIFs use an MP4 with the GIF flag.
-     * A plain upload sends the original bytes. {@code reply} is the message it answers, or null. A zero result means nothing was queued.
+     * A plain upload sends the original bytes. {@code reply} is the message it answers, or null, and
+     * {@code set} the pictures of an encrypted chat it is sent together with. A zero result means nothing was queued.
      */
     static native long sendMediaNative(long handle, int route, String thread, String name, String mime, byte[] bytes, boolean sticker,
             boolean gif, boolean voiceNote, int width, int height, byte[] thumbnail, String caption, boolean viewOnce,
-            boolean forwarded, String reply);
+            boolean forwarded, String reply, String set);
 
     /** One text with mentions; {@code target} is the message replied to, or null. */
     static native long sendMentionNative(long handle, int route, String thread, String target, String text,

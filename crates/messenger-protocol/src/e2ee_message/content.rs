@@ -236,6 +236,8 @@ pub struct MediaStub {
     pub transport_version: Option<i32>,
     /// Opaque media sub-protocol payload bytes.
     pub transport_payload: Vec<u8>,
+    /// Of what is sent: the pictures it goes with. A received one states it in its metadata.
+    pub set: Option<super::PhotoSet>,
 }
 
 impl fmt::Debug for MediaStub {
@@ -248,6 +250,7 @@ impl fmt::Debug for MediaStub {
             .field("voice_note", &self.voice_note)
             .field("transport_version", &self.transport_version)
             .field("transport_payload_len", &self.transport_payload.len())
+            .field("set", &self.set)
             .finish()
     }
 }

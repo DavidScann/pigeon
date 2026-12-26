@@ -263,6 +263,9 @@ final class NativeInbox {
         String[] contact;
         /** Sent on from another chat. Set once by the reader. */
         boolean forwarded;
+        /** Names the pictures it was sent together with, or null, and its place among them. Set once by the reader. */
+        String set;
+        int setIndex;
         /** The heading of a reply to a story or a note, in the server's words, or null. Set once by the reader. */
         String replyLine;
         /** How many earlier texts of this edited message are saved. Set once by the reader. */
@@ -526,6 +529,8 @@ final class NativeInbox {
             copy.contact = contact;
             copy.earlier = earlier;
             copy.forwarded = forwarded;
+            copy.set = set;
+            copy.setIndex = setIndex;
             copy.replyLine = replyLine;
             copy.hotEmoji = hotEmoji;
             copy.shownHere = shownHere;

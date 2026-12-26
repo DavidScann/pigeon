@@ -1,7 +1,8 @@
-//! What a message's own row says about where it came from: that it was forwarded, and what the
-//! message it answers said, for when that one is not saved here.
+//! What a message's own row says about where it came from: that it was forwarded, which pictures
+//! it was sent together with, and what the message it answers said, for when that one is not saved
+//! here.
 //!
-//! Two additive tables sit beside `inbox_messages`, keyed by message ID. Triggers remove a
+//! Three additive tables sit beside `inbox_messages`, keyed by message ID. Triggers remove a
 //! message's rows with the message and on unsend, whichever code path does it. A quote goes too
 //! when the message it repeats is removed, expires or is unsent here, or is taken back before it
 //! was ever saved, so no copy of a text outlives the text. A quote is only shown while the
@@ -14,6 +15,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use std::collections::HashMap;
 
 const FORWARDED: &str = "CREATE TABLE inbox_forwarded(message_id TEXT PRIMARY KEY) STRICT";
+const SETS: &str = "CREATE TABLE inbox_sets(message_id TEXT PRIMARY KEY,set_id TEXT NOT NULL,place INTEGER NOT NULL) STRICT";
 const QUOTES: &str = "CREATE TABLE inbox_quotes(message_id TEXT PRIMARY KEY,target_id TEXT NOT NULL,sender_id TEXT NOT NULL,excerpt TEXT NOT NULL,line TEXT NOT NULL) STRICT";
 const QUOTES_INDEX: &str = "CREATE INDEX inbox_quotes_target ON inbox_quotes(target_id)";
 
@@ -37,6 +39,16 @@ pub struct ReplyExtra {
     pub line: String,
 }
 
+/// That a saved message is one of several pictures sent together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetPlace {
+    pub thread_id: String,
+    pub message_id: String,
+    pub set_id: String,
+    /// Its place among them, from 0.
+    pub index: u32,
+}
+
 impl std::fmt::Debug for ReplyExtra {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReplyExtra").finish_non_exhaustive()
@@ -51,20 +63,25 @@ pub struct EarlierUpdate<'a> {
     pub text: &'a str,
 }
 
-fn triggers() -> [(&'static str, String); 3] {
+fn triggers() -> [(&'static str, String); 6] {
     let body = |id: &str| {
         format!("BEGIN DELETE FROM inbox_forwarded WHERE message_id={id}; DELETE FROM inbox_quotes WHERE message_id={id} OR target_id={id}; END")
     };
+    // Beside the older ones, which a saved inbox already has as they are.
+    let set = |id: &str| format!("BEGIN DELETE FROM inbox_sets WHERE message_id={id}; END");
     let on = |name: &'static str, when: &str, body: String| (name, format!("CREATE TRIGGER {name} AFTER {when} {body}"));
     [
         on("inbox_extras_deleted", "DELETE ON inbox_messages", body("OLD.id")),
         on("inbox_extras_unsent_added", "INSERT ON inbox_message_state WHEN NEW.unsent=1", body("NEW.message_id")),
         on("inbox_extras_unsent_set", "UPDATE OF unsent ON inbox_message_state WHEN NEW.unsent=1", body("NEW.message_id")),
+        on("inbox_sets_deleted", "DELETE ON inbox_messages", set("OLD.id")),
+        on("inbox_sets_unsent_added", "INSERT ON inbox_message_state WHEN NEW.unsent=1", set("NEW.message_id")),
+        on("inbox_sets_unsent_set", "UPDATE OF unsent ON inbox_message_state WHEN NEW.unsent=1", set("NEW.message_id")),
     ]
 }
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
-    for (name, ddl) in [("inbox_forwarded", FORWARDED), ("inbox_quotes", QUOTES)] {
+    for (name, ddl) in [("inbox_forwarded", FORWARDED), ("inbox_quotes", QUOTES), ("inbox_sets", SETS)] {
         if !state::exact(tx, name, ddl)? {
             tx.execute_batch(ddl)?;
         }
@@ -81,7 +98,8 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
 }
 
 fn available(connection: &Connection) -> Result<bool, StorageError> {
-    Ok(state::exact(connection, "inbox_forwarded", FORWARDED)? && state::exact(connection, "inbox_quotes", QUOTES)?)
+    Ok(state::exact(connection, "inbox_forwarded", FORWARDED)? && state::exact(connection, "inbox_quotes", QUOTES)?
+        && state::exact(connection, "inbox_sets", SETS)?)
 }
 
 /// Drop the quotes of a message that is taken back, whether or not it was ever saved here.
@@ -103,6 +121,11 @@ pub(super) fn fill(connection: &Connection, ids: &[String], found: &mut HashMap<
     let mut rows = query.query(rusqlite::params_from_iter(ids))?;
     while let Some(row) = rows.next()? {
         found.entry(row.get(0)?).or_default().forwarded = true;
+    }
+    let mut query = connection.prepare(&format!("SELECT message_id,set_id,place FROM inbox_sets WHERE message_id IN ({listed})"))?;
+    let mut rows = query.query(rusqlite::params_from_iter(ids))?;
+    while let Some(row) = rows.next()? {
+        found.entry(row.get(0)?).or_default().set = Some((row.get(1)?, row.get(2)?));
     }
     let mut query = connection.prepare(&format!(
         "SELECT q.message_id,q.sender_id,q.excerpt,q.line,m.thread_id FROM inbox_quotes q
@@ -157,6 +180,25 @@ impl InboxStore {
                  WHERE m.id=?1 AND m.thread_id=?2 AND coalesce(s.unsent,0)=0")?.execute([id, thread])?;
         }
         trim(&tx, "inbox_forwarded")?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Keep which pictures were sent together. Messages that are not saved are skipped.
+    pub fn mark_sets(&mut self, account: &str, items: &[SetPlace]) -> Result<usize, StorageError> {
+        let tx = self.extras(account, items.len())?;
+        let mut changed = 0;
+        for item in items {
+            for id in [&item.thread_id, &item.message_id, &item.set_id] {
+                valid_id(id)?;
+            }
+            changed += tx.prepare_cached(
+                "INSERT OR IGNORE INTO inbox_sets(message_id,set_id,place)
+                 SELECT m.id,?3,?4 FROM inbox_messages m LEFT JOIN inbox_message_state s ON s.message_id=m.id
+                 WHERE m.id=?1 AND m.thread_id=?2 AND coalesce(s.unsent,0)=0")?
+                .execute(params![item.message_id, item.thread_id, item.set_id, item.index])?;
+        }
+        trim(&tx, "inbox_sets")?;
         tx.commit()?;
         Ok(changed)
     }

@@ -567,6 +567,7 @@ fn incoming_of(part: Part, account: &str, thread: &str, group: bool) -> Incoming
         timestamp: Some(part.timestamp_ms / 1_000),
         is_group: group,
         forwarded: part.application.is_forwarded == Some(true),
+        set: part.application.photo_set(),
         reply_to: part.application.quoted.and_then(|quoted| quoted.stanza_id),
         ephemeral: part.application.ephemeral,
         content: part.content,

@@ -198,6 +198,11 @@ mod android {
             if detail.is_some_and(|d| d.forwarded) {
                 env.set_field(&item, "forwarded", "Z", JValue::Bool(true.into()))?;
             }
+            if let Some((id, index)) = detail.and_then(|d| d.set.as_ref()) {
+                let id = env.auto_local(env.new_string(id)?);
+                env.set_field(&item, "set", "Ljava/lang/String;", JValue::Object(&id))?;
+                env.set_field(&item, "setIndex", "I", JValue::Int(*index as jint))?;
+            }
             if let Some(line) = detail.and_then(|d| d.reply_line.as_deref()) {
                 let line = env.auto_local(env.new_string(line)?);
                 env.set_field(&item, "replyLine", "Ljava/lang/String;", JValue::Object(&line))?;

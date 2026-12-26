@@ -1442,6 +1442,9 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
                 Ok(_) => {
                     if !stub.view_once { let _ = shared.save_descriptor(store, &id, &stub.transport_payload); }
                     note_forwarded(store);
+                    if let Some(set) = &stub.set {
+                        let _ = store.mark_sets(account, &[set_place(thread_id, &id, set)]);
+                    }
                     note_reply(store);
                     lock(&shared.status).e2ee.sent += 1;
                 }
@@ -1942,6 +1945,7 @@ pub(crate) struct Incoming {
     mentions: Vec<MessageMentions>,
     /// Chat and message of what was sent on from elsewhere.
     forwarded: Vec<(String, String)>,
+    sets: Vec<messenger_core::sqlite::inbox::SetPlace>,
     cards: Vec<web_connector::cards::Received>,
     read: Vec<Read>,
     /// Polls whose votes can be opened, and votes to count.
@@ -2084,6 +2088,9 @@ pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, o
             if let Mapped::Save(row) | Mapped::Change(InboxChange::Attachment { message: row, .. }) = &mapped {
                 if message.forwarded {
                     out.forwarded.push((row.thread_id.clone(), row.id.clone()));
+                }
+                if let Some(set) = &message.set {
+                    out.sets.push(set_place(&row.thread_id, &row.id, set));
                 }
                 let spans = mentions_of(&message.content);
                 if !spans.is_empty() {
@@ -2232,6 +2239,13 @@ pub(crate) struct Saved {
 
 /// Writes one pump's messages, then its changes in arrival order, so an edit or reaction that
 /// arrived with its message finds it. Each part takes the write lock itself.
+fn set_place(thread: &str, message: &str, set: &messenger_protocol::e2ee_message::PhotoSet)
+    -> messenger_core::sqlite::inbox::SetPlace {
+    messenger_core::sqlite::inbox::SetPlace {
+        thread_id: thread.to_owned(), message_id: message.to_owned(), set_id: set.id.clone(), index: set.index,
+    }
+}
+
 pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mut u64, incoming: Incoming)
     -> Result<Saved, (&'static str, &'static str)> {
     let fresh = without_moved(dedupe(incoming.messages), |id| stored_in(store, id));
@@ -2249,6 +2263,12 @@ pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mu
         let _writer = web_connector::inbox_write_lock();
         for chunk in incoming.forwarded.chunks(messenger_core::sqlite::inbox::MAX_EXTRAS) {
             let _ = store.mark_forwarded(account, chunk);
+        }
+    }
+    if !incoming.sets.is_empty() {
+        let _writer = web_connector::inbox_write_lock();
+        for chunk in incoming.sets.chunks(messenger_core::sqlite::inbox::MAX_EXTRAS) {
+            let _ = store.mark_sets(account, chunk);
         }
     }
     // A group's lines are not messages. A failure to save them never ends the connection.
@@ -3227,7 +3247,7 @@ mod tests {
     fn incoming(thread_key: Option<&str>, content: Content) -> IncomingMessage {
         IncomingMessage { chat: Jid::new("200", "msgr"), thread_key: thread_key.map(Into::into),
             sender: Jid::messenger("100000000000002", 3), message_id: "3EB0SYNTHETIC".into(), timestamp: Some(1_700_000_000),
-            from_me: false, is_group: false, reply_to: None, forwarded: false, ephemeral: None, content }
+            from_me: false, is_group: false, reply_to: None, forwarded: false, set: None, ephemeral: None, content }
     }
 
     fn text(value: &str) -> Content {
@@ -3738,6 +3758,7 @@ mod tests {
             let media = MediaStub {
                 kind: Some(file.kind),
                 view_once: file.view_once,
+                set: file.set.clone(),
                 transport_payload: file.view_once.then(|| vec![0x0a, 0x00]).unwrap_or_default(),
                 caption: (!caption.is_empty()).then(|| MessageText::plain(caption)),
                 ..MediaStub::default()
@@ -4255,7 +4276,7 @@ mod tests {
     fn upload(kind: MediaKind) -> Upload {
         Upload { kind, name: "synthetic.bin".into(), mime: "application/octet-stream".into(), bytes: Zeroizing::new(vec![1; 8]),
             width: 1, height: 1, thumbnail: Zeroizing::new(Vec::new()), gif: false, voice_note: kind == MediaKind::Audio, seconds: 0,
-            view_once: false }
+            view_once: false, set: None }
     }
 
     fn confirmed_now() -> SendOutcome {
@@ -4767,7 +4788,7 @@ mod tests {
         let upload = |kind| Upload {
             kind, name: "lake.png".into(), mime: "image/png".into(), bytes: Zeroizing::new(vec![9, 7]),
             width: 1, height: 1, thumbnail: Zeroizing::new(Vec::new()), gif: false, voice_note: false, seconds: 0,
-            view_once: false,
+            view_once: false, set: None,
         };
         let caption = "synthetic caption 🎿\n雪";
         for kind in [MediaKind::Sticker, MediaKind::Document, MediaKind::Audio] {
@@ -5917,6 +5938,15 @@ mod tests {
             drop(store);
             let _ = std::fs::remove_dir_all(dir);
         }
+        // Pictures sent together are known as such here too.
+        let (mut store, dir) = fresh("sent-set");
+        let mut file = upload(MediaKind::Image);
+        file.set = messenger_protocol::e2ee_message::PhotoSet::new("SET", 3, 2);
+        shared.enqueue(THREAD, "", Some(file), false).unwrap();
+        assert_eq!(ran(&mut store, &mut Scripted::new(confirmed_now())), E2eeSend::Confirmed);
+        assert_eq!(store.message_detail("7000000000000000042").unwrap().set, Some(("SET".to_owned(), 2)));
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
         let (mut store, dir) = fresh("forwarded-large");
         // A large one keeps the mark across its upload.
         let mut file = large(MediaKind::Video, 9_000_000);

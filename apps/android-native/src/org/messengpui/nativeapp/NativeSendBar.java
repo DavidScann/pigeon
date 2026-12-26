@@ -788,6 +788,9 @@ final class NativeSendBar {
     }
 
     /** The message that what is sent next answers, or null. */
+    /** Whether the next thing sent answers a message. */
+    boolean replies() { return quote != null; }
+
     private String answering() { return quote == null ? null : quote.id; }
 
     /** The first thing sent takes the quote with it; text still in the box stays. */

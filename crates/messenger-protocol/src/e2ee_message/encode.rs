@@ -168,7 +168,7 @@ pub fn encode_location_application(point: super::Point, franking_key: &[u8; FRAN
     let mut armadillo = Writer::new();
     armadillo.message(1, &payload);
     // `SubProtocolPayload.armadillo = 7`.
-    Ok(envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, quoted.as_ref(), timer, false))
+    Ok(envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, quoted.as_ref(), timer, false, None))
 }
 
 /// A one-to-one reply carries a stanza ID and the quoted sender's bare
@@ -227,7 +227,7 @@ fn text_application(text: &str, mentions: &[Mention], quote: Option<&Writer>, fr
     content.message(1, &message_text);
     let mut payload = Writer::new();
     payload.message(1, &content);
-    encode_payload(&payload, franking_key, quote, timer, forwarded)
+    encode_payload(&payload, franking_key, quote, timer, forwarded, None)
 }
 
 /// Encode one uploaded attachment through the same application and franking envelope.
@@ -282,7 +282,7 @@ fn media_application(media: &super::MediaStub, key: &[u8; FRANKING_KEY_LEN],
     if field == 8 { body.boolean(2, media.voice_note.unwrap_or(false)); }
     let mut content = Writer::new();
     content.message(field, &body);
-    encode_payload(Writer::new().message(1, &content), key, quote, timer, forwarded)
+    encode_payload(Writer::new().message(1, &content), key, quote, timer, forwarded, media.set.as_ref())
 }
 
 /// A picture or video to be opened once: `ravenMessageMsgr (14)` with `ephemeralType = 1` 0 and
@@ -354,7 +354,7 @@ fn armadillo_content(field: u32, body: &Writer, franking_key: &[u8; FRANKING_KEY
     let mut armadillo = Writer::new();
     armadillo.message(1, &payload);
     // `SubProtocolPayload.armadillo = 7`.
-    envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, quote, timer, false)
+    envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, quote, timer, false, None)
 }
 
 /// Encode a reaction through the same application and franking envelope.
@@ -424,7 +424,7 @@ pub fn encode_revoke_application(revoke: &super::Revoke, franking_key: &[u8; FRA
     app_data.message(1, &revoke_msg);
     let mut payload = Writer::new();
     payload.message(2, &app_data);
-    encode_payload(&payload, franking_key, None, None, false)
+    encode_payload(&payload, franking_key, None, None, false, None)
 }
 
 /// A change of the chat's disappearing setting, 0 for off: `MessageApplication` with metadata and
@@ -486,7 +486,7 @@ pub fn encode_sync_application(action: &SyncAction, franking_key: &[u8; FRANKING
     let mut armadillo = Writer::new();
     armadillo.message(1, &payload);
     // `SubProtocolPayload.armadillo = 7`.
-    Ok(envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, None, None, false))
+    Ok(envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, None, None, false, None))
 }
 
 /// `WACommon.MessageKey`, the target reference shared by reactions, edits and revokes.
@@ -503,22 +503,22 @@ fn encode_content(content: &Writer, franking_key: &[u8; FRANKING_KEY_LEN], timer
     -> Result<Vec<u8>, EncodeError> {
     let mut payload = Writer::new();
     payload.message(1, content);
-    encode_payload(&payload, franking_key, None, timer, false)
+    encode_payload(&payload, franking_key, None, timer, false, None)
 }
 
 /// Wrap a built `Payload` — either its `content` (1) or its `applicationData` (2) branch — in the
 /// `ConsumerApplication` → `SubProtocol` → `MessageApplication` envelope.
 fn encode_payload(payload: &Writer, franking_key: &[u8; FRANKING_KEY_LEN], quote: Option<&Writer>,
-    timer: Option<&EphemeralSetting>, forwarded: bool) -> Result<Vec<u8>, EncodeError> {
+    timer: Option<&EphemeralSetting>, forwarded: bool, set: Option<&super::PhotoSet>) -> Result<Vec<u8>, EncodeError> {
     let mut consumer = Writer::new();
     consumer.message(1, payload);
     // `SubProtocolPayload.consumerMessage = 2`.
-    Ok(envelope(2, consumer.as_slice(), CONSUMER_APPLICATION_VERSION, franking_key, quote, timer, forwarded))
+    Ok(envelope(2, consumer.as_slice(), CONSUMER_APPLICATION_VERSION, franking_key, quote, timer, forwarded, set))
 }
 
 /// `MessageApplication` around one sub-protocol message, in the `field` that names its kind.
 fn envelope(field: u32, message: &[u8], version: i32, franking_key: &[u8; FRANKING_KEY_LEN], quote: Option<&Writer>,
-    timer: Option<&EphemeralSetting>, forwarded: bool) -> Vec<u8> {
+    timer: Option<&EphemeralSetting>, forwarded: bool, set: Option<&super::PhotoSet>) -> Vec<u8> {
     // WACommon.SubProtocol { payload = 1, version = 2 }
     let mut sub = Writer::new();
     sub.bytes(1, message).int32(2, version);
@@ -547,6 +547,10 @@ fn envelope(field: u32, message: &[u8], version: i32, franking_key: &[u8; FRANKI
     if forwarded { metadata.uint64(5, 1).boolean(6, true); }
     metadata.bytes(8, franking_key).int32(9, 0);
     if let Some(quoted) = quote { metadata.message(10, quoted); }
+    // `groupID = 13`, `groupSize = 14`, `groupIndex = 15`.
+    if let Some(set) = set {
+        metadata.string(13, &set.id).uint64(14, u64::from(set.size)).uint64(15, u64::from(set.index));
+    }
 
     let mut app = Writer::new();
     app.message(1, &app_payload).message(2, &metadata);
@@ -888,6 +892,29 @@ mod tests {
             }
         }
         assert!(encode_forwarded_media(&MediaStub { view_once: true, ..photo }, &key, None).is_err());
+    }
+
+    #[test]
+    fn pictures_sent_together_name_their_set_and_their_place() {
+        use crate::e2ee_message::{MediaKind, MediaStub, PhotoSet};
+        let photo = |set| MediaStub { kind: Some(MediaKind::Image), transport_payload: vec![10, 0], set, ..MediaStub::default() };
+        let read = |set, quoted: bool| {
+            let app = if quoted { encode_media_reply(&photo(set), "mid.q", "200", &[7; 32], None) }
+                else { encode_media_application(&photo(set), &[7; 32], None) }.unwrap();
+            let meta = decode_message(&encode_transport(&app, 4, None).unwrap()).unwrap().application;
+            assert_eq!(meta.quoted.is_some(), quoted);
+            meta.photo_set()
+        };
+        for index in 0..3 {
+            let set = PhotoSet::new("0A1B-2C", 3, index);
+            assert!(set.is_some());
+            assert_eq!(read(set.clone(), index == 1), set);
+        }
+        assert_eq!(read(None, false), None);
+        for (id, size, index) in [("", 2, 0), ("a", 1, 0), ("a", 2, 2), ("a b", 2, 0), (&*"x".repeat(65), 2, 0), ("a", 5_000, 0)] {
+            assert_eq!(PhotoSet::new(id, size, index), None);
+        }
+        assert!(!format!("{:?}", PhotoSet::new("secret", 2, 0)).contains("secret"));
     }
 
     #[test]

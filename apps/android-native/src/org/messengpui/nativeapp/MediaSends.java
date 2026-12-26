@@ -133,6 +133,8 @@ final class MediaSends implements SendQueue.World {
         boolean encrypted = bar.encrypted();
         String words = caption;
         boolean any = false;
+        List<Item> together = together(items, encrypted, !caption.isEmpty() || bar.replies());
+        String set = java.util.UUID.randomUUID().toString().toUpperCase(java.util.Locale.ROOT);
         for (int i = 0; i < items.size(); i++) {
             Item item = items.get(i);
             Look look = item.look;
@@ -145,7 +147,8 @@ final class MediaSends implements SendQueue.World {
                     : pictures != null && i < pictures.size() ? pictures.get(i) : null;
             boolean slow = type.startsWith("video/");
             NativeSendFlow.Waiting row = bar.make(thread, item.thing(type), mine, item.once ? null : drawn(small),
-                    queue, slow, new Making(item, encrypted, mine));
+                    queue, slow, new Making(item, encrypted, mine,
+                            together.contains(item) ? set + " " + together.size() + " " + together.indexOf(item) : null));
             if (row == null) {
                 if (!any) return null;
                 item.close();
@@ -159,6 +162,22 @@ final class MediaSends implements SendQueue.World {
         main.removeCallbacks(tick);
         tick();
         return words;
+    }
+
+    /**
+     * The photos and videos that readers see as one, as from Messenger. The one that takes the words or the
+     * answer stands on its own, and a chat without end-to-end encryption has no such thing.
+     */
+    private List<Item> together(List<Item> items, boolean encrypted, boolean worded) {
+        List<Item> found = new java.util.ArrayList<>();
+        for (Item item : items) {
+            String type = item.look != null ? item.look.mime : type(item);
+            boolean seen = !item.sticker && !item.once && (type.startsWith("image/") || type.startsWith("video/"));
+            if (!encrypted || !seen) continue;
+            if (worded) worded = false;
+            else found.add(item);
+        }
+        return found.size() > 1 ? found : java.util.Collections.emptyList();
     }
 
     private BitmapDrawable drawn(Bitmap picture) {
@@ -182,13 +201,15 @@ final class MediaSends implements SendQueue.World {
     private final class Making implements SendQueue.Maker {
         private final Item item;
         private final boolean encrypted;
-        private final String caption;
+        private final String caption, set;
 
-        Making(Item item, boolean encrypted, String caption) {
-            this.item = item; this.encrypted = encrypted; this.caption = caption;
+        Making(Item item, boolean encrypted, String caption, String set) {
+            this.item = item; this.encrypted = encrypted; this.caption = caption; this.set = set;
         }
 
         @Override public Object source() { return item; }
+
+        @Override public String set() { return set; }
 
         @Override public void make(LargeAttachment.Watch watch,
                 java.util.function.BiConsumer<NativeSendFlow.File, String> done) {
@@ -199,7 +220,7 @@ final class MediaSends implements SendQueue.World {
                     made = MediaSends.this.make(item, encrypted, watch);
                     NativeSendFlow.File whole = item.once ? made.once() : made.withCaption(caption);
                     if (whole == null) wipe(made);
-                    made = whole;
+                    made = whole == null || set == null ? whole : whole.among(set);
                 } catch (GifTranscoder.Failure refused) {
                     why = refused.getMessage() == null ? "Could not convert this GIF" : refused.getMessage();
                 } catch (Exception | LinkageError | OutOfMemoryError failed) {

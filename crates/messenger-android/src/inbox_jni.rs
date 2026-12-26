@@ -25,6 +25,18 @@ pub(crate) fn identifier(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Result<St
     Ok(text)
 }
 
+/// The set a picture is sent with, as "ID size index", or null for none. The outer `None` is a refusal.
+pub(crate) fn photo_set(env: &mut JNIEnv<'_>, value: &JString<'_>)
+    -> Option<Option<messenger_protocol::e2ee_message::PhotoSet>> {
+    if value.is_null() {
+        return Some(None);
+    }
+    let text = read_text(env, value, 128).ok()?;
+    let mut parts = text.split(' ');
+    let (id, size, index) = (parts.next()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    messenger_protocol::e2ee_message::PhotoSet::new(id, size, index).filter(|_| parts.next().is_none()).map(Some)
+}
+
 pub(crate) fn read_path(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Result<String, jint> {
     let path = read_text(env, value, PATH_UTF16_MAX)?;
     if path.is_empty() || path.contains('\0') {

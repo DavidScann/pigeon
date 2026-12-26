@@ -25,6 +25,9 @@ final class SendQueue {
 
         /** What it is made from, to find its row by. */
         Object source();
+
+        /** The pictures it is sent together with, as {@link NativeSendFlow.File#set}, or null. */
+        default String set() { return null; }
     }
 
     /** What the queue cannot do itself. */
@@ -63,6 +66,8 @@ final class SendQueue {
             LargeAttachment.Watch now = watch;
             return now == null || now.percent < 0 ? -1 : now.percent / 200f;
         }
+
+        @Override public String set() { return maker.set(); }
 
         @Override public boolean stoppable() { return request == 0 || world.uploaded(request) != null; }
 

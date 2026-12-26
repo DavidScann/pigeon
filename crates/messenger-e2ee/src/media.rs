@@ -84,6 +84,8 @@ pub struct Upload {
     pub seconds: u32,
     /// A picture or video to be opened once. Its message is built in that form.
     pub view_once: bool,
+    /// The pictures it is sent together with.
+    pub set: Option<messenger_protocol::e2ee_message::PhotoSet>,
 }
 
 /// Maps a picked file to the attachment kind. `None` refuses it: the Android layer converts every
@@ -1116,6 +1118,7 @@ impl Upload {
             transport_version: Some(1),
             transport_payload: transport.finish(),
             file_name: (self.kind == MediaKind::Document).then(|| self.name.clone()),
+            set: self.set.clone(),
             ..Default::default()
         }
     }
@@ -1204,6 +1207,7 @@ mod tests {
                 seconds: 0,
                 voice_note: kind == MediaKind::Audio,
                 view_once: false,
+            set: None,
             };
             let key = [42; 32];
             let data = seal(key_info(kind), &key, &file.bytes).unwrap();
@@ -1274,6 +1278,7 @@ mod tests {
             gif,
             voice_note: false,
             view_once: false,
+            set: None,
             seconds: 0,
         }
     }
@@ -1442,6 +1447,7 @@ mod tests {
             seconds: 0,
             voice_note: true,
             view_once: false,
+        set: None,
         };
         let stub = stub_of(&file, &[42; 32], &[8; 32], "/v1/audio", None);
         // What it states of its sound is what a reader of it gets, and is not sent as a picture too.
@@ -1504,6 +1510,7 @@ mod tests {
             seconds: 0,
             voice_note: false,
             view_once: false,
+        set: None,
         };
         let stub = stub_of(&file, &[1; 32], &[2; 32], "/v1/file", None);
         let (bytes, w, h) = thumbnail(&stub.transport_payload).unwrap();

@@ -238,6 +238,8 @@ pub struct MessageDetail {
     pub reply_line: Option<String>,
     /// Sent on from another chat.
     pub forwarded: bool,
+    /// The pictures it was sent together with, and its place among them.
+    pub set: Option<(String, u32)>,
     /// Someone else's device has our message. Always set on a seen one.
     pub delivered: bool,
     /// Someone else has read our message.

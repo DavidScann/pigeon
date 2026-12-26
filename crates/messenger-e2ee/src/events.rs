@@ -94,6 +94,8 @@ pub struct IncomingMessage {
     pub reply_to: Option<String>,
     /// Its sender sent it on from another chat.
     pub forwarded: bool,
+    /// The pictures it was sent together with.
+    pub set: Option<messenger_protocol::e2ee_message::PhotoSet>,
     /// The sender's disappearing message setting, as stated.
     pub ephemeral: Option<EphemeralSetting>,
     pub content: Content,

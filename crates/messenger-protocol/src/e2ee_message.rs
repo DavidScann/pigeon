@@ -21,7 +21,7 @@ pub mod sync;
 pub mod transport;
 pub mod wire;
 
-pub use application::EphemeralSetting;
+pub use application::{EphemeralSetting, PhotoSet};
 pub use content::{Content, Edit, ExtendedText, MediaKind, MediaStub, Reaction, Revoke, Unshown};
 pub use share::Share;
 pub use sync::SyncAction;

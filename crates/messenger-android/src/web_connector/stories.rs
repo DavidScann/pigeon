@@ -463,7 +463,7 @@ mod jni_boundary {
                 (!bytes.is_empty() && bytes.len() <= MAX_PREVIEW && width > 0 && height > 0).then(|| Upload {
                     kind: messenger_protocol::e2ee_message::MediaKind::Image, mime: "image/jpeg".into(), name: String::new(), bytes,
                     width: width as u32, height: height as u32, thumbnail: Zeroizing::default(),
-                    gif: false, voice_note: false, seconds: 0, view_once: false,
+                    gif: false, voice_note: false, seconds: 0, view_once: false, set: None,
                 })
             };
             Some(super::super::session(handle as u64)?.story_reply(&story, &thread, &answer, picture))
