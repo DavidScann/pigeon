@@ -126,6 +126,12 @@ public final class StoriesTest {
         check(songs.get(1).artist.isEmpty() && songs.get(1).latest() == 0 && SongPicker.read(null).isEmpty(), "a short one starts at its beginning");
         check(SongPicker.clock(194_107).equals("3:14") && SongPicker.clock(5_000).equals("0:05"), "times");
 
+        java.util.Map<String, int[]> points = SongPicker.points(new String[] {"9\t48000,32000,16000", "8\tx", "7"});
+        check(points.size() == 1 && points.get("9")[0] == 48_000 && SongPicker.points(null).isEmpty(), "the best parts of songs");
+        int[] fitting = SongTimeline.fitting(new int[] {48_000, 170_000, 164_107, 1_500}, 164_107);
+        check(java.util.Arrays.equals(fitting, new int[] {48_000, 164_107, 1_500}), "a part that would run out starts earlier, and once");
+        check(SongTimeline.nearest(47_000, fitting, 2_000) == 48_000 && SongTimeline.nearest(44_000, fitting, 2_000) == -1, "a frame catches only near a point");
+        check(SongTimeline.nearest(20_000, new int[] {10_000, 26_000}, 20_000) == 26_000, "the nearer one");
         pieces();
 
         System.out.println("PASS " + checks + " stories assertions.");

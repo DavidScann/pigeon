@@ -21,10 +21,12 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.SeekBar;
 import android.widget.TextView;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -36,6 +38,8 @@ final class SongPicker {
     static final class Song {
         final String id, section, title, artist;
         final int lasts;
+        /** Where its best parts start, in milliseconds, the best first. */
+        int[] points = {};
         /** Where the part starts, in milliseconds. */
         int from;
 
@@ -61,13 +65,16 @@ final class SongPicker {
     private final Consumer<Song> chosen;
     /** Three, so that covers come beside each other and a search does not wait for all of them. */
     private final ExecutorService workers = Executors.newFixedThreadPool(3);
-    private final ExecutorService asking = Executors.newSingleThreadExecutor();
+    /** Two, so that a search does not wait for the best parts of the songs before it. */
+    private final ExecutorService asking = Executors.newFixedThreadPool(2);
     private final Dialog dialog;
     private final LinearLayout page, rows;
     private final View browse;
     private final EditText box;
     private View part;
     private NoteSong playing;
+    /** Runs when the best parts of the songs have come while one is open. */
+    private Runnable pointed = () -> {};
     private int turn;
     private boolean closed;
 
@@ -78,6 +85,18 @@ final class SongPicker {
             if (at.length != 5) continue;
             try { found.add(new Song(at[0], Integer.parseInt(at[1]), at[2], at[3], at[4])); }
             catch (NumberFormatException unreadable) { /* Left out. */ }
+        }
+        return found;
+    }
+
+    /** The best parts by the number of their song. */
+    static Map<String, int[]> points(String[] lines) {
+        Map<String, int[]> found = new HashMap<>();
+        if (lines != null) for (String line : lines) {
+            String[] at = line.split("\t", 2);
+            if (at.length != 2) continue;
+            try { found.put(at[0], Arrays.stream(at[1].split(",")).mapToInt(Integer::parseInt).toArray()); }
+            catch (NumberFormatException unreadable) { /* It goes without. */ }
         }
         return found;
     }
@@ -190,6 +209,24 @@ final class SongPicker {
                     if (got == null) say("Couldn’t load music");
                     else if (found.isEmpty()) say(words.isEmpty() ? "No results found" : "No results for “" + words + "”");
                     else list(found);
+                    if (!found.isEmpty()) point(session, words, found);
+                });
+            });
+        } catch (RejectedExecutionException gone) { /* It was closed. */ }
+    }
+
+    /** After the list, which does not wait for it. */
+    private void point(long session, String words, List<Song> songs) {
+        try {
+            asking.execute(() -> {
+                String[] lines = null;
+                try { lines = NativeStories.highlightsNative(session, words); }
+                catch (RuntimeException | LinkageError failed) { /* They go without. */ }
+                Map<String, int[]> points = points(lines);
+                activity.runOnUiThread(() -> {
+                    if (closed) return;
+                    for (Song song : songs) song.points = SongTimeline.fitting(points.getOrDefault(song.id, song.points), song.latest());
+                    pointed.run();
                 });
             });
         } catch (RejectedExecutionException gone) { /* It was closed. */ }
@@ -288,7 +325,7 @@ final class SongPicker {
         start.gravity = Gravity.START;
         view.addView(back, start);
         ChatHeaderIcon.apply(back, ChatHeaderIcon.Icon.BACK, dp(48));
-        view.addView(cover(song, 160), new LinearLayout.LayoutParams(dp(160), dp(160)));
+        view.addView(cover(song, 208), new LinearLayout.LayoutParams(dp(208), dp(208)));
         TextView title = line(song.title, 22, palette.ink);
         ScreenParts.inCenter(title);
         title.setPadding(0, dp(16), 0, 0);
@@ -306,28 +343,17 @@ final class SongPicker {
         TextView place = ScreenParts.text(activity, "", 14, palette.muted);
         ScreenParts.inCenter(place);
         view.addView(place, new LinearLayout.LayoutParams(-1, -2));
-        SeekBar bar = new SeekBar(activity);
-        bar.setMax(song.latest() / 1_000);
-        bar.setProgress(song.from / 1_000);
-        bar.setContentDescription("Where the part starts");
-        bar.setVisibility(song.latest() == 0 ? View.GONE : View.VISIBLE);
         Runnable told = () -> place.setText(clock(song.from) + " – " + clock(Math.min(song.lasts, song.from + NoteSong.PART_MS)));
-        told.run();
-        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            private boolean held;
-            @Override public void onProgressChanged(SeekBar seek, int at, boolean person) {
-                if (!person) return;
-                song.from = at * 1_000;
-                told.run();
-                if (!held && playing != null) playing.move(song.from);
-            }
-            @Override public void onStartTrackingTouch(SeekBar seek) { held = true; }
-            @Override public void onStopTrackingTouch(SeekBar seek) {
-                held = false;
-                if (playing != null) playing.move(song.from);
-            }
+        boolean[] picked = {false};
+        SongTimeline bar = new SongTimeline(activity, palette, song.lasts, song.from, (ms, settled) -> {
+            picked[0] = true;
+            song.from = ms;
+            told.run();
+            if (settled && playing != null) playing.move(ms);
         });
-        view.addView(bar, new LinearLayout.LayoutParams(-1, dp(48)));
+        LinearLayout.LayoutParams across = new LinearLayout.LayoutParams(-1, dp(88));
+        across.topMargin = dp(8);
+        view.addView(bar, across);
         TextView done = ScreenParts.text(activity, "Done", 16, 0xffffffff);
         ScreenParts.inCenter(done);
         GradientDrawable pill = new GradientDrawable();
@@ -348,11 +374,28 @@ final class SongPicker {
         browse.setVisibility(View.GONE);
         page.addView(whole, new LinearLayout.LayoutParams(-1, -1));
         long session = handle.getAsLong();
+        boolean[] heard = {false};
+        pointed = () -> {
+            bar.points(song.points);
+            // Starts at its best part, unless a person chose or it is already heard.
+            if (song.points.length > 0 && !picked[0] && !heard[0]) {
+                song.from = song.points[0];
+                bar.from(song.from);
+                if (playing != null) playing.move(song.from);
+            }
+            told.run();
+            if (heard[0]) near(song);
+        };
+        pointed.run();
         playing = new NoteSong(activity, index -> NativeStories.pieceNative(session, song.id, true, index), song.from, new NoteSong.Told() {
             @Override public void state(int state) {
                 mark.show(state);
                 mark.setContentDescription(SongMark.says(state));
+                if (state != NoteSong.PLAYING || heard[0]) return;
+                heard[0] = true;
+                near(song);
             }
+            @Override public void at(int ms) { bar.playhead(ms); }
             @Override public void failed() {
                 playing = null;
                 mark.setVisibility(View.INVISIBLE);
@@ -362,7 +405,13 @@ final class SongPicker {
         if (NoteSong.muted(activity)) note.accept("Media volume is off");
     }
 
+    /** The other best parts, so that a tap on one is heard at once. */
+    private void near(Song song) {
+        if (playing != null) for (int point : song.points) playing.ahead(point, song.lasts);
+    }
+
     private void back() {
+        pointed = () -> {};
         quiet();
         page.removeView(part);
         part = null;

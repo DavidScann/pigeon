@@ -33,6 +33,8 @@ const MAX_CARDS: usize = 100;
 const MAX_TEXT_CHARS: usize = 1_000;
 const MAX_SEARCH_CHARS: usize = 100;
 const MAX_SONGS: usize = 60;
+/// Messenger states three.
+const MAX_HIGHLIGHTS: usize = 5;
 
 /// Someone in the tray, in the server's order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -230,6 +232,8 @@ fn change(doc_id: &'static str, name: &'static str, account: &str, mut input: Va
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Song {
     pub id: String,
+    /// The number of its recording, which is how [`highlights`] names it. Empty when not stated.
+    pub recording: String,
     pub title: String,
     pub artist: String,
     pub cover: String,
@@ -241,10 +245,30 @@ pub struct Song {
 }
 
 /// Songs by title or artist, or without a search the ones Messenger suggests.
-pub fn songs(search: &str) -> Query {
+pub fn songs(search: &str) -> Query { music("24439058322365411", "useMWInboxTrayMusicNoteTypeaheadDataSourceQuery", search) }
+
+/// The same songs as the page's picker for stories asks for them: without the number a note needs, but
+/// with where the best parts of each start.
+pub fn highlights(search: &str) -> Query { music("23943555345255534", "StoriesCreateMusicSelectorMainPageQuery", search) }
+
+fn music(doc_id: &'static str, name: &'static str, search: &str) -> Query {
     let search: String = search.trim().chars().take(MAX_SEARCH_CHARS).collect();
-    Query::new("24439058322365411", "useMWInboxTrayMusicNoteTypeaheadDataSourceQuery",
-        json!({"params": {"first": 20, "search_text": search}, "product": "FB_NOTES"}))
+    Query::new(doc_id, name, json!({"params": {"first": 20, "search_text": search}, "product": "FB_NOTES"}))
+}
+
+/// The recordings with the milliseconds their best parts start at, the best first.
+pub fn parse_highlights(body: &[u8]) -> Option<Vec<(String, Vec<u32>)>> {
+    let data = data(body)?;
+    let edges = data.0.pointer("/xfb_music_picker_connection_container/items/edges")?.as_array()?;
+    let of = |one: &Value| {
+        let at: Vec<u32> = one.get("tags")?.as_array()?.iter()
+            .filter(|tag| tag.get("type").and_then(Value::as_str).is_some_and(|kind| kind.eq_ignore_ascii_case("highlight_time_in_ms")))
+            .filter_map(|tag| tag.get("name")?.as_str()?.parse().ok()).take(MAX_HIGHLIGHTS).collect();
+        (!at.is_empty()).then_some((one.get("id")?.as_str().filter(|id| number(id))?.to_owned(), at))
+    };
+    Some(edges.iter().filter_map(|edge| edge.get("node")).flat_map(|node| {
+        node.get("item").into_iter().chain(node.get("sub_items").and_then(Value::as_array).into_iter().flatten())
+    }).filter_map(of).take(MAX_SONGS).collect())
 }
 
 /// `None` when the answer is not a list. A song that cannot be played is left out.
@@ -255,6 +279,7 @@ pub fn parse_songs(body: &[u8]) -> Option<Vec<Song>> {
         let part = |name: &str| one.pointer(name).and_then(Value::as_str);
         Some(Song {
             id: part("/song_id").filter(|id| number(id))?.to_owned(),
+            recording: part("/display_id").filter(|id| number(id)).unwrap_or_default().to_owned(),
             title: line(part("/display_title/text")?)?,
             artist: part("/display_subtitle/text").and_then(line).unwrap_or_default(),
             cover: part("/display_image/uri").unwrap_or_default().to_owned(),
@@ -617,6 +642,18 @@ mod tests {
         assert!(parse_songs(&body(json!({}))).is_none() && list(json!([])).unwrap().is_empty());
         let asked: Value = serde_json::from_str(&songs(" a\"b ").variables).unwrap();
         assert_eq!((&asked["params"]["search_text"], &asked["product"]), (&json!("a\"b"), &json!("FB_NOTES")));
+    }
+
+    #[test]
+    fn the_best_parts_of_songs_are_read() {
+        let one = |id: &str, tags: Value| json!({"id": id, "tags": tags});
+        let tag = |kind: &str, name: &str| json!({"type": kind, "name": name, "id": "1"});
+        let found = parse_highlights(&body(json!({"xfb_music_picker_connection_container": {"items": {"edges": [
+            {"node": {"item": one("5", json!([tag("LANGUAGE_OF_PERFORMANCE", "ja"), tag("HIGHLIGHT_TIME_IN_MS", "48000"), tag("HIGHLIGHT_TIME_IN_MS", "x"), tag("HIGHLIGHT_TIME_IN_MS", "1500")]))}},
+            {"node": {"item": one("6", json!([]))}},
+            {"node": {"item": {"id": "MOOD"}, "sub_items": [one("7", json!([tag("highlight_time_in_ms", "9000")])), one("x", json!([tag("HIGHLIGHT_TIME_IN_MS", "1")]))]}}]}}}))).unwrap();
+        assert_eq!(found, [("5".to_owned(), vec![48_000, 1_500]), ("7".to_owned(), vec![9_000])]);
+        assert!(parse_highlights(&body(json!({}))).is_none());
     }
 
     #[test]

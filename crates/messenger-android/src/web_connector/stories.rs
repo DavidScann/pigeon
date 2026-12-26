@@ -268,6 +268,16 @@ impl Shared {
         }).collect())
     }
 
+    /// Where the best parts of the listed songs start, a song a line: number, then milliseconds with
+    /// commas between, the best first. The same search as before. One request.
+    pub(super) fn story_highlights(&self, search: &str) -> Option<Vec<String>> {
+        let found: HashMap<_, _> = stories::parse_highlights(&self.ask(&stories::highlights(search))?)?.into_iter().collect();
+        Some(lock(&self.stories).songs.values().filter_map(|song| {
+            let at: Vec<_> = found.get(&song.recording)?.iter().map(u32::to_string).collect();
+            Some(format!("{}\t{}", song.id, at.join(",")))
+        }).collect())
+    }
+
     /// The cover of a listed song. One download, kept.
     fn story_cover(&self, song: &str) -> Option<Vec<u8>> {
         let cover = lock(&self.stories).songs.get(song)?.cover.clone();
@@ -467,6 +477,16 @@ mod jni_boundary {
         guarded(|| {
             let search = text(&mut env, &search)?;
             let lines = super::super::session(handle as u64)?.story_songs(&search)?;
+            strings(&mut env, &lines)
+        }).unwrap_or(ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeStories_highlightsNative(mut env: JNIEnv<'_>, _: JClass<'_>, handle: jlong,
+        search: JString<'_>) -> jobjectArray {
+        guarded(|| {
+            let search = text(&mut env, &search)?;
+            let lines = super::super::session(handle as u64)?.story_highlights(&search)?;
             strings(&mut env, &lines)
         }).unwrap_or(ptr::null_mut())
     }

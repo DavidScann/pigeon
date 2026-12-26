@@ -71,7 +71,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/ReplyOutboxTest.java" \
     "$web_repo/tests/web-session-host/NotificationPlannerTest.java" \
     "$web_src/ReactionNews.java" "$web_repo/tests/web-session-host/ReactionNewsTest.java" \
-    "$web_src/Stories.java" "$web_src/NativeStories.java" "$web_src/StoryFeed.java" "$web_src/StoryRow.java" "$web_src/StoryScreen.java" "$web_src/NoteSheet.java" "$web_src/NoteSong.java" "$web_src/SongPicker.java" "$web_src/SongPieces.java" "$web_src/SongMark.java" "$web_src/ListStage.java" "$web_src/StoryCompose.java" "$web_src/StoryPhoto.java" "$web_repo/tests/web-session-host/StoriesTest.java" \
+    "$web_src/Stories.java" "$web_src/NativeStories.java" "$web_src/StoryFeed.java" "$web_src/StoryRow.java" "$web_src/StoryScreen.java" "$web_src/NoteSheet.java" "$web_src/NoteSong.java" "$web_src/SongPicker.java" "$web_src/SongPieces.java" "$web_src/SongMark.java" "$web_src/SongTimeline.java" "$web_src/ListStage.java" "$web_src/StoryCompose.java" "$web_src/StoryPhoto.java" "$web_repo/tests/web-session-host/StoriesTest.java" \
     "$web_src/DataSaver.java" "$web_repo/tests/web-session-host/DataSaverTest.java" \
     "$web_src/MediaData.java" "$web_src/MediaFiles.java" "$web_src/MediaTransfer.java" "$web_src/MediaProgress.java" \
     "$web_src/NativeMedia.java" "$web_repo/tests/web-session-host/MediaTransferTest.java" \

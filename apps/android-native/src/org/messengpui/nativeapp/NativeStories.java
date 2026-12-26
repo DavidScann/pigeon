@@ -39,6 +39,8 @@ final class NativeStories {
      * it is listed under, title, artist. Null when they could not be read.
      */
     static native String[] songsNative(long handle, String search);
+    /** Where the best parts of the listed songs start, a song a line: number, then milliseconds, the best first. */
+    static native String[] highlightsNative(long handle, String search);
     static native byte[] coverNative(long handle, String song);
     /** A piece of a listed song, or of the song of a listed note, as {@link SongPieces.Source} has it. */
     static native byte[] pieceNative(long handle, String id, boolean song, int index);
