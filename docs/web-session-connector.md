@@ -58,8 +58,7 @@ comments are copied; [LICENSING.md](../LICENSING.md) names the two files that fo
 - **Encrypted chats use a separate connection.** The gateway carries metadata.
   The [encrypted client](e2ee-client.md) handles device registration, Signal
   sessions and message text on `web-chat-e2ee.facebook.com`.
-- **This is an unofficial client.** Meta's AI Developer Assistant said that
-  personal-account access is unsupported. Meta may challenge or restrict an
+- **This is an unofficial client.** Meta may challenge or restrict an
   account that uses an unrecognized client. Live tests need the account
   owner's explicit approval, and should use an account they are willing to
   risk.
@@ -79,7 +78,7 @@ sending one text to a named non-encrypted thread.
 ## Live findings (2026-12-20)
 
 The owner approved a read-only run on their own account on the emulator. They
-signed in on Meta's page and solved a reCAPTCHA themselves. No message was sent.
+signed in on Meta's page themselves. No message was sent.
 
 - **Sign-in.** Meta sets the session cookies before its "save login info" and
   security-check pages finish. Capture therefore waits until the WebView has
@@ -95,7 +94,7 @@ signed in on Meta's page and solved a reCAPTCHA themselves. No message was sent.
   It delivers the page's other records (the first inbox page) on its first poll.
 - **Records.** One response can carry the same message more than once, so
   batches keep only the latest copy of each message ID.
-- **Result.** 22 conversations synced (7 plain, 15 end-to-end encrypted), and
+- **Result.** Plain and end-to-end encrypted conversations synced, and
   plain-text messages were saved. A text sent from another device to a plain
   group chat arrived live within seconds. The inbox orders threads by their
   newest saved message.

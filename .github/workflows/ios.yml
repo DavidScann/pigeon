@@ -1,4 +1,4 @@
-# Builds an unsigned IPA. Mac minutes are limited in a private repository, so only on a tag:
+# Builds an unsigned IPA. Mac builds are slow, so only on a tag:
 #   git tag ios-1 && git push origin ios-1
 name: iOS
 on:

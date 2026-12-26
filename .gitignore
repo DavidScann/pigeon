@@ -21,4 +21,3 @@ node_modules/
 /apps/android-native/.gradle/
 # Per-worker cargo target directories (CARGO_TARGET_DIR=$PWD/target-<name>).
 /target-*/
-/.commandcode/

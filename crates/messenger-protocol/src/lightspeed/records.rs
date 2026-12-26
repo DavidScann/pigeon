@@ -819,8 +819,7 @@ pub const MAX_THEME_URL_BYTES: usize = 4_096;
 
 /// `upsertTheme`: one look of a chat theme, light or dark. The server sends these for themes made
 /// for one chat, which are in no list and which the query for a single theme does not find. The
-/// positions were matched on December 25, 2026 against the phone app's own `thread_themes` table,
-/// for two themes in both looks. The gradient colors are rows of their own ([`GradientColor`]).
+/// positions were checked with two themes in both looks. The gradient colors are rows of their own ([`GradientColor`]).
 #[derive(Clone, PartialEq, Eq)]
 pub struct ThemeRow {
     pub theme_id: i64,

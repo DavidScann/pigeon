@@ -268,9 +268,8 @@ final class Stories {
     }
 
     /**
-     * The order of the row. The web
-     * list gives the order of closeness but not its number, so that is a curve through the numbers the phone app had
-     * for the same people (0.03 off on average). The number a story has there is not known here: a usual one.
+     * Comes close to the order of Messenger's own row: closeness, who was active lately, a new note and a story not
+     * seen yet. The web list gives the order of closeness but no number, so that is a curve over the places.
      */
     static double score(Person person, int place, long now) {
         double score = .034 + .589 * Math.exp(-place / 22d);
