@@ -25,7 +25,6 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
@@ -264,6 +263,8 @@ final class NativeInboxView {
          */
         default long askOlder(String thread, long shownMs) { return NativeHistory.UNAVAILABLE; }
         default long olderState(String thread) { return NativeHistory.UNAVAILABLE; }
+        /** Looks up one message that is not saved. See {@link NativeHistory#messageNative}. */
+        default int findMessage(String thread, String id, boolean ask) { return NativeHistory.GONE; }
         /** As the two above, for an encrypted chat, whose older messages are in the account's secure storage. */
         default long askSealed(String thread, long shownMs) { return NativeHistory.UNAVAILABLE; }
         default long sealedState(String thread) { return NativeHistory.UNAVAILABLE; }
@@ -427,6 +428,10 @@ final class NativeInboxView {
     private String ownThread;
     private TextView chatMenu, chatCall, chatVideo, compose;
     private NativeInbox.Message choosing;
+    /** The match that is being fetched, to open its chat at it. */
+    private NativeInbox.Message finding;
+    private final Runnable findPoll = this::lookAgain;
+    private static final long FIND_MS = 100;
     private long optionGeneration, optionRoute, headingGeneration;
     private final Runnable searchPause = this::searchPaused, searchPoll = this::pollServer;
     /** The server search this screen has open, so that it can be closed. */
@@ -727,11 +732,11 @@ final class NativeInboxView {
         adapter = new NativeInboxAdapter(context, density, message -> {
             if (!current() || displayed.screen == Screen.HISTORY) return;
             hideKeyboard();
-            // Stays on the results, so there is no position to save.
             if (message.serverMatch == NativeInbox.Message.MATCH_ELSEWHERE) {
-                showElsewhere(message);
+                find(message);
                 return;
             }
+            stopFinding();
             saveViewport();
             rememberIfSearched(message.threadId);
             if (message.serverMatch == NativeInbox.Message.MATCH_CHAT) {
@@ -1040,33 +1045,49 @@ final class NativeInboxView {
         if (asked) pollLater();
     }
 
-    /** A server match of a message that is not saved: all there is to show is its snippet. */
-    private void showElsewhere(NativeInbox.Message match) {
-        dismissOptions();
-        rereadServer(displayed.server);
-        // It may just have been unsent.
-        if (controller.state().server != displayed.server) return;
-        choosing = match;
-        long generation = ++optionGeneration;
-        LinearLayout top = new LinearLayout(context);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(16), 0, 0, 0);
-        top.addView(label("Not on this phone", 14, palette.ink, true), new LinearLayout.LayoutParams(0, -2, 1));
-        top.addView(action("Close", () -> {
-            if (generation == optionGeneration && current()) dismissOptions();
-        }));
-        options.addView(top);
-        String name = match.senderName == null ? NativeInbox.Message.NAMELESS : match.senderName;
-        String sent = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-                .format(new Date(match.timestampMs));
-        String[] lines = {name + " · " + sent, match.body,
-                "This message is not saved on this phone, so the chat can’t open at it."};
-        for (int i = 0; i < lines.length; i++) {
-            TextView line = label(lines[i], i == 1 ? 16 : 13, i == 1 ? palette.ink : palette.muted, false);
-            line.setPadding(dp(16), dp(4), dp(16), dp(4));
-            options.addView(line);
+    /** Opens the chat at a match. One from before the saved history is fetched first, and its row says so. */
+    private void find(NativeInbox.Message match) {
+        if (finding != null && finding.id.equals(match.id)) return;
+        finding = match;
+        if (!lastActionNotice.isEmpty()) {
+            lastActionNotice = "";
+            showNotice();
         }
-        options.setVisibility(View.VISIBLE);
+        findingNow(features.findMessage(match.threadId, match.id, true));
+    }
+
+    private void lookAgain() {
+        if (finding != null && !disposed)
+            findingNow(features.findMessage(finding.threadId, finding.id, false));
+    }
+
+    private void findingNow(int found) {
+        if (found == NativeHistory.FINDING) {
+            adapter.opening(finding.id);
+            status.postDelayed(findPoll, FIND_MS);
+            return;
+        }
+        NativeInbox.Message match = finding;
+        stopFinding();
+        if (found == NativeHistory.FOUND) {
+            openMatch(match);
+            return;
+        }
+        lastActionNotice = "Couldn\u2019t open this message. Tap it to try again.";
+        showNotice();
+    }
+
+    private void stopFinding() {
+        if (finding == null) return;
+        finding = null;
+        status.removeCallbacks(findPoll);
+        adapter.opening(null);
+    }
+
+    private void openMatch(NativeInbox.Message match) {
+        saveViewport();
+        rememberIfSearched(match.threadId);
+        controller.openResult(match);
     }
 
     private boolean current() {
@@ -1105,6 +1126,7 @@ final class NativeInboxView {
             kept = null;
         }
         if (changed) {
+            stopFinding();
             attemptedHead = null;
             lastActionNotice = "";
         } else if (state.activityVersion != displayed.activityVersion) {
@@ -1246,10 +1268,10 @@ final class NativeInboxView {
                 && NativeInboxController.hasQueryText(state.query);
         showAction(searchMessages, offer);
         if (offer) searchMessages.setText("Search messages for \u201c" + state.query.trim() + "\u201d");
-        // The signed-in chat list has no standing line; other screens say what they cover.
+        // The signed-in chat list and search have no standing line; other screens say what they cover.
         baseBanner = readOnly ? (history ? readOnlyLabel
-                : state.screen == Screen.THREADS && state.list == ThreadList.CHATS ? ""
-                : serverSearchable(state) ? "Messages on this phone and on Messenger" : "Messages saved on this device")
+                : state.screen == Screen.SEARCH || state.list == ThreadList.CHATS ? ""
+                : "Messages saved on this device")
                 : "Offline · No Messenger connection";
         if (!readOnly && pane.newerCount > 0) {
             baseBanner = "Offline · " + pane.newerCount
@@ -1430,11 +1452,11 @@ final class NativeInboxView {
     }
 
     /**
-     * Whether the list takes in changes by itself. A signed-in window does, so that what a press on it
-     * checks is the row as it is; a search, and a match of the local inbox, hold still.
+     * Whether the list takes in changes by itself. A signed-in window or search does, so that what a press
+     * on it checks is the row as it is; those of the local inbox hold still.
      */
     private boolean follows() {
-        return displayed.screen != Screen.SEARCH && (readOnly || displayed.selectedMessageId == null);
+        return readOnly || live();
     }
 
     /** A window that could not be read again shows rows that may be gone: nothing is done with them. */

@@ -1266,6 +1266,11 @@ final class WebChatTools implements NativeInboxView.Features {
         return session == 0 ? NativeHistory.UNAVAILABLE : NativeRestore.olderNative(session, thread);
     }
 
+    @Override public int findMessage(String thread, String id, boolean ask) {
+        long session = handle();
+        return session == 0 ? NativeHistory.GONE : NativeHistory.messageNative(session, thread, id, ask);
+    }
+
     /** The session of the last server search made here, or 0 before one. */
     private long searchedOn;
 

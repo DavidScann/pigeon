@@ -2748,6 +2748,12 @@ public final class NativeInboxViewTest {
         public int accent(String thread) { return Palette.LIGHT.outgoing; }
         public void details(String thread, Runnable refresh, Runnable search) {}
         public void dispose() {}
+        int found = NativeHistory.FINDING;
+        @Override public int findMessage(String thread, String id, boolean ask) {
+            check(all || SECOND.threadId.equals(thread), "in its own chat");
+            calls.add((ask ? "find " : "look ") + id);
+            return found;
+        }
         @Override public boolean searchesServer() { return true; }
         @Override public long searchServer(String thread, String query) {
             check(all ? thread.isEmpty() : SECOND.threadId.equals(thread), "the open chat only");
@@ -2892,36 +2898,53 @@ public final class NativeInboxViewTest {
             layoutAtEnd(h);
             check(server.calls.isEmpty(), "no more was offered");
 
-            // A match that is not saved shows its text and goes nowhere.
             h.rows.setSelectionFromTop(1, -7);
             h.drain();
-            LinearLayout far = h.row(2, null);
-            String said = far.getContentDescription().toString();
-            check(said.startsWith("Show matching text from Ada · ") && said.contains("Not on this phone"), "marked");
             for (int i = 0; i < 3; i++) {
                 String label = h.row(i, null).getContentDescription().toString();
+                check(label.startsWith("Open matching message from Ada · ") || i == 1, "all alike: " + label);
                 check(!label.contains(SECOND.threadId) && !label.contains(MATCH.senderId), "no ids: " + label);
             }
-            far.performClick();
-            h.drain();
-            LinearLayout options = (LinearLayout) part(h.rootView, 8);
-            check(options.getVisibility() == View.VISIBLE && h.worker.isEmpty(), "no history is read");
-            check(((TextView) ((LinearLayout) options.getChildAt(0)).getChildAt(0)).getText().toString()
-                    .equals("Not on this phone"), "said so");
-            check(((TextView) options.getChildAt(1)).getText().toString().startsWith("Ada · "), "sender and date");
-            check("server some".contentEquals(((TextView) options.getChildAt(2)).getText()), "snippet");
-            h.view.back();
-            check(options.getVisibility() == View.GONE && h.search.getVisibility() == View.VISIBLE, "closed");
 
-            // A saved one opens the chat at it, and the results wait.
+            // One that is not saved is fetched first; its row says so and the results stay.
+            h.row(2, null).performClick();
+            check("find mid:far".equals(server.asked()) && h.worker.isEmpty(), "asked once, no history read");
+            check(h.row(2, null).getContentDescription().toString().contains("Opening…"), "said in its row");
+            h.row(2, null).performClick();
+            check(server.calls.isEmpty(), "a second tap asks nothing");
+            check(h.status.runDelayed() && "look mid:far".equals(server.asked()) && h.worker.isEmpty(), "waits");
+            server.found = NativeHistory.GONE;
+            check(h.status.runDelayed(), "looks again");
+            server.asked();
+            h.notice("Couldn’t open this message. Tap it to try again.");
+            check(!h.row(2, null).getContentDescription().toString().contains("Opening…") && h.worker.isEmpty(),
+                    "stays on the results");
+
+            // Another tap on a saved one gives up the wait.
+            server.found = NativeHistory.FINDING;
+            h.row(2, null).performClick();
             h.row(0, null).performClick();
+            server.asked();
             h.drain();
+            check(!h.status.runDelayed() && server.calls.isEmpty(), "no longer waited for");
             h.complete(SECOND.threadId, null, page(null,
                     new NativeInbox.Message("mid:new", SECOND.threadId, "sender:1", "whole", 60)));
             check("mid:new".equals(h.requestedMessage), "opened at the message");
             h.view.back();
             h.drain();
             check("mid:new mid:match mid:far".equals(shown(h)) && server.calls.isEmpty(), "kept");
+
+            h.row(2, null).performClick();
+            server.found = NativeHistory.FOUND;
+            check(h.status.runDelayed(), "it came");
+            server.asked();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(null,
+                    new NativeInbox.Message("mid:far", SECOND.threadId, "sender:1", "whole", 20)));
+            check("mid:far".equals(h.requestedMessage), "opened at the older message");
+            h.view.back();
+            h.drain();
+            check("mid:new mid:match mid:far".equals(shown(h)) && server.calls.isEmpty(), "kept again");
 
             // An unsent message takes its match with it.
             server.answers.put(1L, matches("done", false, "mid:new", 60, true));

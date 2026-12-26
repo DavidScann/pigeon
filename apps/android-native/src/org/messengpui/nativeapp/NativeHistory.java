@@ -9,6 +9,7 @@ package org.messengpui.nativeapp;
  */
 final class NativeHistory {
     static final int UNAVAILABLE = 0, LOADING = 1, LOADED = 2, COMPLETE = 3, FAILED = 4, STORED = 5;
+    static final int FINDING = 0, FOUND = 1, GONE = 2;
 
     static {
         System.loadLibrary("messenger_android");
@@ -27,6 +28,11 @@ final class NativeHistory {
      * asked for first.
      */
     static native boolean pinsNative(long handle, String thread, boolean ask);
+    /**
+     * What became of a message looked up by its ID: {@link #FINDING}, {@link #FOUND} once it is saved, or
+     * {@link #GONE}. With {@code ask} it is asked for first.
+     */
+    static native int messageNative(long handle, String thread, String id, boolean ask);
     static native int askChatsNative(long handle, long shownMs);
     static native int chatsStateNative(long handle);
 }

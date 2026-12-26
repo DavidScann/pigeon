@@ -174,6 +174,8 @@ final class NativeInboxAdapter extends BaseAdapter {
     private String searchedFor;
     /** The words of the search on show, to mark in its results. */
     private SearchWords searched;
+    /** The match being fetched, by message ID, or null. */
+    private String opening;
     private float glow;
 
     NativeInboxAdapter(Context context, float density, Consumer<NativeInbox.Message> open,
@@ -764,7 +766,8 @@ final class NativeInboxAdapter extends BaseAdapter {
         boolean elsewhere = message.serverMatch == NativeInbox.Message.MATCH_ELSEWHERE;
         if (result && message.serverMatch != NativeInbox.Message.SAVED_ROW) {
             if (message.senderName != null) identity += " · " + message.senderName;
-            if (elsewhere) identity += " · " + time.format(new Date(message.timestampMs)) + " · Not on this phone";
+            if (elsewhere) identity += " · " + time.format(new Date(message.timestampMs));
+            if (message.id.equals(opening)) identity += " · Opening…";
         } else if (result && !message.threadId.equals(message.senderId)) identity += " · " + message.sender();
         if (result && fromOwner != null) identity = foundIn(message);
         boolean unread = !result && message.activity.read == NativeInbox.Activity.UNREAD;
@@ -774,7 +777,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         row.body.setText(result ? marked(displayed) : displayed);
         row.body.setTextColor(!showLocal ? palette.secondary
                 : local.draft ? palette.danger : palette.linkStrong);
-        row.container.setContentDescription((message.serverMatch == NativeInbox.Message.MATCH_CHAT ? "Search in " : elsewhere ? "Show matching text from "
+        row.container.setContentDescription((message.serverMatch == NativeInbox.Message.MATCH_CHAT ? "Search in "
                 : result ? fromOwner == null ? "Open matching message in " : "Open matching message from " : "Open local conversation ") + identity + (unread ? ". Unread. " : ". ") + displayed);
         // ListView can still dispatch a click from an old child before the next layout.
         long bound = generation;
@@ -788,6 +791,13 @@ final class NativeInboxAdapter extends BaseAdapter {
         });
         row.container.setLongClickable(!result);
         return row.container;
+    }
+
+    /** Marks the match that is being fetched before its chat opens, or none. */
+    void opening(String id) {
+        if (Objects.equals(opening, id)) return;
+        opening = id;
+        notifyDataSetChanged();
     }
 
     /** The part of a match that has the words, with the words in bold. */
@@ -808,7 +818,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         String name = mine(message) ? "You" : message.senderName == null ? "" : message.senderName.trim();
         StringBuilder text = new StringBuilder(chat);
         for (String part : new String[] {name.equals(chat) ? "" : name, time.format(new Date(message.timestampMs)),
-                message.serverMatch == NativeInbox.Message.MATCH_ELSEWHERE ? "Not on this phone" : ""}) {
+                message.id.equals(opening) ? "Opening…" : ""}) {
             if (!part.isEmpty()) text.append(text.length() == 0 ? "" : " · ").append(part);
         }
         return text.toString();
