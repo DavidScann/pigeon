@@ -541,6 +541,30 @@ fn network() -> Option<Client> {
         .ok()
 }
 
+/// The client all downloads share, so that a screen of pictures does not open a connection for each.
+static DOWNLOADS: std::sync::Mutex<Option<Client>> = std::sync::Mutex::new(None);
+
+/// One GET over a kept connection. One that was kept may have died with the network it was opened on:
+/// then, and only then, it is asked once more over a new one. No cookie is kept or sent.
+fn download(url: &Url, dress: impl Fn(reqwest::blocking::RequestBuilder) -> reqwest::blocking::RequestBuilder) -> Option<Response> {
+    let shared = || DOWNLOADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let kept = shared().clone();
+    let again = kept.is_some();
+    let client = match kept {
+        Some(client) => client,
+        None => shared().get_or_insert(network()?).clone(),
+    };
+    match dress(client.get(url.clone())).send() {
+        Ok(response) => Some(response),
+        Err(trouble) if again && !trouble.is_timeout() => {
+            let client = network()?;
+            *shared() = Some(client.clone());
+            dress(client.get(url.clone())).send().ok()
+        }
+        Err(_) => None,
+    }
+}
+
 /// Hand a sealed request to its relay, without anything that says whose it is. A relay that
 /// could not be reached is tried once more; the request only reads.
 pub fn through_relay(sealed: &crate::unlinked::Sealed) -> Result<Vec<u8>, crate::unlinked::Trouble> {
@@ -608,9 +632,8 @@ pub(crate) fn redirect_target(from: &Url, location: &str) -> Option<Url> {
 /// Platform lookaside links answer with a redirect to the CDN.
 pub fn avatar_fetch(raw: &str) -> Fetched {
     let Some(mut url) = avatar_url(raw) else { return Fetched::Expired };
-    let Some(client) = network() else { return Fetched::Failed };
     for _ in 0..=MAX_AVATAR_HOPS {
-        let Ok(response) = client.get(url.clone()).send() else { return Fetched::Failed };
+        let Some(response) = download(&url, |get| get) else { return Fetched::Failed };
         let code = response.status().as_u16();
         if matches!(code, 301 | 302 | 303 | 307 | 308) {
             let next = response
@@ -635,7 +658,7 @@ pub fn avatar_fetch(raw: &str) -> Fetched {
 }
 
 pub fn plain_attachment(raw: &str) -> Option<Vec<u8>> {
-    bounded(network()?.get(avatar_url(raw)?).send().ok()?, MAX_BYTES)
+    bounded(download(&avatar_url(raw)?, |get| get)?, MAX_BYTES)
 }
 
 /// GIPHY's own hosts: `i.giphy.com`, `media.giphy.com` and the numbered `media0` to `media99`.
@@ -737,12 +760,9 @@ impl DownloadHost {
             return None;
         }
         ANSWERED.set(0);
-        let response = network()?
-            .get(url)
-            .header("Origin", "https://www.facebook.com")
-            .header("Referer", "https://www.facebook.com/")
-            .send()
-            .ok()?;
+        let response = download(&url, |get| {
+            get.header("Origin", "https://www.facebook.com").header("Referer", "https://www.facebook.com/")
+        })?;
         ANSWERED.set(response.status().as_u16());
         Some(response)
     }
