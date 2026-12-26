@@ -17,12 +17,18 @@ General Public License as published by the Free Software Foundation, either vers
 
 ## Using my code under other terms
 
-You never need to ask to use Pigeon under the AGPL. If you want to use parts I wrote in a project that
-can't follow the AGPL, write to davidscann@saltcute.moe first and say which parts and what for. If I
-agree, I'll give you permission in writing.
+You never need to ask to use Pigeon under the AGPL. If you want to use my parts in a project that can't
+follow the AGPL, write to davidscann@saltcute.moe first and say which parts and what for.
 
-I can only do that for code whose rights are mine. It doesn't cover the parts in the table above, or
-code by other contributors, who would have to agree themselves.
+"My parts" are the code, documents and artwork in this repository whose copyright I, DavidScann, hold. They
+are not:
+
+- the parts by others in the table above;
+- what other contributors wrote, unless they agree too;
+- libraries Pigeon uses, which have licenses of their own.
+
+This is an offer to talk, not a permission. Until I give you one in writing, naming the parts and the terms,
+the AGPL is the only license you have. A permission is for whoever it names, and changes nothing for anyone else.
 
 ## Contributions
 
