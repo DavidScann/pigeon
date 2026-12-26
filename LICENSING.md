@@ -16,6 +16,9 @@ General Public License as published by the Free Software Foundation, either vers
 | `crates/messenger-history/src/pin.rs` | Written by following [bytemare/opaque](https://github.com/bytemare/opaque) and its `voprf` and `cryptotools`, copyright (c) 2020 Bytemare | [MIT](crates/messenger-history/LICENSE-MIT-opaque) |
 | The names in `EmojiCatalog.java` | Unicode CLDR, copyright (C) Unicode, Inc. | [Unicode License v3](https://www.unicode.org/license.txt) |
 
+The libraries built into the app, with their notices and licenses, are in
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). Pass that file on together with the app.
+
 ## Using my code under other terms
 
 You never need to ask to use Pigeon under the AGPL. If you want to use my parts in a project that can't
