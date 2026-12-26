@@ -65,7 +65,7 @@ final class MessageOverlay extends ViewGroup {
 
     static final String CLOSE = "Close", MORE = "More", MORE_OPTIONS = "More options",
             UNSEND_TITLE = "Unsend for everyone?",
-            UNSEND_NOTE = "This message will be unsent for everyone in the chat. Others may have already seen or forwarded it. Unsent messages can still be reported.",
+            UNSEND_NOTE = "It disappears from the chat for everyone. Someone may have read, saved or forwarded it already, and it can still be reported.",
             UNSEND = "Unsend for everyone", CANCEL = "Cancel", TITLE = "Message actions";
     /** {@link Palette#dimmed} is the background under this. */
     private static final int SCRIM = 0x99000000;
