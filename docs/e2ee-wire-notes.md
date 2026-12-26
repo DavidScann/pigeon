@@ -468,7 +468,7 @@ Licences below are **from memory unless noted. Verify with `cargo deny`/crates.i
 | OPAQUE (history only) | `opaque-ke` | MIT/Apache-2.0 | Draft-version compatibility with Meta's HSM is **unverified**. |
 | HPKE/ML-KEM (history only) | `hpke`, `ml-kem` | various, unverified | Defer. |
 
-**What we must write ourselves: the Signal stack** (clean-room from public specs, not by porting the GPL/AGPL code). Scope: roughly 1.5-2.5 kLOC plus tests.
+**What we must write ourselves: the Signal stack** (from the public specs, not by porting the GPL/AGPL code). Scope: roughly 1.5-2.5 kLOC plus tests.
 - **Specs.** Signal's public X3DH and Double Ratchet documents, plus the protobuf definitions. The `WhisperTextProtocol` proto is also embedded in the GPL Go port (`LS: serialize/WhisperTextProtocol.proto`). Field numbers are interoperability facts, but derive them from captured test vectors rather than copying the file. **Unverified:** the licence status of Signal's published spec text.
 - **Session state and wire format** (facts to confirm against test vectors; I recalled them and spot-checked only some in `LS:`):
   - Ciphertext version is 3, byte `0x33` before the protobuf (`LS: protocol/CiphertextMessage.go:14`).
@@ -479,7 +479,7 @@ Licences below are **from memory unless noted. Verify with `cargo deny`/crates.i
   - `SenderKeyMessage` carries a 64-byte XEdDSA signature (`LS: protocol/SenderKeyMessage.go:86`).
 - **Testing approach.** There is no permissive oracle. Interop verification needs either (a) captured ciphertexts from a throw-away account run through a reference build in a separate scratch environment, or (b) Signal's published test vectors. Plan for (a).
 
-**Licence hygiene.** Keep the clean-room Signal module in its own crate. Record the spec sources. Do not have anyone paste from `LS:`/`MM:`. If we copy `WM:` protos or token tables, keep those files MPL-2.0 with the header.
+**Licence hygiene.** Keep the Signal module in its own crate. Record the spec sources. Do not have anyone paste from `LS:`/`MM:`. If we copy `WM:` protos or token tables, keep those files MPL-2.0 with the header.
 
 ---
 
@@ -498,7 +498,7 @@ Read-only skim of `crates/messenger-protocol/src/`:
 Unknowns worth burning a throw-away account on (all need explicit approval, none were done):
 1. **Registration acceptance from a non-mautrix client.** Does `fb_register_v2` accept our fields, given `appId` and the CAT from our own bootstrap parse? Does it need the cookie jar? Does the account get any notice?
 2. **Handshake + cert chain** against `web-chat-e2ee.facebook.com`. This is cheap and low risk. A failure shows up as a `<failure reason=…>` code or a closed socket.
-3. **Signal wire-compat.** A single decrypted `pkmsg` from a real contact would prove the clean-room Signal module. Do it first, offline, from a capture.
+3. **Signal wire-compat.** A single decrypted `pkmsg` from a real contact would prove the Signal module. Do it first, offline, from a capture.
 4. **`ThreadKey == jid.user`** for types 15 and 16, and what 7, 8 and 13 do.
 5. **Device limits, notices and active/passive effects** (§7).
 6. **Franking tag necessity**, message-id format, and whether sends need `trace`.
@@ -512,7 +512,7 @@ Unknowns worth burning a throw-away account on (all need explicit approval, none
 3. **WA binary-node codec** (tokens, JIDs, IQ helpers) plus the framing layer. Test with recorded fixtures.
 4. **Device store + ICDC register** (§1), behind a hard "register at most once" guard. Persist before first use of the socket. (Live; needs approval.)
 5. **Connect to the socket**: prekey upload, passive/active, keepalive, failure/conflict handling (§2).
-6. **Signal clean-room module** (X3DH responder first, then Double Ratchet, then initiator for sends, then sender keys). Test with captured vectors.
+6. **Signal module** (X3DH responder first, then Double Ratchet, then initiator for sends, then sender keys). Test with captured vectors.
 7. **Receive path:** `pkmsg`/`msg` decrypt, then the transport → application → consumer decode and text extraction (§3), receipts and acks. Map to thread keys (§5).
 8. **Send path:** `fbid:devices`, prekey fetch, fan-out with DSM to own devices, ack handling (§4). 1:1 first, then groups with sender keys.
 9. **Hybrid-thread mapping, edits/reactions, media** later.

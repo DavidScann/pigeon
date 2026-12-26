@@ -1,4 +1,4 @@
-//! Clean-room Signal one-to-one session layer (phase 1: no networking).
+//! Signal one-to-one session layer (phase 1: no networking).
 //!
 //! This crate implements the pieces of the Signal protocol that Messenger's
 //! end-to-end encrypted chats use between two devices:
@@ -11,8 +11,8 @@
 //! * [`store`] and [`session`]: storage traits, an in-memory store, and the
 //!   high-level encrypt/decrypt entry points.
 //!
-//! Everything is derived from Signal's public specifications and the RFCs; see
-//! `CLEAN-ROOM.md` for the list of sources. Sender keys (groups) live in [`sender_key`], [`sender_wire`], and [`group`].
+//! It is written from Signal's public specifications and the RFCs. `CLEAN-ROOM.md` lists every
+//! source, with the few facts that came from elsewhere. Sender keys (groups) live in [`sender_key`], [`sender_wire`], and [`group`].
 
 pub mod error;
 pub mod group;

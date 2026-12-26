@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version = "1.89"
-description = "Clean-room Signal one-to-one session layer (X3DH + Double Ratchet) for Messenger E2EE"
+description = "Signal one-to-one session layer (X3DH + Double Ratchet), written from the public specifications, for Messenger E2EE"
 
 [dependencies]
 curve25519-dalek = { version = "=5.0.0", features = ["zeroize"] }

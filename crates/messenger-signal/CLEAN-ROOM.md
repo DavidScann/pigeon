@@ -1,4 +1,4 @@
-# Clean-room record
+# Where this crate comes from
 
 The code of `messenger-signal` was written from the sources below, without
 opening a GPL or AGPL Signal implementation while writing it. This file lists

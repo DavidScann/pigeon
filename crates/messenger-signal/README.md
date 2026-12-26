@@ -1,6 +1,6 @@
 # messenger-signal
 
-Clean-room Signal one-to-one session layer (X3DH + Double Ratchet)
+Signal one-to-one session layer (X3DH + Double Ratchet)
 for Messenger's end-to-end encrypted chats. No networking. Group messaging uses sender keys (`sender_key`, `sender_wire`, `group`).
 See `CLEAN-ROOM.md` for sources.
 

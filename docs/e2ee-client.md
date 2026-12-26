@@ -444,7 +444,7 @@ redacted. `Diagnostics` and `ErrorCode` hold no identifiers at all.
 
 ## Assumptions that need a live check, in priority order
 
-1. **Signal wire compatibility** of the clean-room session layer with real
+1. **Signal wire compatibility** of the session layer with real
    Messenger ciphertexts (notes §10.3). The observed devices establish a
    narrow working case. Cross-device and recipient coverage remains incomplete.
 2. **Registration:** that `fb_register_v2` accepts our fields, whether the
