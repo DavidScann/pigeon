@@ -6,7 +6,7 @@
 //! taken from public definitions and is unverified against a live account.
 
 use super::*;
-use messenger_core::sqlite::inbox::{InboxReader, MAX_CARDS_PER_MESSAGE, MessageCard};
+use messenger_core::sqlite::inbox::{InboxReader, MAX_CARDS_PER_MESSAGE, MessageCard, ReplyExtra};
 use messenger_protocol::e2ee_message::Content;
 use messenger_protocol::link_card::{self, Card};
 use messenger_protocol::lightspeed::{AttachmentCta, XmaCard};
@@ -112,6 +112,15 @@ pub(crate) struct Received {
     pub thread: String,
     pub id: String,
     pub card: MessageCard,
+    /// The number of the story it answers, and who answers.
+    pub story: Option<(String, String)>,
+}
+
+/// The story a message answers, when its number is one to keep.
+pub(crate) fn story(content: &Content) -> Option<&str> {
+    let Content::Share(share) = content else { return None };
+    share.story.as_ref().map(|story| story.card.as_str())
+        .filter(|id| id.len() <= 20 && !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// Saves cards beside messages already stored. A card only decorates its message, so a failure is
@@ -122,6 +131,11 @@ pub(crate) fn save(store: &mut InboxStore, account: &str, received: &[Received])
         let _writer = inbox_write_lock();
         if matches!(store.store_card(account, &item.thread, &item.id, &item.card), Ok(true)) && item.card.sealed {
             pictured.push(item.id.clone());
+        }
+        if let Some((target, sender)) = &item.story {
+            let _ = store.store_quotes(account, &[ReplyExtra { thread_id: item.thread.clone(), message_id: item.id.clone(),
+                target_id: target.clone(), sender_id: String::new(), excerpt: "Story".into(),
+                line: if sender == account { "You replied to their story" } else { "Replied to your story" }.into() }]);
         }
     }
     pictured

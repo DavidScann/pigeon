@@ -54,9 +54,19 @@ pub struct Share {
     pub content: Option<String>,
     /// What to ask the server for the content with, when the message does not carry it.
     pub reference: Option<String>,
-    /// For sending an answer to a story: its card's number and until when it is there, in seconds.
-    /// Not read from what arrives.
-    pub story: Option<(String, i64)>,
+    /// The story this answers.
+    pub story: Option<Story>,
+}
+
+/// A story as an answer to it names it: `targetID (4)` and `targetExpiringAtSec (5)`.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Story {
+    /// Its card's number.
+    pub card: String,
+    /// Until when it is there, in seconds.
+    pub expires: i64,
+    /// `sentWithMessageID (19)`: a random UUID the sender gives the quoted card.
+    pub sent_with: String,
 }
 
 impl Share {
@@ -99,7 +109,7 @@ impl Share {
             .collect();
         let written = link_card::card(
             self.target_type != EXTERNAL_LINK,
-            &[self.title.as_deref(), self.header_title.as_deref()],
+            &[self.title.as_deref(), self.header_title.as_deref(), (self.target_type == STORY_REPLY).then_some("Story")],
             &[self.subtitle.as_deref(), self.header_subtitle.as_deref()],
             &urls,
         );
@@ -316,8 +326,16 @@ pub(super) fn oneof<'a>(r: &mut Reader<'a>, field: u32) -> Option<Reader<'a>> {
 fn decode_share(r: &mut Reader<'_>) -> Result<Share, WireError> {
     let mut out = Share::default();
     let mut previews = 0;
+    let (mut story, mut said) = (Story::default(), None);
     while let Some(f) = r.next_field()? {
         match f.number {
+            1 => {
+                let mut associated = f.nested(r)?;
+                said = Some(decode_sub_protocol(&mut associated)?.payload.to_vec());
+            }
+            4 => story.card = f.owned_string()?,
+            5 => story.expires = f.int64()?,
+            19 => story.sent_with = f.owned_string()?,
             2 => out.target_type = f.int32()?,
             7 => {
                 r.check_repeated(7, out.actions.len())?;
@@ -357,6 +375,14 @@ fn decode_share(r: &mut Reader<'_>) -> Result<Share, WireError> {
     }
     if out.target_type != ASKED_FOR {
         out.reference = None;
+    }
+    if out.target_type == STORY_REPLY {
+        out.story = Some(story).filter(|story| !story.card.is_empty());
+        // The answer itself is a message of its own inside the card.
+        if out.message_text.as_deref().is_none_or(str::is_empty)
+            && let Some(Ok((_, Content::Text(text)))) = said.as_deref().map(super::decode::decode_application_content) {
+            out.message_text = Some(text.text);
+        }
     }
     Ok(out)
 }

@@ -1459,7 +1459,8 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
                 };
                 // Shown as a received one is.
                 if let Some((card, picture)) = sent_card.as_ref().and_then(web_connector::cards::sealed) {
-                    let own = web_connector::cards::Received { thread: thread_id.clone(), id: report.message_id.clone(), card };
+                    let own = web_connector::cards::Received { thread: thread_id.clone(), id: report.message_id.clone(), card,
+                        story: sent_card.as_ref().and_then(web_connector::cards::story).map(|id| (id.to_owned(), account.to_owned())) };
                     for id in web_connector::cards::save(store, account, &[own]) {
                         if let Some(picture) = &picture { let _ = shared.save_descriptor(store, &id, picture); }
                     }
@@ -2090,7 +2091,8 @@ pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, o
                 }
             }
             if let Mapped::Save(row) = &mapped && let Some((card, _)) = web_connector::cards::sealed(&message.content) {
-                out.cards.push(web_connector::cards::Received { thread: row.thread_id.clone(), id: row.id.clone(), card });
+                out.cards.push(web_connector::cards::Received { thread: row.thread_id.clone(), id: row.id.clone(), card,
+                    story: web_connector::cards::story(&message.content).map(|id| (id.to_owned(), row.sender_id.clone())) });
             }
             if let Mapped::Change(InboxChange::Attachment { message: row, .. }) = &mapped
                 && let Some(content) = read_content(&message.content) {
@@ -6156,6 +6158,36 @@ mod tests {
         assert!(shared.queue_e2ee_note_reply(THREAD, "x", NoteReply { quoted: String::new(), ends_ms: 1 }).is_none());
         assert!(shared.queue_e2ee_note_reply(THREAD, " ", NoteReply { quoted: "a".into(), ends_ms: 1 }).is_none());
         assert!(shared.queue_e2ee_note_reply(THREAD, "x", NoteReply { quoted: "a".into(), ends_ms: 1 }).is_some());
+    }
+
+    #[test]
+    fn an_answer_to_a_story_says_so_whoever_sent_it() {
+        use messenger_core::sqlite::inbox::{InboxReader, PageRequest};
+        let dir = scratch("story-answer");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let shared = Shared::new(true);
+        let mut sequence = 100;
+        let mut sender = Scripted::new(SendOutcome::Confirmed(Confirmation {
+            server_time: Some(1_700_000_050), server_id: None, devices_stale: false }));
+        let card = || Share { target_type: messenger_protocol::e2ee_message::share::STORY_REPLY, message_text: Some("nice".into()),
+            story: Some(messenger_protocol::e2ee_message::share::Story { card: "55".into(), expires: 900, sent_with: "x".into() }), ..Share::default() };
+        let action = SendAction::Linked(Box::new(Linked { card: card(), picture: None, reply: None }));
+        assert_eq!(execute_send(&mut sender, &mut store, &shared, &account, &mut sequence,
+            &SendJob { action, ..job(1, THREAD, "nice") }), E2eeSend::Confirmed);
+        let row = InboxMessage { id: "theirs".into(), thread_id: THREAD.into(), sender_id: PEER.into(), body: "nice".into(),
+            timestamp_ms: 1_700_000_000_000 };
+        web_connector::persist_expiring(&mut store, &account, &[], &[row], (&[], 0), &mut sequence, "e2ee").unwrap();
+        let content = Content::Share(card());
+        web_connector::cards::save(&mut store, &account, &[web_connector::cards::Received { thread: THREAD.into(), id: "theirs".into(),
+            card: web_connector::cards::sealed(&content).unwrap().0,
+            story: web_connector::cards::story(&content).map(|id| (id.into(), PEER.into())) }]);
+        let page = InboxReader::default()
+            .conversation_page(&dir.join("inbox.sqlite"), &account, PageRequest::History(THREAD), None, 10).unwrap();
+        for (id, line) in [(SENT, "You replied to their story"), ("theirs", "Replied to your story")] {
+            assert_eq!(page.details[id].reply_line.as_deref(), Some(line));
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

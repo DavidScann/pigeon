@@ -100,21 +100,24 @@ pub fn encode_link_application(card: &super::Share, reply: Option<(&str, &str)>,
     const PREVIEW_VERSION: i32 = 2;
     let quoted = reply.map(|(stanza_id, sender)| quoted_key(stanza_id, sender)).transpose()?;
     let text = card.message_text.as_deref().unwrap_or_default();
-    if let Some((id, expires)) = &card.story {
-        // As the page answers a story: `targetID = 4`, `targetExpiringAtSec = 5`, no title and no layout.
-        if text.is_empty() { return Err(EncodeError::EmptyText); }
-        if text.len() > MAX_TEXT_BYTES { return Err(EncodeError::TextTooLong { len: text.len(), max: MAX_TEXT_BYTES }); }
+    if let Some(story) = &card.story {
+        // As Messenger quotes a story: `associatedMessage = 1` is the answer, a whole message, with
+        // `sentWithMessageID = 19`; `targetID = 4`, `targetExpiringAtSec = 5`, no title. Seen live on
+        // 2026-12-26: Messenger drops a card without `xmaLayoutType = 6`, and says nothing of it.
+        let mut said = Writer::new();
+        said.bytes(1, &text_application(text, &[], None, franking_key, timer, false)?).int32(2, 1);
         let mut button = Writer::new();
         button.int32(1, OPEN_NATIVE);
         if let Some(url) = card.actions.first().and_then(|(native, _)| native.as_deref()) { button.string(4, url); }
         let mut share = Writer::new();
-        share.int32(2, super::share::STORY_REPLY).string(4, id).uint64(5, u64::try_from(*expires).unwrap_or_default()).message(7, &button);
+        share.message(1, &said).int32(2, super::share::STORY_REPLY).string(4, &story.card)
+            .uint64(5, u64::try_from(story.expires).unwrap_or_default()).int32(6, 0).message(7, &button);
         if let Some(preview) = &card.preview {
             let mut sub = Writer::new();
             sub.bytes(1, preview).int32(2, PREVIEW_VERSION);
             share.message(8, &sub);
         }
-        share.int32(16, NO_GLYPH).string(20, text);
+        share.int32(16, NO_GLYPH).string(19, &story.sent_with);
         return Ok(armadillo_content(4, &share, franking_key, timer, quoted.as_ref()));
     }
     let (Some(url), Some(title)) = (card.actions.first().and_then(|(native, _)| native.as_deref()), card.title.as_deref())

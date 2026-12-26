@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn what_we_answer_a_note_or_story_with_reads_back() {
-        use crate::e2ee_message::{Share, encode::{encode_link_application, encode_note_reply_application, encode_transport}};
+        use crate::e2ee_message::{Share, share::Story, encode::{encode_link_application, encode_note_reply_application, encode_transport}};
         let read = |application: Vec<u8>| decode_message(&encode_transport(&application, 3, None).unwrap()).unwrap().content;
         let note = encode_note_reply_application("an answer", "the note", 9_000, &[7; 32], None).unwrap();
         // `noteReplyMessage (13)`: its text (2), when it ends (3) and the answer (4).
@@ -403,14 +403,14 @@ mod tests {
         assert_eq!(text.text, "an answer");
         assert!(encode_note_reply_application("", "the note", 1, &[7; 32], None).is_err());
 
-        let mut card = Share { target_type: 1001, message_text: Some("nice".into()), preview: Some(b"descriptor".to_vec()),
-            actions: vec![(Some("https://www.facebook.com/stories/1".into()), None)], story: Some(("55".into(), 900)), ..Share::default() };
+        let card = Share { target_type: 1001, message_text: Some("nice".into()), preview: Some(b"descriptor".to_vec()),
+            actions: vec![(Some("https://www.facebook.com/stories/1".into()), None)], story: Some(Story { card: "55".into(), expires: 900, sent_with: "an-id".into() }), ..Share::default() };
         let bytes = encode_link_application(&card, None, &[7; 32], None).unwrap();
-        // `targetType (2)`, `targetID (4)`, `targetExpiringAtSec (5)`.
-        assert!(bytes.windows(10).any(|at| at == [0x10, 0xe9, 7, 0x22, 2, b'5', b'5', 0x28, 0x84, 7]), "{bytes:x?}");
+        // `targetType (2)`, `targetID (4)`, `targetExpiringAtSec (5)`, and `xmaLayoutType (6)`, without which Messenger drops it.
+        assert!(bytes.windows(12).any(|at| at == [0x10, 0xe9, 7, 0x22, 2, b'5', b'5', 0x28, 0x84, 7, 0x30, 0]), "{bytes:x?}");
         let Content::Share(found) = read(bytes) else { panic!() };
-        card.story = None;
         assert_eq!(found, card);
+        assert_eq!(found.card().unwrap().title, "Story");
     }
 
     #[test]

@@ -227,7 +227,7 @@ impl Shared {
             SEND_ENCRYPTED => {
                 let actions = Some(answer.link).filter(|link| !link.is_empty()).map(|link| (Some(link), None));
                 let card = Share { target_type: messenger_protocol::e2ee_message::share::STORY_REPLY, message_text: Some(text.to_owned()),
-                    actions: actions.into_iter().collect(), story: Some((answer.card, answer.expires)), ..Share::default() };
+                    actions: actions.into_iter().collect(), story: Some(messenger_protocol::e2ee_message::share::Story { card: answer.card, expires: answer.expires, sent_with: uuid() }), ..Share::default() };
                 self.queue_e2ee_linked(thread, text, Linked { card, picture, reply: None })
             }
             _ => None,
