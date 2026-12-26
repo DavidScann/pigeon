@@ -80,17 +80,23 @@ final class AndroidVideo implements VideoCodecs {
         MediaMetadataRetriever meta = new MediaMetadataRetriever();
         try {
             meta.setDataSource(input.source());
-            return meta.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 192, 192);
-        } catch (RuntimeException undrawn) {
+            return frame(meta, 0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 192);
+        } catch (RuntimeException | OutOfMemoryError undrawn) {
             return null;
         } finally {
             release(meta);
         }
     }
 
+    /** The picture at a time, no larger than {@code edge} where Android can make it small itself: from 8.1 on. */
+    private static Bitmap frame(MediaMetadataRetriever meta, long atUs, int option, int edge) {
+        return android.os.Build.VERSION.SDK_INT >= 27 ? meta.getScaledFrameAtTime(atUs, option, edge, edge)
+                : meta.getFrameAtTime(atUs, option);
+    }
+
     /** The picture at a time as few, plain pixels, or null. */
     private static int[] small(MediaMetadataRetriever meta, long atUs) {
-        Bitmap frame = meta.getScaledFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST, 96, 96);
+        Bitmap frame = frame(meta, atUs, MediaMetadataRetriever.OPTION_CLOSEST, 96);
         if (frame == null) return null;
         Bitmap few = Bitmap.createScaledBitmap(frame, 16, 16, true);
         int[] pixels = new int[16 * 16];
