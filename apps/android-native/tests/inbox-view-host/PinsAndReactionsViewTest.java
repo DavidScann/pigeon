@@ -23,6 +23,7 @@ public final class PinsAndReactionsViewTest {
 
     public static void main(String[] args) {
         pinnedRows();
+        arrivingPins();
         nothingPinned();
         reactionRowsAndFilters();
         takingBackFromTheSheet();
@@ -91,7 +92,7 @@ public final class PinsAndReactionsViewTest {
         List<String> did = new ArrayList<>();
         NativeInbox.Message theirs = pin("a", "8", "Sam", "lunch at one");
         PinnedList.fill(content, Palette.LIGHT, "7", new NativeInbox.Message[]{
-                theirs, pin("b", "7", "Me", "bring keys"), pin("gone", "", null, "") },
+                theirs, pin("b", "7", "Me", "bring keys"), pin("gone", "", null, "") }, false,
                 at -> "at " + at, row -> did.add("open " + row.id), id -> did.add("unpin " + id));
         check("Sam|lunch at one|at 1000|Unpin|You|bring keys|at 1000|Unpin|Message unavailable|Unpin"
                 .equals(said(content)), "sender, excerpt and time: " + said(content));
@@ -107,9 +108,18 @@ public final class PinsAndReactionsViewTest {
         check("[open a, unpin a, unpin gone]".equals(did.toString()), "each press once: " + did);
     }
 
+    private static void arrivingPins() {
+        LinearLayout content = new LinearLayout(new Context());
+        PinnedList.fill(content, Palette.LIGHT, "7", new NativeInbox.Message[]{
+                pin("a", "8", "Sam", "lunch at one"), pin("old", "", null, "") }, true,
+                at -> "at " + at, row -> {}, id -> {});
+        check("Sam|lunch at one|at 1000|Unpin|Loading…|Unpin".equals(said(content)),
+                "an older message is on its way: " + said(content));
+    }
+
     private static void nothingPinned() {
         LinearLayout content = new LinearLayout(new Context());
-        PinnedList.fill(content, Palette.LIGHT, "7", new NativeInbox.Message[0], at -> "", row -> {}, id -> {});
+        PinnedList.fill(content, Palette.LIGHT, "7", new NativeInbox.Message[0], false, at -> "", row -> {}, id -> {});
         check("No pinned messages|Messages pinned from this chat will appear here.".equals(said(content)),
                 said(content));
     }

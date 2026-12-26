@@ -22,6 +22,11 @@ final class NativeHistory {
      */
     static native long askNative(long handle, String thread, long shownMs);
     static native long stateNative(long handle, String thread);
+    /**
+     * Whether pinned messages of the chat that are not saved here may still arrive. With {@code ask} they are
+     * asked for first.
+     */
+    static native boolean pinsNative(long handle, String thread, boolean ask);
     static native int askChatsNative(long handle, long shownMs);
     static native int chatsStateNative(long handle);
 }

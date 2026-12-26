@@ -12,8 +12,8 @@ import java.io.File;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
- * One chat's pinned messages, latest pinned first, as saved on this device; nothing is fetched. A tap shows
- * the message in the chat.
+ * One chat's pinned messages, latest pinned first. What is saved on this device shows at once; older messages
+ * are asked for when the list opens and fill their rows as they arrive. A tap shows the message in the chat.
  *
  * <p>Implementation choice: the arrangement is not taken from a capture of Messenger. The title is the
  * Messenger's.
@@ -26,9 +26,11 @@ final class PinnedMessagesScreen {
         boolean gone();
         void showInChat(NativeInbox.Message row);
         void unpin(String id);
+        /** Whether messages not saved here may still arrive. With {@code ask} they are asked for first. */
+        boolean coming(boolean ask);
     }
 
-    private static final long REREAD_MS = 200;
+    private static final long REREAD_MS = 200, WAITING_MS = 500;
 
     private final Activity activity;
     private final String account, path, thread;
@@ -38,13 +40,14 @@ final class PinnedMessagesScreen {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable changed = () -> main.post(this::later);
     private final Runnable reread = this::load;
+    private final Runnable waiting = this::await;
     private NativeInbox.Changes changes;
     private Dialog dialog;
     private LinearLayout content;
     /** What is drawn, so an unrelated change does not move a screen reader or the scroll position. */
     private String drawn;
     private int generation;
-    private boolean done;
+    private boolean done, coming;
 
     PinnedMessagesScreen(Activity activity, String account, String thread, Palette palette, Host host,
             Runnable closed) {
@@ -70,7 +73,17 @@ final class PinnedMessagesScreen {
         dialog.setOnDismissListener(d -> finished());
         FullScreen.show(dialog);
         changes = NativeInbox.Changes.observe(path, account, changed);
+        coming = host.coming(true);
+        if (coming) main.postDelayed(waiting, WAITING_MS);
         load();
+    }
+
+    /** Nothing is saved for a message that cannot be had, so its row learns here that the wait is over. */
+    private void await() {
+        if (done) return;
+        coming = host.coming(false);
+        if (coming) main.postDelayed(waiting, WAITING_MS);
+        else load();
     }
 
     void dismiss() {
@@ -83,6 +96,7 @@ final class PinnedMessagesScreen {
         done = true;
         if (changes != null) changes.remove(changed);
         main.removeCallbacks(reread);
+        main.removeCallbacks(waiting);
         closed.run();
     }
 
@@ -123,7 +137,7 @@ final class PinnedMessagesScreen {
             ScreenParts.centered(content, failed, 32);
             return;
         }
-        StringBuilder now = new StringBuilder();
+        StringBuilder now = new StringBuilder(coming ? "coming\n" : "\n");
         for (NativeInbox.Message pin : pins) {
             now.append(pin.id).append('\n').append(pin.senderId).append('\n').append(pin.senderName).append('\n')
                     .append(pin.body).append('\n');
@@ -131,7 +145,7 @@ final class PinnedMessagesScreen {
         if (now.toString().equals(drawn)) return;
         drawn = now.toString();
         content.removeAllViews();
-        PinnedList.fill(content, palette, account, pins, this::when, host::showInChat, host::unpin);
+        PinnedList.fill(content, palette, account, pins, coming, this::when, host::showInChat, host::unpin);
     }
 
     /** When the message was sent; the time it was pinned is not shown. */

@@ -14,6 +14,8 @@ use super::*;
 use messenger_core::sqlite::inbox::{HistorySpan, MAX_HISTORY_SPANS, OlderHistory};
 use messenger_protocol::lightspeed::RangeSource;
 
+mod pins;
+
 const MAX_WAIT: Duration = Duration::from_secs(30);
 /// How soon a failed request can be made again.
 const COOL_DOWN: Duration = Duration::from_secs(5);
@@ -117,6 +119,7 @@ pub(crate) struct Requests {
     /// Oldest request first.
     chats: VecDeque<Chat>,
     list: List,
+    pins: pins::Pins,
 }
 
 trait HistoryGateway {
@@ -328,8 +331,11 @@ impl Shared {
         }
         let mut changed = false;
         let mut queued = Vec::new();
-        for chat in &mut lock(&self.history).chats {
+        let mut history = lock(&self.history);
+        let Requests { chats, pins, .. } = &mut *history;
+        for chat in chats {
             match &chat.stage {
+                Stage::Queued if pins.holds(chat.thread, now) => {}
                 Stage::Queued => queued.push((chat.thread, chat.shown_ms, chat.gap.is_some())),
                 Stage::Waiting { until, .. } if now >= *until => {
                     chat.stage = Stage::Done(Older::Failed, now, chat.stage.progress().1);
@@ -338,6 +344,7 @@ impl Shared {
                 _ => {}
             }
         }
+        drop(history);
         for (thread, shown_ms, catching_up) in queued {
             // Java reads the state through this lock, so it is not held here.
             let from = {
@@ -374,6 +381,7 @@ impl Shared {
                 chat.stage = stage;
             }
         }
+        self.dispatch_pins(gateway, store, account, now);
         changed |= self.dispatch_list(gateway, now);
         if changed {
             self.history_changed();
@@ -439,6 +447,9 @@ impl Shared {
             for record in records {
                 match record {
                     Record::MessageRange(range) if range.thread_key > 0 => {
+                        if history.pins.arrived(range) {
+                            continue;
+                        }
                         let waiting = history.chats.iter().find_map(|c| match &c.stage {
                             Stage::Waiting {
                                 before_ms,
@@ -542,7 +553,10 @@ impl Shared {
         let now = Instant::now();
         let changed = {
             let mut history = lock(&self.history);
-            let Requests { chats, list } = &mut *history;
+            let Requests { chats, list, pins } = &mut *history;
+            if pins.answered(task, accepted) {
+                return;
+            }
             let mut changed = false;
             for chat in chats {
                 if !accepted && matches!(chat.stage, Stage::Waiting { task: id, .. } if id == task)
@@ -574,6 +588,7 @@ impl Shared {
     pub(super) fn finish_history(&self) {
         let now = Instant::now();
         let mut history = lock(&self.history);
+        history.pins.clear();
         for chat in &mut history.chats {
             if chat.stage.older() == Older::Loading {
                 chat.stage = Stage::Done(Older::Failed, now, chat.stage.progress().1);
@@ -652,7 +667,7 @@ mod jni_boundary {
     use jni::{
         JNIEnv,
         objects::{JClass, JString},
-        sys::{jint, jlong},
+        sys::{jboolean, jint, jlong},
     };
     use std::{
         panic::{AssertUnwindSafe, catch_unwind},
@@ -704,6 +719,23 @@ mod jni_boundary {
             let thread = crate::inbox_jni::read_text(&mut env, &thread, 512).ok()?;
             Some(shared.older_state(&thread))
         })
+    }
+
+    /// Ask for the chat's pinned messages that are not saved, or only say whether they are awaited.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeHistory_pinsNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        thread: JString<'_>,
+        ask: jboolean,
+    ) -> jboolean {
+        let loading = catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::super::session(handle as u64)?;
+            let thread = crate::inbox_jni::read_text(&mut env, &thread, 512).ok()?;
+            Some(if ask != 0 { shared.ask_pins(&thread) } else { shared.pins_loading(&thread) })
+        }));
+        jboolean::from(loading.ok().flatten().unwrap_or(false))
     }
 
     #[unsafe(no_mangle)]

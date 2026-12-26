@@ -16,13 +16,15 @@ import java.util.function.LongFunction;
  */
 final class PinnedList {
     static final String EMPTY_TITLE = "No pinned messages",
-            EMPTY = "Messages pinned from this chat will appear here.", UNAVAILABLE = "Message unavailable";
+            EMPTY = "Messages pinned from this chat will appear here.", UNAVAILABLE = "Message unavailable",
+            LOADING = "Loading…";
 
     private PinnedList() {}
 
-    /** One row for each pin, or the empty text. A pin whose message is not saved can only be unpinned. */
+    /** One row for each pin, or the empty text. A pin whose message is not saved can only be unpinned; {@code coming} says it may
+     * still arrive. */
     static void fill(LinearLayout content, Palette palette, String owner, NativeInbox.Message[] pins,
-            LongFunction<String> time, Consumer<NativeInbox.Message> open, Consumer<String> unpin) {
+            boolean coming, LongFunction<String> time, Consumer<NativeInbox.Message> open, Consumer<String> unpin) {
         Context context = content.getContext();
         if (pins.length == 0) {
             TextView title = ScreenParts.text(context, EMPTY_TITLE, 16, palette.ink);
@@ -66,8 +68,8 @@ final class PinnedList {
                 spoken = "Unpin message from " + who + ": " + said;
             } else {
                 // Read as the plain text it is: a description on its holder would say it twice.
-                words.addView(ScreenParts.text(context, UNAVAILABLE, 14, palette.muted));
-                spoken = "Unpin unavailable message";
+                words.addView(ScreenParts.text(context, coming ? LOADING : UNAVAILABLE, 14, palette.muted));
+                spoken = coming ? "Unpin message still loading" : "Unpin unavailable message";
             }
             row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
             TextView button = new TextView(context) {

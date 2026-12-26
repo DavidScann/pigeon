@@ -1362,6 +1362,10 @@ final class WebChatTools implements NativeInboxView.Features {
             public void unpin(String id) {
                 if (!disposed && !MessengerSyncState.signingOut) manager.pin(thread, id, false);
             }
+            public boolean coming(boolean ask) {
+                long session = handle();
+                return session != 0 && NativeHistory.pinsNative(session, thread, ask);
+            }
         }, () -> pinned = null);
         pinned.show();
     }

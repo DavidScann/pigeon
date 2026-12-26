@@ -2,9 +2,9 @@ use super::*;
 use messenger_protocol::lightspeed::{MessageRange, MessageRangeLimit, ThreadsRange};
 
 #[derive(Default)]
-struct Mock {
+pub(super) struct Mock {
     refuse: bool,
-    messages: Vec<(i64, i64, String)>,
+    pub(super) messages: Vec<(i64, i64, String)>,
     threads: Vec<(i64, i64, i64, i64)>,
 }
 
@@ -26,16 +26,16 @@ impl HistoryGateway for Mock {
     }
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     root: PathBuf,
-    db: InboxStore,
-    shared: Shared,
-    gateway: Mock,
-    now: Instant,
+    pub(super) db: InboxStore,
+    pub(super) shared: Shared,
+    pub(super) gateway: Mock,
+    pub(super) now: Instant,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = std::env::temp_dir().join(format!("history-{}", rand::random::<u64>()));
         std::fs::create_dir(&root).unwrap();
         let mut db = InboxStore::open(&root.join("db"), "7").unwrap();
@@ -60,17 +60,17 @@ impl Fixture {
             now: Instant::now(),
         }
     }
-    fn drain(&mut self) {
+    pub(super) fn drain(&mut self) {
         self.shared
             .dispatch_history(&mut self.gateway, &mut self.db, "7", self.now);
     }
-    fn ask(&mut self, shown: i64) -> Older {
+    pub(super) fn ask(&mut self, shown: i64) -> Older {
         self.shared.ask_older("42", shown, self.now).0
     }
-    fn receive(&mut self, records: &[Record]) {
+    pub(super) fn receive(&mut self, records: &[Record]) {
         self.shared.observe_history(&mut self.db, "7", records);
     }
-    fn state(&self) -> Older {
+    pub(super) fn state(&self) -> Older {
         self.shared.older_state("42").0
     }
     fn changes(&self) -> u64 {
@@ -87,7 +87,7 @@ impl Drop for Fixture {
     }
 }
 
-fn page(min: i64, max: i64, more: bool) -> Record {
+pub(super) fn page(min: i64, max: i64, more: bool) -> Record {
     Record::MessageRange(MessageRange {
         thread_key: 42,
         min_message_id: Some(format!("mid.{min}")),
