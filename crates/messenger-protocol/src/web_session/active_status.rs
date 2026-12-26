@@ -42,23 +42,30 @@ pub fn settings() -> Query {
 /// The change, as the web client sends it. Turning off needs nothing else. Turning
 /// on sends the account's current online policy back, so it needs one that
 /// could have come from an answer: `None` for a policy that could not.
-pub fn update(on: bool, policy: Option<&str>) -> Option<Query> {
-    let input = if on {
+///
+/// `apart` says that the account has a status of its own on Messenger. Only then is the platform
+/// named: the server refuses the whole change otherwise.
+pub fn update(account: &str, on: bool, policy: Option<&str>, apart: bool) -> Option<Query> {
+    let mut input = if on {
         json!({
             "online_policy": policy.filter(|policy| policy_fits(policy))?,
             "web_allowlist": null,
             "web_blocklist": null,
             "web_visibility": true,
-            "platform": "MESSENGER",
         })
     } else {
         json!({
             "online_policy": "ALLOWLIST",
             "web_allowlist": [],
             "web_visibility": false,
-            "platform": "MESSENGER",
         })
     };
+    // The web client's own layer adds these two to every change.
+    input["actor_id"] = account.into();
+    input["client_mutation_id"] = "1".into();
+    if apart {
+        input["platform"] = "MESSENGER".into();
+    }
     Some(Query::new(
         UPDATE_DOC_ID,
         "UpdatePresenceSettingsMutation",
@@ -82,6 +89,8 @@ pub struct PresenceSettings {
     pub visible: Option<bool>,
     /// The account's online policy, when the answer named a usable one.
     pub policy: Option<String>,
+    /// Whether the account has a status on Messenger apart from the one on Facebook.
+    pub apart: bool,
 }
 
 /// The web's rule: Messenger's own field, else the general one.
@@ -109,6 +118,7 @@ pub fn parse_settings(body: &[u8]) -> Option<PresenceSettings> {
             .and_then(Value::as_str)
             .filter(|policy| policy_fits(policy))
             .map(str::to_owned),
+        apart: viewer.get("chat_visibility_on_messenger").is_some_and(Value::is_boolean),
     };
     (found.visible.is_some() || found.policy.is_some()).then_some(found)
 }
@@ -156,28 +166,32 @@ mod tests {
 
     #[test]
     fn turning_off_sends_what_the_web_client_sends() {
-        let off = update(false, None).unwrap();
+        let off = update("7", false, None, true).unwrap();
         assert_eq!(off.doc_id, "9444355898946246");
         assert_eq!(off.friendly_name, "UpdatePresenceSettingsMutation");
         assert_eq!(
             variables(&off),
             json!({"input": {"online_policy": "ALLOWLIST", "web_allowlist": [],
-                "web_visibility": false, "platform": "MESSENGER"}})
+                "web_visibility": false, "platform": "MESSENGER",
+                "actor_id": "7", "client_mutation_id": "1"}})
         );
+        let shared = update("7", false, None, false).unwrap();
+        assert!(variables(&shared)["input"].get("platform").is_none(), "one status for both apps");
         // Whatever policy was read, off does not send it.
         assert_eq!(
-            variables(&update(false, Some("BLOCKLIST")).unwrap()),
+            variables(&update("7", false, Some("BLOCKLIST"), true).unwrap()),
             variables(&off)
         );
     }
 
     #[test]
     fn turning_on_sends_the_current_policy_back() {
-        let on = update(true, Some("BLOCKLIST")).unwrap();
+        let on = update("7", true, Some("BLOCKLIST"), true).unwrap();
         assert_eq!(
             variables(&on),
             json!({"input": {"online_policy": "BLOCKLIST", "web_allowlist": null,
-                "web_blocklist": null, "web_visibility": true, "platform": "MESSENGER"}})
+                "web_blocklist": null, "web_visibility": true, "platform": "MESSENGER",
+                "actor_id": "7", "client_mutation_id": "1"}})
         );
         // Null members are sent as null, not left out.
         assert!(on.variables.contains("\"web_allowlist\":null"));
@@ -186,7 +200,7 @@ mod tests {
 
     #[test]
     fn turning_on_needs_a_policy_that_could_have_come_from_an_answer() {
-        assert!(update(true, None).is_none());
+        assert!(update("7", true, None, true).is_none());
         for refused in [
             "",
             "allowlist",
@@ -195,7 +209,7 @@ mod tests {
             "A1",
             &"A".repeat(33),
         ] {
-            assert!(update(true, Some(refused)).is_none(), "{refused:?}");
+            assert!(update("7", true, Some(refused), true).is_none(), "{refused:?}");
             assert!(!policy_fits(refused), "{refused:?}");
         }
         assert!(policy_fits("ALLOWLIST") && policy_fits("SOME_OTHER_POLICY"));
@@ -268,7 +282,8 @@ mod tests {
             parse_settings(&full),
             Some(PresenceSettings {
                 visible: Some(false),
-                policy: Some("BLOCKLIST".into())
+                policy: Some("BLOCKLIST".into()),
+                apart: true,
             })
         );
         let policy_only = answer(json!({"viewer": {"chat_online_policy": "ALLOWLIST"}}));
@@ -276,7 +291,8 @@ mod tests {
             parse_settings(&policy_only),
             Some(PresenceSettings {
                 visible: None,
-                policy: Some("ALLOWLIST".into())
+                policy: Some("ALLOWLIST".into()),
+                apart: false,
             })
         );
         let visible_only = answer(json!({"viewer": {"chat_visibility": true}}));
@@ -284,7 +300,8 @@ mod tests {
             parse_settings(&visible_only),
             Some(PresenceSettings {
                 visible: Some(true),
-                policy: None
+                policy: None,
+                apart: false,
             })
         );
     }

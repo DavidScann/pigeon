@@ -85,6 +85,8 @@ pub(super) struct Memory {
     /// The account's online policy as its settings page last named it. Sent back, as the web client
     /// does, when Active Status is turned on.
     own_policy: Option<String>,
+    /// Whether its status on Messenger is apart from the one on Facebook, as that page said.
+    own_apart: bool,
     /// A change of Active Status is on its way; no second one starts meanwhile.
     changing: bool,
     /// The GIFs a search listed, by the number Java was given for each; no link crosses into Java.
@@ -732,19 +734,21 @@ impl Shared {
             .ask(&active_status::visibility())
             .and_then(|body| active_status::parse_visibility(&body));
         // Only a read that gave the visibility goes on to ask for the policy.
-        let policy = (found.is_some() && !after_change)
+        let page = (found.is_some() && !after_change)
             .then(|| self.ask(&active_status::settings()))
             .flatten()
-            .and_then(|body| active_status::parse_settings(&body))
-            .and_then(|settings| settings.policy);
+            .and_then(|body| active_status::parse_settings(&body));
         // A session that ended meanwhile keeps nothing of the answer.
         if self.stop.load(Ordering::Acquire) {
             return None;
         }
         let mut memory = lock(&self.catalog);
         memory.own_active = Some((now, found));
-        if policy.is_some() {
-            memory.own_policy = policy;
+        if let Some(page) = page {
+            memory.own_apart = page.apart;
+            if page.policy.is_some() {
+                memory.own_policy = page.policy;
+            }
         }
         found
     }
@@ -768,12 +772,15 @@ impl Shared {
         if !self.sending_allowed() || !self.live() || self.reads.get().is_none() {
             return said("refused", None);
         }
+        let Some((_, account)) = self.inbox.get() else {
+            return said("refused", None);
+        };
         let query = {
             let mut memory = lock(&self.catalog);
             if memory.changing {
                 return said("refused", None);
             }
-            let Some(query) = active_status::update(on, memory.own_policy.as_deref()) else {
+            let Some(query) = active_status::update(account, on, memory.own_policy.as_deref(), memory.own_apart) else {
                 return said("unavailable", None);
             };
             memory.changing = true;
@@ -795,7 +802,8 @@ impl Shared {
             // What the account says now is not known: the next read asks again.
             lock(&self.catalog).own_active = None;
         }
-        let confirmed = answered == Some(on) && read.is_none_or(|read| read == on);
+        // The change's own answer has only the general status; the read has Messenger's.
+        let confirmed = read.or(answered) == Some(on);
         said(if confirmed { "done" } else { "failed" }, read.or(answered))
     }
 

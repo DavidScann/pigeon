@@ -582,7 +582,8 @@ fn turning_active_status_off_is_one_change_and_a_read_back() {
         assert_eq!(
             input,
             json!({"input": {"online_policy": "ALLOWLIST", "web_allowlist": [],
-                "web_visibility": false, "platform": "MESSENGER"}})
+                "web_visibility": false, "actor_id": ACCOUNT, "client_mutation_id": "1"}}),
+            "no read has said that Messenger has a status of its own"
         );
         assert!(asked[1].contains("doc_id=29103741732595267"), "{}", asked[1]);
         // The read back is what the screen is told next, with no further request.
@@ -609,7 +610,8 @@ fn turning_active_status_on_sends_the_policy_the_page_named() {
         assert_eq!(
             input,
             json!({"input": {"online_policy": "BLOCKLIST", "web_allowlist": null,
-                "web_blocklist": null, "web_visibility": true, "platform": "MESSENGER"}})
+                "web_blocklist": null, "web_visibility": true, "platform": "MESSENGER",
+                "actor_id": ACCOUNT, "client_mutation_id": "1"}})
         );
     });
 }
