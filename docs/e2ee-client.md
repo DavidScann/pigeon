@@ -265,12 +265,12 @@ only still-queued sends as never transmitted.
 
 The visible message controls local read state. With sending enabled, the
 separate **Share typing and encrypted read receipts** preference allows
-typing and encrypted read marks. Both controls default to off. Typing
+typing and encrypted read marks. Sending is on by default, sharing these is off. Typing
 expires in memory. Presence events do not include draft text.
 
 ### Remaining gaps
 
-Secure history restoration, independent recipient checks,
+Independent recipient checks,
 device-list and prekey notification handling, and scheduled CAT refresh remain open.
 
 ## In the Android app
@@ -382,7 +382,6 @@ The web-session thread starts the client on its own thread once the bootstrap pa
     after a short pause, on leaving a thread or on activity pause. An existing
     draft must be durably cleared before the session receives a send. If the
     clear fails, the text stays available and the session gets no request.
-    See signed-in drafts.
 - **Not done.** No abandon-attempt UI, and
   a message is saved only after the client has already acknowledged it, so a failed inbox write loses it
   (`storage` error, client closed).
