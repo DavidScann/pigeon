@@ -39,8 +39,9 @@ final class NativeStories {
      * it is listed under, title, artist. Null when they could not be read.
      */
     static native String[] songsNative(long handle, String search);
-    /** The recording of a listed song, or its cover. */
-    static native byte[] songNative(long handle, String song, boolean cover);
+    static native byte[] coverNative(long handle, String song);
+    /** A piece of a listed song, or of the song of a listed note, as {@link SongPieces.Source} has it. */
+    static native byte[] pieceNative(long handle, String id, boolean song, int index);
     /** Uploads a photo and puts it in the account's story. */
     static native int newPhotoNative(long handle, byte[] jpeg);
     /** Deletes a note or story of the account's own. */

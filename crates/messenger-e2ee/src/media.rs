@@ -697,6 +697,40 @@ pub fn plain_attachment(raw: &str) -> Option<Vec<u8>> {
     Some(data)
 }
 
+/// How much of a song is asked for at once: about five seconds of one as Messenger keeps them.
+pub const PIECE: usize = 32 * 1024;
+
+/// One piece of a recording, so that it plays before the rest has come: how long the whole is, in four
+/// bytes with the high one first, then the bytes from `index` times [`PIECE`]. One download, kept.
+pub fn piece(raw: &str, index: u32) -> Option<Vec<u8>> {
+    let url = avatar_url(raw)?;
+    if let Some(data) = kept::piece(&url, index) {
+        return Some(data);
+    }
+    let from = u64::from(index) * PIECE as u64;
+    let response = download(&url, |get| get.header("Range", format!("bytes={from}-{}", from + PIECE as u64 - 1)))?;
+    if response.status().as_u16() != 206 {
+        return None;
+    }
+    let (whole, here) = ranged(response.headers().get("Content-Range")?.to_str().ok()?, from)?;
+    let mut out = whole.to_be_bytes().to_vec();
+    response.take(PIECE as u64 + 1).read_to_end(&mut out).ok()?;
+    if out.len() != here + 4 {
+        return None;
+    }
+    kept::keep_piece(&url, index, &out);
+    Some(out)
+}
+
+/// The length of the whole file and of the piece that starts at `from`, when that is what was answered.
+fn ranged(said: &str, from: u64) -> Option<(u32, usize)> {
+    let (range, whole) = said.strip_prefix("bytes ")?.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    let (start, end, whole): (u64, u64, u32) = (start.parse().ok()?, end.parse().ok()?, whole.parse().ok()?);
+    let last = (from + PIECE as u64).min(u64::from(whole));
+    (start == from && from < last && end + 1 == last && whole as usize <= MAX_BYTES).then(|| (whole, (last - from) as usize))
+}
+
 /// GIPHY's own hosts: `i.giphy.com`, `media.giphy.com` and the numbered `media0` to `media99`.
 fn giphy_host(host: &str) -> bool {
     let Some(name) = host.strip_suffix(".giphy.com") else { return false };
@@ -1103,6 +1137,18 @@ mod tests {
         Content, decode_message,
         encode::{encode_media_application, encode_transport},
     };
+    #[test]
+    fn a_piece_is_what_was_asked_for() {
+        let size = PIECE as u64;
+        assert_eq!(ranged("bytes 0-32767/1183162", 0), Some((1_183_162, PIECE)));
+        assert_eq!(ranged("bytes 32768-32777/32778", size), Some((32_778, 10)), "the last one is short");
+        for wrong in ["bytes 0-32767/1183162", "bytes 32768-40000/1183162", "bytes 32768-65535/*", "bytes 32768-65535/999999999", "32768-65535/70000", ""] {
+            assert_eq!(ranged(wrong, size), None, "{wrong}");
+        }
+        assert_eq!(ranged("bytes 32768-32767/32768", size), None, "past the end");
+        assert!(piece("https://example.invalid/song.mp4", 0).is_none(), "no strange host");
+    }
+
     #[test]
     fn a_refused_upload_says_only_the_servers_words_for_it() {
         assert_eq!(refusal_words(br#"{"debug_info":{"type":"AUTH_FAILURE","message":"Not this"}}"#),

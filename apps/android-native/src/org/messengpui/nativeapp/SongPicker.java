@@ -5,6 +5,7 @@ import android.app.Dialog;
 import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -67,7 +68,7 @@ final class SongPicker {
     private final EditText box;
     private View part;
     private NoteSong playing;
-    private int turn, opened;
+    private int turn;
     private boolean closed;
 
     static List<Song> read(String[] lines) {
@@ -132,6 +133,7 @@ final class SongPicker {
         window.setWindowAnimations(android.R.style.Animation_InputMethod);
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+        dialog.setVolumeControlStream(AudioManager.STREAM_MUSIC);
         dialog.setOnDismissListener(d -> {
             closed = true;
             quiet();
@@ -258,7 +260,7 @@ final class SongPicker {
         cover.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         long session = handle.getAsLong();
         fetch(() -> {
-            byte[] bytes = NativeStories.songNative(session, song.id, true);
+            byte[] bytes = NativeStories.coverNative(session, song.id);
             Bitmap picture = bytes == null ? null : WebChatTools.sample(bytes, dp(size));
             if (picture != null) activity.runOnUiThread(() -> { if (!closed) cover.setImageBitmap(picture); });
         });
@@ -276,7 +278,6 @@ final class SongPicker {
 
     private void open(Song song) {
         keyboardAway();
-        int mine = ++opened;
         LinearLayout view = new LinearLayout(activity);
         view.setOrientation(LinearLayout.VERTICAL);
         view.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -295,10 +296,9 @@ final class SongPicker {
         TextView artist = line(song.artist, 16, palette.muted);
         ScreenParts.inCenter(artist);
         view.addView(artist, new LinearLayout.LayoutParams(-1, -2));
-        TextView mark = ScreenParts.text(activity, "…", 22, palette.link);
-        ScreenParts.inCenter(mark);
+        SongMark mark = new SongMark(activity, palette, 22);
+        ScreenParts.touchable(mark);
         mark.setFocusable(true);
-        mark.setContentDescription("Loading…");
         mark.setOnClickListener(v -> { if (playing != null) playing.toggle(); });
         LinearLayout.LayoutParams middle = new LinearLayout.LayoutParams(dp(56), dp(56));
         middle.topMargin = dp(8);
@@ -348,34 +348,21 @@ final class SongPicker {
         browse.setVisibility(View.GONE);
         page.addView(whole, new LinearLayout.LayoutParams(-1, -1));
         long session = handle.getAsLong();
-        fetch(() -> {
-            byte[] bytes = null;
-            try { bytes = NativeStories.songNative(session, song.id, false); }
-            finally {
-                byte[] file = bytes;
-                activity.runOnUiThread(() -> {
-                    if (closed || mine != opened) return;
-                    if (file == null) {
-                        silent(mark);
-                        return;
-                    }
-                    playing = new NoteSong(activity, file, song.from, yes -> {
-                        mark.setText(yes ? "❚❚" : "▶");
-                        mark.setContentDescription(yes ? "Pause" : "Play");
-                    }, () -> silent(mark));
-                });
+        playing = new NoteSong(activity, index -> NativeStories.pieceNative(session, song.id, true, index), song.from, new NoteSong.Told() {
+            @Override public void state(int state) {
+                mark.show(state);
+                mark.setContentDescription(SongMark.says(state));
+            }
+            @Override public void failed() {
+                playing = null;
+                mark.setVisibility(View.INVISIBLE);
+                note.accept("Couldn’t play the song");
             }
         });
-    }
-
-    private void silent(TextView mark) {
-        playing = null;
-        mark.setVisibility(View.INVISIBLE);
-        note.accept("Couldn’t play the song");
+        if (NoteSong.muted(activity)) note.accept("Media volume is off");
     }
 
     private void back() {
-        opened++;
         quiet();
         page.removeView(part);
         part = null;

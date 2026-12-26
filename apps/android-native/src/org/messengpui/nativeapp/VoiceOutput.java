@@ -7,22 +7,28 @@ import android.content.IntentFilter;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.media.MediaDataSource;
 import android.media.MediaPlayer;
 import android.media.PlaybackParams;
 import android.os.Handler;
 import android.os.Looper;
 
-/** Android's player, sound focus and clock for {@link VoicePlayer}. Plays what is held: nothing is written. */
+/** Android's player, sound focus and clock for {@link VoicePlayer} and {@link NoteSong}. Plays what is held: nothing is written. */
 final class VoiceOutput implements VoicePlayer.Host {
-    private static final AudioAttributes SPEECH = new AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
-
+    private final AudioAttributes kind;
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
     private AudioFocusRequest focus;
     private BroadcastReceiver unplugged;
 
-    VoiceOutput(Context context) { this.context = context.getApplicationContext(); }
+    VoiceOutput(Context context) { this(context, AudioAttributes.CONTENT_TYPE_SPEECH); }
+
+    private VoiceOutput(Context context, int content) {
+        this.context = context.getApplicationContext();
+        kind = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(content).build();
+    }
+
+    static VoiceOutput music(Context context) { return new VoiceOutput(context, AudioAttributes.CONTENT_TYPE_MUSIC); }
 
     @Override public void later(Runnable task, long delay) { main.postDelayed(task, delay); }
     @Override public void cancel(Runnable task) { main.removeCallbacks(task); }
@@ -32,7 +38,7 @@ final class VoiceOutput implements VoicePlayer.Host {
         giveSound();
         AudioManager audio = (AudioManager)context.getSystemService(Context.AUDIO_SERVICE);
         AudioFocusRequest wanted = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                .setAudioAttributes(SPEECH).setWillPauseWhenDucked(true)
+                .setAudioAttributes(kind).setWillPauseWhenDucked(true)
                 .setOnAudioFocusChangeListener(change -> { if (change < 0) lost.run(); }, main).build();
         if (audio == null || audio.requestAudioFocus(wanted) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false;
         focus = wanted;
@@ -51,14 +57,32 @@ final class VoiceOutput implements VoicePlayer.Host {
         focus = null;
     }
 
-    @Override public VoicePlayer.Engine engine() { return new Sound(); }
+    @Override public VoicePlayer.Engine engine() { return sound(); }
 
-    private static final class Sound implements VoicePlayer.Engine {
+    Sound sound() { return new Sound(kind); }
+
+    static final class Sound implements VoicePlayer.Engine {
         private final MediaPlayer player = new MediaPlayer();
+        private final AudioAttributes kind;
         private float speed = 1;
         private boolean released, failed;
 
+        private Sound(AudioAttributes kind) { this.kind = kind; }
+
         @Override public void load(MediaData file, Runnable ready, Runnable ended, Runnable broken) {
+            load(ChatPlayer.source(file), ready, ended, broken);
+        }
+
+        /** Plays what comes piece by piece. Close {@code song} before this is released. */
+        void load(SongPieces song, Runnable ready, Runnable ended, Runnable broken) {
+            load(new MediaDataSource() {
+                @Override public long getSize() { return song.length(); }
+                @Override public int readAt(long at, byte[] into, int offset, int count) { return song.readAt(at, into, offset, count); }
+                @Override public void close() {}
+            }, ready, ended, broken);
+        }
+
+        private void load(MediaDataSource source, Runnable ready, Runnable ended, Runnable broken) {
             Runnable fail = () -> {
                 if (released || failed) return;
                 failed = true;
@@ -69,8 +93,8 @@ final class VoiceOutput implements VoicePlayer.Host {
             // Handled here: otherwise a damaged file also reports itself as finished.
             player.setOnErrorListener((p, what, extra) -> { fail.run(); return true; });
             try {
-                player.setAudioAttributes(SPEECH);
-                player.setDataSource(ChatPlayer.source(file));
+                player.setAudioAttributes(kind);
+                player.setDataSource(source);
                 player.prepareAsync();
             } catch (Exception unsupported) { fail.run(); }
         }

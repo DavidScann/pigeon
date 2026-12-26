@@ -52,7 +52,7 @@ public final class StoriesTest {
         check(order(all, minutes, 0).equals("DABC"), "someone with nothing up is there while active");
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         check(Stories.people(null) == null, "no answer is not an empty one");
         List<Stories.Person> all = Stories.people(new String[] {"1\tAn\t1\t0", "bad", "2\tBo\t0\t0", "3\tCy\t1\t1", "4\tDi\t1\t0"});
         check(all.size() == 4 && all.get(0).ring() && !all.get(1).ring() && !all.get(2).unseenStory(), "as the tray says, before the cards");
@@ -126,6 +126,55 @@ public final class StoriesTest {
         check(songs.get(1).artist.isEmpty() && songs.get(1).latest() == 0 && SongPicker.read(null).isEmpty(), "a short one starts at its beginning");
         check(SongPicker.clock(194_107).equals("3:14") && SongPicker.clock(5_000).equals("0:05"), "times");
 
+        pieces();
+
         System.out.println("PASS " + checks + " stories assertions.");
+    }
+
+    private static byte[] piece(int index, int length) {
+        int from = index * SongPieces.PIECE, size = Math.min(SongPieces.PIECE, length - from);
+        byte[] out = new byte[size + 4];
+        java.nio.ByteBuffer.wrap(out).putInt(length);
+        for (int i = 0; i < size; i++) out[i + 4] = (byte) ((from + i) * 31 >> 3);
+        return out;
+    }
+
+    private static void pieces() throws Exception {
+        int length = SongPieces.PIECE * 20 + 100;
+        List<Integer> asked = Collections.synchronizedList(new java.util.ArrayList<>());
+        java.util.concurrent.atomic.AtomicInteger refusals = new java.util.concurrent.atomic.AtomicInteger(1);
+        SongPieces song = new SongPieces(index -> {
+            asked.add(index);
+            if (index == 19 && refusals.getAndDecrement() > 0) return null;
+            return index == 9 ? null : piece(index, length);
+        });
+        java.util.concurrent.LinkedBlockingQueue<Boolean> opened = new java.util.concurrent.LinkedBlockingQueue<>();
+        song.open(opened::add);
+        check(Boolean.TRUE.equals(opened.poll(5, java.util.concurrent.TimeUnit.SECONDS)) && song.length() == length, "the first piece tells the length");
+        check(asked.equals(Collections.singletonList(0)), "and nothing else is asked for");
+        byte[] into = new byte[50];
+        int at = SongPieces.PIECE * 13 - 20;
+        check(song.readAt(at, into, 0, 50) == 50, "a read across two pieces is whole");
+        boolean same = true;
+        for (int i = 0; i < 50; i++) same &= into[i] == (byte) ((at + i) * 31 >> 3);
+        check(same && !asked.contains(5) && !asked.contains(11), "it is the right place, and what was jumped over is not asked for");
+        check(song.readAt(length - 10, into, 0, 50) == 10 && song.readAt(length, into, 0, 50) == -1, "it ends where it ends");
+        check(song.readAt(SongPieces.PIECE * 19, into, 0, 1) == 1 && !song.broken(), "a refusal is tried again");
+        check(Collections.frequency(asked, 12) == 1 && Collections.frequency(asked, 13) == 1, "no piece twice");
+        check(song.readAt(SongPieces.PIECE * 9, into, 0, 1) == -1 && song.broken(), "one that cannot be had is said");
+        song.close();
+        check(song.readAt(0, into, 0, 1) == -1, "nothing after it was closed");
+
+        java.util.concurrent.CountDownLatch never = new java.util.concurrent.CountDownLatch(1);
+        SongPieces stuck = new SongPieces(index -> {
+            try { never.await(); } catch (InterruptedException stopped) { /* Closed. */ }
+            return null;
+        });
+        Thread reader = new Thread(() -> stuck.readAt(0, new byte[1], 0, 1));
+        reader.start();
+        Thread.sleep(50);
+        stuck.close();
+        reader.join(2_000);
+        check(!reader.isAlive(), "closing lets go of who waits");
     }
 }

@@ -141,19 +141,32 @@ fn lasting(url: &reqwest::Url) -> Vec<u8> {
     out
 }
 
-pub(super) fn plain(url: &reqwest::Url) -> Option<Vec<u8>> {
-    let key = lasting(url);
+/// A piece of a file goes under the file's name and its own number.
+fn part_of(url: &reqwest::Url, index: u32) -> Vec<u8> {
+    let mut key = lasting(url);
+    key.extend_from_slice(format!("#{index}").as_bytes());
+    key
+}
+
+pub(super) fn plain(url: &reqwest::Url) -> Option<Vec<u8>> { opened(lasting(url)) }
+
+pub(super) fn piece(url: &reqwest::Url, index: u32) -> Option<Vec<u8>> { opened(part_of(url, index)) }
+
+fn opened(key: Vec<u8>) -> Option<Vec<u8>> {
     let data = read(&key)?;
     let (hash, body) = data.split_at_checked(32)?;
     let encrypted_hash = Sha256::digest(body);
     open(PLAIN_KEYS, &Descriptor { key: &key, hash, encrypted_hash: &encrypted_hash, path: "" }, body.to_vec(), MAX_BYTES)
 }
 
-pub(super) fn keep_plain(url: &reqwest::Url, data: &[u8]) {
+pub(super) fn keep_plain(url: &reqwest::Url, data: &[u8]) { close(lasting(url), data) }
+
+pub(super) fn keep_piece(url: &reqwest::Url, index: u32, data: &[u8]) { close(part_of(url, index), data) }
+
+fn close(key: Vec<u8>, data: &[u8]) {
     if data.len() > LARGEST - 64 {
         return;
     }
-    let key = lasting(url);
     // A short path would not be a secret.
     if key.len() < 24 {
         return;
@@ -179,6 +192,9 @@ mod tests {
         keep_plain(&url("stp=a&oh=1"), b"synthetic picture");
         assert_eq!(plain(&url("stp=a&oh=2&oe=3")).as_deref(), Some(&b"synthetic picture"[..]), "a new signature");
         assert_eq!(plain(&url("stp=b&oh=1")), None, "another size is another picture");
+        keep_piece(&url("oh=1"), 1, b"synthetic piece");
+        assert_eq!(piece(&url("oh=2"), 1).as_deref(), Some(&b"synthetic piece"[..]));
+        assert!(piece(&url("oh=2"), 2).is_none() && plain(&url("oh=2")).is_none(), "a piece is only itself");
         for entry in fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             let data = fs::read(&path).unwrap();

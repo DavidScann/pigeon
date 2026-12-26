@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.app.Dialog;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -44,9 +45,9 @@ final class NoteSheet {
     private final Stories.Person person;
     private final Stories.Card note;
     private final Dialog dialog;
-    private TextView mark;
+    private SongMark mark;
     private NoteSong song;
-    private boolean loading, closed;
+    private boolean closed;
 
     static NoteSheet show(Activity activity, Palette palette, Stories.Person person, Executor worker, Host host, Runnable closed) {
         return new NoteSheet(activity, palette, person, worker, host, closed);
@@ -77,6 +78,7 @@ final class NoteSheet {
         LockGate.guard(dialog.getWindow());
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        dialog.setVolumeControlStream(AudioManager.STREAM_MUSIC);
         dialog.setOnDismissListener(d -> {
             closed = true;
             if (song != null) song.close();
@@ -148,9 +150,8 @@ final class NoteSheet {
             };
             line.setGravity(Gravity.CENTER_VERTICAL);
             line.setMinimumHeight(dp(48));
-            mark = ScreenParts.text(activity, "♪", 16, palette.link);
-            ScreenParts.inCenter(mark);
-            line.addView(mark, new LinearLayout.LayoutParams(dp(32), -2));
+            mark = new SongMark(activity, palette, 16);
+            line.addView(mark, new LinearLayout.LayoutParams(dp(32), dp(32)));
             LinearLayout names = new LinearLayout(activity);
             names.setOrientation(LinearLayout.VERTICAL);
             TextView title = ScreenParts.text(activity, note.title, 16, palette.ink);
@@ -179,37 +180,20 @@ final class NoteSheet {
     }
 
     private void listen() {
-        if (loading || closed) return;
-        loading = true;
-        mark.setText("…");
+        if (closed) return;
         long handle = host.handle();
-        worker.execute(() -> {
-            byte[] bytes = null;
-            try { bytes = NativeStories.fileNative(handle, note.id, false); }
-            catch (RuntimeException | LinkageError failed) { /* Said below. */ }
-            byte[] file = bytes;
-            activity.runOnUiThread(() -> {
-                loading = false;
-                if (closed) return;
-                if (file == null) {
-                    silent();
-                    return;
-                }
-                playing(false);
-                song = new NoteSong(activity, file, note.from, this::playing, this::silent);
-            });
+        song = new NoteSong(activity, index -> NativeStories.pieceNative(handle, note.id, false, index), note.from, new NoteSong.Told() {
+            @Override public void state(int state) {
+                mark.show(state);
+                ((View) mark.getParent()).setContentDescription(SongMark.says(state) + " " + note.song());
+            }
+            @Override public void failed() {
+                song = null;
+                state(NoteSong.PAUSED);
+                host.note("Couldn’t play the song");
+            }
         });
-    }
-
-    private void silent() {
-        song = null;
-        mark.setText("▶");
-        host.note("Couldn’t play the song");
-    }
-
-    private void playing(boolean yes) {
-        mark.setText(yes ? "❚❚" : "▶");
-        ((View) mark.getParent()).setContentDescription((yes ? "Pause " : "Play ") + note.song());
+        if (NoteSong.muted(activity)) host.note("Media volume is off");
     }
 
     private void foot(LinearLayout sheet) {

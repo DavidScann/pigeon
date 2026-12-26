@@ -49,8 +49,8 @@ pub(super) struct Memory {
     own_note: Option<Story>,
     /// By story ID.
     files: HashMap<String, Kept>,
-    /// The cover and the recording of each song that was listed, by its number.
-    songs: HashMap<String, (String, String)>,
+    /// Each song that was listed, by its number.
+    songs: HashMap<String, stories::Song>,
 }
 
 impl Shared {
@@ -144,16 +144,12 @@ impl Shared {
         Some(lines)
     }
 
-    /// The photo or video of a listed story, the still of a video, or the song of a note, which is kept. One download.
+    /// The photo or video of a listed story, or the still of a video. One download.
     fn story_file(&self, story: &str, still: bool) -> Option<Vec<u8>> {
         let address = {
             let memory = lock(&self.stories);
             let kept = memory.files.get(story)?;
-            if kept.note.is_some() {
-                let song = kept.file.clone()?;
-                drop(memory);
-                return messenger_e2ee::media::plain_attachment(&song);
-            }
+            if kept.note.is_some() { return None; }
             if still { kept.still.clone() } else { kept.file.clone() }?
         };
         messenger_e2ee::media::story_file(&address)
@@ -267,15 +263,25 @@ impl Shared {
         if memory.songs.len() > MAX_FILES { memory.songs.clear(); }
         Some(found.into_iter().map(|song| {
             let line = format!("{}\t{}\t{}\t{}\t{}", song.id, song.lasts_ms, song.section, song.title, song.artist);
-            memory.songs.insert(song.id, (song.cover, song.address));
+            memory.songs.insert(song.id.clone(), song);
             line
         }).collect())
     }
 
-    /// The recording of a listed song, or its cover. One download, kept.
-    fn story_song(&self, song: &str, cover: bool) -> Option<Vec<u8>> {
-        let (picture, recording) = lock(&self.stories).songs.get(song).cloned()?;
-        messenger_e2ee::media::plain_attachment(if cover { &picture } else { &recording })
+    /// The cover of a listed song. One download, kept.
+    fn story_cover(&self, song: &str) -> Option<Vec<u8>> {
+        let cover = lock(&self.stories).songs.get(song)?.cover.clone();
+        messenger_e2ee::media::plain_attachment(&cover)
+    }
+
+    /// A piece of a listed song, or of the song of a listed note: see [`messenger_e2ee::media::piece`].
+    fn story_piece(&self, id: &str, song: bool, index: u32) -> Option<Vec<u8>> {
+        let address = {
+            let memory = lock(&self.stories);
+            if song { memory.songs.get(id)?.address.clone() }
+            else { memory.files.get(id).filter(|kept| kept.note.is_some())?.file.clone()? }
+        };
+        messenger_e2ee::media::piece(&address, index)
     }
 
     /// `song` is the number of one and where in it the note starts, in milliseconds.
@@ -466,11 +472,21 @@ mod jni_boundary {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_org_messengpui_nativeapp_NativeStories_songNative(mut env: JNIEnv<'_>, _: JClass<'_>, handle: jlong,
-        song: JString<'_>, cover: jboolean) -> jbyteArray {
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeStories_coverNative(mut env: JNIEnv<'_>, _: JClass<'_>, handle: jlong,
+        song: JString<'_>) -> jbyteArray {
         guarded(|| {
             let song = text(&mut env, &song)?;
-            let bytes = super::super::session(handle as u64)?.story_song(&song, cover != JNI_FALSE)?;
+            let bytes = super::super::session(handle as u64)?.story_cover(&song)?;
+            Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
+        }).unwrap_or(ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeStories_pieceNative(mut env: JNIEnv<'_>, _: JClass<'_>, handle: jlong,
+        id: JString<'_>, song: jboolean, index: jint) -> jbyteArray {
+        guarded(|| {
+            let id = text(&mut env, &id)?;
+            let bytes = super::super::session(handle as u64)?.story_piece(&id, song != JNI_FALSE, u32::try_from(index).ok()?)?;
             Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
         }).unwrap_or(ptr::null_mut())
     }
