@@ -126,6 +126,12 @@ final class SettingsRows {
             this.enabled = enabled;
             this.danger = danger;
         }
+
+        boolean same(Row other) {
+            return other != null && id == other.id && title.equals(other.title) && note.equals(other.note)
+                    && toggle == other.toggle && checked == other.checked && enabled == other.enabled
+                    && danger == other.danger;
+        }
     }
 
     static final class Section {

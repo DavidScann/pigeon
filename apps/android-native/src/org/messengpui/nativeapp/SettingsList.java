@@ -34,6 +34,7 @@ final class SettingsList {
         TextView title, note;
         Switch toggle;
         boolean checked;
+        SettingsRows.Row row;
     }
 
     private final LinearLayout content;
@@ -153,6 +154,10 @@ final class SettingsList {
 
     private void bind(SettingsRows.Row row) {
         Drawn shown = drawn.get(row.id);
+        // Settings asks every second. A switch that was pressed and refused has to go back all the same.
+        if (row.same(shown.row) && (shown.toggle == null
+                || shown.checked == row.checked && shown.toggle.isChecked() == row.checked)) return;
+        shown.row = row;
         shown.view.setEnabled(row.enabled);
         shown.icon.setBackground(host.icon(row));
         shown.title.setTextColor(!row.enabled ? palette.subtle : row.danger ? palette.danger : palette.ink);

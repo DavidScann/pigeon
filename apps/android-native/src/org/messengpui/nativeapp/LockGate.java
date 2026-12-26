@@ -109,6 +109,8 @@ final class LockGate {
     }
 
     private static void flag(Window window, boolean on) {
+        // Setting what is set already would lay the window out again.
+        if (on == ((window.getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0)) return;
         if (on) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
     }
