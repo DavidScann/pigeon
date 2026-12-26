@@ -16,9 +16,8 @@ password. When the page reaches the signed-in messages URL, the app reads the
 session cookies from Android's `CookieManager`. It encrypts them with the
 existing Keystore-backed storage.
 
-The reconstructed native login screen stays as the entry point. Its **Log in**
-action opens the web sign-in until a native password flow is justified
-separately.
+Pigeon's own login screen stays as the entry point. Its **Log in**
+action opens the web sign-in and nothing else.
 
 ## Why this route
 
@@ -38,10 +37,10 @@ separately.
    challenge decoder is no longer on the critical path.
 4. **The protocol is documented in public source.** The gateway framing,
    LightSpeed step encoding and task payloads can be implemented from that
-   reference, not from obfuscated `libmsys` code.
+   reference.
 
 The reference is AGPL-3.0-or-later, and so is this workspace. No reference source or
-comments are copied; [LICENSING.md](../LICENSING.md) names the two files that follow it closely.
+comments are copied, except the word tables named there; [LICENSING.md](../LICENSING.md) names the two files that follow it closely.
 
 ## Protocol outline
 
@@ -244,7 +243,7 @@ read notifications if the index is unavailable.
 
 Each conversation has one `MessagingStyle` notification on the high-importance
 "Messages" channel, grouped under a silent summary with **Reply** and **Mark as
-read** (see message alerts). Each poll updates
+read** . Each poll updates
 a conversation once with up to six recent messages. The lock screen shows only "New message". Tapping it opens the status
 screen on that conversation's history; opening a conversation in the inbox
 reader clears its notification.
