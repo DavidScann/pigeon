@@ -97,8 +97,8 @@ test needs an account. Some need the `org.json` library; point `JSON_JAR` at its
 ## Contributing
 
 Make a short branch off `main`, one logical change per commit, each of which builds. Be careful not to put real names, message
-text, IDs, cookies or anything of Meta's into code, tests or issues. `crates/messenger-signal` is written without
-reading GPL or AGPL code; see [its record](crates/messenger-signal/CLEAN-ROOM.md) before changing it.
+text, IDs, cookies or anything of Meta's into code, tests or issues. `crates/messenger-signal` was written without
+opening GPL or AGPL code; see [its record](crates/messenger-signal/CLEAN-ROOM.md) before changing it.
 
 Just a note, if you're going to be contributing things that's going to be changing the UI, make sure to reference [Google's](https://m3.material.io) and [Apple's](https://developer.apple.com/design/human-interface-guidelines) design guidelines, particularly regarding animations and UI design.
 
