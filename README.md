@@ -108,7 +108,7 @@ Just a note, if you're going to be contributing things that's going to be changi
 
 Pigeon is free software under the [GNU AGPL, version 3 or later](LICENSE).
 
-I am, however, open to the idea of licensing the parts of that aren't  upon request, depending on your use case. Feel free to ask me first at
+I am, however, open to the idea of licensing the parts of that aren't taken from third parties upon request, depending on your use case. Feel free to ask me first at
 davidscann@saltcute.moe. [LICENSING.md](LICENSING.md) has the details and lists the parts by others.
 
 Messenger and Facebook are trademarks of Meta.
