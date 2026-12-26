@@ -139,3 +139,56 @@ fn a_pin_that_cannot_be_had_ends_the_wait() {
     f.shared.set_phase(Phase::Syncing);
     assert!(!f.shared.ask_pins("42"));
 }
+
+#[test]
+fn a_message_looked_up_goes_first_and_says_what_became_of_it() {
+    let mut f = pinned(&[AT]);
+    let (first, second) = (AT - 5_000_000, AT - 9_000_000);
+    f.shared.ask_pins("42");
+    assert!(f.shared.ask_message("42", &id(first)));
+    // Another result was tapped before the first was asked for.
+    assert!(f.shared.ask_message("42", &id(second)));
+    assert_eq!((f.shared.message_found(&id(first)), f.shared.message_found(&id(second))), (Some(false), None));
+    f.drain();
+    assert_eq!(f.gateway.messages, [(42, second + MARGIN_MS, id(second))]);
+    assert_eq!(f.shared.message_found(&id(second)), None);
+    save(&mut f, second);
+    f.receive(&[page(second - 50, second, true)]);
+    f.drain();
+    assert_eq!(f.shared.message_found(&id(second)), Some(true));
+    assert_eq!(f.gateway.messages[1].1, AT + MARGIN_MS, "then the pin");
+
+    // One that is here already needs no request, and one that never comes ends the wait.
+    f.receive(&[page(AT - 50, AT, false)]);
+    f.shared.ask_message("42", &id(second));
+    f.drain();
+    assert_eq!((f.gateway.messages.len(), f.shared.message_found(&id(second))), (2, Some(true)));
+    f.shared.ask_message("42", &id(first));
+    f.drain();
+    f.now += MAX_ANSWER_WAIT;
+    f.drain();
+    assert_eq!(f.shared.message_found(&id(first)), Some(false));
+    assert!(!f.shared.ask_message("42", "odd"));
+}
+
+#[test]
+fn a_file_is_looked_up_until_its_link_is_here() {
+    let mut f = Fixture::new();
+    save(&mut f, AT);
+    f.shared.ask_file(42, &id(AT));
+    f.drain();
+    assert_eq!(f.gateway.messages, [(42, AT + MARGIN_MS, id(AT))]);
+    assert!(f.shared.file_coming(&id(AT)) && !loading(&f));
+    let link = crate::web_connector::attachments::Link {
+        url: "https://example.fbcdn.net/synthetic".into(),
+        kind: Some(2),
+        ..Default::default()
+    };
+    lock(&f.shared.pictures).attachments.remember(("42".into(), id(AT)), link);
+    f.receive(&[page(AT - 50, AT, true)]);
+    f.drain();
+    assert!(!f.shared.file_coming(&id(AT)));
+    f.shared.ask_file(42, &id(AT));
+    f.drain();
+    assert_eq!(f.gateway.messages.len(), 1);
+}

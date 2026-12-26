@@ -14,7 +14,7 @@ use super::*;
 use messenger_core::sqlite::inbox::{HistorySpan, MAX_HISTORY_SPANS, OlderHistory};
 use messenger_protocol::lightspeed::RangeSource;
 
-mod pins;
+mod lookups;
 
 const MAX_WAIT: Duration = Duration::from_secs(30);
 /// How soon a failed request can be made again.
@@ -119,7 +119,7 @@ pub(crate) struct Requests {
     /// Oldest request first.
     chats: VecDeque<Chat>,
     list: List,
-    pins: pins::Pins,
+    lookups: lookups::Lookups,
 }
 
 trait HistoryGateway {
@@ -332,10 +332,10 @@ impl Shared {
         let mut changed = false;
         let mut queued = Vec::new();
         let mut history = lock(&self.history);
-        let Requests { chats, pins, .. } = &mut *history;
+        let Requests { chats, lookups, .. } = &mut *history;
         for chat in chats {
             match &chat.stage {
-                Stage::Queued if pins.holds(chat.thread, now) => {}
+                Stage::Queued if lookups.holds(chat.thread, now) => {}
                 Stage::Queued => queued.push((chat.thread, chat.shown_ms, chat.gap.is_some())),
                 Stage::Waiting { until, .. } if now >= *until => {
                     chat.stage = Stage::Done(Older::Failed, now, chat.stage.progress().1);
@@ -381,7 +381,7 @@ impl Shared {
                 chat.stage = stage;
             }
         }
-        self.dispatch_pins(gateway, store, account, now);
+        self.dispatch_lookups(gateway, store, account, now);
         changed |= self.dispatch_list(gateway, now);
         if changed {
             self.history_changed();
@@ -447,7 +447,7 @@ impl Shared {
             for record in records {
                 match record {
                     Record::MessageRange(range) if range.thread_key > 0 => {
-                        if history.pins.arrived(range) {
+                        if history.lookups.arrived(range) {
                             continue;
                         }
                         let waiting = history.chats.iter().find_map(|c| match &c.stage {
@@ -553,8 +553,8 @@ impl Shared {
         let now = Instant::now();
         let changed = {
             let mut history = lock(&self.history);
-            let Requests { chats, list, pins } = &mut *history;
-            if pins.answered(task, accepted) {
+            let Requests { chats, list, lookups } = &mut *history;
+            if lookups.answered(task, accepted) {
                 return;
             }
             let mut changed = false;
@@ -588,7 +588,7 @@ impl Shared {
     pub(super) fn finish_history(&self) {
         let now = Instant::now();
         let mut history = lock(&self.history);
-        history.pins.clear();
+        history.lookups.clear();
         for chat in &mut history.chats {
             if chat.stage.older() == Older::Loading {
                 chat.stage = Stage::Done(Older::Failed, now, chat.stage.progress().1);
@@ -736,6 +736,35 @@ mod jni_boundary {
             Some(if ask != 0 { shared.ask_pins(&thread) } else { shared.pins_loading(&thread) })
         }));
         jboolean::from(loading.ok().flatten().unwrap_or(false))
+    }
+
+    /// Ask for one message that is not saved, or only say what became of it: 0 while it is looked
+    /// up, 1 when it is saved and 2 when it cannot be had.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeHistory_messageNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        thread: JString<'_>,
+        id: JString<'_>,
+        ask: jboolean,
+    ) -> jint {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::super::session(handle as u64)?;
+            let thread = crate::inbox_jni::read_text(&mut env, &thread, 512).ok()?;
+            let id = crate::inbox_jni::read_text(&mut env, &id, 512).ok()?;
+            if ask != 0 {
+                return Some(if shared.ask_message(&thread, &id) { 0 } else { 2 });
+            }
+            Some(match shared.message_found(&id) {
+                None => 0,
+                Some(true) => 1,
+                Some(false) => 2,
+            })
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(2)
     }
 
     #[unsafe(no_mangle)]
