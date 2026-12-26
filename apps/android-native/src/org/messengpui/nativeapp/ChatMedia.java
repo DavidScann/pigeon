@@ -62,7 +62,7 @@ final class ChatMedia {
     static final int THUMBNAIL_EDGE = 320;
     private static final long CELL_AGAIN_MS = 400;
     private static final int ROOM_FOR_ROWS = 6;
-    static final int PHOTO_WIDTH_DP = 260, PHOTO_HEIGHT_DP = 320, STICKER_DP = 120, MIN_SIDE_DP = 56;
+    static final int PHOTO_WIDTH_DP = 260, PHOTO_HEIGHT_DP = 320, STICKER_DP = NativeInboxAdapter.STICKER_DP, MIN_SIDE_DP = 56;
 
     private static final int PLAY_DISC = 0x99000000;
     private static final int PLAY_ARROW = 0xffffffff;
@@ -484,6 +484,7 @@ final class ChatMedia {
         if (sparing) motion.drop(view);
         Sized full = previews.get(key);
         Sized cached = full == null ? thumbnails.get(key) : full;
+        if (cached == null && token != 0) cached = thumbnails.get(asking(row));
         long now = System.currentTimeMillis();
         if (!canPreview(row.kind, cached != null, handle, failedAt.get(key), now)) {
             release(view);
@@ -507,6 +508,20 @@ final class ChatMedia {
             else requestThumbnail(handle, row, key, token);
         }
         return true;
+    }
+
+    /** A sticker of ours was shown on its way: its saved message shows the same until its own picture is read. */
+    void sent(String thread, String id, Drawable picture) {
+        String key = thread + "\n" + id;
+        if (disposed || thumbnails.get(key) != null) return;
+        int width = picture.getIntrinsicWidth(), height = picture.getIntrinsicHeight();
+        if (width <= 0 || height <= 0 || width > PREVIEW_EDGE || height > PREVIEW_EDGE) return;
+        Bitmap still = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Rect before = picture.copyBounds();
+        picture.setBounds(0, 0, width, height);
+        picture.draw(new Canvas(still));
+        picture.setBounds(before);
+        thumbnails.put(key, new Sized(still));
     }
 
     private static String asking(NativeInbox.Message row) { return row.threadId + "\n" + row.id; }

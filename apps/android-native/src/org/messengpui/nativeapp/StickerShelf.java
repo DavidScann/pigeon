@@ -40,7 +40,7 @@ final class StickerShelf {
         /** The running session for this account, or 0. */
         long handle();
         /** A sticker whose picture is on show was tapped. */
-        void chosen(long sticker);
+        void chosen(long sticker, Drawable still);
     }
 
     private static final int EDGE_DP = 76;
@@ -358,7 +358,8 @@ final class StickerShelf {
         // What is on show decides, not the kept pictures: a long pack pushes those out of memory.
         Drawable on = cell.getDrawable();
         if (on != null && !(on instanceof LoadMark) && !broken.contains(sticker)) {
-            host.chosen(sticker);
+            Bitmap still = cache.get(sticker);
+            host.chosen(sticker, still == null ? null : new android.graphics.drawable.BitmapDrawable(activity.getResources(), still));
         }
         else {
             // Held back, or failed: a tap fetches it. Sending takes a second tap, on the picture.

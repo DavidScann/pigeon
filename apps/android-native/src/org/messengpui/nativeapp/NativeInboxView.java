@@ -110,6 +110,8 @@ final class NativeInboxView {
                 boolean recording, boolean sendingText, boolean editing) {}
         /** Draws the arrow that the buttons left of the box fold behind. */
         default void styleFold(TextView arrow) {}
+        /** The sticker that stood in the chat on its way is now the saved message {@code id}. */
+        default void sentPicture(String thread, String id, android.graphics.drawable.Drawable picture) {}
         /** Draws the emoji key while it stands for the keyboard. */
         default void styleKeyboardKey(TextView key) {}
         /** What the emoji and sticker panel needs; without it the emoji button opens the pop-up. */

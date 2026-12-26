@@ -53,6 +53,8 @@ final class NativeSendFlow {
         private Kind unsent;
         private List<Mentions.Span> mentions = Collections.emptyList();
         private LinkDraft.Card card;
+        /** A sticker's picture as the panel had it, for the drawn list, or null. */
+        Object picture;
 
         private Waiting(String thread, long session, long request, String words, Thing thing, String reply,
                 long sentAtMs, long confirmedAt, String savedAs, int heldSize) {
@@ -63,7 +65,9 @@ final class NativeSendFlow {
         }
 
         private Waiting confirmedAt(long now) {
-            return new Waiting(thread, session, request, words, thing, reply, sentAtMs, now, savedAs, heldSize);
+            Waiting row = new Waiting(thread, session, request, words, thing, reply, sentAtMs, now, savedAs, heldSize);
+            row.picture = picture;
+            return row;
         }
 
         private Waiting unsent(Job job) {
@@ -399,6 +403,8 @@ final class NativeSendFlow {
     /** Whether the session can still report. */
     boolean live() { return sender != null && sender.live(); }
 
+    String openThread() { return threadId; }
+
     /** Whether any request is waiting for the session to say how it ended. */
     boolean sending() { return !tracked.jobs.isEmpty(); }
 
@@ -406,7 +412,10 @@ final class NativeSendFlow {
      * The rows to draw at the end of the open chat, oldest first. {@code shows} says whether the chat
      * now shows the saved message of an ID; such a row is done with. Call it only with a read page.
      */
-    List<Waiting> waiting(Predicate<String> shows) {
+    List<Waiting> waiting(Predicate<String> shows) { return waiting(shows, (id, picture) -> {}); }
+
+    /** {@code passed} takes the picture of a row that is done with, for the saved message in its place. */
+    List<Waiting> waiting(Predicate<String> shows, java.util.function.BiConsumer<String, Object> passed) {
         if (threadId == null) return Collections.emptyList();
         name();
         List<Waiting> found = new ArrayList<>();
@@ -415,6 +424,7 @@ final class NativeSendFlow {
             if (!row.thread.equals(threadId)) continue;
             if (row.savedAs != null && shows.test(row.savedAs)) {
                 row.saved = true;
+                if (row.picture != null) passed.accept(row.savedAs, row.picture);
                 all.remove();
             } else found.add(row);
         }
@@ -677,6 +687,14 @@ final class NativeSendFlow {
     boolean submitReply(String target, String messageId, String text) {
         if (!canReact(target) || messageId == null || messageId.isEmpty() || text == null || text.trim().isEmpty()) return false;
         return accepted(sender.reply(target, kind, messageId, text), text, messageId);
+    }
+
+    /** What the row of the sticker sent last shows until its saved message is there. */
+    void showSent(Object picture) {
+        Waiting row = tracked.waiting.isEmpty() ? null : tracked.waiting.get(tracked.waiting.size() - 1);
+        if (row == null || row.thing != Thing.STICKER || !row.thread.equals(threadId)) return;
+        row.picture = picture;
+        fire();
     }
 
     boolean submitSticker(String target, String source, String id, long expected) {

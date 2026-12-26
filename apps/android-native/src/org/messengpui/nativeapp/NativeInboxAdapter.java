@@ -1,9 +1,12 @@
 package org.messengpui.nativeapp;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Animatable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.text.SpannableString;
@@ -51,6 +54,8 @@ final class NativeInboxAdapter extends BaseAdapter {
     private static final long TIME_GAP_MS = 10 * 60 * 1000;
     /** A sender's picture beside their run of messages, and the room kept for it beside the others. */
     private static final int PICTURE_DP = 28, GUTTER_DP = 36;
+    /** The box of a sticker. */
+    static final int STICKER_DP = 120;
     /** What is left at the end of our own rows, as in Messenger. The state stands under the bubble. */
     private static final int OWN_END_DP = 8;
     /** A reader's picture under the last message of ours they read. */
@@ -1713,6 +1718,8 @@ final class NativeInboxAdapter extends BaseAdapter {
         final TextView quote = new TextView(context);
         final TextView body = new TextView(context);
         final ThemedBubble bubble = new ThemedBubble();
+        /** A sticker on its way shows itself instead. */
+        final ImageView picture = new ImageView(context);
         final StateMark mark = new StateMark(context);
         final TextView failed = new TextView(context);
 
@@ -1750,6 +1757,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setPadding(dp(12), dp(8), dp(12), dp(8));
             body.setMaxWidth(dp(304));
             container.addView(body, new LinearLayout.LayoutParams(-2, -2));
+            container.addView(picture, new LinearLayout.LayoutParams(dp(STICKER_DP), dp(STICKER_DP)));
             container.addView(mark, underneath());
             failed.setText(UNSENT);
             failed.setTextSize(14);
@@ -1791,6 +1799,15 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setText(said);
             body.setContentDescription("You. " + said + (row.unsure() ? ". " + UNSURE : row.unsent() ? ". " + UNSENT
                     : row.confirmed() ? ". Sent" : ". Sending"));
+            boolean drawn = row.picture instanceof Drawable;
+            body.setVisibility(drawn ? View.GONE : View.VISIBLE);
+            picture.setVisibility(drawn ? View.VISIBLE : View.GONE);
+            if (picture.getDrawable() != row.picture) {
+                picture.setImageDrawable(drawn ? (Drawable) row.picture : null);
+                if (picture.getDrawable() instanceof Animatable && ValueAnimator.areAnimatorsEnabled())
+                    ((Animatable) picture.getDrawable()).start();
+            }
+            picture.setContentDescription(body.getContentDescription());
             showMark(mark, row.confirmed() ? StateMark.SENT : StateMark.SENDING);
             // One line for a run on its way: it stands under the last.
             mark.setVisibility(row.unsent() || !last(row) ? View.GONE : View.VISIBLE);

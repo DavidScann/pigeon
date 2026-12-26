@@ -831,6 +831,19 @@ public final class NativeSendFlowTest {
         catalog.answerCheck();
         check(!stickers.submitSticker("300","200","m",123) && !stickers.submitSticker("100","200","m",0), "validate destination and sticker ID");
         check(stickers.submitSticker("100","200","m",123) && catalog.sent.get(0).equals("100|catalog|200|m|123") && catalog.files.isEmpty(), "one catalog task with no file upload");
+        Object still = new Object();
+        stickers.showSent(still);
+        java.util.List<NativeSendFlow.Waiting> onTheWay = stickers.waiting(name -> false);
+        check(onTheWay.get(onTheWay.size() - 1).picture == still, "a sticker on its way shows itself");
+        // Requests of the fake are numbered in the order they are sent.
+        catalog.outcomes.put(1L, out("confirmed", null, 0));
+        stickers.refresh();
+        catalog.savedAs.put("1:1", "kept");
+        java.util.Map<String, Object> passed = new HashMap<>();
+        stickers.waiting(name -> name.equals("other"), passed::put);
+        check(passed.isEmpty(), "its picture stays with it until the saved message is there");
+        check(stickers.waiting(name -> name.equals("kept"), passed::put).isEmpty() && passed.get("kept") == still,
+                "and is then handed to that message");
 
         Fake shelf = new Fake();
         NativeSendFlow picked = ready(shelf, redraws);

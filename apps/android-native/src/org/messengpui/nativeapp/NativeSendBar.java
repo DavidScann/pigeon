@@ -734,6 +734,9 @@ final class NativeSendBar {
         return answered(acceptsFile(target, opened) && flow.submitSticker(target, source, id, expected, answering()));
     }
 
+    /** The picture of the sticker that was just sent, to stand in the chat until the saved message does. */
+    void showSent(android.graphics.drawable.Drawable picture) { if (picture != null) flow.showSent(picture); }
+
     boolean sendListedSticker(String target, long opened, long sticker) {
         return answered(acceptsFile(target, opened) && flow.submitListedSticker(target, sticker, answering()));
     }
@@ -1062,7 +1065,10 @@ final class NativeSendBar {
 
     /** The rows to draw at the end of the chat, given which saved messages its page shows. */
     List<NativeSendFlow.Waiting> waiting(java.util.function.Predicate<String> shows) {
-        List<NativeSendFlow.Waiting> rows = flow.waiting(shows);
+        List<NativeSendFlow.Waiting> rows = flow.waiting(shows, (id, picture) -> {
+            if (picture instanceof android.graphics.drawable.Drawable)
+                features.sentPicture(flow.openThread(), id, (android.graphics.drawable.Drawable) picture);
+        });
         armExpiry();
         return rows;
     }

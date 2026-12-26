@@ -2034,6 +2034,10 @@ final class WebChatTools implements NativeInboxView.Features {
         media.forgetMotion();
     }
 
+    @Override public void sentPicture(String thread, String id, android.graphics.drawable.Drawable picture) {
+        media.sent(thread, id, picture);
+    }
+
     @Override public void placed() { media.place(); }
 
     @Override public void rest() { media.rest(); }
@@ -2481,7 +2485,9 @@ final class WebChatTools implements NativeInboxView.Features {
     private StickerShelf.Host shelfHost(String thread, NativeSendBar bar, long generation) {
         return new StickerShelf.Host() {
             public long handle() { return WebChatTools.this.handle(); }
-            public void chosen(long sticker) { if (firstTap()) sendListed(thread, bar, generation, sticker); }
+            public void chosen(long sticker, android.graphics.drawable.Drawable still) {
+                if (firstTap()) sendListed(thread, bar, generation, sticker, still);
+            }
         };
     }
 
@@ -2495,7 +2501,8 @@ final class WebChatTools implements NativeInboxView.Features {
         return true;
     }
 
-    private void sendListed(String thread, NativeSendBar bar, long opened, long sticker) {
+    private void sendListed(String thread, NativeSendBar bar, long opened, long sticker,
+            android.graphics.drawable.Drawable still) {
         if (disposed || !bar.acceptsFile(thread, opened)) {
             if (!disposed) note(bar.offersStickers(thread, opened)
                     ? "Wait for the last send to finish" : "That sticker can\u2019t be sent here now");
@@ -2505,8 +2512,10 @@ final class WebChatTools implements NativeInboxView.Features {
             readListedSticker(thread, bar, opened, sticker);
             return;
         }
-        if (bar.sendListedSticker(thread, opened, sticker)) closeMediaSearch();
-        else note("Sticker was not queued");
+        if (bar.sendListedSticker(thread, opened, sticker)) {
+            bar.showSent(still);
+            closeMediaSearch();
+        } else note("Sticker was not queued");
     }
 
     /** An encrypted chat takes no sticker by its number: its picture is fetched and goes out sealed, as one of one's own does. */
@@ -2742,8 +2751,10 @@ final class WebChatTools implements NativeInboxView.Features {
         boolean accepted = catalog != null ? bar.sendSticker(thread, opened, entry.thread, entry.id, catalog)
                 : bar.sendFile(thread, opened, file);
         selection.clear();
-        if (accepted) closeMediaSearch();
-        else note("Sticker was not queued");
+        if (accepted) {
+            bar.showSent(selection.preview);
+            closeMediaSearch();
+        } else note("Sticker was not queued");
     }
 
     @Override public boolean pictures(String thread, NativeSendBar bar, List<Uri> from, Runnable release) {

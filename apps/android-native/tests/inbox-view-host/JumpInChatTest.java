@@ -436,7 +436,7 @@ public final class JumpInChatTest {
     /** The ring or check of the waiting row at the end of the list. */
     private static int lastMark(Chat chat) {
         LinearLayout row = chat.h.row(chat.h.adapter.getCount() - 1, null);
-        return ((StateMark) row.getChildAt(4)).state();
+        return ((StateMark) row.getChildAt(5)).state();
     }
 
     private static boolean atEnd(Chat chat) {
