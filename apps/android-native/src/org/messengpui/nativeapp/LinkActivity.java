@@ -229,7 +229,8 @@ public final class LinkActivity extends Activity {
         startActivity(new Intent(this, WebSessionStatusActivity.class)
                 .putExtra(WebSessionStatusActivity.EXTRA_THREAD, thread)
                 .putExtra(WebSessionStatusActivity.EXTRA_ACCOUNT, account)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP));
         finish();
     }
 
@@ -250,7 +251,8 @@ public final class LinkActivity extends Activity {
                 .putExtra(WebSessionStatusActivity.EXTRA_FIND, find)
                 .putExtra(WebSessionStatusActivity.EXTRA_CHATS, true)
                 .putExtra(WebSessionStatusActivity.EXTRA_ACCOUNT, account)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP));
         finish();
     }
 

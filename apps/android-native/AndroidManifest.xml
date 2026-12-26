@@ -58,8 +58,10 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
-        <!-- Links to a chat. Not verified as this app's: the person chooses it for them. -->
+        <!-- Links to a chat. Not verified as this app's: the person chooses it for them. A task of its own:
+             in the app's, Android takes the same link opened again for a return to that task and drops it. -->
         <activity android:name=".LinkActivity" android:exported="true" android:theme="@style/SessionTheme"
+            android:taskAffinity=""
             android:excludeFromRecents="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation">
             <intent-filter>
