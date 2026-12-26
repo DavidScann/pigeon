@@ -595,7 +595,9 @@ public final class JumpInChatTest {
     private static void arrowFallsTheLastStretch() {
         try (Chat chat = new Chat(run(30, null))) {
             chat.scrollTo("m3");
+            int stops = chat.h.rows.stopsForTest();
             chat.h.down.performClick();
+            check(chat.h.rows.stopsForTest() == stops + 1, "the momentum of a scroll ends with the tap");
             chat.settle();
             int last = chat.h.adapter.getCount() - 1, before = chat.h.rows.scrolledByForTest();
             check(chat.h.rows.getFirstVisiblePosition() == last && chat.h.down.getVisibility() == View.GONE,

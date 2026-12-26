@@ -64,6 +64,10 @@ public class ListView extends ViewGroup {
         firstVisiblePosition = position;
         syntheticFirstChild.setTop(getListPaddingTop() + y);
     }
+    private int stops;
+    /** How often a running scroll was ended. */
+    public int stopsForTest() { return stops; }
+    public void smoothScrollBy(int distance, int duration) { if (distance == 0) stops++; }
     private int scrolledBy;
     /** How far the rows were moved in all. They keep their place in the double. */
     public int scrolledByForTest() { return scrolledBy; }

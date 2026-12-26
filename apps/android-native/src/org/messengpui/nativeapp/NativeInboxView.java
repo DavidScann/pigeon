@@ -1977,6 +1977,7 @@ final class NativeInboxView {
         boolean here = state.selectedMessageId == null && current();
         jumping = null;
         controller.showNewest();
+        rows.stopFling();
         if (here && falling) rows.fallToEnd();
         else if (here) rows.followEnd();
         placeButton();
@@ -2904,6 +2905,9 @@ final class NativeInboxView {
                 }
             });
         }
+
+        /** Ends the momentum of a scroll. What was tapped lies over the list, so no finger came down on it. */
+        void stopFling() { smoothScrollBy(0, 0); }
 
         private void stopFall() {
             ValueAnimator fall = falling;
