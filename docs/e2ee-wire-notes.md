@@ -461,7 +461,7 @@ Licences below are **from memory unless noted. Verify with `cargo deny`/crates.i
 | **XEdDSA** sign/verify (Curve25519 key signatures: prekey sig, ICDC list, WA cert chain, sender-key messages) | not in a mainstream crate. A crate named `xeddsa` may exist. | **unverified** | **Write ourselves** on `curve25519-dalek`. Montgomery key → Edwards with sign bit 0, then Ed25519-style verification. For signing, use the XEdDSA algorithm (random nonce prefix from the Signal spec). About 100 lines. Port against the Go `ecc` package's test vectors. |
 | Protobuf | `prost` (+ `prost-build`) | Apache-2.0 | OK. Commit generated code or a `build.rs`. A text-only subset is ~15 messages. |
 | WA binary XML codec (token dictionaries, JIDs, nibble/hex packing) | none | n/a | **Write ourselves.** Reference is `WM: binary/` (MPL-2.0; not read in this pass). |
-| **Signal protocol** (X3DH, Double Ratchet, `PreKeySignalMessage`/`SignalMessage`, sender keys) | `libsignal` (signalapp) | **AGPL-3.0** | **Unusable** (repo is MIT). |
+| **Signal protocol** (X3DH, Double Ratchet, `PreKeySignalMessage`/`SignalMessage`, sender keys) | `libsignal` (signalapp) | **AGPL-3.0** | Not used: the Signal layer is written from the public specs. |
 | | `go.mau.fi/libsignal` (Go port used by whatsmeow) | **GPL-3.0** (LICENSE read) | **Unusable as a source to port.** |
 | | `libsignal-protocol-c`, `libsignal-protocol-java` | GPL-3.0 | Unusable. |
 | | `vodozemac` | Apache-2.0 | Olm/Megolm, **not wire-compatible** with Signal. Not usable. |

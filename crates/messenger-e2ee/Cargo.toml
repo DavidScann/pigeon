@@ -2,7 +2,7 @@
 name = "messenger-e2ee"
 version.workspace = true
 edition.workspace = true
-# AGPL for the crate; `src/tokens.rs` is MPL-2.0 (token tables from whatsmeow).
+# AGPL-3.0-or-later for the crate; `src/tokens.rs` is MPL-2.0 (token tables from whatsmeow).
 license = "AGPL-3.0-or-later AND MPL-2.0"
 rust-version = "1.89"
 description = "Sans-I/O transport for Messenger's end-to-end encrypted chat socket: Noise XX, frames, binary nodes, client payload."

@@ -10,8 +10,7 @@
 //!
 //! Opcode numbers, procedure names and argument positions are protocol
 //! facts. They were checked against the public mautrix-meta client, which is
-//! AGPL-3.0. This crate is MIT, and none of that client's code or comments
-//! is reused here.
+//! AGPL-3.0. None of that client's code or comments is reused here.
 //!
 //! # Evaluation policy
 //!

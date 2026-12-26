@@ -40,9 +40,8 @@ separately.
    LightSpeed step encoding and task payloads can be implemented from that
    reference, not from obfuscated `libmsys` code.
 
-The reference is AGPL-3.0, and this workspace is MIT. It is a protocol reference
-only. All Rust here is written independently. No reference source or comments
-are copied.
+The reference is AGPL-3.0-or-later, and so is this workspace. No reference source or
+comments are copied; [LICENSING.md](../LICENSING.md) names the two files that follow it closely.
 
 ## Protocol outline
 

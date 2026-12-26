@@ -1,6 +1,6 @@
 # Clean-room record
 
-`messenger-signal` is MIT-licensed and written without reading any GPL/AGPL
+`messenger-signal` is written without reading any GPL/AGPL
 Signal implementation. This file lists every source consulted. Update it
 whenever a new source is used.
 

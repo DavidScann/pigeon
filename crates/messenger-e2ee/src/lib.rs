@@ -21,7 +21,7 @@
 //! once), `client` (the blocking driver), `receive` (stanza to typed events)
 //! and the I/O seams `http` and `websocket`. See `docs/e2ee-client.md`.
 //!
-//! Licence: the crate is MIT, except `tokens.rs`, which holds string tables
+//! Licence: the crate is AGPL-3.0-or-later, except `tokens.rs`, which holds string tables
 //! taken from whatsmeow and stays MPL-2.0.
 
 pub mod activity;

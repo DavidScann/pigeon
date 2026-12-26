@@ -9,7 +9,7 @@
 //! `token.go`, commit `6986d87`, dictionary version 3), copyright Tulir
 //! Asokan and contributors, licensed under the Mozilla Public License 2.0.
 //! This file is therefore MPL-2.0 and is the only MPL-covered file in the
-//! crate; the rest of the crate is MIT. Changes made here: translated from Go
+//! crate; the rest of the crate is AGPL-3.0-or-later. Changes made here: translated from Go
 //! array literals to Rust constants, nothing else. Keep the tables free of
 //! other logic so the file stays easy to re-sync.
 
