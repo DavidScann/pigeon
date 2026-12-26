@@ -34,6 +34,11 @@ public final class SettingsTest {
     }
 
     private static SettingsRows.Facts facts(Connection connection, boolean lists, boolean switches) {
+        SettingsRows.Facts linked = new SettingsRows.Facts();
+        linked.links = true;
+        if (SettingsRows.of(linked).get(0).rows.stream().noneMatch(row -> row.id == SettingsRows.Id.LINKS)
+                || SettingsRows.of(new SettingsRows.Facts()).get(0).rows.stream()
+                        .anyMatch(row -> row.id == SettingsRows.Id.LINKS)) throw new AssertionError("the links row");
         SettingsRows.Facts facts = new SettingsRows.Facts();
         facts.connection = connection;
         facts.lists = lists;
