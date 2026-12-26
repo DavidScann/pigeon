@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from check_api import newer
-from verify import exported_components, load_alignments, RECORDER_HEADING, refuse_recorder
+from verify import exported_components, load_alignments, RECORDER_HEADING, refuse_other_keys, refuse_recorder, RELEASE_CERTS
 
 
 class NativeSegments(unittest.TestCase):
@@ -43,6 +43,15 @@ class NativeSegments(unittest.TestCase):
                 load_alignments(data, "armeabi-v7a")
         with self.assertRaises(ValueError):
             load_alignments(self.narrow(183), "arm64-v8a")
+
+
+class ReleaseKeys(unittest.TestCase):
+    def test_a_release_has_the_release_keys_and_other_builds_any(self):
+        refuse_other_keys("0.1.0", dict(RELEASE_CERTS))
+        refuse_other_keys("0.1.0+abcd1234", {"26": "a" * 64, "28": "a" * 64})
+        for certs in [{"26": "a" * 64, "28": "a" * 64}, {**RELEASE_CERTS, "26": RELEASE_CERTS["28"]}]:
+            with self.assertRaises(ValueError):
+                refuse_other_keys("0.1.0", certs)
 
 
 class OldestAndroid(unittest.TestCase):

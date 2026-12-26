@@ -62,6 +62,19 @@ def load_alignments(library, abi):
     return result
 
 
+# The certificates of the keys that every release is signed with, by SHA-256: the first one for Android 8,
+# which knows no change of keys, and the one that took over from it.
+RELEASE_CERTS = {
+    "26": "260f03065b01015026e9eb91533e7c514cf0bd13726d5d0b7636797a24342b98",
+    "28": "8b55c67f952b35b0081fa27d8e3c092d00bc4a29b102a6caf5e8bec5154fed34",
+}
+
+
+def refuse_other_keys(version, certs):
+    """A bare version number is a release, which phones take as an update only from the same keys."""
+    require("+" in version or certs == RELEASE_CERTS, "A release must be signed with the release keys")
+
+
 # What another app can start. Anything added here reads input a stranger wrote.
 # Full names, as the renamed package makes aapt2 write them.
 EXPORTED = {f"org.messengpui.nativeapp.{name}" for name in ("PigeonIcon", "OutlineIcon", "ShareActivity", "LinkActivity", "SyncRestartReceiver")}
@@ -100,11 +113,14 @@ def verify(directory, abi, head, sources, digest):
     for scheme in (2, 3):
         require(f"Verified using v{scheme} scheme (APK Signature Scheme v{scheme}): true" in signed,
                 f"Missing v{scheme} signature")
-    # From Android 9 on, which knows about a key that took over from another.
-    shown = run(tools / "apksigner", "verify", "--min-sdk-version", "28", "--print-certs", apk)
-    certs = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$", shown, re.MULTILINE)
-    require(len(certs) == 1, "Expected a single signer")
+    certs = {}
+    for first, last in (("26", "27"), ("28", "35")):
+        shown = run(tools / "apksigner", "verify", "--min-sdk-version", first, "--max-sdk-version", last, "--print-certs", apk)
+        found = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$", shown, re.MULTILINE)
+        require(len(found) == 1, "Expected a single signer")
+        certs[first] = found[0]
     version = shipped_version()
+    refuse_other_keys(version, certs)
     run(tools / "zipalign", "-c", "-P", "16", "4", apk)
     badging = run(tools / "aapt2", "dump", "badging", apk).splitlines()
     require(badging[0].startswith("package: name='moe.saltcute.pigeon' ") and "compileSdkVersion='35'" in badging[0],
@@ -135,7 +151,7 @@ def verify(directory, abi, head, sources, digest):
         dex = archive.read("classes.dex")
         require(b"ChatFixtureActivity" not in dex and b"InboxSeed" not in dex, "Test activity in production")
     return dict(path=str(apk.resolve().relative_to(ROOT)), apk_sha256=sha(data), apk_bytes=len(data),
-                cert_sha256=certs[0], version=version, library_sha256=sha(library), dex_sha256=sha(dex), git_head=head,
+                cert_sha256=certs, version=version, library_sha256=sha(library), dex_sha256=sha(dex), git_head=head,
                 source_sha256=digest, signed_zip_alignment=True, library_offset=offset, native_16k=True,
                 load_segments=segments, badging=[badging[0], *required])
 
@@ -148,7 +164,7 @@ def main():
     head = run("git", "rev-parse", "HEAD").strip()
     result = {abi: verify(args.directory, abi, head, sources, digest) for abi in ("arm64-v8a", "x86_64", "armeabi-v7a")}
     for field in ("cert_sha256", "dex_sha256"):
-        require(len({check[field] for check in result.values()}) == 1, f"Different {field} between APKs")
+        require(len({json.dumps(check[field]) for check in result.values()}) == 1, f"Different {field} between APKs")
     output = args.directory / "checks.json"
     output.write_text(json.dumps(result, indent=2) + "\n")
     print(f"Verified the {len(result)} signed APKs at {head}. Details in {output}")
