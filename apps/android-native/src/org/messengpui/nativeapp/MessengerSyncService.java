@@ -49,7 +49,9 @@ public final class MessengerSyncService extends Service {
     private final Object running = new Object();
 
     // Worker-thread state.
-    private String account, inboxPath, lastText = "", lastSignature = "", lastReplyGate = "";
+    /** What the lasting notification says. A start that finds the service running shows it again. */
+    private volatile String lastText = "";
+    private String account, inboxPath, lastSignature = "", lastReplyGate = "";
     /** Whether notifications were allowed at the last refresh: a post made before the person
      *  allowed them was dropped, so the first refresh after they do posts again. */
     private boolean notificationsAllowed;
@@ -141,7 +143,7 @@ public final class MessengerSyncService extends Service {
             return START_NOT_STICKY;
         }
         // Promptly, whatever else happens: the system gives a few seconds after startForegroundService.
-        if (!enterForeground(MessageNotifier.sync(this, "Connecting…"))) {
+        if (!enterForeground(MessageNotifier.sync(this, lastText.isEmpty() ? "Connecting…" : lastText))) {
             MessengerSyncState.set(MessengerSyncState.IDLE);
             stopSelf();
             return START_NOT_STICKY;
