@@ -85,6 +85,7 @@ final class NoteSheet {
         foot(sheet);
         // The box waits for a tap, so that the keyboard does not cover the note.
         sheet.setFocusableInTouchMode(true);
+        sheet.setDefaultFocusHighlightEnabled(false);
         sheet.requestFocus();
         opened();
         if (note.from >= 0) listen();

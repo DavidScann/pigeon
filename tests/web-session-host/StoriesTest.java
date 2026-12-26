@@ -121,6 +121,11 @@ public final class StoriesTest {
         me.cards = Collections.singletonList(new Stories.Card("note-5", 5, true, false, "note", "", "", -1, "hi"));
         check(!Stories.look(me).equals(sent) && Stories.look(me).equals(Stories.look(me)), "the row takes the one that arrived");
 
+        List<SongPicker.Song> songs = SongPicker.read(new String[] {"9\t194107\tFor you\tOverdose\tnatori", "8\t20000\t\tShort\t", "7\tx\t\tBad\t", "6"});
+        check(songs.size() == 2 && songs.get(0).title.equals("Overdose") && songs.get(0).latest() == 164_107, "songs, and how late a part may start");
+        check(songs.get(1).artist.isEmpty() && songs.get(1).latest() == 0 && SongPicker.read(null).isEmpty(), "a short one starts at its beginning");
+        check(SongPicker.clock(194_107).equals("3:14") && SongPicker.clock(5_000).equals("0:05"), "times");
+
         System.out.println("PASS " + checks + " stories assertions.");
     }
 }

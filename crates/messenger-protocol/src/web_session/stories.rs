@@ -31,6 +31,8 @@ pub const MAX_BUCKETS: usize = 5;
 /// Most cards kept of one person.
 const MAX_CARDS: usize = 100;
 const MAX_TEXT_CHARS: usize = 1_000;
+const MAX_SEARCH_CHARS: usize = 100;
+const MAX_SONGS: usize = 60;
 
 /// Someone in the tray, in the server's order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,14 +226,77 @@ fn change(doc_id: &'static str, name: &'static str, account: &str, mut input: Va
     Query::new(doc_id, name, json!({"input": input}))
 }
 
-/// A new note, which takes the place of an earlier one. `session` is a random UUID.
-pub fn new_note(account: &str, text: &str, audience: Audience, session: &str) -> Option<Query> {
+/// A song a note can have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Song {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub cover: String,
+    /// The whole recording.
+    pub address: String,
+    pub lasts_ms: u32,
+    /// What it is listed under, empty for a search.
+    pub section: String,
+}
+
+/// Songs by title or artist, or without a search the ones Messenger suggests.
+pub fn songs(search: &str) -> Query {
+    let search: String = search.trim().chars().take(MAX_SEARCH_CHARS).collect();
+    Query::new("24439058322365411", "useMWInboxTrayMusicNoteTypeaheadDataSourceQuery",
+        json!({"params": {"first": 20, "search_text": search}, "product": "FB_NOTES"}))
+}
+
+/// `None` when the answer is not a list. A song that cannot be played is left out.
+pub fn parse_songs(body: &[u8]) -> Option<Vec<Song>> {
+    let data = data(body)?;
+    let edges = data.0.pointer("/xfb_music_picker_connection_container/items/edges")?.as_array()?;
+    let song = |one: &Value, section: &str| {
+        let part = |name: &str| one.pointer(name).and_then(Value::as_str);
+        Some(Song {
+            id: part("/song_id").filter(|id| number(id))?.to_owned(),
+            title: line(part("/display_title/text")?)?,
+            artist: part("/display_subtitle/text").and_then(line).unwrap_or_default(),
+            cover: part("/display_image/uri").unwrap_or_default().to_owned(),
+            address: part("/progressive_download/0/url").filter(|address| address.starts_with("https://"))?.to_owned(),
+            lasts_ms: u32::try_from(one.get("duration_in_ms")?.as_u64()?).ok()?,
+            section: section.to_owned(),
+        })
+    };
+    let mut found = Vec::new();
+    for node in edges.iter().filter_map(|edge| edge.get("node")) {
+        let Some(item) = node.get("item") else { continue };
+        if item.get("display_item_type").and_then(Value::as_str) == Some("TAG") {
+            let section = item.pointer("/display_title/text").and_then(Value::as_str).and_then(line).unwrap_or_default();
+            found.extend(node.get("sub_items").and_then(Value::as_array).into_iter().flatten().filter_map(|one| song(one, &section)));
+        } else {
+            found.extend(song(item, ""));
+        }
+    }
+    found.truncate(MAX_SONGS);
+    Some(found)
+}
+
+/// A new note, which takes the place of an earlier one. `session` is a random UUID. `song` is its
+/// number and where in it the note starts, in milliseconds; a note with one can go without words.
+pub fn new_note(account: &str, text: &str, audience: Audience, session: &str, song: Option<(&str, u32)>) -> Option<Query> {
     let text = text.trim();
-    if text.is_empty() || text.encode_utf16().count() > MAX_NOTE_UNITS || text.chars().any(|c| c.is_control() && c != '\n') { return None; }
+    if song.is_some_and(|(id, _)| !number(id)) { return None; }
+    if text.is_empty() && song.is_none() || text.encode_utf16().count() > MAX_NOTE_UNITS || text.chars().any(|c| c.is_control() && c != '\n') { return None; }
     let list = matches!(audience, Audience::Contacts | Audience::Friends).then_some("BLOCKLIST");
-    Some(change("25742693715382390", "useMWInboxTrayCreateNoteMutation", account, json!({
-        "audience_list_type": list, "description": text, "duration": NOTE_LASTS, "note_type": "TEXT_NOTE",
-        "privacy": audience.code(), "session_id": session})))
+    let kind = match (song, text.is_empty()) {
+        (None, _) => "TEXT_NOTE",
+        (Some(_), false) => "MUSIC_NOTE_WITH_TEXT",
+        (Some(_), true) => "MUSIC_NOTE_MUSIC_ONLY",
+    };
+    let mut input = json!({
+        "audience_list_type": list, "description": Some(text).filter(|text| !text.is_empty()), "duration": NOTE_LASTS, "note_type": kind,
+        "privacy": audience.code(), "session_id": session});
+    if let Some((id, from_ms)) = song {
+        input["audio_cluster_id"] = id.into();
+        input["song_start_time_ms"] = from_ms.into();
+    }
+    Some(change("25742693715382390", "useMWInboxTrayCreateNoteMutation", account, input))
 }
 
 pub fn delete_note(account: &str, note: &str) -> Option<Query> {
@@ -507,12 +572,17 @@ mod tests {
     #[test]
     fn a_change_is_asked_for_only_in_full_and_read_as_done_or_not() {
         let input = |query: Query| serde_json::from_str::<Value>(&query.variables).unwrap()["input"].clone();
-        let note = input(new_note("1", " hello ", Audience::Friends, "s").unwrap());
+        let note = input(new_note("1", " hello ", Audience::Friends, "s", None).unwrap());
         assert_eq!(note, json!({"audience_list_type": "BLOCKLIST", "description": "hello", "duration": 86400, "note_type": "TEXT_NOTE",
             "privacy": "FRIENDS", "session_id": "s", "actor_id": "1", "client_mutation_id": "1"}));
-        assert_eq!(input(new_note("1", "x", Audience::Public, "s").unwrap())["audience_list_type"], Value::Null);
-        assert!(new_note("1", &"\u{1f600}".repeat(30), Audience::Friends, "s").is_some());
-        assert!(new_note("1", &"\u{1f600}".repeat(31), Audience::Friends, "s").is_none() && new_note("1", " ", Audience::Friends, "s").is_none());
+        assert_eq!(input(new_note("1", "x", Audience::Public, "s", None).unwrap())["audience_list_type"], Value::Null);
+        assert!(new_note("1", &"\u{1f600}".repeat(30), Audience::Friends, "s", None).is_some());
+        assert!(new_note("1", &"\u{1f600}".repeat(31), Audience::Friends, "s", None).is_none() && new_note("1", " ", Audience::Friends, "s", None).is_none());
+        let sung = |text: &str| input(new_note("1", text, Audience::Friends, "s", Some(("9", 19_000))).unwrap());
+        assert_eq!((&sung("la")["note_type"], &sung("la")["audio_cluster_id"], &sung("la")["song_start_time_ms"]),
+            (&json!("MUSIC_NOTE_WITH_TEXT"), &json!("9"), &json!(19_000)));
+        assert_eq!((&sung(" ")["note_type"], &sung(" ")["description"]), (&json!("MUSIC_NOTE_MUSIC_ONLY"), &Value::Null));
+        assert!(new_note("1", "x", Audience::Friends, "s", Some(("x", 0))).is_none());
         assert_eq!(input(delete_note("1", "77").unwrap())["rich_status_id"], "77");
         assert_eq!(input(answer("1", "55", "hi").unwrap())["story_reply_type"], "TEXT");
         let heart = input(react("1", "55", REACTIONS[1]).unwrap());
@@ -533,6 +603,20 @@ mod tests {
         assert_eq!(changed(json!({"direct_message_reply": {"story": null}})), Some(true));
         assert_eq!(changed(json!({"stories_delete": {"deleted_story_thread_ids": []}})), Some(true));
         assert_eq!(parse_changed(br#"{"errors":[{"message":"no"}]}"#), None);
+    }
+
+    #[test]
+    fn songs_are_found_and_suggested() {
+        let one = |id: &str, title: &str| json!({"display_item_type": "TRACK", "song_id": id, "display_title": {"text": title}, "display_subtitle": {"text": "Singer"},
+            "display_image": {"uri": "https://a.fbcdn.net/c"}, "progressive_download": [{"url": "https://a.fbcdn.net/s"}], "duration_in_ms": 200_000});
+        let list = |nodes: Value| parse_songs(&body(json!({"xfb_music_picker_connection_container": {"items": {"edges": nodes}}})));
+        let found = list(json!([{"node": {"item": one("1", "A")}}, {"node": {"item": one("x", "no number")}}, {"node": {"item": {"display_item_type": "TRACK"}}},
+            {"node": {"item": {"display_item_type": "TAG", "display_title": {"text": "For you"}}, "sub_items": [one("2", "B")]}}])).unwrap();
+        assert_eq!(found.iter().map(|s| (s.id.as_str(), s.title.as_str(), s.section.as_str(), s.lasts_ms)).collect::<Vec<_>>(),
+            [("1", "A", "", 200_000), ("2", "B", "For you", 200_000)]);
+        assert!(parse_songs(&body(json!({}))).is_none() && list(json!([])).unwrap().is_empty());
+        let asked: Value = serde_json::from_str(&songs(" a\"b ").variables).unwrap();
+        assert_eq!((&asked["params"]["search_text"], &asked["product"]), (&json!("a\"b"), &json!("FB_NOTES")));
     }
 
     #[test]

@@ -49,6 +49,8 @@ pub(super) struct Memory {
     own_note: Option<Story>,
     /// By story ID.
     files: HashMap<String, Kept>,
+    /// The cover and the recording of each song that was listed, by its number.
+    songs: HashMap<String, (String, String)>,
 }
 
 impl Shared {
@@ -257,9 +259,29 @@ impl Shared {
         stories::parse_story_audience(&self.ask(&stories::story_audience())?)
     }
 
-    pub(super) fn story_new_note(&self, text: &str, audience: &str) -> i32 {
+    /// Songs for a note, one a line: number, length in milliseconds, what it is listed under, title,
+    /// artist. One request.
+    pub(super) fn story_songs(&self, search: &str) -> Option<Vec<String>> {
+        let found = stories::parse_songs(&self.ask(&stories::songs(search))?)?;
+        let mut memory = lock(&self.stories);
+        if memory.songs.len() > MAX_FILES { memory.songs.clear(); }
+        Some(found.into_iter().map(|song| {
+            let line = format!("{}\t{}\t{}\t{}\t{}", song.id, song.lasts_ms, song.section, song.title, song.artist);
+            memory.songs.insert(song.id, (song.cover, song.address));
+            line
+        }).collect())
+    }
+
+    /// The recording of a listed song, or its cover. One download, kept.
+    fn story_song(&self, song: &str, cover: bool) -> Option<Vec<u8>> {
+        let (picture, recording) = lock(&self.stories).songs.get(song).cloned()?;
+        messenger_e2ee::media::plain_attachment(if cover { &picture } else { &recording })
+    }
+
+    /// `song` is the number of one and where in it the note starts, in milliseconds.
+    pub(super) fn story_new_note(&self, text: &str, audience: &str, song: Option<(&str, u32)>) -> i32 {
         let Some(audience) = Audience::from_code(audience) else { return NOT_DONE };
-        self.change(|account| stories::new_note(account, text, audience, &uuid()))
+        self.change(|account| stories::new_note(account, text, audience, &uuid(), song))
     }
 
     /// Uploads a photo and puts it in the account's story. An upload alone is seen by nobody.
@@ -425,11 +447,32 @@ mod jni_boundary {
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeStories_newNoteNative(mut env: JNIEnv<'_>, _: JClass<'_>, handle: jlong,
-        note: JString<'_>, audience: JString<'_>) -> jint {
+        note: JString<'_>, audience: JString<'_>, song: JString<'_>, from: jint) -> jint {
         changed(|| {
             let (note, audience) = (text(&mut env, &note)?, text(&mut env, &audience)?);
-            Some(super::super::session(handle as u64)?.story_new_note(&note, &audience))
+            let song = if song.is_null() { None } else { Some((text(&mut env, &song)?, u32::try_from(from).ok()?)) };
+            Some(super::super::session(handle as u64)?.story_new_note(&note, &audience, song.as_ref().map(|(id, from)| (id.as_str(), *from))))
         })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeStories_songsNative(mut env: JNIEnv<'_>, _: JClass<'_>, handle: jlong,
+        search: JString<'_>) -> jobjectArray {
+        guarded(|| {
+            let search = text(&mut env, &search)?;
+            let lines = super::super::session(handle as u64)?.story_songs(&search)?;
+            strings(&mut env, &lines)
+        }).unwrap_or(ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeStories_songNative(mut env: JNIEnv<'_>, _: JClass<'_>, handle: jlong,
+        song: JString<'_>, cover: jboolean) -> jbyteArray {
+        guarded(|| {
+            let song = text(&mut env, &song)?;
+            let bytes = super::super::session(handle as u64)?.story_song(&song, cover != JNI_FALSE)?;
+            Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
+        }).unwrap_or(ptr::null_mut())
     }
 
     #[unsafe(no_mangle)]
@@ -511,7 +554,7 @@ mod tests {
             assert_eq!(shared.story_react("dGhlaXJz", stories::REACTIONS[0]), NOT_DONE, "not live");
             shared.set_phase(Phase::Live);
             shared.allow_send.store(false, Ordering::Release);
-            assert_eq!(shared.story_new_note("x", "FRIENDS"), NOT_DONE);
+            assert_eq!(shared.story_new_note("x", "FRIENDS", None), NOT_DONE);
             assert_eq!((shared.story_delete("bm90ZQ=="), shared.story_new_photo(Zeroizing::new(vec![1]))), (NOT_DONE, NOT_DONE));
             shared.allow_send.store(true, Ordering::Release);
             assert_eq!(shared.story_delete("dGhlaXJz"), NOT_DONE, "somebody else's");
@@ -523,8 +566,10 @@ mod tests {
             server.answer(json!({"direct_message_reply": {"story": null}}));
             assert_eq!(shared.story_react("dGhlaXJz", stories::REACTIONS[0]), DONE);
             server.answer(json!({"xfb_rich_status_create": {"status": null}}));
-            assert_eq!(shared.story_new_note("x", "FRIENDS"), NOT_DONE);
-            assert_eq!(shared.story_new_note("x", "FRIENDS"), UNKNOWN, "no answer at all");
+            assert_eq!(shared.story_new_note("x", "FRIENDS", None), NOT_DONE);
+            assert_eq!(shared.story_new_note("x", "FRIENDS", None), UNKNOWN, "no answer at all");
+            server.answer(json!({"xfb_rich_status_create": {"status": {"id": "5"}}}));
+            assert_eq!(shared.story_new_note("", "FRIENDS", Some(("9", 1_000))), DONE, "a song says enough");
             server.answer(json!({"xfb_rich_status_delete": {"deleted_status_id": "77"}}));
             assert_eq!(shared.story_delete("bm90ZQ=="), DONE);
             server.answer(json!({"stories_delete": {"deleted_story_thread_ids": []}}));
@@ -532,7 +577,7 @@ mod tests {
             let _ = shared.story_photos.set(Box::new(|jpeg| (jpeg.len() == 1).then(|| "9".to_owned())));
             server.answer(json!({"story_create": {"story_id": "x"}}));
             assert_eq!(shared.story_new_photo(Zeroizing::new(vec![1])), DONE);
-            assert_eq!(server.asked().len(), before + 6, "each once");
+            assert_eq!(server.asked().len(), before + 7, "each once");
         });
     }
 

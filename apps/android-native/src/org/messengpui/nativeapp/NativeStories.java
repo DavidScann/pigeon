@@ -32,7 +32,15 @@ final class NativeStories {
     static native String noteAudienceNative(long handle);
     /** Whom the account's stories go to: a name and what it means, or null. */
     static native String[] audienceNative(long handle);
-    static native int newNoteNative(long handle, String text, String audience);
+    /** {@code song} is the number of a listed song or null, {@code from} where in it the note starts, in milliseconds. */
+    static native int newNoteNative(long handle, String text, String audience, String song, int from);
+    /**
+     * Songs for a note, or without a search the suggested ones, a line each: number, length in milliseconds, what
+     * it is listed under, title, artist. Null when they could not be read.
+     */
+    static native String[] songsNative(long handle, String search);
+    /** The recording of a listed song, or its cover. */
+    static native byte[] songNative(long handle, String song, boolean cover);
     /** Uploads a photo and puts it in the account's story. */
     static native int newPhotoNative(long handle, byte[] jpeg);
     /** Deletes a note or story of the account's own. */

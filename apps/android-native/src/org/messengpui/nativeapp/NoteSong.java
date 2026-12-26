@@ -12,7 +12,7 @@ final class NoteSong {
     private final VoiceOutput output;
     private final VoicePlayer.Engine engine;
     private final MediaData file;
-    private final int from;
+    private int from;
     private final Told told;
     private final Runnable around = this::again;
     private boolean ready, playing, closed;
@@ -36,6 +36,17 @@ final class NoteSong {
             close();
             failed.run();
         });
+    }
+
+    /** Plays the part that starts here instead, from its beginning. */
+    void move(int ms) {
+        from = ms;
+        if (closed || !ready) return;
+        engine.seek(start());
+        if (playing) {
+            output.cancel(around);
+            output.later(around, PART_MS);
+        } else play();
     }
 
     private int start() { return from < engine.duration() ? from : 0; }

@@ -72,7 +72,7 @@ final class StoryFeed {
             @Override public long handle() { return host.handle(); }
             @Override public void note(String text) { host.note(text); }
             @Override public void changed() { again(); }
-            @Override public void sent(String text) { mine(text); }
+            @Override public void sent(String text, SongPicker.Song song) { mine(text, song); }
             @Override public void failed() { undo(); }
         });
     }
@@ -281,11 +281,12 @@ final class StoryFeed {
     }
 
     /** The own note as it will be, in the row from the tap on. What the server has replaces it. */
-    private void mine(String text) {
+    private void mine(String text, SongPicker.Song song) {
         for (Stories.Person person : people) {
             if (!person.own) continue;
             List<Stories.Card> cards = new ArrayList<>(person.stories());
-            if (text != null) cards.add(0, new Stories.Card("", System.currentTimeMillis() / 1000, true, false, "note", "", "", -1, text));
+            if (text != null) cards.add(0, new Stories.Card("", System.currentTimeMillis() / 1000, true, false, "note",
+                    song == null ? "" : song.title, song == null ? "" : song.artist, -1, text));
             before = person.cards;
             person.cards = cards;
             host.changed();
@@ -299,7 +300,7 @@ final class StoryFeed {
 
     private void remove(Stories.Card note) {
         long handle = host.handle();
-        mine(null);
+        mine(null, null);
         change(() -> {
             int done = StoryCompose.made(() -> NativeStories.deleteNative(handle, note.id));
             activity.runOnUiThread(() -> {
