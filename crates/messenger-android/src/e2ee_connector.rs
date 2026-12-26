@@ -766,6 +766,12 @@ impl Shared {
     /// Resolve against the live account before any CDN transfer. HTTP runs on
     /// the requesting worker so a slow download never stalls the message pump.
     pub(crate) fn download(&self, thread: String, id: String) -> Option<Zeroizing<Vec<u8>>> {
+        // One that was kept needs neither the connection nor its turn.
+        if usable_id(&thread) && usable_id(&id) && !stopping(self)
+            && let Some(payload) = self.descriptor(&id).and_then(|file| file.read().ok().flatten())
+            && let Some(kept) = self.while_kept(&id, &payload, || media::kept_file(&payload).map(Zeroizing::new)) {
+            return Some(kept);
+        }
         self.fetch_sealed(thread, id, false, |host, kind, payload| host.download(kind, payload).map(Zeroizing::new),
             |address| media::plain_attachment(address).map(Zeroizing::new))
     }
@@ -906,6 +912,13 @@ impl Shared {
             .is_some_and(|data| media::gif_playback(&data))
     }
 
+    /// The files kept beside the inbox can be read before the encrypted client runs, and without it.
+    pub(crate) fn open_files(&self, store: Option<EncryptedFileStore>) {
+        // No client runs yet, so signing out has none to wait for.
+        self.e2ee.finished.store(true, Ordering::Release);
+        *lock(&self.e2ee.store) = store;
+    }
+
     pub(crate) fn descriptor(&self, id: &str) -> Option<EncryptedFileStore> {
         lock(&self.e2ee.store).as_ref().map(|s| s.media(id))
     }
@@ -954,6 +967,7 @@ impl Shared {
     /// from a worker thread.
     pub(crate) fn sign_out_e2ee(&self, timeout: Duration, slack: Duration) -> i32 {
         self.set_sending_allowed(false);
+        media::forget_kept();
         let (registered, answer) = {
             let status = lock(&self.status);
             let answer = if status.e2ee.registered && status.e2ee.phase == E2eePhase::Online
@@ -994,6 +1008,7 @@ pub(crate) struct E2eeStart {
 }
 
 pub(crate) fn spawn(start: E2eeStart, shared: std::sync::Arc<Shared>) {
+    shared.e2ee.finished.store(false, Ordering::Release);
     let worker = std::sync::Arc::clone(&shared);
     if std::thread::Builder::new().name("e2ee-session".into()).spawn(move || {
         run(start, &worker);

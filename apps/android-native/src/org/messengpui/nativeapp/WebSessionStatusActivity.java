@@ -903,6 +903,7 @@ public final class WebSessionStatusActivity extends Activity {
                     if (stickers != null) app.getSharedPreferences(stickers, MODE_PRIVATE).edit().clear().apply();
                     ChatMedia.clearAvatars(app, owner);
                     StickerFiles.clear(app.getCacheDir());
+                    StickerFiles.clear(app.getCacheDir(), "pictures");
                     SharedFileProvider.clear(app);
                     MediaFiles.in(app.getNoBackupFilesDir()).sweep();
                     new ChatAlerts(app, owner).clear();

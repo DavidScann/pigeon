@@ -88,8 +88,11 @@ final class StickerFiles {
         }
     }
 
-    static void clear(File cache) {
-        File dir = new File(cache, "stickers");
+    static void clear(File cache) { clear(cache, "stickers"); }
+
+    /** Erases one folder of the cache. The session keeps the pictures of chats in another one. */
+    static void clear(File cache, String folder) {
+        File dir = new File(cache, folder);
         File[] files = dir.listFiles();
         if (files != null) for (File file : files) file.delete();
         dir.delete();

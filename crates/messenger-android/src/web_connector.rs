@@ -942,6 +942,14 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
     let fail = |code, permanent| lock(&shared.status).fail(code, permanent);
     shared.set_phase(Phase::Bootstrapping);
     let Ok(http) = ReqwestHttp::new() else { return fail("http", false) };
+    // The app's cache folder, beside the one the inbox is in.
+    if let Some(app) = inbox.parent().and_then(|kept| kept.parent()) { messenger_e2ee::media::keep_in(&app.join("cache").join("pictures")); }
+    // What is saved here can be read before the connection is up, and without one.
+    let _ = shared.inbox.set((inbox.clone(), account.clone()));
+    let sealed = e2ee.as_ref().and_then(|(key, _)| crate::e2ee_store::EncryptedFileStore::new(inbox.parent()?, &account, key).ok());
+    let media_index = sealed.as_ref().map(|store| store.plain_links());
+    attachments::restore(&shared, media_index.as_ref());
+    shared.open_files(sealed);
     let bootstrap = match fetch_bootstrap(&http, &cookies, WebHost::Facebook) {
         Ok(bootstrap) => bootstrap,
         Err(error) => { let (code, permanent) = connector_code(&error); return fail(code, permanent); }
@@ -962,16 +970,12 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
         let own = account.clone();
         let _ = shared.story_photos.set(Box::new(move |jpeg| uploads.story_photo(&stories, &own, jpeg).ok()));
     }
-    let _ = shared.inbox.set((inbox.clone(),account.clone()));
     if let Some(session) = bootstrap.page.messenger_web_init().and_then(|init| init.session_id()) {
         let _ = shared.restore_ids.set(restore::Ids { session: Zeroizing::new(session.to_owned()),
             app: bootstrap.page.current_user().app_id().to_owned() });
     }
-    let media_index = e2ee.as_ref().and_then(|(key,_)| {
-        crate::e2ee_store::EncryptedFileStore::new(inbox.parent()?,&account,key).ok().map(|store|store.plain_links())
-    });
     // The encrypted client reuses the page and the cookies. Its files sit beside the inbox.
-    if let (Some((key, e2ee_cookies)), Some(directory)) = (e2ee, inbox.parent()) {
+    if let (Some((key, e2ee_cookies)), Some(directory), false) = (e2ee, inbox.parent(), shared.e2ee.stop.load(Ordering::Acquire)) {
         e2ee_connector::spawn(E2eeStart { account: account.clone(), cookies: e2ee_cookies, page: bootstrap.page, key,
             directory: directory.to_path_buf(), inbox: inbox.clone() }, Arc::clone(&shared));
     }
@@ -997,7 +1001,6 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
             lock(&shared.status).note_error("storage: notification index unavailable");
         }
     }
-    attachments::restore(&shared,media_index.as_ref());
     let mut media_pages = attachments::Incoming::default();
     shared.set_phase(Phase::Syncing);
     if let Ok(stored) = store.stored_pictures(&account) { lock(&shared.pictures).load(stored); }

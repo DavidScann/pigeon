@@ -19,7 +19,9 @@ use std::{io::{Read, Seek}, path::Path, sync::Arc, time::{Duration, Instant}};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+mod kept;
 mod transfer;
+pub use kept::{forget as forget_kept, keep_in};
 pub use transfer::{Received, Counted, MAX_LARGE_BYTES, MAX_LARGE_SEND, Progress, Refusal, Staged, Target};
 
 /// What is held whole in memory: previews, tiles and whatever loads by itself. Larger files go
@@ -241,6 +243,21 @@ pub fn clear_status() {
 /// The status a download host gave this thread's last request, and 0 when it gave none.
 pub fn last_status() -> u16 {
     ANSWERED.get()
+}
+
+/// The picture, sticker or short clip a descriptor names, when it was kept on this phone. Asks nobody.
+pub fn kept_file(payload: &[u8]) -> Option<Vec<u8>> {
+    let d = descriptor(payload)?;
+    [MediaKind::Image, MediaKind::Video].into_iter().find_map(|kind| kept::sealed(key_info(kind), &d))
+}
+
+/// Opens what was fetched, and keeps it as it came for the next time.
+fn open_and_keep(info: &str, d: &Descriptor<'_>, data: Vec<u8>) -> Option<Vec<u8>> {
+    // Opening is done in place, and only what opens is worth keeping.
+    let came = data.clone();
+    let out = open(info, d, data, MAX_BYTES)?;
+    kept::keep_sealed(d, &came);
+    Some(out)
 }
 
 /// Whether a saved descriptor names a file of its own that can be fetched.
@@ -671,7 +688,13 @@ pub fn avatar_fetch(raw: &str) -> Fetched {
 }
 
 pub fn plain_attachment(raw: &str) -> Option<Vec<u8>> {
-    bounded(download(&avatar_url(raw)?, |get| get)?, MAX_BYTES)
+    let url = avatar_url(raw)?;
+    if let Some(data) = kept::plain(&url) {
+        return Some(data);
+    }
+    let data = bounded(download(&url, |get| get)?, MAX_BYTES)?;
+    kept::keep_plain(&url, &data);
+    Some(data)
 }
 
 /// GIPHY's own hosts: `i.giphy.com`, `media.giphy.com` and the numbered `media0` to `media99`.
@@ -756,7 +779,11 @@ impl DownloadHost {
     /// The still a video's descriptor points at.
     pub fn poster(&self, payload: &[u8]) -> Option<Vec<u8>> {
         let d = poster(payload)?;
-        open(POSTER_KEYS, &d, bounded(self.ask(POSTER_TYPE, &d)?, MAX_POSTER + 26)?, MAX_BYTES)
+        if let Some(still) = kept::sealed(POSTER_KEYS, &d) {
+            return Some(still);
+        }
+        let data = bounded(self.ask(POSTER_TYPE, &d)?, MAX_POSTER + 26)?;
+        open_and_keep(POSTER_KEYS, &d, data)
     }
 
     fn ask(&self, media_type: &str, d: &Descriptor<'_>) -> Option<Response> {
@@ -780,10 +807,14 @@ impl DownloadHost {
     }
 
     pub fn download(&self, kind: MediaKind, payload: &[u8]) -> Option<Vec<u8>> {
-        self.download_up_to(kind, payload, MAX_BYTES)
+        let d = descriptor(payload)?;
+        if let Some(data) = kept::sealed(key_info(kind), &d) {
+            return Some(data);
+        }
+        open_and_keep(key_info(kind), &d, bounded(self.request(kind, &d)?, MAX_BYTES + 26)?)
     }
 
-    /// [`download`](Self::download) with room for `max` bytes, all of it in memory.
+    /// [`download`](Self::download) with room for `max` bytes, all of it in memory and never kept on disk.
     pub fn download_up_to(&self, kind: MediaKind, payload: &[u8], max: usize) -> Option<Vec<u8>> {
         let d = descriptor(payload)?;
         open(key_info(kind), &d, bounded(self.request(kind, &d)?, max + 26)?, max)
@@ -856,7 +887,12 @@ impl Connection {
         OsRng.fill_bytes(&mut key[..]);
         let data = seal(key_info(file.kind), &key[..], &file.bytes)?;
         let hash = Sha256::digest(&data);
+        // Our own picture is shown from what was sent, not fetched back.
+        let sent = (!file.view_once && data.len() <= kept::LARGEST).then(|| data.clone());
         let (path, object_id) = self.post(upload_kind(file), &hash, data.into(), None)?;
+        if let Some(sent) = sent {
+            kept::keep_own(&hash, &sent);
+        }
         Some(file.stub(
             &Sha256::digest(&*file.bytes),
             file.bytes.len() as u64,
