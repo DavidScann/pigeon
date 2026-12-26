@@ -98,6 +98,26 @@ final class NativeChatDrafts implements ChatDrafts {
         };
     }
 
+    /** Under this name in place of a chat's: no chat's ID has letters. */
+    private static final String OUTBOX = "outbox";
+
+    /** Reads the texts that wait to be sent, or with {@code texts} replaces them. The answer is on the main thread. */
+    static void outbox(Context app, String account, String texts, Consumer<String> done) {
+        long began = epoch;
+        Files files = storage(app, account);
+        WORKER.execute(() -> {
+            String[] saved = null;
+            synchronized (FILES) {
+                if (began == epoch && !MessengerSyncState.signingOut) {
+                    try { saved = files.update(NativeWebSession.SEND_PLAIN, OUTBOX, texts, null); }
+                    catch (RuntimeException | LinkageError unavailable) { /* They wait in memory only. */ }
+                }
+            }
+            String found = saved == null || saved.length == 0 ? null : saved[0];
+            new Handler(Looper.getMainLooper()).post(() -> done.accept(found));
+        });
+    }
+
     @Override public void preview(boolean encrypted, String thread, Consumer<String> done) {
         if (retired || opened != epoch || MessengerSyncState.signingOut) return;
         if (cacheVersion != revision) { cache.clear(); cacheVersion = revision; }

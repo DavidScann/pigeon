@@ -875,6 +875,7 @@ public final class WebSessionStatusActivity extends Activity {
         ActiveStatus.forget();
         MessengerSyncState.signingOut = true;
         NativeChatDrafts.signingOut();
+        LaterSends.forget();
         // Large attachments on their way or held go first, whoever is showing them.
         MediaTransfer.cancelAll();
         MediaData.revokeAll();
@@ -994,9 +995,12 @@ public final class WebSessionStatusActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         FullScreen.paint(this, root, palette);
         root.setFitsSystemWindows(true);
+        final String sending = accountId;
+        sends = LaterSends.of(sending);
         NativeSendFlow.Sender sender = new NativeSessionSender(
                 NativeSendSetting.of(getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId,
-                new File(inboxPath), worker, task -> main.post(task), sends);
+                new File(inboxPath), worker, task -> main.post(task), sends)
+                .keeping(now -> LaterSends.changed(sending, now));
         NativeInboxController controller = NativeInboxController.forReader(
                 inboxPath, accountId, new NativeWebInbox.Reader(sender), null);
         // The initial page already includes these writes. Only later changes require a refresh.

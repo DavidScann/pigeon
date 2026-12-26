@@ -2384,19 +2384,39 @@ public final class NativeInboxViewTest {
                 emoji.remove().accept("🚲");
                 check("a🚲e".contentEquals(input.getText()) && input.getSelectionStart()==3,"emoji replaces selection once");
                 h.view.back();
-                entry.getChildAt(6).performClick();
-                body.performLongClick();
-                h.tap("+");
-                touch(row,MotionEvent.ACTION_DOWN,0,0,0);
-                touch(row,MotionEvent.ACTION_MOVE,80,0,80);
-                session.revision++;
-                h.view.refreshSend();
-                session.checks.remove(0).accept(route);
-                touch(row,MotionEvent.ACTION_UP,80,0,90);
-                emoji.remove().accept("🌎");
-                emoji.remove().accept("👍");
-                check("a🚲e".contentEquals(input.getText()) && session.sent.isEmpty() && panel.getVisibility()==View.GONE,
-                        "stale reply swipe, emoji and reaction cannot act after rechecking");
+                NativeSendFlow.Kind other = route == NativeSendFlow.Kind.PLAIN ? NativeSendFlow.Kind.ENCRYPTED : NativeSendFlow.Kind.PLAIN;
+                for (NativeSendFlow.Kind found : new NativeSendFlow.Kind[]{other, route}) {
+                    // A lost connection comes back with a new check of the chat, at any moment.
+                    if (found == route) {
+                        session.revision++;
+                        h.view.refreshSend();
+                        session.checks.remove(0).accept(route);
+                        input.setText("ae");
+                        input.setSelection(1);
+                    }
+                    entry.getChildAt(6).performClick();
+                    body.performLongClick();
+                    h.tap("+");
+                    touch(row,MotionEvent.ACTION_DOWN,0,0,0);
+                    touch(row,MotionEvent.ACTION_MOVE,80,0,80);
+                    session.revision++;
+                    h.view.refreshSend();
+                    session.checks.remove(0).accept(found);
+                    touch(row,MotionEvent.ACTION_UP,80,0,90);
+                    if (found == other) {
+                        emoji.remove().accept("🌎");
+                        emoji.remove().accept("👍");
+                        // The other kind has a draft of its own, which is empty.
+                        check(input.getText().length()==0 && session.sent.isEmpty() && panel.getVisibility()==View.GONE,
+                                "reply swipe, emoji and reaction begun for one kind of chat do not act in another");
+                    } else {
+                        check(panel.getVisibility()==View.VISIBLE, "a swipe goes on over a check that changed nothing");
+                        emoji.remove().accept("🌎");
+                        emoji.remove().accept("👍");
+                        check("a🌎e".contentEquals(input.getText()) && session.sent.size()==1,
+                                "and so do the emoji and the reaction being picked: " + input.getText() + session.sent);
+                    }
+                }
             } finally { senderForNext=null; featuresForNext=null; }
         }
     }

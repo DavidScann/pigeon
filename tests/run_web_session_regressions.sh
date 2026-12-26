@@ -2,6 +2,7 @@
 set -euo pipefail
 web_repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 web_sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/home/user/Android/Sdk}}
+web_json=${JSON_JAR:-"$HOME/.gradle/caches/modules-2/files-2.1/org.json/json/20180813/8566b2b0391d9d4479ea225645c6ed47ef17fe41/json-20180813.jar"}
 web_android_jar=${ANDROID_JAR:-$web_sdk/platforms/android-35/android.jar}
 if [[ ! -f "$web_android_jar" ]]; then
     printf '%s\n' 'Android API 35 jar missing; set ANDROID_JAR to compile the production Android APIs.' >&2
@@ -118,7 +119,7 @@ web_queue="$web_build/queue"
 queue() { printf '%s\n' "$*" >> "$web_queue"; }
 run_one() {
     local name=$1 log="$web_build/$1.log"; shift
-    if java -ea "$@" -cp "$web_build:$web_android_jar" "org.messengpui.nativeapp.$name" > "$log" 2>&1; then
+    if java -ea "$@" -cp "$web_build:$web_json:$web_android_jar" "org.messengpui.nativeapp.$name" > "$log" 2>&1; then
         cat -- "$log"
     else
         printf 'FAIL %s\n%s\n' "$name" "$(cat -- "$log")"
@@ -126,7 +127,7 @@ run_one() {
     fi
 }
 export -f run_one
-export web_build web_android_jar
+export web_build web_android_jar web_json
 queue WebSessionCookiesTest
 queue WebInboxTextTest
 queue E2eeKeyNamespaceTest

@@ -9,14 +9,36 @@ import org.messengpui.nativeapp.NativeSendFlow.Kind;
  * Connects the send bar to the running web session: the saved switch, the one JNI call (plain or encrypted, by the thread's kind) that queues a
  * send, and the content-free status the sync service already mirrors into {@link MessengerSyncState}.
  *
- * <p>It never retries. {@link #send} makes exactly one native call per press, and {@link #outcome}
- * only reads.
+ * <p>Each call makes one native call, and {@link #outcome} only reads. What waits and goes again is up to
+ * {@link NativeSendFlow}, and only for a {@link #keeping} one.
  */
 final class NativeSessionSender implements NativeSendFlow.Sender {
     private final NativeSendSetting.Store store;
     private final String account, inboxPath;
     private final Executor worker, main;
     private final NativeSendFlow.Tracking tracked;
+    /** For the chats on screen, whose messages wait for a connection: told when what waits may have changed. */
+    private java.util.function.Consumer<NativeSendFlow.Tracking> kept;
+
+    NativeSessionSender keeping(java.util.function.Consumer<NativeSendFlow.Tracking> kept) {
+        this.kept = kept;
+        return this;
+    }
+
+    @Override public boolean keeps() {
+        return kept != null && !MessengerSyncState.signingOut && NativeSendSetting.allowed(store, account);
+    }
+
+    @Override public long newId() {
+        try { return NativeWebSession.newSendIdNative(); }
+        catch (RuntimeException | LinkageError unavailable) { return 0; }
+    }
+
+    @Override public void name(long id) {
+        if (kept != null) NativeWebSession.nameNextSendNative(id);
+    }
+
+    @Override public void kept(NativeSendFlow.Tracking tracking) { kept.accept(tracking); }
 
     @Override public NativeSendFlow.Tracking tracking() { return tracked; }
 

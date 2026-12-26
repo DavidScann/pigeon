@@ -12,11 +12,14 @@ import java.util.function.Predicate;
 /**
  * What the compose bar of a chat is doing, with no Android types so a host test can drive it.
  *
- * <p>The rule that matters: one press of Send is one request, and a request is never repeated by this
- * class. Several may be on their way at once; the session sends them in the order they were pressed.
- * Nothing here resends, and a message whose delivery is not known is never offered again; the person is
- * told to look at their phone. Only text that provably never left (the session refused it, or it was not
- * sent) can be sent again, by hand: it returns to an empty box, or stays in the chat as an unsent row.
+ * <p>One press of Send is one message. Several may be on their way at once; the session sends them in the
+ * order they were pressed. In a chat on screen a message without a connection waits for one, and one that a
+ * lost connection kept from being confirmed goes again by itself. It keeps its ID through all of that, and
+ * the server and the people in the chat know it by that ID, so it stands there once. What was refused is
+ * sent again only by hand.
+ *
+ * <p>A {@link Sender} that does not keep messages has none of this: there one press is one request, never
+ * repeated, and only what provably never left can be sent again, by hand.
  */
 final class NativeSendFlow {
     /** How long a confirmed row waits for its saved message. An implementation choice. */
@@ -25,6 +28,12 @@ final class NativeSendFlow {
     private static final int MAX_WAITING = 16;
     /** How many requests may be on their way at once. The session has the same bound. */
     static final int MAX_JOBS = 16;
+    /** How many messages may wait for a connection, in all chats. */
+    static final int MAX_LATER = 50;
+    /** What did not go in this time is not sent any more without the person: it may be of no use by then. */
+    static final long LATER_MS = 24 * 60 * 60_000L;
+    /** So often is one tried that fails although there is a connection. */
+    private static final int MAX_TRIES = 8;
 
     /** What can be sent besides text and has a row of its own. */
     enum Thing { PHOTO, VIDEO, GIF, VOICE, AUDIO, FILE, STICKER, LOCATION, ONCE_PHOTO, ONCE_VIDEO }
@@ -62,6 +71,25 @@ final class NativeSendFlow {
         int setIndex;
         /** Still being read or made smaller: the session does not know of it yet. */
         private Kind making;
+        /** The ID it goes out with, however often it is tried, or 0. */
+        private long id;
+        /** Set for text that goes out as soon as there is a connection, with the route it was written for. */
+        private Kind later;
+        /** Attempts that failed with a connection there. */
+        private int tries;
+        /** Whether it did not go at the press. Such messages go one after the other. */
+        private boolean waited;
+        /** Not tried again before this time of {@link #clock}. */
+        private long notBefore;
+
+        /** Whether it waits for a connection. */
+        boolean later() { return later != null; }
+
+        private Waiting like(Waiting from) {
+            picture = from.picture; trip = from.trip; set = from.set; setIndex = from.setIndex;
+            id = from.id; tries = from.tries; waited = from.waited; mentions = from.mentions; card = from.card;
+            return this;
+        }
 
         /** Whether the file is still being made ready. */
         boolean making() { return making != null; }
@@ -76,25 +104,22 @@ final class NativeSendFlow {
 
         private Waiting confirmedAt(long now) {
             Waiting row = new Waiting(thread, session, request, words, thing, reply, sentAtMs, now, savedAs, heldSize);
-            row.picture = picture;
-            row.set = set;
-            row.setIndex = setIndex;
+            row.like(this);
+            row.trip = null;
             return row;
         }
 
         /** The same row for another stage of its file. */
         private Waiting stage(long session, long request, long sentAtMs) {
             Waiting row = new Waiting(thread, session, request, words, thing, reply, sentAtMs, -1, null, heldSize);
-            row.picture = picture;
-            row.trip = trip;
-            row.set = set;
-            row.setIndex = setIndex;
-            return row;
+            return row.like(this);
         }
 
         private Waiting unsent(Job job) {
             Waiting row = new Waiting(thread, session, request, words, null, reply, sentAtMs, -1, null, heldSize);
             row.unsent = job.kind;
+            row.id = id;
+            row.tries = tries;
             row.mentions = job.mentions;
             row.card = job.card;
             return row;
@@ -258,6 +283,18 @@ final class NativeSendFlow {
         default Tracking tracking() { return new Tracking(); }
         default boolean online(Kind kind) { return allowed(); }
 
+        /** Whether a message may wait here for a connection, and go again by itself after one was lost. */
+        default boolean keeps() { return false; }
+
+        /** A fresh ID for a message that may have to be sent more than once, or 0. */
+        default long newId() { return 0; }
+
+        /** The next request goes out with this ID; 0 for none. */
+        default void name(long id) {}
+
+        /** What waits may have changed. */
+        default void kept(Tracking tracked) {}
+
         /** Asks whether the thread can be sent into: a plain thread, or an encrypted chat with one other person or a group we are in. {@code done} runs on the main thread. */
         void checkThread(String threadId, Consumer<Kind> done);
 
@@ -328,6 +365,16 @@ final class NativeSendFlow {
         boolean live();
     }
 
+    /** A text that has not arrived, as it is kept while the app is not running. */
+    static final class Saved {
+        String thread, words, reply;
+        Kind kind;
+        long sentAtMs, id;
+        int heldSize;
+        List<Mentions.Span> mentions = Collections.emptyList();
+        boolean failed, unsure;
+    }
+
     /** One request's state as the session reports it: no message text, only a state and reasons. */
     static final class Outcome {
         final String state, reason;
@@ -361,6 +408,50 @@ final class NativeSendFlow {
         private boolean progress;
         /** The progress words of the newest send that a screen reader was last given. */
         private String heard;
+        /** Whether anything still has to go or to be answered, with no one having to press anything. */
+        boolean busy() {
+            if (!jobs.isEmpty()) return true;
+            for (Waiting row : waiting) if (row.later != null) return true;
+            return false;
+        }
+
+        /** The texts that are nowhere but here, oldest first. */
+        List<Saved> texts() {
+            List<Saved> found = new ArrayList<>();
+            for (Waiting row : waiting) {
+                Kind kind = row.unsent != null ? row.unsent : row.later;
+                for (Job job : jobs) if (job.row == row) kind = job.kind;
+                if (kind == null || row.thing != null || row.confirmed() || row.saved || row.id == 0) continue;
+                Saved text = new Saved();
+                text.thread = row.thread; text.words = row.words; text.reply = row.reply; text.kind = kind;
+                text.sentAtMs = row.sentAtMs; text.heldSize = row.heldSize; text.id = row.id;
+                text.mentions = row.mentions; text.failed = row.unsent != null; text.unsure = row.unsure;
+                found.add(text);
+            }
+            return found;
+        }
+
+        /** Takes back what {@link #texts} gave before the app ended. What was on its way goes again, as itself. */
+        void restore(List<Saved> texts) {
+            List<Waiting> before = new ArrayList<>();
+            for (Saved text : texts) {
+                boolean here = text.id == 0 || !text.kind.sends();
+                for (Waiting row : waiting) here |= row.id == text.id;
+                if (here) continue;
+                Waiting row = new Waiting(text.thread, 0, 0, text.words, null, text.reply, text.sentAtMs, -1, null,
+                        text.heldSize);
+                row.id = text.id;
+                row.mentions = text.mentions;
+                row.unsure = text.unsure;
+                row.waited = true;
+                if (text.failed) row.unsent = text.kind;
+                else row.later = text.kind;
+                before.add(row);
+            }
+            waiting.addAll(0, before);
+            for (NativeSendFlow flow : new ArrayList<>(open)) flow.changed.run();
+        }
+
         /** The open chats that draw these rows. A file can be handed over with none open. */
         private final List<NativeSendFlow> open = new ArrayList<>();
     }
@@ -373,7 +464,7 @@ final class NativeSendFlow {
     /** The unsent row to draw should {@link #restore} not fit in the box; null when the box still has the text. */
     private Waiting restoreRow;
     private Kind kind = Kind.READ_ONLY;
-    private long generation;
+    private long generation, checks;
     private long checkedConnection, checkedRoutes;
     private boolean checking;
     private boolean typing;
@@ -439,6 +530,18 @@ final class NativeSendFlow {
     /** Whether Send can be pressed. Earlier requests may still be on their way. */
     boolean canSend() { return tracked.jobs.size() < MAX_JOBS && online(); }
 
+    /** Whether a message can be written into the open chat: it goes now, or waits for a connection. */
+    boolean canWrite() {
+        if (canSend()) return true;
+        if (!visible() || sender == null || !sender.keeps()) return false;
+        int waiting = 0;
+        for (Waiting row : tracked.waiting) if (row.later != null || row.making != null) waiting++;
+        return waiting < MAX_LATER;
+    }
+
+    /** {@link #canWrite} for this chat, of a file. */
+    boolean canWrite(String target) { return canWrite() && threadId.equals(target); }
+
     long connection() { return canSend() && sender != null ? sender.connection() : 0; }
 
     /** Polling only triggers a new database read for a new session or changed directory. */
@@ -478,9 +581,14 @@ final class NativeSendFlow {
         for (Iterator<Waiting> all = tracked.waiting.iterator(); all.hasNext();) {
             Waiting row = all.next();
             if (!row.thread.equals(threadId)) continue;
-            if (row.savedAs != null && shows.test(row.savedAs)) {
+            // An encrypted chat keeps a message under the ID it went out with. One that is there has arrived,
+            // whether or not anyone answered, and need not go again.
+            String as = row.savedAs != null && shows.test(row.savedAs) ? row.savedAs
+                    : row.id != 0 && shows.test(Long.toString(row.id)) ? Long.toString(row.id) : null;
+            if (as != null) {
                 row.saved = true;
-                if (row.picture != null) passed.accept(row.savedAs, row.picture);
+                if (row.picture != null) passed.accept(as, row.picture);
+                if (row.trip != null && (row.making() || row.unsent())) row.trip.over();
                 all.remove();
             } else found.add(row);
         }
@@ -502,7 +610,7 @@ final class NativeSendFlow {
     /** Learns which saved message each row will be, before a page is compared with them. */
     private void name() {
         for (Waiting row : tracked.waiting) {
-            if (row.savedAs == null && !row.unsent() && !row.making()) row.savedAs = sender.savedAs(row.session, row.request);
+            if (row.savedAs == null && !row.unsent() && !row.making() && !row.later()) row.savedAs = sender.savedAs(row.session, row.request);
         }
     }
 
@@ -606,7 +714,7 @@ final class NativeSendFlow {
 
     /** Whether this unsent row can be sent now: only over the route it was written for. */
     boolean canRetry(Waiting row) {
-        return row != null && row.unsent() && tracked.waiting.contains(row) && canSend()
+        return row != null && row.unsent() && tracked.waiting.contains(row) && canWrite()
                 && row.thread.equals(threadId) && row.unsent == kind && (row.thing == null || row.trip != null);
     }
 
@@ -617,10 +725,22 @@ final class NativeSendFlow {
             tracked.waiting.remove(row);
             Waiting next = row.stage(checkedConnection, 0, System.currentTimeMillis());
             next.making = kind;
+            next.tries = 0;
             tracked.waiting.add(next);
             settleLine();
             fire();
             next.trip.again(next);
+            return true;
+        }
+        if (sender.keeps()) {
+            row.later = kind;
+            row.unsent = null;
+            row.unsure = false;
+            row.tries = 0;
+            row.notBefore = 0;
+            settleLine();
+            pump();
+            fire();
             return true;
         }
         List<Mentions.Span> names = row.mentions;
@@ -637,7 +757,7 @@ final class NativeSendFlow {
 
     /** The person gave up on an unsent message. */
     void discard(Waiting row) {
-        if (row == null || !row.unsent() || !tracked.waiting.remove(row)) return;
+        if (row == null || !row.unsent() && !row.later() || !tracked.waiting.remove(row)) return;
         if (row.trip != null) {
             row.trip.over();
             settleLine();
@@ -660,13 +780,14 @@ final class NativeSendFlow {
      * ready. Null when nothing can be sent here now.
      */
     Waiting make(String target, Thing thing, String caption, String reply, Object picture, Trip trip) {
-        if (!canReact(target)) return null;
+        if (!canWrite(target)) return null;
         pauseTyping();
         leaveRestore();
         Waiting row = new Waiting(target, checkedConnection, 0, caption, thing, reply, System.currentTimeMillis(),
                 -1, null, 0);
         row.picture = picture;
         row.trip = trip;
+        row.id = sender.keeps() ? sender.newId() : 0;
         String[] among = trip.set() == null ? null : trip.set().split(" ");
         if (among != null) {
             row.set = among[0];
@@ -691,11 +812,13 @@ final class NativeSendFlow {
     Waiting made(Waiting row, File file) {
         if (!wants(row) || !takes(row) || !fits(file, row.making)) return null;
         File answering = file.answering(row.reply);
+        sender.name(row.id);
         long id = sender.sendFile(row.thread, row.making, answering);
+        sender.name(0);
         if (id == 0) return null;
         if (!sending()) tracked.trouble = false;
         long session = sender.connection();
-        for (Job old : new ArrayList<>(tracked.jobs)) if (old.session != session) finish(old, "unconfirmed", "session_ended", 0);
+        endOthers(session);
         Job job = new Job(id, session, sender.routeRevision(row.thread), row.thread, row.making, null, row.reply);
         job.row = row.stage(session, id, row.sentAtMs);
         int at = tracked.waiting.indexOf(row);
@@ -724,6 +847,7 @@ final class NativeSendFlow {
         better.picture = picture;
         better.making = row.making;
         better.unsent = row.unsent;
+        better.unsure = row.unsure;
         better.savedAs = row.savedAs;
         tracked.waiting.set(at, better);
         for (Job job : tracked.jobs) if (job.row == row) job.row = better;
@@ -759,28 +883,30 @@ final class NativeSendFlow {
         kind = Kind.READ_ONLY;
         checking = false;
         checkedConnection = 0;
-        if (threadId == null || sender == null || !sender.allowed()) { threadId = null; fire(); return; }
+        if (threadId == null || sender == null || !sender.allowed() && !sender.keeps()) { threadId = null; fire(); return; }
         checkRoute(threadId);
     }
 
     void recheck(String thread) {
         pauseTyping();
         leaveRestore();
-        generation++;
         threadId = thread;
         checkRoute(thread);
     }
 
     private void checkRoute(String opened) {
-        final long mine = generation;
+        final long mine = generation, check = ++checks;
         checkedConnection = sender.connection();
         checkedRoutes = sender.routeRevision(opened);
         checking = true;
         sender.checkThread(opened, answer -> {
-            if (mine != generation || !opened.equals(threadId)) return;
+            if (mine != generation || check != checks || !opened.equals(threadId)) return;
             checking = false;
-            if (needsCheck(opened) || !sender.allowed()) { checkedConnection = 0; fire(); return; }
-            kind = answer != null && sender.allowed() ? answer : Kind.READ_ONLY;
+            if (needsCheck(opened) || !sender.allowed() && !sender.keeps()) { checkedConnection = 0; fire(); return; }
+            Kind before = kind;
+            kind = answer != null ? answer : Kind.READ_ONLY;
+            // What was chosen for the chat as it was is not for one that is sent into another way.
+            if (kind != before && before != Kind.READ_ONLY) generation++;
             if (kind == Kind.READ_ONLY) threadId = null;
             fire();
         });
@@ -804,6 +930,7 @@ final class NativeSendFlow {
      * cannot send hands nothing over; a refusal hands nothing over either, puts the text back and says so.
      */
     boolean submit(String text) {
+        if (keeps()) return put(text, null, Collections.emptyList(), null, 0);
         if (!canSend() || sender == null || !sender.allowed()) return false;
         if (text == null || text.trim().isEmpty()) return false;
         return accepted(sender.send(threadId, kind, text), text);
@@ -812,12 +939,14 @@ final class NativeSendFlow {
     /** {@link #submit(String, List)} with the card of a link in the text, or null. */
     boolean submit(String text, List<Mentions.Span> mentions, LinkDraft.Card card) {
         if (card == null || kind != Kind.ENCRYPTED || !mentions.isEmpty()) return submit(text, mentions);
+        if (keeps()) return put(text, null, mentions, card, 0);
         if (!canSend() || !sender.allowed() || text.trim().isEmpty()) return false;
         return keep(card, accepted(sender.linked(threadId, kind, null, text, card), text));
     }
 
     boolean submitReply(String target, String messageId, String text, List<Mentions.Span> mentions, LinkDraft.Card card) {
         if (card == null || kind != Kind.ENCRYPTED || !mentions.isEmpty()) return submitReply(target, messageId, text, mentions);
+        if (keeps()) return answers(target, messageId) && put(text, messageId, mentions, card, 0);
         if (!canReact(target) || messageId == null || messageId.isEmpty() || text.trim().isEmpty()) return false;
         return keep(card, accepted(sender.linked(target, kind, messageId, text, card), text, messageId));
     }
@@ -834,6 +963,8 @@ final class NativeSendFlow {
      * chats and a bar that cannot send hand nothing over.
      */
     boolean submitLarge(String target, String emoji, int size) {
+        if (keeps()) return target != null && target.equals(threadId) && kind == Kind.PLAIN && size > 0
+                && size <= HoldToSize.LARGEST && put(emoji, null, Collections.emptyList(), null, size);
         if (!canSend() || !threadId.equals(target) || kind != Kind.PLAIN || !sender.allowed() || size < 1
                 || size > HoldToSize.LARGEST || emoji == null || emoji.isEmpty()) return false;
         return accepted(sender.large(target, kind, emoji, size), emoji, null, null, null, size, Collections.emptyList());
@@ -845,6 +976,7 @@ final class NativeSendFlow {
      */
     boolean submit(String text, List<Mentions.Span> mentions) {
         if (mentions.isEmpty()) return submit(text);
+        if (keeps()) return fits(text, mentions) && put(text, null, mentions, null, 0);
         if (!canSend() || !sender.allowed() || !fits(text, mentions)) return false;
         return accepted(sender.mention(threadId, kind, null, text, Mentions.ids(mentions), Mentions.pairs(mentions)),
                 text, null, null, null, 0, mentions);
@@ -852,6 +984,7 @@ final class NativeSendFlow {
 
     boolean submitReply(String target, String messageId, String text, List<Mentions.Span> mentions) {
         if (mentions.isEmpty()) return submitReply(target, messageId, text);
+        if (keeps()) return answers(target, messageId) && fits(text, mentions) && put(text, messageId, mentions, null, 0);
         if (!canReact(target) || messageId == null || messageId.isEmpty() || !fits(text, mentions)) return false;
         return accepted(sender.mention(target, kind, messageId, text, Mentions.ids(mentions), Mentions.pairs(mentions)),
                 text, messageId, null, null, 0, mentions);
@@ -862,8 +995,157 @@ final class NativeSendFlow {
     }
 
     boolean submitReply(String target, String messageId, String text) {
+        if (keeps()) return answers(target, messageId) && put(text, messageId, Collections.emptyList(), null, 0);
         if (!canReact(target) || messageId == null || messageId.isEmpty() || text == null || text.trim().isEmpty()) return false;
         return accepted(sender.reply(target, kind, messageId, text), text, messageId);
+    }
+
+    // ---- messages that wait -------------------------------------------------------------------------
+
+    private boolean keeps() { return sender != null && sender.keeps(); }
+
+    private boolean answers(String target, String messageId) {
+        return target != null && target.equals(threadId) && messageId != null && !messageId.isEmpty();
+    }
+
+    /** One text of the open chat: it stands there from now on, and goes at once when it can. */
+    private boolean put(String text, String reply, List<Mentions.Span> mentions, LinkDraft.Card card, int heldSize) {
+        if (text == null || text.trim().isEmpty() || !canWrite()) return false;
+        pauseTyping();
+        leaveRestore();
+        Waiting row = new Waiting(threadId, 0, 0, text, null, reply, System.currentTimeMillis(), -1, null, heldSize);
+        row.id = sender.newId();
+        row.mentions = mentions;
+        row.card = card;
+        row.later = kind;
+        tracked.waiting.add(row);
+        if (!sending()) {
+            tracked.trouble = tracked.unknown = tracked.confirmed = false;
+            tracked.row = null;
+            tell("", false);
+        }
+        pump();
+        fire();
+        return true;
+    }
+
+    /** Sends what waits and can go, in its order: in each chat nothing passes what still waits before it. */
+    private void pump() {
+        if (!keeps()) return;
+        java.util.Set<String> held = new java.util.HashSet<>();
+        long now = System.currentTimeMillis();
+        // First, for what an ended connection left open comes before anything newer.
+        if (sender.connection() != 0) endOthers(sender.connection());
+        for (Waiting row : new ArrayList<>(tracked.waiting)) {
+            if (row.later == null) continue;
+            if (now - row.sentAtMs > LATER_MS) { giveUp(row); continue; }
+            if (held.contains(row.thread) || inTurn(row)) { row.waited = true; held.add(row.thread); continue; }
+            if (!sender.allowed() || sender.connection() == 0 || tracked.jobs.size() >= MAX_JOBS
+                    || !sender.online(row.later)) { row.waited = true; held.add(row.thread); continue; }
+            if (row.notBefore > clock.getAsLong()) { held.add(row.thread); continue; }
+            if (hand(row)) continue;
+            // Refused with a connection there: it will not be taken the next time either.
+            if (sender.online(row.later) && ++row.tries >= MAX_TRIES) { giveUp(row); continue; }
+            pace(row);
+            row.waited = true;
+            held.add(row.thread);
+        }
+    }
+
+    /**
+     * Whether it has to wait for the answer to one before it. Right after a connection was lost the first may
+     * fail and the next go through, which would turn them round for everyone.
+     */
+    private boolean inTurn(Waiting row) {
+        for (Job job : tracked.jobs)
+            if (job.row != null && job.text != null && job.thread.equals(row.thread) && (row.waited || job.row.waited)) return true;
+        return false;
+    }
+
+    /** One that failed with a connection there is given time: twice as much after each attempt. */
+    private void pace(Waiting row) {
+        row.notBefore = row.tries == 0 ? 0 : clock.getAsLong() + (1000L << Math.min(row.tries - 1, 5));
+    }
+
+    /** Milliseconds until {@link #refresh} has a message to try again, or -1 when none is due by time alone. */
+    long nextTry() {
+        long next = -1;
+        for (Waiting row : tracked.waiting) {
+            if (row.later == null || row.notBefore == 0) continue;
+            long left = Math.max(0, row.notBefore - clock.getAsLong());
+            next = next < 0 ? left : Math.min(next, left);
+        }
+        return next;
+    }
+
+    /** Requests of an ended session cannot report any more, and its numbers may come again. */
+    private void endOthers(long session) {
+        for (Job old : new ArrayList<>(tracked.jobs)) if (old.session != session) finish(old, "unconfirmed", "session_ended", 0);
+    }
+
+    private void giveUp(Waiting row) {
+        row.unsent = row.later;
+        row.later = null;
+    }
+
+    private boolean hand(Waiting row) {
+        List<Mentions.Span> names = row.mentions;
+        sender.name(row.id);
+        long id = !names.isEmpty()
+                ? sender.mention(row.thread, row.later, row.reply, row.words, Mentions.ids(names), Mentions.pairs(names))
+                : row.card != null ? sender.linked(row.thread, row.later, row.reply, row.words, row.card)
+                : row.reply != null ? sender.reply(row.thread, row.later, row.reply, row.words)
+                : row.heldSize > 0 ? sender.large(row.thread, row.later, row.words, row.heldSize)
+                : sender.send(row.thread, row.later, row.words);
+        sender.name(0);
+        if (id == 0) return false;
+        if (!sending()) tracked.trouble = false;
+        long session = sender.connection();
+        endOthers(session);
+        Job job = new Job(id, session, sender.routeRevision(row.thread), row.thread, row.later, row.words, row.reply);
+        job.mentions = names;
+        job.card = row.card;
+        job.row = row.stage(session, id, row.sentAtMs);
+        job.row.savedAs = row.savedAs;
+        int at = tracked.waiting.indexOf(row);
+        if (at < 0) tracked.waiting.add(job.row);
+        else tracked.waiting.set(at, job.row);
+        tracked.jobs.add(job);
+        tracked.newest = id;
+        tracked.thread = row.thread;
+        trimWaiting();
+        if (!tracked.trouble) {
+            tracked.unknown = tracked.confirmed = false;
+            tracked.row = job.row;
+            tell(NativeE2eeText.sendState("queued", null, 0), true);
+        }
+        return true;
+    }
+
+    /** What the connection kept from arriving goes again by itself. False when that is for the person to say. */
+    private boolean again(Job job, String state, String reason) {
+        Waiting row = job.row;
+        if (row == null || row.saved || row.id == 0 || job.text == null && row.trip == null || !keeps()
+                || !NativeE2eeText.sendGoesAgain(state, reason)) return false;
+        int at = tracked.waiting.indexOf(row);
+        int tries = sender.online(job.kind) ? row.tries + 1 : row.tries;
+        if (at < 0 || tries >= MAX_TRIES) return false;
+        Waiting next = row.stage(0, 0, row.sentAtMs);
+        next.savedAs = row.savedAs;
+        next.tries = tries;
+        next.waited = true;
+        // Over a new connection it goes at once.
+        if (job.session == sender.connection()) pace(next);
+        else next.notBefore = 0;
+        if (row.trip != null) next.making = job.kind;
+        else next.later = job.kind;
+        tracked.waiting.set(at, next);
+        if (job.request == tracked.newest && !tracked.trouble) {
+            tracked.row = null;
+            tell("", false);
+        }
+        if (next.trip != null) next.trip.again(next);
+        return true;
     }
 
     /** What the row of the sticker sent last shows until its saved message is there. */
@@ -1065,10 +1347,10 @@ final class NativeSendFlow {
     /** Forgets the oldest rows of messages that left. Unsent ones are the only copy of their text. */
     private void trimWaiting() {
         int over = -MAX_WAITING;
-        for (Waiting row : tracked.waiting) if (!row.unsent() && !row.making()) over++;
+        for (Waiting row : tracked.waiting) if (!row.unsent() && !row.making() && !row.later()) over++;
         for (Iterator<Waiting> all = tracked.waiting.iterator(); over > 0 && all.hasNext();) {
             Waiting row = all.next();
-            if (row.unsent() || row.making()) continue;
+            if (row.unsent() || row.making() || row.later()) continue;
             all.remove();
             over--;
         }
@@ -1079,6 +1361,12 @@ final class NativeSendFlow {
         if (sender == null) return;
         name();
         for (Job job : new ArrayList<>(tracked.jobs)) refresh(job);
+        boolean waits = false;
+        for (Waiting row : tracked.waiting) waits |= row.later != null;
+        if (!waits) return;
+        int before = tracked.jobs.size();
+        pump();
+        if (tracked.jobs.size() != before) fire();
     }
 
     private void refresh(Job job) {
@@ -1101,6 +1389,9 @@ final class NativeSendFlow {
 
     private void finish(Job job, String state, String reason, long code) {
         tracked.jobs.remove(job);
+        // No answer came, but the chat holds it.
+        if (keeps() && job.row != null && job.row.saved && "unconfirmed".equals(state)) { state = "confirmed"; reason = null; code = 0; }
+        if (again(job, state, reason)) { fire(); return; }
         boolean confirmed = "confirmed".equals(state);
         int at = job.row == null ? -1 : tracked.waiting.indexOf(job.row);
         Waiting row = job.row;
@@ -1122,9 +1413,12 @@ final class NativeSendFlow {
                     fire();
                     return;
                 }
-                if (never && !row.saved) {
+                // With an ID of its own it can go again, whatever became of it.
+                if ((never || row.id != 0) && !row.saved) {
                     Waiting kept = row.stage(row.session, 0, row.sentAtMs);
                     kept.unsent = job.kind;
+                    kept.unsure = !never;
+                    kept.savedAs = row.savedAs;
                     tracked.waiting.add(at < 0 ? tracked.waiting.size() : at, kept);
                 } else row.trip.over();
             } else if (job.text == null || job.row == null || job.row.saved) { }
@@ -1157,7 +1451,8 @@ final class NativeSendFlow {
     /** Text that never left: to the box when it is the only thing there is, else to a row in its place. */
     private void giveBack(Job job, int at) {
         Waiting row = job.row.unsent(job);
-        boolean alone = !sending() && restoreRow == null && job.thread.equals(threadId) && kind == job.kind
+        // Where messages wait in the chat, one that failed stays there too, to be tried again or deleted.
+        boolean alone = !keeps() && !sending() && restoreRow == null && job.thread.equals(threadId) && kind == job.kind
                 && job.route == sender.routeRevision(threadId);
         for (Waiting other : tracked.waiting) alone &= !other.unsent() || !other.thread.equals(threadId);
         if (alone) {
@@ -1169,6 +1464,7 @@ final class NativeSendFlow {
     }
 
     private void fire() {
+        if (keeps()) sender.kept(tracked);
         changed.run();
         // A file handed over without a chat open, or from another screen, moves the rows of those that are.
         for (NativeSendFlow other : new ArrayList<>(tracked.open)) if (other != this) other.changed.run();

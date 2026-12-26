@@ -95,6 +95,16 @@ public final class NativeSendFlowTest {
         }
         @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
         @Override public boolean live() { return live; }
+        /** For a chat whose messages wait: the ID each request went out with, and what is told as changed. */
+        boolean keeps, online = true;
+        long ids = 500, named;
+        int kept;
+        final List<Long> names = new ArrayList<>();
+        @Override public boolean keeps() { return keeps; }
+        @Override public boolean online(Kind kind) { return allowed && online; }
+        @Override public long newId() { return ids++; }
+        @Override public void name(long id) { named = id; if (id != 0) names.add(id); }
+        @Override public void kept(NativeSendFlow.Tracking tracked) { ++kept; }
         void answerCheck() { pendingChecks.remove(0).accept(kind); }
     }
 
@@ -134,6 +144,196 @@ public final class NativeSendFlowTest {
         flow.clock = () -> now[0];
         flow.drawn(true);
         return flow;
+    }
+
+    private static Fake keeping() {
+        Fake fake = new Fake();
+        fake.keeps = true;
+        return fake;
+    }
+
+    /** Written without a connection: it stands in the chat, and goes in its order once there is one. */
+    private static void waits() {
+        Fake fake = keeping();
+        NativeSendFlow flow = drawing(fake, new long[]{1000});
+        fake.online = false;
+        check(!flow.canSend() && flow.canWrite() && flow.canWrite("100") && !flow.canWrite("101"),
+                "a chat can be written in without a connection");
+        check(flow.submit("one") && flow.submitReply("100", "m1", "two") && !flow.submit("  "), "taken");
+        List<NativeSendFlow.Waiting> rows = flow.waiting(NOTHING);
+        check(fake.sent.isEmpty() && rows.size() == 2 && rows.get(0).later() && rows.get(1).later()
+                && !rows.get(0).unsent() && fake.kept > 0, "shown at once, and nothing left");
+        flow.close();
+        check(flow.apart() != null && fake.tracked.busy(), "it waits with the chat closed");
+        fake.online = true;
+        NativeSendFlow none = new NativeSendFlow(fake, null);
+        none.refresh();
+        none.refresh();
+        check(fake.sent.equals(Arrays.asList("100|one")), "the second waits for the answer to the first");
+        fake.outcomes.put(1L, out("not_sent", "device_lookup_failed", 0));
+        none.refresh();
+        check(fake.sent.size() == 1, "which failed, so nothing passes it");
+        none.clock = () -> Long.MAX_VALUE / 2;
+        none.refresh();
+        fake.outcomes.put(2L, out("confirmed", null, 0));
+        none.refresh();
+        fake.sent.remove(0);
+        fake.names.remove(0);
+        check(fake.sent.equals(Arrays.asList("100|one", "100|m1|two")) && fake.names.equals(Arrays.asList(500L, 501L))
+                && fake.named == 0, "and goes in its order, each by its own ID, with no chat open");
+        fake.outcomes.put(3L, out("confirmed", null, 0));
+        none.refresh();
+        check(!fake.tracked.busy() && fake.tracked.texts().isEmpty() && fake.sent.size() == 2, "once");
+    }
+
+    /** What a lost connection left open goes again as itself; what was refused does not. */
+    private static void goesAgain() {
+        Fake fake = keeping();
+        NativeSendFlow flow = drawing(fake, new long[]{1000});
+        flow.submit("one");
+        flow.submit("two");
+        check(fake.sent.size() == 2, "at once with a connection");
+        fake.online = false;
+        fake.outcomes.put(1L, out("unconfirmed", "connection_closed", 0));
+        fake.outcomes.put(2L, out("rejected", null, 5));
+        flow.refresh();
+        List<NativeSendFlow.Waiting> rows = flow.waiting(NOTHING);
+        check(rows.size() >= 1 && rows.get(0).later() && rows.get(0).words.equals("one") && fake.sent.size() == 2,
+                "the unanswered one waits");
+        fake.online = true;
+        flow.refresh();
+        check(fake.sent.size() == 3 && fake.sent.get(2).equals("100|one") && fake.names.get(2).equals(fake.names.get(0)),
+                "and goes again by the ID it had; the refused one does not");
+
+        // The chat turns out to hold it, under its ID: it has arrived.
+        fake = keeping();
+        flow = drawing(fake, new long[]{1000});
+        flow.submit("one");
+        fake.outcomes.put(1L, out("unconfirmed", "timed_out", 0));
+        fake.online = false;
+        flow.refresh();
+        check(flow.waiting(NOTHING).size() == 1 && flow.waiting(only("500")).isEmpty() && !fake.tracked.busy(), "not drawn twice");
+        fake.online = true;
+        flow.refresh();
+        check(fake.sent.size() == 1, "nor sent again");
+        flow.submit("two");
+        check(flow.waiting(only("501")).isEmpty(), "the same while it is on its way");
+        fake.outcomes.put(2L, out("unconfirmed", "timed_out", 0));
+        flow.refresh();
+        check(fake.sent.size() == 2 && flow.confirmed() && !flow.unknown(), "and then no answer is needed");
+
+        // The session itself ended: another connection, whose numbers begin again.
+        fake = keeping();
+        flow = drawing(fake, new long[]{1000});
+        flow.submit("one");
+        fake.connection = 2;
+        fake.live = true;
+        flow.recheck("100");
+        fake.answerCheck();
+        flow.submit("two");
+        check(fake.sent.equals(Arrays.asList("100|one", "100|one")), "the older one first");
+        fake.outcomes.put(2L, out("confirmed", null, 0));
+        flow.refresh();
+        check(java.util.Collections.frequency(fake.sent, "100|one") == 2 && java.util.Collections.frequency(fake.sent, "100|two") == 1
+                && fake.names.get(0).equals(500L) && java.util.Collections.frequency(fake.names, 500L) == 2,
+                "over a new connection too: " + fake.sent + fake.names);
+    }
+
+    /** One that fails with a connection there is not tried for ever, and can then be retried or deleted. */
+    private static void givesUp() {
+        Fake fake = keeping();
+        long[] now = {1000};
+        NativeSendFlow flow = drawing(fake, now);
+        flow.submit("one");
+        fake.outcomes.put(1L, out("not_sent", "transmit_failed", 0));
+        flow.refresh();
+        flow.refresh();
+        check(fake.sent.size() == 1 && flow.nextTry() == 1000, "not at once: the connection is there and no use");
+        for (int i = 0; i < 30; i++) {
+            now[0] += 40_000;
+            for (long id = 1; id < fake.next; id++) fake.outcomes.put(id, out("not_sent", "transmit_failed", 0));
+            flow.refresh();
+        }
+        List<NativeSendFlow.Waiting> rows = flow.waiting(NOTHING);
+        int tried = fake.sent.size();
+        check(tried > 1 && tried <= 8 && rows.size() == 1 && rows.get(0).unsent() && !fake.tracked.busy(),
+                "a bounded number of times: " + tried);
+        check(fake.tracked.texts().size() == 1 && fake.tracked.texts().get(0).failed, "its text is kept");
+        check(flow.canRetry(rows.get(0)) && flow.retry(rows.get(0)) && fake.sent.size() == tried + 1
+                && fake.names.get(tried).equals(500L), "a retry by hand is the same message");
+        fake.online = false;
+        flow.submit("two");
+        rows = flow.waiting(NOTHING);
+        flow.discard(rows.get(rows.size() - 1));
+        fake.online = true;
+        flow.refresh();
+        check(!fake.sent.contains("100|two"), "one that waits can be deleted");
+    }
+
+    /** The app ended meanwhile. */
+    private static void restores() {
+        Fake fake = keeping();
+        NativeSendFlow flow = drawing(fake, new long[]{1000});
+        flow.submit("on its way");
+        fake.online = false;
+        flow.submit("waits");
+        List<NativeSendFlow.Saved> kept = fake.tracked.texts();
+        check(kept.size() == 2 && kept.get(0).id == 500 && kept.get(1).id == 501, "both are kept");
+
+        Fake next = keeping();
+        next.tracked.restore(kept);
+        next.tracked.restore(kept);
+        NativeSendFlow after = new NativeSendFlow(next, null);
+        after.refresh();
+        next.outcomes.put(1L, out("confirmed", null, 0));
+        after.refresh();
+        check(next.sent.equals(Arrays.asList("100|on its way", "100|waits")) && next.names.equals(Arrays.asList(500L, 501L)),
+                "they go once each, in their order, as themselves: " + next.sent + next.names);
+
+        Fake late = keeping();
+        kept.get(0).sentAtMs -= NativeSendFlow.LATER_MS + 1000;
+        late.tracked.restore(kept);
+        new NativeSendFlow(late, null).refresh();
+        check(late.sent.equals(Arrays.asList("100|waits")) && late.tracked.texts().get(0).failed,
+                "what is a day old asks the person first");
+    }
+
+    /** A sender that does not keep messages is as strict as ever. */
+    private static void keepsNothing() {
+        Fake fake = new Fake();
+        NativeSendFlow flow = drawing(fake, new long[]{1000});
+        flow.submit("one");
+        fake.outcomes.put(1L, out("unconfirmed", "connection_closed", 0));
+        flow.refresh();
+        flow.refresh();
+        check(fake.sent.size() == 1 && fake.names.isEmpty() && fake.tracked.texts().isEmpty(), "no second request");
+        fake.online = false;
+        check(!flow.canWrite() && !flow.submit("two"), "and nothing waits");
+    }
+
+    private static void reasons() {
+        for (String reason : new String[]{"not_connected", "upload_failed", "bundle_timed_out"})
+            check(NativeE2eeText.sendGoesAgain("not_sent", reason), reason);
+        check(NativeE2eeText.sendGoesAgain("unconfirmed", null) && !NativeE2eeText.sendGoesAgain("rejected", null)
+                && !NativeE2eeText.sendGoesAgain("confirmed", null) && !NativeE2eeText.sendGoesAgain("not_sent", "too_large")
+                && !NativeE2eeText.sendGoesAgain("not_sent", null), "only what a connection can mend");
+    }
+
+    private static void savedText() {
+        NativeSendFlow.Saved text = new NativeSendFlow.Saved();
+        text.thread = "100"; text.words = "xin chào \"🐦\"\n"; text.reply = "m1"; text.kind = Kind.ENCRYPTED;
+        text.sentAtMs = 7; text.id = -5_000_000_000_000_000_001L; text.heldSize = 2; text.unsure = true;
+        NativeSendFlow.Saved plain = new NativeSendFlow.Saved();
+        plain.thread = "101"; plain.words = "b"; plain.kind = Kind.PLAIN; plain.id = 9;
+        List<NativeSendFlow.Saved> read = SavedSends.decode(SavedSends.encode(Arrays.asList(text, plain)));
+        NativeSendFlow.Saved one = read.get(0);
+        check(read.size() == 2 && one.words.equals(text.words) && one.reply.equals("m1") && one.id == text.id
+                && one.kind == Kind.ENCRYPTED && one.sentAtMs == 7 && one.heldSize == 2 && one.unsure && !one.failed
+                && read.get(1).reply == null, "written and read back");
+        check(SavedSends.encode(new ArrayList<>()).isEmpty() && SavedSends.decode("").isEmpty()
+                && SavedSends.decode("[{\"t\":").isEmpty(), "nothing, or damaged");
+        plain.words = "x".repeat(15_000);
+        check(SavedSends.decode(SavedSends.encode(Arrays.asList(plain, plain, plain))).size() == 1, "bounded");
     }
 
     /** A place goes once, into the open encrypted chat only, with a row until it is saved. */
@@ -542,6 +742,7 @@ public final class NativeSendFlowTest {
     }
 
     public static void main(String[] args) {
+        waits(); goesAgain(); givesUp(); restores(); keepsNothing(); reasons(); savedText();
         largeFiles();
         heldSizeWaits();
         int[] redraws = { 0 };

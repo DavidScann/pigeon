@@ -98,6 +98,18 @@ final class NativeE2eeText {
         }
     }
 
+    /** Whether a message ended this way for want of a connection, so that sending it again as itself may help. */
+    static boolean sendGoesAgain(String state, String reason) {
+        if ("unconfirmed".equals(state)) return true;
+        if (!sendNotSent(state)) return false;
+        switch (reason == null ? "" : reason) {
+            case "not_online": case "not_connected": case "device_lookup_failed": case "device_lookup_timed_out":
+            case "bundle_timed_out": case "connection_closed": case "transmit_failed": case "upload_failed":
+            case "never_left": case "not_sent": return true;
+            default: return false;
+        }
+    }
+
     /**
      * How far one of our saved messages got, in the reference app's words.
      *

@@ -1,7 +1,6 @@
 package org.messengpui.nativeapp;
 
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 
 /**
@@ -125,11 +124,12 @@ final class SendQueue {
 
     /** Goes on where it can. Call it while {@link #busy}. */
     void step() {
-        for (Iterator<Entry> all = under.iterator(); all.hasNext();) {
-            Entry one = all.next();
-            one.flow.refresh();
+        // News of one can put it back among those that wait, which comes back here.
+        for (Entry one : new ArrayList<>(under)) {
+            if (one.request != 0) one.flow.refresh();
+            if (one.request == 0) { under.remove(one); continue; }
             NativeSendFlow.Outcome outcome = one.flow.outcome(one.request);
-            if (!one.flow.live() || outcome != null && NativeE2eeText.sendIsFinal(outcome.state)) all.remove();
+            if (!one.flow.live() || outcome != null && NativeE2eeText.sendIsFinal(outcome.state)) under.remove(one);
         }
         if (world.signingOut()) {
             if (current != null && current.watch != null) current.watch.cancel();

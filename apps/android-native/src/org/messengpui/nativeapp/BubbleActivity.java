@@ -154,7 +154,8 @@ public final class BubbleActivity extends Activity {
         NativeSendFlow.Tracking sends = SENDS.computeIfAbsent(owner + ':' + thread,
                 chat -> new NativeSendFlow.Tracking());
         NativeSendFlow.Sender sender = new NativeSessionSender(settings, owner, inbox, worker,
-                task -> main.post(task), sends);
+                task -> main.post(task), sends)
+                .keeping(now -> LaterSends.changed(owner, now));
         controller = NativeInboxController.forReader(path, owner, new NativeWebInbox.Reader(sender), null);
         follow.from(MessengerSyncState.get());
         boolean resumed = retained != null && controller.restoreState(retained);

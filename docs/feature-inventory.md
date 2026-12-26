@@ -121,6 +121,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Send a GIF file | **yes**: MP4 in encrypted chats | `GifTranscoder.java:27` | live |
 | GIF, sticker or image from the keyboard or clipboard | **yes** | `PictureInput.java` | live |
 | Send a photo or video from the gallery | **yes**: up to 10 at once; photos over 8 MB, and videos over the chat's limit or in another format, are made smaller on the phone | `AttachChoices.java:39`, `VideoMaker.java` | live |
+| Write without a connection, and send again after a lost one | **yes** for texts, photos, videos, files and voice messages: they show "Waiting for network", go in their order over the next connection (texts also after the app was closed, for a day), and keep one ID, so a repeat stands in the chat once; what still fails is tapped to retry or delete. Stickers, reactions, edits, replies from a notification and forwards still need a connection | `NativeSendFlow.java`, `LaterSends.java`, `Client::name_next` | encrypted live (December 26, also with the answers cut off), plain offline only |
 | Send several at once from the composer | **yes**: up to 10, each its own message; they wait above the message box and take its text along | `HeldRow.java`, `SendQueue.java` | live |
 | Photo grid inside the attachment sheet † | **yes** | `RecentMedia.java` | live |
 | HD photo toggle | **yes** for eligible still photos, one by one in the full view. Recipient display is unverified. | `PhotoQuality.java`, `SendPreview.java`, ref “HD quality” | live |

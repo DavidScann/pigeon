@@ -288,6 +288,7 @@ public final class MessengerSyncService extends Service {
             return false;
         }
         hear(started);
+        LaterSends.begin(this, owner);
         return true;
     }
 

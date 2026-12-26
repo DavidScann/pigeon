@@ -315,7 +315,7 @@ final class NativeSendBar {
             bar.addView(micCancel, touch(micCancel, 48));
             mic = tool(RECORD, "Record voice message");
             mic.setVisibility(View.GONE);
-            mic.setOnClickListener(v -> { if (features != null && ready() && flow.canSend()) features.voice(thread, NativeSendBar.this); });
+            mic.setOnClickListener(v -> { if (features != null && ready() && flow.canWrite()) features.voice(thread, NativeSendBar.this); });
             holdable(mic);
             bar.addView(mic, touch(mic, 48));
         }
@@ -368,7 +368,7 @@ final class NativeSendBar {
     private void holdable(TextView button) {
         hold = new HoldToRecord(new HoldToRecord.Recorder() {
             @Override public boolean start() {
-                if (!ready() || !flow.canSend() || flow.generation() != pressedIn) return false;
+                if (!ready() || !flow.canWrite() || flow.generation() != pressedIn) return false;
                 heldFor = "0:00";
                 if (!features.voiceHold(thread, NativeSendBar.this)) return false;
                 button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
@@ -473,7 +473,7 @@ final class NativeSendBar {
 
     /** Whether Send is now the quick reaction of a plain chat that can take it. */
     private boolean sizes() {
-        return ready() && flow.kind() == NativeSendFlow.Kind.PLAIN && flow.canSend() && !recording && !choosing
+        return ready() && flow.kind() == NativeSendFlow.Kind.PLAIN && flow.canWrite() && !recording && !choosing
                 && !editing() && !carrying() && quote == null && input.getText().length() == 0;
     }
 
@@ -611,11 +611,11 @@ final class NativeSendBar {
         boolean folded = folded(), mode = editing();
         attach.setVisibility(flow.visible() && !mode ? View.VISIBLE : View.GONE);
         // Only where a file could be sent now.
-        boolean direct = flow.visible() && ready() && flow.canSend() && !mode && !recording && !panelOpen()
+        boolean direct = flow.visible() && ready() && flow.canWrite() && !mode && !recording && !panelOpen()
                 && !folded && roomy();
         for (TextView key : new TextView[]{camera, gallery}) key.setVisibility(direct ? View.VISIBLE : View.GONE);
         attach.setContentDescription(folded ? "More options" : ATTACH);
-        boolean enabled = folded || ready() && flow.canSend();
+        boolean enabled = folded || ready() && flow.canWrite();
         attach.setEnabled(enabled);
         attach.setTextColor(enabled ? accent : quiet());
         emojis.setContentDescription(panelOpen() ? "Show keyboard" : "Insert emoji");
@@ -709,7 +709,7 @@ final class NativeSendBar {
         if (linkRow != null) linkRow.leave.setTextColor(color);
         if (attach != null) for (TextView key : new TextView[]{attach, camera, gallery, emojis}) key.setTextColor(color);
         if (mic != null) { mic.setTextColor(color); micCancel.setTextColor(color); }
-        send.setTextColor(ready() && flow.canSend() ? color : quiet());
+        send.setTextColor(ready() && flow.canWrite() ? color : quiet());
         styleComposer();
     }
 
@@ -747,7 +747,7 @@ final class NativeSendBar {
     /** The mic shows while the box is empty or a recording is in flight. */
     private void refreshMic() {
         if (mic == null) return;
-        mic.setVisibility(flow.visible() && (recording || ready() && flow.canSend() && !editing() && !carrying() && input.getText().length() == 0)
+        mic.setVisibility(flow.visible() && (recording || ready() && flow.canWrite() && !editing() && !carrying() && input.getText().length() == 0)
                 ? View.VISIBLE : View.GONE);
     }
 
@@ -759,7 +759,7 @@ final class NativeSendBar {
     boolean encrypted() { return flow.kind() == NativeSendFlow.Kind.ENCRYPTED; }
 
     boolean acceptsFile(String target, long opened) {
-        return ready() && generation() == opened && !editing() && !recording && flow.canReact(target);
+        return ready() && generation() == opened && !editing() && !recording && flow.canWrite(target);
     }
 
     /**
@@ -1266,7 +1266,8 @@ final class NativeSendBar {
     }
 
     String notice() {
-        if (!flow.online()) return (encrypted() ? "End-to-end encrypted" : "No end-to-end encryption") + " · Sending unavailable";
+        if (!flow.online()) return flow.canWrite() ? NativeInboxAdapter.LATER
+                : (encrypted() ? "End-to-end encrypted" : "No end-to-end encryption") + " · Sending unavailable";
         return encrypted() ? ENCRYPTED_NOTICE : "";
     }
 
@@ -1374,13 +1375,13 @@ final class NativeSendBar {
     void refresh() {
         flow.expireTyping(System.nanoTime() / 1_000_000L);
         flow.refresh();
-        if (thread != null && flow.needsCheck(thread)) {
-            if (recording && features != null) features.voiceDiscard();
+        // A recording goes on over a lost connection, and is sent with the next.
+        if (thread != null && flow.needsCheck(thread) && !recording) {
             flow.recheck(thread);
         } else if (online != flow.online() || loaded && !slot.current() && input.isEnabled()) {
             if (!flow.online()) {
                 flow.pauseTyping();
-                if (recording && features != null) features.voiceDiscard();
+                if (recording && features != null && !flow.canWrite()) features.voiceDiscard();
             }
             render();
         }
@@ -1409,8 +1410,7 @@ final class NativeSendBar {
     private void press(int size) {
         // What was held is what goes: a chat or a symbol that changed meanwhile sends nothing.
         if (size > 0 && (!sizes() || flow.generation() != sizedIn || !quickEmoji.equals(sizedEmoji))) return;
-        long connection = flow.connection();
-        if (!ready() || connection == 0 || recording || choosing) return;
+        if (!ready() || recording || choosing || !(editing() ? flow.canSend() : flow.canWrite())) return;
         String text = input.getText().toString();
         if (editTarget != null) {
             // An edit needs text; an empty box saves nothing. One press, one request, never repeated.
@@ -1508,7 +1508,7 @@ final class NativeSendBar {
         if (!flow.sending() && (loaded || !visible)) submittedQuotes.clear();
         if (!ready() || !visible || editing()) hideSuggestions();
         showLine();
-        boolean enabled = ready() && flow.canSend();
+        boolean enabled = ready() && (editing() ? flow.canSend() : flow.canWrite());
         input.setEnabled(ready());
         if (emojis != null) emojis.setEnabled(ready());
         if (!visible) closePanel();
