@@ -11,7 +11,7 @@
 use super::*;
 use crate::e2ee_connector::{E2eeSend, Linked, NoteReply};
 use messenger_e2ee::media::Upload;
-use messenger_protocol::{e2ee_message::Share, web_session::{catalog::Query, stories::{self, Answer, Audience, Card, Person}}};
+use messenger_protocol::{e2ee_message::Share, web_session::{catalog::Query, stories::{self, Answer, Audience, Card, Person, Story}}};
 use zeroize::Zeroizing;
 use std::{collections::HashMap, time::{Duration, Instant}};
 
@@ -45,6 +45,8 @@ pub(super) struct Memory {
     tray: Option<(Instant, Option<Vec<Person>>)>,
     /// The account itself, with its own bucket.
     own: Option<Person>,
+    /// Its note, which its bucket does not list.
+    own_note: Option<Story>,
     /// By story ID.
     files: HashMap<String, Kept>,
 }
@@ -63,17 +65,23 @@ impl Shared {
         lines
     }
 
-    /// The account itself, as a line of the tray. One request.
+    /// The account itself, as a line of the tray. Two requests.
     pub(super) fn story_own(&self) -> Option<String> {
         let (_, account) = self.inbox.get()?;
         let own = stories::parse_own(&self.ask(&stories::own(account))?, account)?;
-        let line = people(std::slice::from_ref(&own)).pop();
-        lock(&self.stories).own = Some(own);
-        line
+        // Without an answer about the note the row keeps the one it had.
+        let note = self.ask(&stories::note_audience()).and_then(|body| stories::parse_own_note(&body));
+        let mut memory = lock(&self.stories);
+        if let Some(note) = note { memory.own_note = note; }
+        let mut line = own.clone();
+        line.up |= memory.own_note.is_some();
+        memory.own = Some(own);
+        people(&[line]).pop()
     }
 
     /// The cards of up to five people of the tray, or of the account itself, a card a line: person,
-    /// story, seconds, seen, whether it takes an answer, kind, then the title and artist of a note's song, then its text.
+    /// story, seconds, seen, whether it takes an answer, kind, then the title and artist of a
+    /// note's song and where it starts in milliseconds, empty without a recording, then the note's text.
     pub(super) fn story_cards(&self, asked: &[&str]) -> Option<Vec<String>> {
         let owners: HashMap<String, String> = {
             let memory = lock(&self.stories);
@@ -81,9 +89,26 @@ impl Shared {
             tray.iter().chain(&memory.own).filter(|p| p.up && asked.contains(&p.id.as_str()))
                 .map(|p| (p.bucket.clone(), p.id.clone())).collect()
         };
-        let query = stories::buckets(&owners.keys().cloned().collect::<Vec<_>>())?;
-        let found = stories::parse_buckets(&self.ask(&query)?)?;
+        let own = {
+            let memory = lock(&self.stories);
+            memory.own.as_ref().filter(|p| asked.contains(&p.id.as_str())).and_then(|p| Some((p.clone(), memory.own_note.clone()?)))
+        };
+        let mut found = if owners.is_empty() && own.is_some() { Vec::new() } else {
+            let query = stories::buckets(&owners.keys().cloned().collect::<Vec<_>>())?;
+            stories::parse_buckets(&self.ask(&query)?)?
+        };
         if self.stop.load(Ordering::Acquire) { return None; }
+        let mut owners = owners;
+        if let Some((person, note)) = own {
+            owners.insert(person.bucket.clone(), person.id);
+            match found.iter_mut().find(|(bucket, _)| *bucket == person.bucket) {
+                Some((_, cards)) => {
+                    cards.retain(|card| !matches!(card.card, Card::Note { .. }));
+                    cards.insert(0, note);
+                }
+                None => found.push((person.bucket, vec![note])),
+            }
+        }
         let mut memory = lock(&self.stories);
         if memory.files.len() > MAX_FILES { memory.files.clear(); }
         let mut lines = Vec::new();
@@ -91,10 +116,15 @@ impl Shared {
             let Some(owner) = owners.get(&bucket) else { continue };
             for story in cards {
                 let mut kept = Kept { owner: owner.clone(), bucket: bucket.clone(), file: None, still: None, answer: story.answer, note: None };
+                let mut from = String::new();
                 let (kind, title, artist, text) = match story.card {
-                    Card::Note { text, song, number } => {
+                    Card::Note { text, song, sound, number } => {
                         let (title, artist) = song.unwrap_or_default();
                         kept.note = Some(number);
+                        if let Some(sound) = sound {
+                            from = sound.from_ms.to_string();
+                            kept.file = Some(sound.address);
+                        }
                         ("note", title, artist, text)
                     }
                     Card::Photo { address } => { kept.file = Some(address); ("photo", String::new(), String::new(), String::new()) }
@@ -104,7 +134,7 @@ impl Shared {
                         ("video", String::new(), String::new(), String::new())
                     }
                 };
-                lines.push(format!("{owner}\t{}\t{}\t{}\t{}\t{kind}\t{title}\t{artist}\t{text}", story.id, story.at,
+                lines.push(format!("{owner}\t{}\t{}\t{}\t{}\t{kind}\t{title}\t{artist}\t{from}\t{text}", story.id, story.at,
                     u8::from(story.seen), u8::from(kept.answer.is_some())));
                 memory.files.insert(story.id, kept);
             }
@@ -112,11 +142,16 @@ impl Shared {
         Some(lines)
     }
 
-    /// The photo or video of a listed story, or the still of a video. One download.
+    /// The photo or video of a listed story, the still of a video, or the song of a note, which is kept. One download.
     fn story_file(&self, story: &str, still: bool) -> Option<Vec<u8>> {
         let address = {
             let memory = lock(&self.stories);
             let kept = memory.files.get(story)?;
+            if kept.note.is_some() {
+                let song = kept.file.clone()?;
+                drop(memory);
+                return messenger_e2ee::media::plain_attachment(&song);
+            }
             if still { kept.still.clone() } else { kept.file.clone() }?
         };
         messenger_e2ee::media::story_file(&address)
@@ -441,7 +476,7 @@ mod tests {
                 {"node": {"id": "YQ==", "creation_time": 7, "story_overlays": [{"msgr_user_rich_status": {"description": "hi", "note_type": "TEXT_NOTE"}}]}},
                 {"node": {"id": "Yg==", "creation_time": 8, "story_overlays": [], "attachments": [{"media": {"__typename": "Photo", "image": {"uri": "https://example.invalid/x"}}}]}}]}},
                 {"id": "77", "unified_stories_with_notes": {"edges": []}}]}));
-            assert_eq!(shared.story_cards(&["1", "2"]).unwrap(), ["1\tYQ==\t7\t0\t0\tnote\t\t\thi", "1\tYg==\t8\t0\t0\tphoto\t\t\t"]);
+            assert_eq!(shared.story_cards(&["1", "2"]).unwrap(), ["1\tYQ==\t7\t0\t0\tnote\t\t\t\thi", "1\tYg==\t8\t0\t0\tphoto\t\t\t\t"]);
             assert!(shared.story_file("YQ==", false).is_none() && shared.story_file("Yg==", false).is_none(), "no picture, and no strange host");
             // Not live, not shared: its owner is told nothing.
             assert!(!shared.story_seen("Yg=="));

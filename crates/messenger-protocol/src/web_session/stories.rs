@@ -48,7 +48,7 @@ pub struct Person {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Card {
     /// `song` is a title and an artist.
-    Note { text: String, song: Option<(String, String)>, number: String },
+    Note { text: String, song: Option<(String, String)>, sound: Option<Sound>, number: String },
     Photo { address: String },
     Video { address: String, still: String },
 }
@@ -74,6 +74,13 @@ pub struct Answer {
     pub link: String,
     /// The note as an encrypted answer quotes it, empty for a story.
     pub quoted: String,
+}
+
+/// The recording of a note's song, whole, and where in it the note starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sound {
+    pub address: String,
+    pub from_ms: u32,
 }
 
 /// Who gets to see a note.
@@ -178,6 +185,19 @@ pub fn parse_note_audience(body: &[u8]) -> Option<Audience> {
     // Only an answer about somebody signed in counts.
     data.0.pointer("/viewer/actor/id")?.as_str()?;
     Audience::from_code(data.0.get("xfb_fetch_default_note_audience_setting")?.as_str()?)
+}
+
+/// The account's own note, which stands in the answer to [`note_audience`] and not among its cards. The outer
+/// `None` is no answer, the inner one no note.
+pub fn parse_own_note(body: &[u8]) -> Option<Option<Story>> {
+    let data = data(body)?;
+    let actor = data.0.pointer("/viewer/actor")?;
+    actor.get("id")?.as_str()?;
+    Some(actor.get("msgr_user_rich_status").filter(|note| note.is_object()).and_then(|note| {
+        let number = Some(note_number(note)).filter(|number| !number.is_empty())?;
+        let ends = note.get("expiration_time").and_then(Value::as_i64).unwrap_or(0);
+        Some(Story { id: format!("note-{number}"), at: (ends - i64::from(NOTE_LASTS)).max(0), seen: true, card: words(note)?, answer: None })
+    }))
 }
 
 /// Whom the account's stories go to.
@@ -342,10 +362,15 @@ fn words(note: &Value) -> Option<Card> {
         let part = |name: &str| song.get(name)?.get("text")?.as_str().and_then(line);
         Some((part("title")?, part("display_artist").unwrap_or_default()))
     });
+    let sound = song.as_ref().and_then(|_| {
+        let address = note.pointer("/music_metadata/license_music/0/audio_asset/progressive_download/0/url")?.as_str()?;
+        let from_ms = note.pointer("/music_metadata/start_time_ms").and_then(Value::as_u64).and_then(|ms| u32::try_from(ms).ok()).unwrap_or(0);
+        (address.starts_with("https://") && address.len() <= 8_192).then(|| Sound { address: address.to_owned(), from_ms })
+    });
     // A note of music alone repeats the song in its text.
     let alone = note.get("note_type").and_then(Value::as_str) == Some("MUSIC_NOTE_MUSIC_ONLY") && song.is_some();
     let text = note.get("description").and_then(Value::as_str).filter(|_| !alone).and_then(line).unwrap_or_default();
-    (!text.is_empty() || song.is_some()).then(|| Card::Note { text, song, number: note_number(note) })
+    (!text.is_empty() || song.is_some()).then(|| Card::Note { text, song, sound, number: note_number(note) })
 }
 
 fn picture(media: &Value) -> Option<Card> {
@@ -430,6 +455,8 @@ mod tests {
                 "permalink_info": {"uri": "https://www.facebook.com/s"}},
             "story_overlays": [{"__typename": "StoryOverlayText"}, overlay], "attachments": [{"media": media}]}});
         let song = json!({"license_music": [{"title": {"text": "Song"}, "display_artist": {"text": "Singer"}}]});
+        let heard = json!({"start_time_ms": 40_000, "license_music": [{"title": {"text": "Song"}, "display_artist": {"text": "Singer"},
+            "audio_asset": {"progressive_download": [{"url": "https://a.fbcdn.net/song.mp4"}]}}]});
         let photo = json!({"__typename": "Photo", "image": {"uri": "https://a.fbcdn.net/i"}});
         let video = json!({"__typename": "Video", "preferred_thumbnail": {"image": {"uri": "https://a.fbcdn.net/s"}},
             "videoDeliveryResponseFragment": {"videoDeliveryResponseResult": {"progressive_urls": [
@@ -442,7 +469,7 @@ mod tests {
             "unified_stories_with_notes": {"edges": [
                 node("YQ==", note("hello", "TEXT_NOTE", Value::Null), photo.clone()),
                 node("Yg==", note("🎵 Song · Singer", "MUSIC_NOTE_MUSIC_ONLY", song.clone()), photo.clone()),
-                node("Yw==", note("my words", "MUSIC_NOTE_WITH_TEXT", song), photo.clone()),
+                node("Yw==", note("my words", "MUSIC_NOTE_WITH_TEXT", heard), photo.clone()),
                 node("ZA==", json!({}), photo), node("ZQ==", json!({}), video),
                 node("Zg==", json!({}), json!({"__typename": "Unknown"}))]}},
             {"__typename": "User", "id": "9"}, null]}))).unwrap();
@@ -450,9 +477,10 @@ mod tests {
         let cards = &found[0].1;
         assert_eq!(cards.iter().map(|c| c.seen).collect::<Vec<_>>(), [false, true, false, false, false]);
         let song = Some(("Song".to_owned(), "Singer".to_owned()));
-        assert_eq!(cards[0].card, Card::Note { text: "hello".into(), song: None, number: "77".into() });
-        assert_eq!(cards[1].card, Card::Note { text: String::new(), song: song.clone(), number: "77".into() });
-        assert_eq!(cards[2].card, Card::Note { text: "my words".into(), song, number: "77".into() });
+        assert_eq!(cards[0].card, Card::Note { text: "hello".into(), song: None, sound: None, number: "77".into() });
+        assert_eq!(cards[1].card, Card::Note { text: String::new(), song: song.clone(), sound: None, number: "77".into() });
+        assert_eq!(cards[2].card, Card::Note { text: "my words".into(), song,
+            sound: Some(Sound { address: "https://a.fbcdn.net/song.mp4".into(), from_ms: 40_000 }), number: "77".into() });
         assert_eq!(cards.iter().map(|c| c.answer.as_ref().map(|a| a.quoted.as_str())).collect::<Vec<_>>(),
             [Some("hello"), Some("\u{1f3b5} Song\nSinger"), Some("\u{1f3b5} Song\nSinger\nmy words"), Some(""), Some("")]);
         let answer = cards[3].answer.as_ref().unwrap();
@@ -517,6 +545,12 @@ mod tests {
         assert!(parse_own(&mine(json!([{}])), "1").unwrap().up && parse_own(&mine(json!([])), "2").is_none());
         let note = |code: &str| parse_note_audience(&body(json!({"viewer": {"actor": {"id": "1"}}, "xfb_fetch_default_note_audience_setting": code})));
         assert_eq!((note("FRIENDS"), note("NEW")), (Some(Audience::Friends), None));
+        let own = |note: Value| parse_own_note(&body(json!({"viewer": {"actor": {"id": "1", "msgr_user_rich_status": note}}})));
+        assert_eq!(own(Value::Null), Some(None));
+        assert_eq!(own(json!({"id": "77", "description": "hi", "note_type": "TEXT_NOTE", "expiration_time": 86_500})), Some(Some(Story {
+            id: "note-77".into(), at: 100, seen: true, answer: None,
+            card: Card::Note { text: "hi".into(), song: None, sound: None, number: "77".into() } })));
+        assert_eq!(parse_own_note(&body(json!({"viewer": {}}))), None);
         let story = |mode: &str| parse_story_audience(&body(json!({"viewer": {"unified_stories_setting": {"audience_mode": mode},
             "stories_data": {"audience_mode_list": [{"unified_stories_audience_mode": "FRIENDS", "header": "Friends", "description": "Only them"}]}}})));
         assert_eq!((story("FRIENDS"), story("CUSTOM")), (Some(("Friends".into(), "Only them".into())), None));

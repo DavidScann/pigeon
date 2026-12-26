@@ -69,7 +69,9 @@ final class NativeInboxView {
     interface Features {
         /** Everyone named for the row of notes and stories, or null while that row is off. */
         default List<Stories.Person> stories() { return null; }
-        /** Opens what a person of the row has up, or their chat. */
+        /** Opens the note of a person of the row; the own one can be written there. */
+        default void openNote(Stories.Person person, java.util.function.Consumer<String> message) {}
+        /** Opens the stories of a person of the row, else their note, else their chat. */
         default void openStory(Stories.Person person, List<Stories.Person> row, java.util.function.Consumer<String> message) {
             message.accept(person.id);
         }
@@ -689,6 +691,10 @@ final class NativeInboxView {
                 if (!current() || displayed.screen != Screen.THREADS) return;
                 hideKeyboard();
                 features.openStory(person, storyPeople, this::openPerson);
+            }, person -> {
+                if (!current() || displayed.screen != Screen.THREADS) return;
+                hideKeyboard();
+                features.openNote(person, this::openPerson);
             }, features::avatar);
             searching.addView(storyRow.view, new LinearLayout.LayoutParams(-1, -2));
         }

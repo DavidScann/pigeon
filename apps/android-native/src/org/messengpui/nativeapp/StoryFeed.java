@@ -56,15 +56,24 @@ final class StoryFeed {
     private long session, dueAt;
     private boolean loading, disposed;
     private StoryScreen showing;
+    /** What the account had up before a change that is on its way. */
+    private List<Stories.Card> before;
+    private NoteSheet sheet;
+    private final Palette palette;
+    /** What the person puts up or takes down does not wait behind the pictures and cards of the row. */
+    private final ExecutorService changes = Executors.newSingleThreadExecutor();
     private final StoryCompose compose;
 
     StoryFeed(Activity activity, Palette palette, Host host) {
         this.activity = activity;
         this.host = host;
-        compose = new StoryCompose(activity, palette, this::run, new StoryCompose.Host() {
+        this.palette = palette;
+        compose = new StoryCompose(activity, palette, this::change, new StoryCompose.Host() {
             @Override public long handle() { return host.handle(); }
             @Override public void note(String text) { host.note(text); }
             @Override public void changed() { again(); }
+            @Override public void sent(String text) { mine(text); }
+            @Override public void failed() { undo(); }
         });
     }
 
@@ -216,7 +225,7 @@ final class StoryFeed {
 
     /** Opens what this person has up, going on to the others of the row, or else their chat. */
     void open(Stories.Person person, List<Stories.Person> row, Consumer<String> message) {
-        if (disposed || showing != null || compose.showing()) return;
+        if (busy()) return;
         if (person.own) {
             own(person);
             return;
@@ -232,15 +241,80 @@ final class StoryFeed {
         }
         List<Stories.Person> viewable = Stories.viewable(row);
         if (!viewable.contains(person)) {
-            message(person, message);
+            if (person.noteCard() != null) openNote(person, message);
+            else message(person, message);
             return;
         }
         view(viewable, person, message);
     }
 
+    private boolean busy() { return disposed || showing != null || sheet != null || compose.showing(); }
+
+    /** Opens the note of this person; without one of their own the account writes it. */
+    void openNote(Stories.Person person, Consumer<String> message) {
+        if (busy()) return;
+        if (person.noteCard() == null) {
+            if (!person.own) return;
+            if (host.sending()) compose.write();
+            else host.note("Turn on Allow sending in Settings first.");
+            return;
+        }
+        sheet = NoteSheet.show(activity, palette, person, this::run, new NoteSheet.Host() {
+            @Override public long handle() { return host.handle(); }
+            @Override public void face(TextView view, String id) { host.face(view, id); }
+            @Override public boolean sending() { return host.sending(); }
+            @Override public void note(String text) { host.note(text); }
+            @Override public void message(Stories.Person to) { StoryFeed.this.message(to, message); }
+            @Override public void answered(Stories.Card note) {
+                note.answered = true;
+                Set<String> all = new HashSet<>(StoryFeed.this.answered());
+                all.add(note.id);
+                preferences(activity).edit().putStringSet(ANSWERED, all).apply();
+                if (!disposed) host.changed();
+            }
+            @Override public void write() { compose.write(); }
+            @Override public void delete(Stories.Card note) { remove(note); }
+        }, () -> {
+            sheet = null;
+            if (!disposed) host.changed();
+        });
+    }
+
+    /** The own note as it will be, in the row from the tap on. What the server has replaces it. */
+    private void mine(String text) {
+        for (Stories.Person person : people) {
+            if (!person.own) continue;
+            List<Stories.Card> cards = new ArrayList<>(person.stories());
+            if (text != null) cards.add(0, new Stories.Card("", System.currentTimeMillis() / 1000, true, false, "note", "", "", -1, text));
+            before = person.cards;
+            person.cards = cards;
+            host.changed();
+        }
+    }
+
+    private void undo() {
+        for (Stories.Person person : people) if (person.own) person.cards = before;
+        if (!disposed) host.changed();
+    }
+
+    private void remove(Stories.Card note) {
+        long handle = host.handle();
+        mine(null);
+        change(() -> {
+            int done = StoryCompose.made(() -> NativeStories.deleteNative(handle, note.id));
+            activity.runOnUiThread(() -> {
+                if (disposed) return;
+                if (done == NativeStories.NOT_DONE) undo();
+                host.note(done == NativeStories.DONE ? "Your note was deleted." : done == NativeStories.NOT_DONE ? "Couldn’t delete it"
+                        : "Couldn’t confirm that it was deleted");
+                again();
+            });
+        });
+    }
+
     /** The account's own: see it, or put something up. */
     private void own(Stories.Person person) {
-        boolean some = person.cards != null && !person.cards.isEmpty();
+        boolean some = person.hasStory();
         if (!host.sending()) {
             if (some) view(Collections.singletonList(person), person, null);
             else host.note("Turn on Allow sending in Settings first.");
@@ -265,13 +339,6 @@ final class StoryFeed {
             @Override public boolean sending() { return host.sending(); }
             @Override public void note(String text) { host.note(text); }
             @Override public void removed() { again(); }
-            @Override public void answered(Stories.Card note) {
-                note.answered = true;
-                Set<String> all = new HashSet<>(StoryFeed.this.answered());
-                all.add(note.id);
-                preferences(activity).edit().putStringSet(ANSWERED, all).apply();
-                if (!disposed) host.changed();
-            }
             @Override public long handle() { return host.handle(); }
             @Override public void face(TextView view, String id) { host.face(view, id); }
             @Override public void message(Stories.Person to) { StoryFeed.this.message(to, message); }
@@ -296,12 +363,21 @@ final class StoryFeed {
         catch (RejectedExecutionException closed) { /* The screen has gone. */ }
     }
 
-    void pause() { if (showing != null) showing.dismiss(); }
+    private void change(Runnable work) {
+        try { changes.execute(work); }
+        catch (RejectedExecutionException closed) { /* The screen has gone. */ }
+    }
+
+    void pause() {
+        if (showing != null) showing.dismiss();
+        if (sheet != null) sheet.dismiss();
+    }
 
     void dispose() {
         disposed = true;
         pause();
         compose.dismiss();
         workers.shutdown();
+        changes.shutdown();
     }
 }

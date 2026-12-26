@@ -31,8 +31,8 @@ public final class StoriesTest {
     /** What moves someone in the row. */
     private static void order() {
         List<Stories.Person> all = Stories.people(new String[] {"1\tA\t1\t1", "2\tB\t1\t1", "3\tC\t1\t1", "4\tD\t0\t1"});
-        Stories.fill(all.subList(0, 3), new String[] {"1\ta\t0\t1\t0\tphoto\t\t\t", "2\tb\t0\t1\t0\tphoto\t\t\t",
-                "3\tc\t0\t0\t1\tnote\t\t\thi"}, Collections.emptySet());
+        Stories.fill(all.subList(0, 3), new String[] {"1\ta\t0\t1\t0\tphoto\t\t\t\t", "2\tb\t0\t1\t0\tphoto\t\t\t\t",
+                "3\tc\t0\t0\t1\tnote\t\t\t\thi"}, Collections.emptySet());
         Map<String, Integer> minutes = new HashMap<>();
         long day = 86_400;
         check(order(all, minutes, 0).equals("CAB"), "a new note goes first");
@@ -55,18 +55,19 @@ public final class StoriesTest {
     public static void main(String[] args) {
         check(Stories.people(null) == null, "no answer is not an empty one");
         List<Stories.Person> all = Stories.people(new String[] {"1\tAn\t1\t0", "bad", "2\tBo\t0\t0", "3\tCy\t1\t1", "4\tDi\t1\t0"});
-        check(all.size() == 4 && all.get(0).ring() && !all.get(1).ring() && all.get(2).seen(), "as the tray says, before the cards");
+        check(all.size() == 4 && all.get(0).ring() && !all.get(1).ring() && !all.get(2).unseenStory(), "as the tray says, before the cards");
 
         List<List<Stories.Person>> groups = Stories.groups(all);
         check(groups.size() == 1 && groups.get(0).size() == 3, "only those with something up are asked about");
         Stories.fill(groups.get(0), new String[] {
-                "1\ta\t10\t1\t0\tnote\tSong\tBand\t", "1\tb\t11\t0\t1\tphoto\t\t\t", "1\tc\tnever\t0\t0\tphoto\t\t\t",
-                "3\td\t12\t0\t0\tnote\tSong\t\thello\tthere", "9\te\t13\t0\t0\tnote\t\t\tnobody"}, new HashSet<>(Collections.singleton("d")));
+                "1\ta\t10\t1\t0\tnote\tSong\tBand\t40000\t", "1\tb\t11\t0\t1\tphoto\t\t\t\t", "1\tc\tnever\t0\t0\tphoto\t\t\t\t",
+                "3\td\t12\t0\t0\tnote\tSong\t\t\thello\tthere", "9\te\t13\t0\t0\tnote\t\t\t\tnobody"}, new HashSet<>(Collections.singleton("d")));
         Stories.Person an = all.get(0), cy = all.get(2), di = all.get(3);
-        check(an.cards.size() == 2 && an.note().equals("♪ Song · Band") && an.hasStory() && an.ring() && !an.seen(), "a song and a photo");
+        check(an.cards.size() == 2 && an.note().equals("♪ Song · Band") && an.hasStory() && an.ring() && an.unseenStory(), "a song and a photo");
+        check(an.cards.get(0).from == 40_000 && an.cards.get(1).from == -1, "where the song starts");
         check(!an.cards.get(0).answer && an.cards.get(1).answer, "what takes an answer");
-        check(an.start() == 1, "it starts at the first not seen");
-        check(cy.note().equals("hello\tthere") && cy.seen() && !cy.ring() && cy.start() == 0, "a note opened here has no ring");
+        check(an.start() == 0 && an.stories().equals(an.cards.subList(1, 2)), "the viewer has no notes");
+        check(cy.note().equals("hello\tthere") && cy.cards.get(0).seen && !cy.ring() && cy.start() == 0, "a note has no ring");
         check(di.cards.isEmpty(), "asked about, with nothing left");
         Stories.fill(Collections.singletonList(an), null, Collections.emptySet());
         check(an.cards.size() == 2, "a failure keeps what was there");
@@ -81,7 +82,7 @@ public final class StoriesTest {
         StringBuilder names = new StringBuilder();
         for (Stories.Person person : row) names.append(person.name).append(' ');
         check(names.toString().equals("An Bo Cy Ed "), "close and active, or close with a new note and story: " + names);
-        check(Stories.viewable(row).equals(Arrays.asList(an, cy)), "the viewer goes through those with cards");
+        check(Stories.viewable(row).equals(Collections.singletonList(an)), "the viewer goes through those with a story");
 
         order();
 
@@ -108,7 +109,7 @@ public final class StoriesTest {
         row = Stories.row(all, active, minutes, 100);
         check(row.size() == 3 && row.get(0) == me && row.get(1) == an, "the own one first");
         me.cards = an.cards;
-        check(Stories.viewable(row).equals(Arrays.asList(an, cy)), "and by itself");
+        check(Stories.viewable(row).equals(Collections.singletonList(an)), "and by itself");
         check(Stories.audience("CONTACTS").equals("Friends and connections") && Stories.audience("CUSTOM").equals("Custom"), "audiences");
 
         check(place(1_080, 1_920).equals("0 0 1080 1920"), "a page as it is");

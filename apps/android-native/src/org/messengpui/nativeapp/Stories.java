@@ -32,8 +32,10 @@ final class Stories {
         boolean answered;
         /** Whether its owner takes an answer. */
         final boolean answer;
+        /** Where in its recording a note's song starts, in milliseconds, or -1 when it cannot be played. */
+        final int from;
 
-        Card(String id, long at, boolean seen, boolean answer, String kind, String title, String artist, String text) {
+        Card(String id, long at, boolean seen, boolean answer, String kind, String title, String artist, int from, String text) {
             this.id = id;
             this.at = at;
             this.seen = seen;
@@ -41,6 +43,7 @@ final class Stories {
             this.kind = kind;
             this.title = title;
             this.artist = artist;
+            this.from = from;
             this.text = text;
         }
 
@@ -99,20 +102,22 @@ final class Stories {
             return false;
         }
 
-        boolean seen() {
-            if (cards == null) return seenFirst;
-            for (Card card : cards) if (!card.seen) return false;
-            return true;
+        /** The cards without the note, which has a sheet of its own. */
+        List<Card> stories() {
+            List<Card> found = new ArrayList<>();
+            if (cards != null) for (Card card : cards) if (!card.note()) found.add(card);
+            return found;
         }
 
-        /** Where the viewer starts: the first one not seen, else the first. */
+        /** Where the viewer starts in {@link #stories}: the first one not seen, else the first. */
         int start() {
-            if (cards != null) for (int i = 0; i < cards.size(); i++) if (!cards.get(i).seen) return i;
+            List<Card> stories = stories();
+            for (int i = 0; i < stories.size(); i++) if (!stories.get(i).seen) return i;
             return 0;
         }
 
-        /** A ring says there is a story, or a note not opened yet. */
-        boolean ring() { return up && (cards == null || hasStory() || !seen()); }
+        /** A ring says there is a story. */
+        boolean ring() { return cards == null ? up : hasStory(); }
     }
 
     private Stories() {}
@@ -138,11 +143,11 @@ final class Stories {
         Map<String, List<Card>> cards = new LinkedHashMap<>();
         for (Person person : asked) cards.put(person.id, new ArrayList<>());
         for (String line : lines) {
-            String[] part = line.split("\t", 9);
-            List<Card> own = part.length == 9 ? cards.get(part[0]) : null;
+            String[] part = line.split("\t", 10);
+            List<Card> own = part.length == 10 ? cards.get(part[0]) : null;
             if (own == null) continue;
             try { own.add(new Card(part[1], Long.parseLong(part[2]), part[3].equals("1") || opened.contains(part[1]), part[4].equals("1"),
-                    part[5], part[6], part[7], part[8])); }
+                    part[5], part[6], part[7], part[8].isEmpty() ? -1 : Integer.parseInt(part[8]), part[9])); }
             catch (NumberFormatException unreadable) { /* Left out. */ }
         }
         for (Person person : asked) person.cards = cards.get(person.id);
@@ -218,13 +223,13 @@ final class Stories {
     /** Those of the row the viewer goes through, which has the own ones by themselves. */
     static List<Person> viewable(List<Person> row) {
         List<Person> found = new ArrayList<>();
-        for (Person person : row) if (!person.own && person.cards != null && !person.cards.isEmpty()) found.add(person);
+        for (Person person : row) if (!person.own && person.hasStory()) found.add(person);
         return found;
     }
 
     /** What makes a row look different, to draw it again only then. */
     static List<Object> look(Person person) {
-        return Arrays.asList(person.id, person.name, person.note(), person.ring(), person.seen(), person.minutes, person.own);
+        return Arrays.asList(person.id, person.name, person.note(), person.ring(), person.unseenStory(), person.minutes, person.own);
     }
 
     /** An audience of a note as Messenger names it. */

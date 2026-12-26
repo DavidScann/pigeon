@@ -39,6 +39,10 @@ final class StoryCompose {
         void note(String text);
         /** Something was put up, or may have been. */
         void changed();
+        /** This note is on its way. */
+        void sent(String text);
+        /** It did not go. */
+        void failed();
     }
 
     private final Activity activity;
@@ -46,6 +50,8 @@ final class StoryCompose {
     private final Executor worker;
     private final Host host;
     private Dialog open;
+    /** Whom a note went to by itself when it was last asked. Asked again each time, and shown before it is used. */
+    private String usual;
 
     StoryCompose(Activity activity, Palette palette, Executor worker, Host host) {
         this.activity = activity;
@@ -112,7 +118,10 @@ final class StoryCompose {
         return button;
     }
 
-    private void write() {
+    void write() { write(""); }
+
+    /** {@code words} are ones that did not go. */
+    private void write(String words) {
         LinearLayout sheet = new LinearLayout(activity);
         sheet.setOrientation(LinearLayout.VERTICAL);
         sheet.setPadding(dp(16), dp(16), dp(16), dp(16));
@@ -202,6 +211,9 @@ final class StoryCompose {
                     }).setNegativeButton("Cancel", null).create();
             chooser.show();
         });
+        if (usual != null) audience[0] = audience[1] = usual;
+        box.setText(words);
+        box.setSelection(box.length());
         long handle = host.handle();
         worker.execute(() -> {
             String found = null;
@@ -209,33 +221,33 @@ final class StoryCompose {
             catch (RuntimeException | LinkageError failed) { /* Said below. */ }
             String code = found;
             activity.runOnUiThread(() -> {
-                if (open != dialog) return;
+                if (code != null) usual = code;
+                if (open != dialog || code == null && audience[0] != null) return;
                 if (code == null) {
                     who.setText("Couldn’t load who can see your note.");
                     return;
                 }
-                audience[0] = audience[1] = code;
+                // What the person chose meanwhile stays.
+                if (audience[0] == null || audience[0].equals(audience[1])) audience[0] = code;
+                audience[1] = code;
                 refresh.run();
             });
         });
         share.setOnClickListener(v -> {
             String text = box.getText().toString().trim(), to = audience[0];
-            share.setEnabled(false);
-            box.setEnabled(false);
-            change.setEnabled(false);
+            // It stands in the row at once and is sent from there.
+            dismiss();
+            host.sent(text);
             worker.execute(() -> {
                 int done = made(() -> NativeStories.newNoteNative(host.handle(), text, to));
                 activity.runOnUiThread(() -> {
                     if (done == NativeStories.NOT_DONE) {
                         host.note("Couldn’t share your note");
-                        box.setEnabled(true);
-                        change.setEnabled(true);
-                        refresh.run();
+                        host.failed();
+                        if (open == null && !activity.isFinishing() && !activity.isDestroyed()) write(text);
                         return;
                     }
-                    host.note(done == NativeStories.DONE ? "Your note was created."
-                            : "Couldn’t confirm that your note was shared");
-                    if (open == dialog) dismiss();
+                    if (done != NativeStories.DONE) host.note("Couldn’t confirm that your note was shared");
                     host.changed();
                 });
             });

@@ -1207,6 +1207,10 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public List<Stories.Person> stories() { return stories.people(); }
 
+    @Override public void openNote(Stories.Person person, java.util.function.Consumer<String> message) {
+        stories.openNote(person, message);
+    }
+
     @Override public void openStory(Stories.Person person, List<Stories.Person> row,
             java.util.function.Consumer<String> message) { stories.open(person, row, message); }
 

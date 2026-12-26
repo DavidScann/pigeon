@@ -22,16 +22,17 @@ final class StoryRow {
     private final Context context;
     private final Palette palette;
     private final float density;
-    private final Consumer<Stories.Person> open;
+    private final Consumer<Stories.Person> open, note;
     private final BiConsumer<TextView, String> picture;
     private List<Object> shown = new ArrayList<>();
 
-    StoryRow(Context context, Palette palette, float density, Consumer<Stories.Person> open,
+    StoryRow(Context context, Palette palette, float density, Consumer<Stories.Person> open, Consumer<Stories.Person> note,
             BiConsumer<TextView, String> picture) {
         this.context = context;
         this.palette = palette;
         this.density = density;
         this.open = open;
+        this.note = note;
         this.picture = picture;
         view = new HorizontalScrollView(context);
         view.setHorizontalScrollBarEnabled(false);
@@ -72,7 +73,7 @@ final class StoryRow {
             View circle = new View(context);
             GradientDrawable line = new GradientDrawable();
             line.setCornerRadius(dp(32));
-            line.setStroke(dp(2), person.seen() ? palette.divider : palette.dot);
+            line.setStroke(dp(2), person.unseenStory() ? palette.dot : palette.divider);
             circle.setBackground(line);
             top.addView(circle, new FrameLayout.LayoutParams(dp(64), dp(64), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
         }
@@ -93,10 +94,10 @@ final class StoryRow {
         FrameLayout.LayoutParams middle = new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         middle.bottomMargin = dp(4);
         top.addView(avatar, middle);
-        String note = person.note();
-        boolean none = note.isEmpty();
+        String words = person.note();
+        boolean none = words.isEmpty();
         if (!none || person.own) {
-            TextView bubble = ScreenParts.text(context, none ? "Share a note…" : note, 12, none ? palette.muted : palette.ink);
+            TextView bubble = ScreenParts.text(context, none ? "Share a note…" : words, 12, none ? palette.muted : palette.ink);
             ScreenParts.inCenter(bubble);
             bubble.setMaxLines(2);
             bubble.setEllipsize(TextUtils.TruncateAt.END);
@@ -108,6 +109,14 @@ final class StoryRow {
             bubble.setBackground(paper);
             bubble.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             top.addView(bubble, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+            // The whole strip over the picture takes the tap: the bubble alone is thinner than a finger.
+            View strip = new View(context) {
+                @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+            };
+            strip.setFocusable(true);
+            strip.setContentDescription(none ? "Share a note…" : name + ", note: " + words);
+            strip.setOnClickListener(tapped -> note.accept(person));
+            top.addView(strip, new FrameLayout.LayoutParams(-1, dp(40), Gravity.TOP));
         }
         // Everyone sits on one line, with room for a note over them only while somebody has one.
         column.addView(top, new LinearLayout.LayoutParams(-1, dp(notes ? 92 : 64)));
@@ -118,9 +127,8 @@ final class StoryRow {
         label.setEllipsize(TextUtils.TruncateAt.END);
         label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         column.addView(label, new LinearLayout.LayoutParams(-1, -2));
-        column.setContentDescription(person.own ? none ? "Share a note…" : name + ": " + note : name + Presence.spoken(person.minutes)
-                + (note.isEmpty() ? "" : ", note: " + note)
-                + (person.hasStory() ? person.seen() ? ", story" : ", unread story" : ""));
+        column.setContentDescription(person.own ? "Your story" : name + Presence.spoken(person.minutes)
+                + (person.hasStory() ? person.unseenStory() ? ", unread story" : ", story" : ""));
         column.setOnClickListener(tapped -> open.accept(person));
         return column;
     }
