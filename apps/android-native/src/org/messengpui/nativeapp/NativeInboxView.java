@@ -185,6 +185,8 @@ final class NativeInboxView {
         default void openMap(String geoUri) {}
         /** A button of a contact card: the number or address at {@code which}, or -1 to add the contact. */
         default void contact(ReadableContent.Contact contact, int which) {}
+        /** The picture beside someone's message was tapped. */
+        default void person(String id, String name) {}
         /** Lists the texts an edited message had before. */
         default void earlierTexts(NativeInbox.Message row) {}
         default boolean reminders() { return false; }

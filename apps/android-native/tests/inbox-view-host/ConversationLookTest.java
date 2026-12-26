@@ -63,6 +63,8 @@ public final class ConversationLookTest {
         }
 
         @Override public void showReactions(NativeInbox.Message message) { reactors.add(message); }
+        final List<String> people = new ArrayList<>();
+        @Override public void person(String id, String name) { people.add(id + " " + name); }
         @Override public void openMedia(NativeInbox.Message row) {}
         @Override public void pick(String thread, NativeSendBar bar) {}
         @Override public int accent(String thread) { return Palette.LIGHT.outgoing; }
@@ -150,7 +152,9 @@ public final class ConversationLookTest {
         check("A".contentEquals(face.getText()) && shape(face).fillForTest() == NativeInboxAdapter.avatarColor("ada"),
                 "the initial on the person's color");
         check(face.getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                && face.getContentDescription() == null && !face.isClickable(), "the picture is decoration");
+                && face.getContentDescription() == null, "TalkBack passes the picture by");
+        face.performClick();
+        check(chat.look.people.toString().equals("[ada Ada]"), "a tap opens its person: " + chat.look.people);
         check(place(face).width == 28 && place(face).height == 28 && place(face).topMargin == -28
                 && place(face).getMarginStart() == -36, "it sits in the start padding and adds no height");
         check("c:ada".equals(chat.look.waiting.get(face)), "asked by the sender's ID");
@@ -177,6 +181,8 @@ public final class ConversationLookTest {
         check(face.getBackground() != ada && "B".contentEquals(face.getText())
                 && shape(face).fillForTest() == NativeInboxAdapter.avatarColor("bo") && "c:bo".equals(chat.look.waiting.get(face)),
                 "the recycled row starts from the new sender's initial");
+        face.performClick();
+        check(chat.look.people.toString().startsWith("[bo "), "and opens the new sender: " + chat.look.people);
         chat.look.arrive("c:ada", ada);
         check(face.getBackground() != ada, "a late picture of the old sender is not painted");
         chat.look.arrive("c:bo", bo);

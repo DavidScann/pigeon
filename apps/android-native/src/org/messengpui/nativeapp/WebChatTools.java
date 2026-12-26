@@ -1606,6 +1606,10 @@ final class WebChatTools implements NativeInboxView.Features {
         } catch (RejectedExecutionException busy) { note("Could not open this profile"); }
     }
 
+    @Override public void person(String id, String name) {
+        if (!disposed && !MessengerSyncState.signingOut && PersonPage.account(id)) openPerson(id, name);
+    }
+
     @Override public void profile(String thread, java.util.function.Consumer<Runnable> open) {
         if (disposed || thread == null || MessengerSyncState.signingOut) return;
         try {

@@ -103,6 +103,19 @@ final class ChatLinks {
      * Hands an allowed address to another app. A group's invite link stays here, where {@link LinkActivity} asks
      * before anything is joined.
      */
+    /** A person's page in the Facebook app, or in the browser where there is none. */
+    static void openProfile(Context context, String id) {
+        String url = PersonPage.profile(id);
+        if (url == null) return;
+        for (String app : new String[] {"com.facebook.katana", "com.facebook.lite"}) {
+            try {
+                context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(app));
+                return;
+            } catch (ActivityNotFoundException | SecurityException absent) { /* The next one. */ }
+        }
+        open(context, url);
+    }
+
     static void open(Context context, String url) {
         if (!allowed(url)) return;
         IncomingLink link = IncomingLink.parse(url);

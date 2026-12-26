@@ -11,7 +11,7 @@ import android.widget.TextView;
 
 /**
  * One person's page, full screen. {@link PersonPage} decides what is there. Nothing is fetched: the name and
- * the groups are what is saved here, and the browser opens only on a tap of "View profile".
+ * the groups are what is saved here, and Facebook opens only on a tap of "View profile".
  */
 final class PersonScreen {
     /** What the page borrows from the chat. Called on the main thread. */
@@ -61,7 +61,7 @@ final class PersonScreen {
             if (PersonPage.MESSAGE.equals(action)) run = () -> { dismiss(); host.openChat(chat); };
             else if (PersonPage.AUDIO.equals(action)) run = () -> host.call(chat, false);
             else if (PersonPage.VIDEO.equals(action)) run = () -> host.call(chat, true);
-            else if (PersonPage.PROFILE.equals(action)) run = () -> ChatLinks.open(activity, PersonPage.profile(id));
+            else if (PersonPage.PROFILE.equals(action)) run = () -> ChatLinks.openProfile(activity, id);
             else run = () -> { dismiss(); host.newGroup(id, person.name); };
             row(context, content, action,
                     PersonPage.PROFILE.equals(action) ? PersonPage.PROFILE_NOTE : "", run);

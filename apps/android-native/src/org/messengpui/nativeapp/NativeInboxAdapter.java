@@ -1550,6 +1550,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             if (!shown) {
                 if (avatar.getVisibility() == View.GONE) return;
                 avatar.setVisibility(View.GONE);
+                avatar.setOnClickListener(null);
+                avatar.setClickable(false);
                 if (features != null) features.avatar(avatar, null);
                 return;
             }
@@ -1557,6 +1559,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             avatar.setBackground(circle);
             avatar.setText(initial(message.sender()));
             avatar.setVisibility(View.VISIBLE);
+            // TalkBack reaches the same page from the chat's info.
+            if (features != null) avatar.setOnClickListener(view -> features.person(message.senderId, message.sender()));
             if (features != null) features.avatar(avatar, pictureKey(message.senderId, message.threadId));
         }
 

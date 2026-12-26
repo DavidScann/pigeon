@@ -13,7 +13,7 @@ import java.util.List;
 final class PersonPage {
     static final String MESSAGE = "Message", AUDIO = "Audio call", VIDEO = "Video call",
             NEW_GROUP = "Create group chat with ", PROFILE = "View profile",
-            PROFILE_NOTE = "Opens facebook.com in your browser", GROUPS = "Group chats in common",
+            PROFILE_NOTE = "Opens on Facebook", GROUPS = "Group chats in common",
             UNNAMED = "Name not saved yet", UNNAMED_GROUP = "Group chat";
 
     static final class Group {
