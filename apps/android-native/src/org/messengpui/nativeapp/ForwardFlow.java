@@ -63,8 +63,12 @@ final class ForwardFlow {
     private String active;
     private long request;
     private boolean closed;
-    /** The card of a link in {@code text}, once it is known. */
-    LinkDraft.Card card;
+    /**
+     * Finds the card of a link in {@code text}, or is null when there is no link. Its answer, null for no card, comes on
+     * the main thread. Asked only once a message to an encrypted chat is on its way: before that the person has not
+     * agreed to visit the link, and other chats have their cards made by the server.
+     */
+    Consumer<Consumer<LinkDraft.Card>> cards;
 
     ForwardFlow(NativeSendFlow.Sender sender, String text, Files files, int count, Runnable changed) {
         this(sender, null, text, files, count, changed);
@@ -158,9 +162,19 @@ final class ForwardFlow {
                 rows.get(thread).named = true;
                 submitted(sender.forward(thread, from.message));
             } else if (text != null) {
-                submitted(from == null && card != null && kind == NativeSendFlow.Kind.ENCRYPTED
-                        ? sender.linked(thread, kind, null, text, card)
-                        : from == null ? sender.send(thread, kind, text) : sender.sendForwarded(thread, kind, text));
+                if (from != null) submitted(sender.sendForwarded(thread, kind, text));
+                else if (cards == null || kind != NativeSendFlow.Kind.ENCRYPTED) submitted(sender.send(thread, kind, text));
+                else {
+                    boolean[] found = {false};
+                    cards.accept(card -> {
+                        if (closed || found[0]) return;
+                        found[0] = true;
+                        if (!current(thread)) return;
+                        if (!sender.online(kind)) finish(State.FAILED, "Not connected." + nothing());
+                        else submitted(card == null ? sender.send(thread, kind, text)
+                                : sender.linked(thread, kind, null, text, card));
+                    });
+                }
             } else {
                 String cannot = files.cannot(index, kind);
                 if (cannot != null) {

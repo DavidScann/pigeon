@@ -33,6 +33,11 @@ final class NativeLinks {
      * page without one. {@code wanted} is asked before each request; both run on the worker.
      */
     static void load(String link, boolean pictures, BooleanSupplier wanted, Consumer<LinkDraft.Card> done) {
+        load(link, pictures, wanted, done, () -> { });
+    }
+
+    /** {@code ended} runs on the worker when nothing more will come, unless the link was crowded out by others. */
+    static void load(String link, boolean pictures, BooleanSupplier wanted, Consumer<LinkDraft.Card> done, Runnable ended) {
         try {
             WORKER.execute(() -> {
                 try {
@@ -47,9 +52,12 @@ final class NativeLinks {
                     if (whole != null) done.accept(whole);
                 } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) {
                     // The message goes without it.
+                } finally {
+                    ended.run();
                 }
             });
         } catch (RejectedExecutionException closing) {
+            ended.run();
         }
     }
 

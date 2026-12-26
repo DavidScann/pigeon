@@ -42,6 +42,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /**
  * The full-screen list for Forward and for sharing into the app: the saved chats, a search, and a Send button for each. What is pressed keeps
@@ -50,6 +51,8 @@ import java.util.function.BiConsumer;
 final class ForwardSheet {
     private static final int PAGE = 50;
     private static final long TICK_MS = 300, TYPING_MS = 200;
+    /** The longest a message waits for the card of its link. */
+    private static final long CARD_MS = 4_000;
 
     private final Activity activity;
     private final String account, path;
@@ -78,6 +81,9 @@ final class ForwardSheet {
     private long asked;
     private boolean loading, hidden, ticking;
     private volatile boolean released;
+    /** The card of the shared link, and whether waiting for it is over. */
+    private LinkDraft.Card card;
+    private volatile boolean looked;
 
     /**
      * {@code from} is the message forwarded, or null. {@code text} or {@code count} {@code files} are what to send. {@code closed} runs when the person leaves the list;
@@ -100,8 +106,25 @@ final class ForwardSheet {
         this.flow = new ForwardFlow(sender, from, text, files, count, this::changed);
         // What another app shared is mostly a link. One of our messages is passed on as it is.
         String link = from == null ? LinkDraft.first(text) : null;
-        if (link != null) NativeLinks.load(link, true, () -> !released, card -> main.post(() -> flow.card = card));
+        if (link != null) flow.cards = answer -> card(link, answer);
         if (initialCaption != null) caption = captionField(activity, palette, initialCaption);
+    }
+
+    /** Hands over the link's card as far as it is known when its site has answered, or has taken too long. */
+    private void card(String link, Consumer<LinkDraft.Card> answer) {
+        if (looked) {
+            answer.accept(card);
+            return;
+        }
+        Runnable ready = () -> {
+            looked = true;
+            answer.accept(card);
+        };
+        main.postDelayed(ready, CARD_MS);
+        NativeLinks.load(link, true, () -> !released && !looked, found -> main.post(() -> card = found), () -> main.post(() -> {
+            main.removeCallbacks(ready);
+            if (!looked) ready.run();
+        }));
     }
 
     static EditText captionField(Activity activity, Palette palette, String initial) {

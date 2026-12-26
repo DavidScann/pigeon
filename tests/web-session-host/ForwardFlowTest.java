@@ -34,6 +34,9 @@ public final class ForwardFlowTest {
             sent.add(thread + "|" + kind + "|" + text);
             return next++;
         }
+        public long linked(String thread, Kind kind, String quoted, String text, LinkDraft.Card card) {
+            return send(thread, kind, text + " with " + card.title);
+        }
         public long sendForwarded(String thread, Kind kind, String text) { return send(thread, kind, "passed on " + text); }
         public long sendFileForwarded(String thread, Kind kind, NativeSendFlow.File file) {
             long request = sendFile(thread, kind, file);
@@ -61,6 +64,7 @@ public final class ForwardFlowTest {
 
     public static void main(String[] args) {
         oneAtATime();
+        linkCards();
         failuresAndUnknowns();
         originals();
         files();
@@ -94,6 +98,39 @@ public final class ForwardFlowTest {
         check(session.sent.size() == 2 && session.sent.get(1).equals("b|ENCRYPTED|hello"), "then b, on its own route");
         flow.refresh();
         check(flow.state("b") == State.SENDING, "the answer for a says nothing about b");
+    }
+
+    private static void linkCards() {
+        Session session = new Session();
+        ForwardFlow flow = new ForwardFlow(session, "see pigeon.example/a", null, 1, () -> {});
+        List<Consumer<LinkDraft.Card>> visits = new ArrayList<>();
+        flow.cards = visits::add;
+        flow.press("plain");
+        session.answer(Kind.PLAIN);
+        check(visits.isEmpty() && session.sent.size() == 1, "the server makes the card of a plain chat");
+        session.end(1, "confirmed");
+        flow.refresh();
+        flow.press("a");
+        check(visits.isEmpty(), "no visit before the route is known");
+        session.answer(Kind.ENCRYPTED);
+        check(visits.size() == 1 && session.sent.size() == 1 && flow.busy(), "the message waits for its card");
+        LinkDraft.Card card = new LinkDraft.Card("pigeon.example/a", "https://pigeon.example/a", "pigeon.example", "Birds", "", null, 0, 0);
+        visits.get(0).accept(card);
+        visits.get(0).accept(card);
+        check(session.sent.size() == 2 && session.sent.get(1).endsWith(" with Birds"), "sent once, with it");
+        session.end(2, "confirmed");
+        flow.refresh();
+        flow.press("b");
+        session.answer(Kind.ENCRYPTED);
+        visits.get(1).accept(null);
+        check(session.sent.get(2).equals("b|ENCRYPTED|see pigeon.example/a"), "a page without a card");
+        session.end(3, "confirmed");
+        flow.refresh();
+        flow.press("c");
+        session.answer(Kind.ENCRYPTED);
+        check(flow.close() == 1, "closing while a link is visited drops the message");
+        visits.get(2).accept(card);
+        check(session.sent.size() == 3, "and nothing follows");
     }
 
     private static void failuresAndUnknowns() {
