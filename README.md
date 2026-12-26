@@ -24,8 +24,6 @@ Pigeon seeks to be a lighter, more performant chat client; on a Pixel 9 Pro XL:
 
 <sub>December 2026, Messenger 590.0.0.61.199. Ten cold starts each, median shown. The first frame is not the fully loaded chat list.</sub>
 
-[insert charts and analysis here, if relevant and can be kept short]
-
 The interface is plain native views, with a Rust core. The iOS application is much the same, only with a Swift frontend.
 A lot of inspiration was taken from [mautrix/meta](https://github.com/mautrix/meta) and [whatsmeow](https://github.com/tulir/whatsmeow), and Pigeon owes a lot of the protocol work to it, with some snippets referenced from both repositories. Thank you to the very nice maintainers of this project. 
 
@@ -54,7 +52,7 @@ Create an issue if you want to see a feature added!
 
 TL;DR: Your own phone stores and uses the session token from logging onto Facebook to act as the web client, while interacting with the API to give messages to you in a nicer interface. 
 
-Pigeon never phones home to anywhere but Meta's own servers and other third parties Meta works with (e.g. GIPHY). 
+Pigeon never phones home to anywhere but Meta's own servers and other third parties Meta works with (e.g. GIPHY), as well as other third parties that interact with the app (e.g. when you send a link that can embed).
 
 Your tokens are encrypted with the chosen platform's encrypted vault. (i.e. Android's Keystore, iOS' Keychain)
 
@@ -108,7 +106,7 @@ Just a note, if you're going to be contributing things that's going to be changi
 
 Pigeon is free software under the [GNU AGPL, version 3 or later](LICENSE).
 
-I am, however, open to the idea of licensing the parts of that aren't taken from third parties upon request, depending on your use case. Feel free to ask me first at
+I am, however, open to the idea of licensing the parts that aren't taken from third parties upon request, depending on your use case. Feel free to ask me first at
 davidscann@saltcute.moe. [LICENSING.md](LICENSING.md) has the details and lists the parts by others.
 
 Messenger and Facebook are trademarks of Meta.
