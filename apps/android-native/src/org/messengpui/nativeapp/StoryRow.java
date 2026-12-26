@@ -102,6 +102,14 @@ final class StoryRow {
         return column;
     }
 
+    private TextView line(String words, int color, int most) {
+        TextView line = ScreenParts.text(context, words, 12, color);
+        ScreenParts.inCenter(line);
+        line.setMaxLines(most);
+        line.setEllipsize(TextUtils.TruncateAt.END);
+        return line;
+    }
+
     private View one(Stories.Person person, boolean notes) {
         String name = person.own ? "Your note" : person.name;
         LinearLayout column = new LinearLayout(context);
@@ -141,17 +149,19 @@ final class StoryRow {
         String words = person.note();
         boolean none = words.isEmpty();
         if (!none || person.own) {
-            TextView bubble = ScreenParts.text(context, none ? "Share a note…" : words, 12, none ? palette.muted : palette.ink);
-            ScreenParts.inCenter(bubble);
-            bubble.setMaxLines(2);
-            bubble.setEllipsize(TextUtils.TruncateAt.END);
+            String[] lines = none ? new String[] {"Share a note…", null} : person.noteCard().lines();
+            LinearLayout bubble = new LinearLayout(context);
+            bubble.setOrientation(LinearLayout.VERTICAL);
+            bubble.setGravity(Gravity.CENTER_HORIZONTAL);
+            bubble.addView(line(lines[0], none ? palette.muted : palette.ink, lines[1] == null ? 2 : 1));
+            if (lines[1] != null) bubble.addView(line(lines[1], palette.muted, 1));
             bubble.setPadding(dp(8), dp(4), dp(8), dp(4));
             GradientDrawable paper = new GradientDrawable();
             paper.setCornerRadius(dp(14));
             paper.setColor(palette.dark ? palette.surface : palette.background);
             paper.setStroke(Math.max(1, dp(1)), palette.divider);
             bubble.setBackground(paper);
-            bubble.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            bubble.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             top.addView(bubble, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
             // The whole strip over the picture takes the tap: the bubble alone is thinner than a finger.
             View strip = new View(context) {

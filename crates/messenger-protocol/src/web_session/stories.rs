@@ -463,7 +463,9 @@ fn words(note: &Value) -> Option<Card> {
     });
     // A note of music alone repeats the song in its text.
     let alone = note.get("note_type").and_then(Value::as_str) == Some("MUSIC_NOTE_MUSIC_ONLY") && song.is_some();
-    let text = note.get("description").and_then(Value::as_str).filter(|_| !alone).and_then(line).unwrap_or_default();
+    let mut text = note.get("description").and_then(Value::as_str).filter(|_| !alone).and_then(line).unwrap_or_default();
+    // The page is told that a note is a GIF, but not which (seen live on 2026-12-26).
+    if text.is_empty() && note.get("note_type").and_then(Value::as_str) == Some("GIF_NOTE") { text = "GIF".to_owned(); }
     (!text.is_empty() || song.is_some()).then(|| Card::Note { text, song, sound, number: note_number(note) })
 }
 
@@ -676,6 +678,8 @@ mod tests {
         assert_eq!(own(json!({"id": "77", "description": "hi", "note_type": "TEXT_NOTE", "expiration_time": 86_500})), Some(Some(Story {
             id: "note-77".into(), at: 100, seen: true, answer: None,
             card: Card::Note { text: "hi".into(), song: None, sound: None, number: "77".into() } })));
+        let gif = own(json!({"id": "77", "description": "", "note_type": "GIF_NOTE", "expiration_time": 86_500})).unwrap().unwrap();
+        assert!(matches!(gif.card, Card::Note { text, song: None, .. } if text == "GIF"));
         assert_eq!(parse_own_note(&body(json!({"viewer": {}}))), None);
         let story = |mode: &str| parse_story_audience(&body(json!({"viewer": {"unified_stories_setting": {"audience_mode": mode},
             "stories_data": {"audience_mode_list": [{"unified_stories_audience_mode": "FRIENDS", "header": "Friends", "description": "Only them"}]}}})));

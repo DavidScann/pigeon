@@ -52,7 +52,13 @@ public final class StoriesTest {
         check(order(all, minutes, 0).equals("DABC"), "someone with nothing up is there while active");
     }
 
+    private static String lines(String title, String artist, String text) {
+        return Arrays.toString(new Stories.Card("a", 0, true, false, "note", title, artist, -1, text).lines());
+    }
+
     public static void main(String[] args) throws Exception {
+        check(lines("", "", "hi").equals("[hi, null]") && lines("Song", "Singer", "").equals("[♪ Song, Singer]")
+                && lines("Song", "Singer", "hi").equals("[hi, ♪ Song]"), "a note's words stand over its song");
         check(Stories.people(null) == null, "no answer is not an empty one");
         List<Stories.Person> all = Stories.people(new String[] {"1\tAn\t1\t0", "bad", "2\tBo\t0\t0", "3\tCy\t1\t1", "4\tDi\t1\t0"});
         check(all.size() == 4 && all.get(0).ring() && !all.get(1).ring() && !all.get(2).unseenStory(), "as the tray says, before the cards");
@@ -67,7 +73,7 @@ public final class StoriesTest {
         check(an.cards.get(0).from == 40_000 && an.cards.get(1).from == -1, "where the song starts");
         check(!an.cards.get(0).answer && an.cards.get(1).answer, "what takes an answer");
         check(an.start() == 0 && an.stories().equals(an.cards.subList(1, 2)), "the viewer has no notes");
-        check(cy.note().equals("hello\tthere") && cy.cards.get(0).seen && !cy.ring() && cy.start() == 0, "a note has no ring");
+        check(cy.note().equals("hello\tthere, ♪ Song") && cy.cards.get(0).seen && !cy.ring() && cy.start() == 0, "a note has no ring");
         check(di.cards.isEmpty(), "asked about, with nothing left");
         Stories.fill(Collections.singletonList(an), null, Collections.emptySet());
         check(an.cards.size() == 2, "a failure keeps what was there");
