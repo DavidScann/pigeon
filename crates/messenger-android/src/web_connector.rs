@@ -162,6 +162,14 @@ impl Status {
         self.phase = Phase::Failed; self.error = Some(code); self.permanent = permanent;
     }
 
+    /// The connection ended. Facebook also closes it as unauthorized when the person logs out in a browser
+    /// elsewhere, with this session still good. So that is never the last word: the next start loads the page
+    /// again, and only the page says whether the session ended.
+    fn disconnected(&mut self, unauthorized: bool) {
+        self.phase = Phase::Disconnected; self.permanent = false;
+        self.error = Some(if unauthorized { "unauthorized" } else { "connection_lost" });
+    }
+
     /// Must be called before the message can be read from the inbox, so that whoever sees the row
     /// can also learn which send it belongs to.
     pub(crate) fn name_send(&mut self, request: u64, message_id: &str) {
@@ -1167,9 +1175,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                     }
                 }
                 ConnectorEvent::Disconnected { permanent } => {
-                    let mut status = lock(&shared.status);
-                    status.phase = Phase::Disconnected; status.permanent = permanent;
-                    status.error = Some(if permanent { "unauthorized" } else { "connection_lost" });
+                    lock(&shared.status).disconnected(permanent);
                     return;
                 }
             }
@@ -3124,6 +3130,18 @@ mod tests {
         assert_eq!(json["permanent"], true);
         assert_eq!(json["sends"].as_array().unwrap().len(), MAX_TRACKED_SENDS);
         assert_eq!(json["sends"][0]["request"], 5);
+    }
+
+    #[test]
+    fn an_unauthorized_close_is_tried_again_and_only_the_page_ends_a_session() {
+        for (unauthorized, error) in [(true, "unauthorized"), (false, "connection_lost")] {
+            let mut status = Status::new();
+            status.disconnected(unauthorized);
+            let json: serde_json::Value = serde_json::from_str(&status.to_json()).unwrap();
+            assert_eq!((&json["phase"], &json["error"], &json["permanent"]),
+                (&"disconnected".into(), &error.into(), &false.into()));
+        }
+        assert_eq!(connector_code(&ConnectorError::LoggedOut), ("logged_out", true));
     }
 
     #[test]

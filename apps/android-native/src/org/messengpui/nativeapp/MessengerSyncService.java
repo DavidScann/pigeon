@@ -35,7 +35,7 @@ public final class MessengerSyncService extends Service {
     static final String ACTION_DISMISS_CALL = "org.messengpui.nativeapp.DISMISS_CALL";
     static final String PREFERENCES = "message_notifications";
     private static final long TICK_SENDING_MS = 500, TICK_WATCHED_MS = 1_000, TICK_BACKGROUND_MS = 3_000, SAFETY_POLL_MS = 15_000, WHOLE_TURN_MS = 1_000;
-    private static final long RETRY_FIRST_MS = 10_000, RETRY_MAX_MS = 300_000, STOP_GRACE_MS = 3_000;
+    private static final long RETRY_FIRST_MS = 10_000, RETRY_MAX_MS = 300_000, LASTING_MS = 60_000, STOP_GRACE_MS = 3_000;
     /** New messages are read this many at a time, and so many times in one look; the next look goes on. */
     private static final int QUERY_LIMIT = 50, QUERY_PAGES = 10;
 
@@ -59,7 +59,7 @@ public final class MessengerSyncService extends Service {
     private NotificationPlanner planner;
     private ReactionNews reactions;
     private ChatAlerts alerts;
-    private long lastQuery, retryAt, backoff = RETRY_FIRST_MS;
+    private long lastQuery, liveAt, retryAt, backoff = RETRY_FIRST_MS;
 
     /** Starts the service, or reaches the one that runs. Call it from a visible activity. */
     static void start(Context context) {
@@ -497,7 +497,10 @@ public final class MessengerSyncService extends Service {
         } catch (Exception ignored) { }
         boolean lost = !permanent && (phase.equals("disconnected") || phase.equals("failed"));
         if (networkCame) { networkCame = false; backoff = RETRY_FIRST_MS; retryAt = 0; }
-        if (phase.equals("live")) { backoff = RETRY_FIRST_MS; retryAt = 0; }
+        // One that is closed again right away waits longer each time.
+        if (!phase.equals("live")) liveAt = 0;
+        else if (liveAt == 0) liveAt = now;
+        if (liveAt != 0 && now - liveAt >= LASTING_MS) backoff = RETRY_FIRST_MS;
         waiting = lost && !MessengerSyncState.signingOut;
         if (!waiting) { if (!lost) retryAt = 0; hurried = false; return false; }
         if (retryAt == 0) retryAt = now + backoff;
