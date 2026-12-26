@@ -3,6 +3,10 @@
 //! The server answers message queries only for a device that joined. Joining is a lasting
 //! change to the account, so [`Enrolment`] is prepared here, kept by the caller, and then
 //! sent once; sending the same one again is how an unknown outcome is settled.
+//!
+//! The request's fields and the steps that fill them come from reading the public client
+//! [mautrix/meta](https://github.com/mautrix/meta) (AGPL-3.0) at `c63fafc7`. None of its text
+//! is copied, but this file was written with that source at hand.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;

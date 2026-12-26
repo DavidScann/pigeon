@@ -2,9 +2,10 @@
 //! (version 1.1 of the storage protocol, "Minos" in Messenger's code).
 //!
 //! Each message is sealed with a message encryption key; that key is sealed to the mailbox
-//! with a hybrid of X25519 and ML-KEM-768. Facts are from Meta's 1.1 paper and the public
-//! client whatsmeow, and are checked against copies sealed
-//! by that client.
+//! with a hybrid of X25519 and ML-KEM-768. Facts are from Meta's 1.1 paper and from
+//! reading the public client [mautrix/meta](https://github.com/mautrix/meta) (AGPL-3.0) at
+//! `c63fafc7`; the test copies were sealed by running that client. None of its text is copied,
+//! but this file was written with that source at hand and takes the same steps in the same order.
 
 use core::fmt::Write;
 

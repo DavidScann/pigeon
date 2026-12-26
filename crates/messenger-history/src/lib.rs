@@ -4,7 +4,7 @@
 //! answer, and the caller posts it and keeps the results.
 //!
 //! Sources: Meta's Labyrinth papers (2023-12-06, and version 1.1 of 2026-05) and wire facts of
-//! public clients. Field
+//! public clients, mautrix/meta above all (see `copies.rs` and `enrol.rs`). Field
 //! numbers of `BackupMessage` are interoperability facts from whatsmeow's
 //! `WAArmadilloBackupMessage.proto` and `WAArmadilloBackupCommon.proto` (MPL-2.0); the files
 //! are not copied. **None of this has been checked against the real service.**
