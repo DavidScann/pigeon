@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Quick at first, then settling: what Material asks of something that comes in. -->
+<translate xmlns:android="http://schemas.android.com/apk/res/android" android:fromYDelta="100%"
+    android:toYDelta="0" android:duration="350" android:interpolator="@anim/settling" />

@@ -155,7 +155,7 @@ final class EmojiPicker {
         Window window = dialog.getWindow();
         window.setBackgroundDrawable(ground);
         window.setGravity(Gravity.BOTTOM);
-        window.setWindowAnimations(android.R.style.Animation_InputMethod);
+        AttachSheet.rises(window);
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     }

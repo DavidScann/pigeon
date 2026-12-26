@@ -37,6 +37,7 @@ public class Context {
         });
     }
     public Context getApplicationContext() { return this; }
+    public String getPackageName() { return "org.messengpui.nativeapp"; }
     private final android.content.res.Resources.Theme theme = resources.new Theme();
     public android.content.res.Resources.Theme getTheme() { return theme; }
 }

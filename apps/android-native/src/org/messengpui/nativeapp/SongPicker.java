@@ -149,7 +149,7 @@ final class SongPicker {
         ground.setCornerRadii(new float[] {corner, corner, corner, corner, 0, 0, 0, 0});
         window.setBackgroundDrawable(ground);
         window.setGravity(Gravity.BOTTOM);
-        window.setWindowAnimations(android.R.style.Animation_InputMethod);
+        AttachSheet.rises(window);
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
         dialog.setVolumeControlStream(AudioManager.STREAM_MUSIC);

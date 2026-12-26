@@ -247,7 +247,7 @@ final class ForwardSheet {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
         FullScreen.apply(window, palette);
-        window.setWindowAnimations(android.R.style.Animation_InputMethod);
+        AttachSheet.rises(window);
         dialog.show();
         window.setLayout(-1, -1);
         load(null);

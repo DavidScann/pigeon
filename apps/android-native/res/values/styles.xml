@@ -37,4 +37,9 @@
         <item name="android:windowEnterAnimation">@anim/page_in</item>
         <item name="android:windowExitAnimation">@anim/page_out</item>
     </style>
+    <!-- The sheets at the bottom edge. -->
+    <style name="SheetWindow">
+        <item name="android:windowEnterAnimation">@anim/sheet_in</item>
+        <item name="android:windowExitAnimation">@anim/sheet_out</item>
+    </style>
 </resources>

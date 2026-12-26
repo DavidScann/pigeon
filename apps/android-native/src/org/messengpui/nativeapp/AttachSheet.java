@@ -68,10 +68,18 @@ final class AttachSheet {
         Window window = dialog.getWindow();
         window.setBackgroundDrawable(background);
         window.setGravity(Gravity.BOTTOM);
-        window.setWindowAnimations(android.R.style.Animation_InputMethod);
+        rises(window);
         dialog.show();
         window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         return dialog;
+    }
+
+    /** Has a sheet come up from the bottom edge and go back below it. */
+    static void rises(Window window) {
+        Context context = window.getContext();
+        // By name: a build of these screens under another package has no such style, and moves as Android does.
+        int style = context.getResources().getIdentifier("SheetWindow", "style", context.getPackageName());
+        window.setWindowAnimations(style != 0 ? style : android.R.style.Animation_InputMethod);
     }
 
     private static TextView text(Context context, String value, int size, int color) {
