@@ -201,7 +201,7 @@ final class RecordBar extends LinearLayout {
         getLocationOnScreen(at);
         int from = Math.round(Math.max(0, Math.min(getWidth(), x - at[0])));
         arriving = ViewAnimationUtils.createCircularReveal(this, from, getHeight() / 2, dp(20), Math.max(from, getWidth() - from) + dp(24));
-        arriving.setDuration(300);
+        arriving.setDuration(200);
         arriving.setInterpolator(PageMotion.ENTER);
         arriving.start();
     }
@@ -237,7 +237,7 @@ final class RecordBar extends LinearLayout {
             return;
         }
         widening = ValueAnimator.ofInt(from, to);
-        widening.setDuration(200);
+        widening.setDuration(150);
         widening.setInterpolator(PageMotion.SETTLE);
         widening.addUpdateListener(step -> room((Integer)step.getAnimatedValue()));
         widening.start();
@@ -263,7 +263,7 @@ final class RecordBar extends LinearLayout {
     private static void pop(View view) {
         view.setScaleX(0);
         view.setScaleY(0);
-        view.animate().scaleX(1).scaleY(1).setDuration(250).setInterpolator(PageMotion.ENTER).start();
+        view.animate().scaleX(1).scaleY(1).setDuration(150).setInterpolator(PageMotion.ENTER).start();
     }
 
     private void mark(int kind, String name) {
@@ -278,7 +278,7 @@ final class RecordBar extends LinearLayout {
             this.leaving = leaving;
             performHapticFeedback(android.os.Build.VERSION.SDK_INT < 34 ? HapticFeedbackConstants.CLOCK_TICK
                     : leaving ? HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE : HapticFeedbackConstants.GESTURE_THRESHOLD_DEACTIVATE);
-            trash.animate().scaleX(leaving ? 1.3f : 1).scaleY(leaving ? 1.3f : 1).setDuration(150)
+            trash.animate().scaleX(leaving ? 1.3f : 1).scaleY(leaving ? 1.3f : 1).setDuration(100)
                     .setInterpolator(PageMotion.SETTLE).start();
         }
         trashMark.color = leaving ? palette.danger : quiet;
@@ -340,7 +340,7 @@ final class RecordBar extends LinearLayout {
         int how = ending;
         settle();
         going = true;
-        under.animate().alpha(1).setStartDelay(how == DELETED ? 150 : 50).setDuration(150).setInterpolator(PageMotion.ENTER).start();
+        under.animate().alpha(1).setStartDelay(how == DELETED ? 50 : 0).setDuration(100).setInterpolator(PageMotion.ENTER).start();
         if (how == DELETED) {
             // Everything is drawn into the bin, whose lid closes on it.
             trashMark.color = palette.danger;
@@ -348,19 +348,19 @@ final class RecordBar extends LinearLayout {
             boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
             pill.setPivotX(rtl ? pill.getWidth() + dp(24) : -dp(24));
             pill.setPivotY(pill.getHeight() / 2f);
-            pill.animate().scaleX(0).scaleY(.3f).alpha(.4f).setDuration(200).setInterpolator(PageMotion.LEAVE).start();
-            send.animate().alpha(0).setDuration(100).start();
+            pill.animate().scaleX(0).scaleY(.3f).alpha(.4f).setDuration(100).setInterpolator(PageMotion.LEAVE).start();
+            send.animate().alpha(0).setDuration(50).start();
             ValueAnimator lid = ValueAnimator.ofFloat(1, 0);
-            lid.setStartDelay(150);
+            lid.setStartDelay(50);
             lid.setDuration(100);
             lid.addUpdateListener(step -> {
                 trashMark.lid = (Float)step.getAnimatedValue();
                 trash.invalidate();
             });
             lid.start();
-            animate().alpha(0).setStartDelay(200).setDuration(100);
-        } else if (how == SENT) animate().alpha(0).translationY(-dp(36)).scaleX(.92f).scaleY(.92f).setStartDelay(0).setDuration(200);
-        else animate().alpha(0).setStartDelay(0).setDuration(150);
+            animate().alpha(0).setStartDelay(100).setDuration(50);
+        } else if (how == SENT) animate().alpha(0).translationY(-dp(36)).scaleX(.92f).scaleY(.92f).setStartDelay(0).setDuration(150);
+        else animate().alpha(0).setStartDelay(0).setDuration(100);
         animate().setInterpolator(PageMotion.LEAVE).setListener(new AnimatorListenerAdapter() {
             private boolean cancelled;
             @Override public void onAnimationCancel(Animator animation) { cancelled = true; }
@@ -392,7 +392,7 @@ final class RecordBar extends LinearLayout {
             return;
         }
         ValueAnimator shut = ValueAnimator.ofFloat(0, 1);
-        shut.setDuration(300);
+        shut.setDuration(200);
         shut.addUpdateListener(step -> {
             lock.shut = (Float)step.getAnimatedValue();
             lock.invalidateSelf();
@@ -483,7 +483,7 @@ final class RecordBar extends LinearLayout {
             float start = getPaddingLeft(), room = getWidth() - start, middle = getHeight() / 2f, most = getHeight() * .56f;
             // The place comes in steps; it is seen to glide. Back to the start it runs quickly.
             shown = moves && Math.abs(played - shown) > .002f ? shown + (played - shown) * .25f : played;
-            float risen = moves ? (SystemClock.uptimeMillis() - since) / 400f : 2;
+            float risen = moves ? (SystemClock.uptimeMillis() - since) / 250f : 2;
             int bars = whole == null ? VoiceRecorder.BARS : whole.length;
             float step = room / bars, thick = step * .6f;
             paint.setColor(color);
@@ -539,7 +539,7 @@ final class RecordBar extends LinearLayout {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
         private final int size;
-        private static final int TURN_MS = 200;
+        private static final int TURN_MS = 100;
         private int was;
         private long since;
         int kind, color;
@@ -661,7 +661,7 @@ final class RecordBar extends LinearLayout {
             long age = SystemClock.uptimeMillis() - since;
             // The arrow nods three times to say where to; more would only distract.
             boolean nods = moves && age < 2400;
-            float here = moves ? Math.min(1, age / 200f) : 1, seen = here * (shut > .5f ? 2 - 2 * shut : 1);
+            float here = moves ? Math.min(1, age / 150f) : 1, seen = here * (shut > .5f ? 2 - 2 * shut : 1);
             int save = canvas.save();
             // It comes up from the finger, and once locked it jumps and is gone.
             canvas.translate(0, (1 - here) * (1 - here) * 32 * d);
@@ -735,7 +735,7 @@ final class RecordBar extends LinearLayout {
             float take = 1 - (float)Math.exp(-(now - last) / (level > wide ? 50f : 160f));
             last = now;
             wide = moves ? wide + (level - wide) * take : 0;
-            float here = moves ? Math.min(1, (now - since) / 200f) : 1;
+            float here = moves ? Math.min(1, (now - since) / 150f) : 1;
             float atX = x + (rtl ? 1 : -1) * Math.min(1, away) * 96 * d, atY = y - Math.min(1, up) * 72 * d;
             paint.setColor(color);
             before.getLocationInWindow(at);
