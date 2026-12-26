@@ -150,7 +150,7 @@ final class GifShelf {
     }
 
     private void play(Drawable drawable) {
-        if (drawable instanceof AnimatedImageDrawable) ((AnimatedImageDrawable) drawable).start();
+        if (Build.VERSION.SDK_INT >= 28 && drawable instanceof AnimatedImageDrawable) ((AnimatedImageDrawable) drawable).start();
     }
 
     /** The moods under the wall, as Messenger has them: the key, its name, and the words it searches for. */
