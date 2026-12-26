@@ -1,0 +1,36 @@
+name: Feature
+description: Something Pigeon should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What should Pigeon do?
+      description: If Messenger has it, say where. A screenshot helps; cover names and messages in it.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What would you use it for?
+  - type: dropdown
+    id: messenger
+    attributes:
+      label: Does Messenger have it?
+      options:
+        - "Yes"
+        - "Yes, but only in the app, not on the website"
+        - "No"
+        - I don't know
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: For
+      options:
+        - Android
+        - iPhone
+        - Both
+    validations:
+      required: true

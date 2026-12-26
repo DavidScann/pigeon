@@ -1,0 +1,72 @@
+name: Bug
+description: Something is broken or looks wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Leave out names, message text, links to chats, cookies and codes, and cover them in screenshots.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: And what did you expect instead? Screenshots and recordings help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be made to happen again?
+      placeholder: |
+        1. Open a chat
+        2. Hold a message
+        3. …
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where?
+      options:
+        - Logging in or connecting
+        - Messages and chats
+        - Encrypted chats or their history
+        - Photos, videos, files and voice messages
+        - Notifications and bubbles
+        - Notes and stories
+        - Looks and animations
+        - Building from source
+        - Somewhere else
+    validations:
+      required: true
+  - type: dropdown
+    id: chat
+    attributes:
+      label: Kind of chat
+      options:
+        - Not about one chat
+        - One-to-one, end-to-end encrypted
+        - One-to-one, not encrypted
+        - Group
+        - Group, end-to-end encrypted
+  - type: input
+    id: version
+    attributes:
+      label: Pigeon version
+      description: 'In Settings, under "App version"'
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone and system version
+      placeholder: Pixel 9, Android 16
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Only if you have one. Read it through for anything private first.
+      render: text

@@ -1,0 +1,11 @@
+name: Question
+description: Anything else you want to know
+labels: [question]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: What would you like to know?
+      description: Issues are public. Leave out names, message text and account details.
+    validations:
+      required: true
