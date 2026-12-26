@@ -15,7 +15,7 @@ import java.util.List;
  * on top of it, and follows the account's once that is known.
  */
 final class SettingsRows {
-    enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, APP_ICON, SOUNDS, BACKGROUND, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
+    enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, APP_ICON, SOUNDS, BACKGROUND, LINKS, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
             CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, BLOCKED, RESTRICTED, DELIVERY, OWN_LINK,
             OWN_ACTIVE, SEE_ACTIVE, STORIES, RESTORE, VERSION, SETTINGS }
 
@@ -65,6 +65,9 @@ final class SettingsRows {
     static final String NO_SCREEN_LOCK = "Set a screen lock on this phone to use app lock.";
 
     /** What the signed-in screen knows right now. */
+    static final String LINKS_ROW = "Messenger links",
+            LINKS_NOTE = "Choose which links open in Pigeon";
+
     static final class Facts {
         Connection connection = Connection.CONNECTING;
         /** The chat lists can be opened. */
@@ -95,6 +98,8 @@ final class SettingsRows {
         boolean notifications;
         /** Android stops this app in the background. */
         boolean restricted;
+        /** This Android has a screen for the links an app opens. */
+        boolean links;
         /** A sign-out has already removed the account from this phone. */
         boolean loggedOut;
         DarkMode.Choice dark = DarkMode.Choice.SYSTEM;
@@ -145,6 +150,7 @@ final class SettingsRows {
         preferences.add(row(Id.SOUNDS, "Notifications & sounds",
                 facts.notifications ? "On" : "Off in Android settings", open));
         if (facts.restricted) preferences.add(row(Id.BACKGROUND, BACKGROUND_ROW, BACKGROUND_NOTE, open));
+        if (facts.links) preferences.add(row(Id.LINKS, LINKS_ROW, LINKS_NOTE, open));
         if (switches)
             preferences.add(toggle(Id.PREVIEWS, "Notification previews", PREVIEWS_NOTE, facts.previews, true));
         preferences.add(toggle(Id.DATA_SAVER, "Data saver",

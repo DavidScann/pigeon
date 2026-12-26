@@ -365,11 +365,16 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void compose(java.util.function.Consumer<String> open) { compose("", open); }
 
-    private void compose(String name, java.util.function.Consumer<String> open) {
+    @Override public void compose(String name, java.util.function.Consumer<String> open) {
         if (disposed || activity.isFinishing() || activity.isDestroyed() || MessengerSyncState.signingOut
                 || composer != null && composer.isShowing()) return;
         java.util.function.Consumer<String> opened = thread -> { if (!disposed) open.accept(thread); };
         composer = NewMessage.show(activity, account, name, opened, () -> manager.newGroup(opened), media::savedAvatar);
+    }
+
+    void closeCompose() {
+        if (composer != null) composer.dismiss();
+        composer = null;
     }
 
     @Override public boolean hasSettings() { return settings != null; }

@@ -30,7 +30,8 @@ public final class LinkActivity extends Activity {
     private Palette palette;
     private static final String SENT = "joinSent", SESSION = "joinSession", REQUEST = "joinRequest";
 
-    private TextView line, browser, join;
+    private TextView line, browser, join, find;
+    private Runnable finding;
     private IncomingLink link;
     private JoinFlow joining;
     /** A request this screen's earlier self sent, to be followed and not sent again. */
@@ -63,6 +64,11 @@ public final class LinkActivity extends Activity {
         });
         join.setVisibility(android.view.View.GONE);
         root.addView(join);
+        find = button("Find in Pigeon", () -> {
+            if (finding != null && !gate.locked() && !MessengerSyncState.signingOut) finding.run();
+        });
+        find.setVisibility(android.view.View.GONE);
+        root.addView(find);
         browser = button("Open in browser", this::openBrowser);
         browser.setVisibility(android.view.View.GONE);
         root.addView(browser);
@@ -97,7 +103,10 @@ public final class LinkActivity extends Activity {
         if (MessengerSyncState.signingOut) { finish(); return; }
         if (asked || gate.locked()) return;
         asked = true;
-        if (link.thread == null && link.username == null && link.join == null) { missing(); return; }
+        if (link.thread == null && link.username == null && link.join == null && link.place == null) {
+            missing(null, null);
+            return;
+        }
         MessengerSyncState.Snapshot running = MessengerSyncState.get();
         String live = running.phase == MessengerSyncState.Phase.RUNNING ? running.account : null;
         // An exported activity must respect Disconnect, even when a session is still saved.
@@ -112,7 +121,11 @@ public final class LinkActivity extends Activity {
             String inbox = account == null ? null : new File(app.getNoBackupFilesDir(),
                     "web-inbox-" + account + ".sqlite").getAbsolutePath();
             String thread = account == null ? null
+                    : link.place != null ? null
                     : hash != null ? groupOf(inbox, account, hash) : chat(inbox, account, number, username);
+            // Whom to look for when there is no chat yet. A number is only known as a saved contact.
+            String who = account == null || thread != null ? null
+                    : username != null ? username : number != null ? contact(inbox, account, number) : null;
             main.post(() -> {
                 if (isFinishing() || isDestroyed() || MessengerSyncState.signingOut) return;
                 if (account == null) line.setText("Open Pigeon and sign in, then open the link again.");
@@ -120,8 +133,9 @@ public final class LinkActivity extends Activity {
                 else if (gate.locked()) asked = false;
                 // A request that already left is followed, even if its group is saved by now.
                 else if (thread != null && !sent) open(account, thread);
+                else if (link.place != null) show(account, link.place, null);
                 else if (hash != null) askToJoin(account, hash);
-                else missing();
+                else missing(account, who);
             });
         });
     }
@@ -219,8 +233,32 @@ public final class LinkActivity extends Activity {
         finish();
     }
 
-    private void missing() {
-        line.setText("This chat can’t be found on this phone.");
+    private static String contact(String inbox, String account, String number) {
+        try {
+            PersonPage person = PersonPage.parse(NativePeople.personNative(inbox, account, number));
+            return person == null || person.name == null || person.name.trim().isEmpty()
+                    ? null : person.name.trim();
+        } catch (RuntimeException | LinkageError unreadable) {
+            return null;
+        }
+    }
+
+    /** One of the app's own screens. {@code find} is the name New message starts with, or null. */
+    private void show(String account, IncomingLink.Place place, String find) {
+        startActivity(new Intent(this, WebSessionStatusActivity.class)
+                .putExtra(WebSessionStatusActivity.EXTRA_PLACE, place.name())
+                .putExtra(WebSessionStatusActivity.EXTRA_FIND, find)
+                .putExtra(WebSessionStatusActivity.EXTRA_CHATS, true)
+                .putExtra(WebSessionStatusActivity.EXTRA_ACCOUNT, account)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        finish();
+    }
+
+    /** @param who whom New message can look for, or null */
+    private void missing(String account, String who) {
+        line.setText(who == null ? "This chat can’t be found on this phone." : "You have no chat with " + who + " yet.");
+        finding = who == null ? null : () -> show(account, IncomingLink.Place.NEW, who);
+        find.setVisibility(who == null ? android.view.View.GONE : android.view.View.VISIBLE);
         browser.setVisibility(android.view.View.VISIBLE);
     }
 

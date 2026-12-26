@@ -45,6 +45,8 @@ public final class WebSessionStatusActivity extends Activity {
     static final String EXTRA_THREAD = "thread_id";
     static final String EXTRA_REMINDER = "reminder_message";
     static final String EXTRA_CHATS = "open_chats";
+    /** An {@link IncomingLink.Place} to show over the chats, and the name New message starts with. */
+    static final String EXTRA_PLACE = "place", EXTRA_FIND = "find";
     /** Set by a conversation shortcut, which can outlive the account that published it. */
     static final String EXTRA_ACCOUNT = "shortcut_account";
     private static final int SIGN_IN_REQUEST = 1, NOTIFICATION_REQUEST = 2;
@@ -90,7 +92,7 @@ public final class WebSessionStatusActivity extends Activity {
     private NativeInboxView inboxView;
     private WebChatTools chatTools;
     private NativeInboxController inboxController;
-    private String inboxPath, pendingThread, announcedThread;
+    private String inboxPath, pendingThread, announcedThread, pendingPlace, pendingFind;
     private String pendingAccount, pendingReminder;
     private NativeInboxController.SavedState retainedInbox;
     /** The media viewer as it was before a turn, until the inbox is back to show it. */
@@ -228,6 +230,8 @@ public final class WebSessionStatusActivity extends Activity {
         pendingThread = state == null ? getIntent().getStringExtra(EXTRA_THREAD) : state.getString(EXTRA_THREAD);
         pendingAccount = state == null ? getIntent().getStringExtra(EXTRA_ACCOUNT) : state.getString(EXTRA_ACCOUNT);
         pendingReminder = state == null ? getIntent().getStringExtra(EXTRA_REMINDER) : state.getString(EXTRA_REMINDER);
+        pendingPlace = state == null ? getIntent().getStringExtra(EXTRA_PLACE) : state.getString(EXTRA_PLACE);
+        pendingFind = state == null ? getIntent().getStringExtra(EXTRA_FIND) : state.getString(EXTRA_FIND);
         openChatsWhenReady = state == null ? getIntent().getBooleanExtra(EXTRA_CHATS, false)
                 : state.getBoolean(EXTRA_CHATS, false);
         if (signedOut) {
@@ -244,6 +248,8 @@ public final class WebSessionStatusActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putBoolean(EXTRA_CHATS, !signedOut && (openChatsWhenReady || reopenInbox || inboxView != null));
         state.putString(EXTRA_THREAD, pendingThread);
+        state.putString(EXTRA_PLACE, pendingPlace);
+        state.putString(EXTRA_FIND, pendingFind);
         state.putBoolean(STATE_RENEWING, renewing);
         state.putString(EXTRA_ACCOUNT, pendingAccount);
         state.putString(EXTRA_REMINDER, pendingReminder);
@@ -272,6 +278,9 @@ public final class WebSessionStatusActivity extends Activity {
         backToSettings = false;
         String thread = intent.getStringExtra(EXTRA_THREAD);
         pendingReminder = intent.getStringExtra(EXTRA_REMINDER);
+        pendingPlace = intent.getStringExtra(EXTRA_PLACE);
+        pendingFind = intent.getStringExtra(EXTRA_FIND);
+        if (pendingPlace != null) pendingAccount = intent.getStringExtra(EXTRA_ACCOUNT);
         if (thread != null) { pendingThread = thread; pendingAccount = intent.getStringExtra(EXTRA_ACCOUNT); apply(MessengerSyncState.get()); }
         else if (openChatsWhenReady) {
             pendingThread = null;
@@ -279,6 +288,7 @@ public final class WebSessionStatusActivity extends Activity {
             else {
                 openChatsWhenReady = false;
                 inboxView.showChats();
+                openPendingPlace();
             }
         }
     }
@@ -309,6 +319,14 @@ public final class WebSessionStatusActivity extends Activity {
             startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     android.net.Uri.fromParts("package", getPackageName(), null)));
         } catch (RuntimeException unavailable) { /* No such screen on this phone. */ }
+    }
+
+    /** Android's list of the web addresses this app may open. Only the person can turn them on there. */
+    private void openLinkSettings() {
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS,
+                    android.net.Uri.fromParts("package", getPackageName(), null)));
+        } catch (RuntimeException unavailable) { openAppSettings(); }
     }
 
     /** Said once each time Android starts to restrict the app: without it messages just seem not to come. */
@@ -379,6 +397,7 @@ public final class WebSessionStatusActivity extends Activity {
                 || snapshot.account != null && !accountId.equals(snapshot.account))) {
             detachInbox();
             pendingThread = null;
+            pendingPlace = null;
             pendingReminder = null;
             retainedInbox = null;
             dropRetainedViewer();
@@ -446,6 +465,7 @@ public final class WebSessionStatusActivity extends Activity {
                 // The chats are what this screen is for, also while the session is still catching up. The page
                 // under them stays only for someone who came to it from Settings.
                 if (pendingThread == null && (!backToSettings || openChatsWhenReady || reopenInbox)) showInbox();
+                openPendingPlace();
                 break;
         }
         if (snapshot.phase != MessengerSyncState.Phase.RUNNING) dropRetainedViewer();
@@ -607,6 +627,7 @@ public final class WebSessionStatusActivity extends Activity {
         facts.lockAfter = AppLock.label(LockGate.after(this));
         facts.notifications = MessageNotifier.allowed(this);
         facts.restricted = restricted();
+        facts.links = android.os.Build.VERSION.SDK_INT >= 31;
         facts.loggedOut = loggedOut;
         facts.dark = DarkMode.choice(DarkMode.of(this));
         facts.appIcon = AppIcon.LABELS[AppIcon.chosen(this)];
@@ -646,6 +667,7 @@ public final class WebSessionStatusActivity extends Activity {
             switch (id) {
                 case SOUNDS: openNotificationSettings(); break;
                 case BACKGROUND: openAppSettings(); break;
+                case LINKS: openLinkSettings(); break;
                 case BLOCKED: if (openChatTools()) chatTools.showBlocked(); break;
                 case RESTRICTED: if (openChatTools()) chatTools.showRestricted(thread -> openFromSettings(thread)); break;
                 case RESTORE: openRestore(); break;
@@ -859,6 +881,7 @@ public final class WebSessionStatusActivity extends Activity {
         // Log out in Settings has the inbox open underneath. No draft can be written back now.
         detachInbox();
         pendingThread = null;
+        pendingPlace = null;
         pendingReminder = null;
         reopenInbox = false;
         backToSettings = false;
@@ -1033,6 +1056,23 @@ public final class WebSessionStatusActivity extends Activity {
         if (message == null) inboxView.openAtNewest(thread);
         else inboxController.openReminder(thread, message);
         MessageNotifier.cancelThread(getApplicationContext(), thread);
+    }
+
+    /** Shows the screen a link from outside named, over the chat list. */
+    private void openPendingPlace() {
+        if (pendingPlace == null || pendingThread != null || signedOut || gate.locked() || inboxView == null) return;
+        String name = pendingPlace, find = pendingFind;
+        pendingPlace = null;
+        pendingFind = null;
+        if (accountId == null || !accountId.equals(pendingAccount)) return;
+        closeSettings();
+        chatTools.closeDetails();
+        chatTools.closeCompose();
+        inboxView.showList(NativeInboxController.ThreadList.CHATS);
+        if (name.equals(IncomingLink.Place.NEW.name())) inboxView.compose(find == null ? "" : find);
+        else if (name.equals(IncomingLink.Place.REQUESTS.name()))
+            inboxView.showList(NativeInboxController.ThreadList.REQUESTS);
+        else if (name.equals(IncomingLink.Place.SETTINGS.name())) openSettings();
     }
 
     // Reading a conversation clears its notification, and its new messages stop notifying while it is open.

@@ -9,6 +9,9 @@ package org.messengpui.nativeapp;
 final class IncomingLink {
     static final int MAX_LENGTH = 2048;
 
+    /** A screen that Messenger's own links name and this app has too. */
+    enum Place { CHATS, NEW, REQUESTS, SETTINGS }
+
     /** The number the link names, or null when it names a username. */
     final String thread;
     /** A web address made again from the parts that passed, for a browser. */
@@ -17,6 +20,8 @@ final class IncomingLink {
     final String username;
     /** The hash of a group's invite link, which names no chat until it is joined; else null. */
     final String join;
+    /** The screen a link names instead of a chat; else null. */
+    Place place;
 
     private IncomingLink(String thread, String web, String username) { this(thread, web, username, null); }
 
@@ -39,12 +44,20 @@ final class IncomingLink {
         while (end < link.length() && "?#".indexOf(link.charAt(end)) < 0) end++;
         // Compared exactly: a user, a port or a look-alike letter makes it another host.
         String host = link.substring(start, path), prefix = "/", web;
-        if (scheme.equals("fb-messenger")) {
-            if (!host.equals("user") && !host.equals("user-thread") && !host.equals("thread")) return null;
+        String rest = link.substring(path, end);
+        Place place = place(scheme, host, rest);
+        if (place != null) {
+            IncomingLink found = new IncomingLink(null, "https://www.facebook.com/messages/", null);
+            found.place = place;
+            return found;
+        }
+        if (messenger(scheme)) {
+            if (!host.equals("user") && !host.equals("user-thread") && !host.equals("thread")
+                    && !host.equals("groupthreadfbid")) return null;
             web = "https://www.facebook.com/messages/t/";
         } else if (!scheme.equals("https") && !scheme.equals("http")) {
             return null;
-        } else if (host.equals("m.me")) {
+        } else if (host.equals("m.me") || host.equals("www.m.me")) {
             web = "https://m.me/";
         } else if (host.equals("messenger.com") || host.equals("www.messenger.com")) {
             prefix = "/t/";
@@ -55,12 +68,11 @@ final class IncomingLink {
         } else {
             return null;
         }
-        String rest = link.substring(path, end);
         // A group's invite link, on the two hosts that write one.
         if ((web.equals("https://m.me/") || web.equals("https://www.messenger.com/t/")) && rest.startsWith("/j/")) {
             String hash = rest.substring(3);
             if (hash.endsWith("/")) hash = hash.substring(0, hash.length() - 1);
-            String site = host.equals("m.me") ? "https://m.me/j/" : "https://www.messenger.com/j/";
+            String site = web.equals("https://m.me/") ? "https://m.me/j/" : "https://www.messenger.com/j/";
             return hash(hash) ? new IncomingLink(null, site + hash, null, hash) : null;
         }
         if (!rest.startsWith(prefix)) return null;
@@ -68,7 +80,33 @@ final class IncomingLink {
         if (name.endsWith("/")) name = name.substring(0, name.length() - 1);
         if (number(name)) return new IncomingLink(name, web + name, null);
         if (!username(name)) return null;
-        return new IncomingLink(null, web + name, host.equals("m.me") ? name : null);
+        return new IncomingLink(null, web + name, web.equals("https://m.me/") ? name : null);
+    }
+
+    /** Messenger's own scheme, and the one the Facebook app uses to stay in its task. */
+    private static boolean messenger(String scheme) {
+        return scheme.equals("fb-messenger") || scheme.equals("fb-messenger-sametask");
+    }
+
+    private static Place place(String scheme, String host, String rest) {
+        boolean bare = rest.isEmpty() || rest.equals("/");
+        if (messenger(scheme)) {
+            if (!bare) return null;
+            switch (host) {
+                case "": case "threads": return Place.CHATS;
+                case "compose": return Place.NEW;
+                case "messagerequests": return Place.REQUESTS;
+                case "settings": return Place.SETTINGS;
+                default: return null;
+            }
+        }
+        if (!scheme.equals("https") && !scheme.equals("http")) return null;
+        if (host.equals("messenger.com") || host.equals("www.messenger.com"))
+            return bare || rest.equals("/t") || rest.equals("/t/") ? Place.CHATS : null;
+        if (host.equals("facebook.com") || host.equals("www.facebook.com") || host.equals("m.facebook.com"))
+            return rest.equals("/messages") || rest.equals("/messages/") || rest.equals("/messages/t")
+                    || rest.equals("/messages/t/") ? Place.CHATS : null;
+        return null;
     }
 
     /** As {@code gateway/join.rs}: a short run of letters, digits, {@code -} and {@code _}. */

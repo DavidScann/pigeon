@@ -69,6 +69,7 @@
                 <data android:scheme="https" />
                 <data android:scheme="http" />
                 <data android:host="m.me" />
+                <data android:host="www.m.me" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -78,6 +79,8 @@
                 <data android:scheme="http" />
                 <data android:host="messenger.com" />
                 <data android:host="www.messenger.com" />
+                <data android:path="/" />
+                <data android:path="/t" />
                 <data android:pathPrefix="/t/" />
                 <data android:pathPrefix="/j/" />
             </intent-filter>
@@ -90,6 +93,9 @@
                 <data android:host="facebook.com" />
                 <data android:host="www.facebook.com" />
                 <data android:host="m.facebook.com" />
+                <data android:path="/messages" />
+                <data android:path="/messages/" />
+                <data android:path="/messages/t" />
                 <data android:pathPrefix="/messages/t/" />
             </intent-filter>
             <intent-filter>
@@ -97,9 +103,15 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="fb-messenger" />
+                <data android:scheme="fb-messenger-sametask" />
                 <data android:host="user" />
                 <data android:host="user-thread" />
                 <data android:host="thread" />
+                <data android:host="groupthreadfbid" />
+                <data android:host="threads" />
+                <data android:host="compose" />
+                <data android:host="messagerequests" />
+                <data android:host="settings" />
             </intent-filter>
         </activity>
         <!-- One chat in an Android bubble. Not exported: only the bubble on a chat's notification opens it. -->

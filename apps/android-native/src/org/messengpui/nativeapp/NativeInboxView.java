@@ -86,6 +86,8 @@ final class NativeInboxView {
         default boolean canCompose() { return false; }
         /** Shows the "New message" search and hands back the chat to open. */
         default void compose(java.util.function.Consumer<String> open) {}
+        /** The same with a name to look for at once. */
+        default void compose(String name, java.util.function.Consumer<String> open) { compose(open); }
         /** Whether the chat list has tabs: Chats, and a Menu with the folder lists and Settings. */
         default boolean hasSettings() { return false; }
         default void openSettings() {}
@@ -3178,6 +3180,12 @@ final class NativeInboxView {
     }
 
     /** Opens a folder list over the chat list, from Menu. Ignored on any other screen. */
+    /** New message, looking for {@code name}, or for no one yet when it is empty. */
+    void compose(String name) {
+        if (!disposed && features != null && features.canCompose())
+            features.compose(name, thread -> { if (!disposed) controller.openThread(thread); });
+    }
+
     void showList(ThreadList list) {
         if (disposed) return;
         saveViewport();

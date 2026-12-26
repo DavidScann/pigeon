@@ -14,6 +14,12 @@ public final class IncomingLinkTest {
         check(found != null && "1234567".equals(found.thread) && web.equals(found.web), "a chat: " + link);
     }
 
+    private static void place(String link, IncomingLink.Place place) {
+        IncomingLink found = IncomingLink.parse(link);
+        check(found != null && found.place == place && found.thread == null && found.username == null
+                && found.join == null, "a screen: " + link);
+    }
+
     private static void refused(String link) {
         check(IncomingLink.parse(link) == null, "refused: " + link);
     }
@@ -29,6 +35,24 @@ public final class IncomingLinkTest {
         number("fb-messenger://user/1234567", "https://www.facebook.com/messages/t/1234567");
         number("fb-messenger://user-thread/1234567", "https://www.facebook.com/messages/t/1234567");
         number("fb-messenger://thread/1234567", "https://www.facebook.com/messages/t/1234567");
+
+        number("https://www.m.me/1234567", "https://m.me/1234567");
+        number("fb-messenger-sametask://user/1234567", "https://www.facebook.com/messages/t/1234567");
+        number("fb-messenger://groupthreadfbid/1234567", "https://www.facebook.com/messages/t/1234567");
+        place("fb-messenger://threads", IncomingLink.Place.CHATS);
+        place("fb-messenger://", IncomingLink.Place.CHATS);
+        place("https://www.messenger.com/", IncomingLink.Place.CHATS);
+        place("https://messenger.com", IncomingLink.Place.CHATS);
+        place("https://www.facebook.com/messages/?x=1", IncomingLink.Place.CHATS);
+        place("https://facebook.com/messages/t", IncomingLink.Place.CHATS);
+        place("fb-messenger://compose?text=hello", IncomingLink.Place.NEW);
+        place("fb-messenger://messagerequests/", IncomingLink.Place.REQUESTS);
+        place("fb-messenger-sametask://settings", IncomingLink.Place.SETTINGS);
+        check(IncomingLink.parse("https://m.me/1234567").place == null, "a chat is no screen");
+        refused("fb-messenger-secure://settings");
+        refused("fb-messenger://settings/montage");
+        refused("https://facebook.com/");
+        refused("https://facebook.com/messages/requests");
 
         // A query or fragment is dropped, so a link carries no text, no confirmation and no account.
         number("https://m.me/1234567?text=hello&send=1", "https://m.me/1234567");
@@ -91,7 +115,6 @@ public final class IncomingLinkTest {
         refused("https://m.me:443/1234567");
         refused("https://m.me\\@example.org/1234567");
         refused("https://faceboo\u212a.com/messages/t/1234567");
-        refused("https://www.m.me/1234567");
         refused("https://m.me");
         refused("https://m.me/");
         refused("https://m.me//1234567");
