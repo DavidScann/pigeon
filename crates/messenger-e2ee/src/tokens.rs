@@ -11,7 +11,8 @@
 //! This file is therefore MPL-2.0 and is the only MPL-covered file in the
 //! crate; the rest of the crate is AGPL-3.0-or-later. Changes made here: translated from Go
 //! array literals to Rust constants, nothing else. Keep the tables free of
-//! other logic so the file stays easy to re-sync.
+//! other logic so the file stays easy to re-sync. One word looks like a Google
+//! API key. It is a word of that public table, and nothing uses it as a key.
 
 /// Version of the dictionaries below. It is the last byte of the connection
 /// header, so the server knows which tokens the client understands.
