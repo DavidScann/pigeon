@@ -1,29 +1,30 @@
 //! A plain chat's media, files and links from the server, for the shared media screen.
 //!
-//! **Unverified on a live account.** Java queues a command here; only the
-//! socket thread sends it. The request is read only: it needs a live session
-//! but not "Allow sending".
+//! Java queues a command here; only the socket thread sends it. The request is
+//! read only: it needs a live session but not "Allow sending".
 //!
-//! - What an answer holds fills the screen and nothing else. It is never stored,
-//!   so it cannot make a message, move a chat, or change what is unread,
-//!   notified or known of the history. Entries and their links live in memory
-//!   and go when the screen closes or the session ends.
+//! - The server sends a page on the sync stream: the messages with attachments,
+//!   then the range that says how far back they reach. The sync stores the
+//!   messages first, as it does any others. The entries here live in memory and
+//!   go when the screen closes or the session ends.
 //! - One visit at a time, one request at a time, at most [`MAX_REQUESTS`] a
 //!   visit. A page is asked for only when Java calls.
-//! - What the saved part of a list already shows is left out, and so is what
-//!   was unsent, removed or cleared here.
+//! - A list goes on from where the history saved here is whole. What was unsent,
+//!   removed or cleared here is left out. Java leaves out what the saved part shows.
 
 use super::*;
 use messenger_core::sqlite::inbox::{
-    GALLERY_CHECK_MAX, GalleryTab, InboxReader, MAX_SEARCH_HITS, MessageKind, SearchHit,
+    MAX_SEARCH_HITS, MessageKind, OlderHistory, SearchHit,
 };
-use messenger_protocol::{gateway::media::MediaGroup, lightspeed::ThreadMediaPage};
-use std::{collections::HashSet, mem, path::Path};
+use messenger_protocol::{gateway::media::MediaGroup, lightspeed::AttachmentRange};
+use std::{collections::HashSet, mem};
 
-const MAX_WAIT: Duration = Duration::from_secs(30);
+/// A page comes within a second or two. Now and then a request gets none, and the next one does.
+const MAX_WAIT: Duration = Duration::from_secs(8);
+const TRIES: u8 = 3;
 /// Local caps on one visit, not protocol limits.
-const MAX_REQUESTS: usize = 20;
-const MAX_ITEMS: usize = 1_000;
+const MAX_REQUESTS: usize = 150;
+const MAX_ITEMS: usize = 3_000;
 /// Strings before the entries of a result, and for each entry.
 const HEADER: usize = 4;
 const FIELDS: usize = 6;
@@ -67,12 +68,10 @@ struct Item {
 struct Tab {
     state: State,
     queued: bool,
-    /// The oldest attachment received: its time and message.
-    before: Option<(i64, String)>,
+    /// Where the last page's range ended.
+    before_ms: Option<i64>,
     /// There may be an older page.
     more: bool,
-    /// Every attachment this list's requests have been given.
-    seen: HashSet<(String, String)>,
     answers: usize,
     /// What the last answer held, without content.
     report: String,
@@ -83,9 +82,8 @@ impl Default for Tab {
         Self {
             state: State::Idle,
             queued: false,
-            before: None,
+            before_ms: None,
             more: true,
-            seen: HashSet::new(),
             answers: 0,
             report: String::new(),
         }
@@ -99,7 +97,8 @@ struct Visit {
     /// What each list was given, in the order it came.
     items: [Vec<Item>; 3],
     sent: usize,
-    open: Option<(usize, i64, Instant)>,
+    /// The list asked about, the task, until when it may be answered and how often it was asked.
+    open: Option<(usize, i64, Instant, u8)>,
 }
 
 #[derive(Default)]
@@ -112,7 +111,7 @@ trait MediaGateway {
         &mut self,
         thread: i64,
         group: MediaGroup,
-        before: Option<(i64, &str)>,
+        before_ms: Option<i64>,
     ) -> Option<i64>;
 }
 
@@ -121,17 +120,15 @@ impl MediaGateway for Connector {
         &mut self,
         thread: i64,
         group: MediaGroup,
-        before: Option<(i64, &str)>,
+        before_ms: Option<i64>,
     ) -> Option<i64> {
-        self.fetch_thread_attachments(thread, group, before).ok()
+        self.fetch_thread_attachments(thread, group, before_ms).ok()
     }
 }
 
 fn group(tab: usize) -> MediaGroup {
     [MediaGroup::Media, MediaGroup::Files, MediaGroup::Links][tab]
 }
-
-const LISTS: [GalleryTab; 3] = [GalleryTab::Media, GalleryTab::Files, GalleryTab::Links];
 
 /// The lists a message of an answer belongs on.
 fn entries(found: &attachments::Listed) -> impl Iterator<Item = (usize, Item)> + '_ {
@@ -163,28 +160,13 @@ fn entries(found: &attachments::Listed) -> impl Iterator<Item = (usize, Item)> +
 }
 
 /// Leave out what was unsent, removed or cleared here and note what is saved.
-/// With `listed`, also leave out what the saved part of the list already shows.
 fn sift(
-    path: &Path,
     store: &mut InboxStore,
     account: &str,
     thread: i64,
-    list: usize,
     items: Vec<Item>,
-    listed: bool,
 ) -> Result<Vec<Item>, &'static str> {
     let thread = thread.to_string();
-    let mut shown = HashSet::new();
-    if listed {
-        let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
-        let mut reader = InboxReader::default();
-        for ids in ids.chunks(GALLERY_CHECK_MAX) {
-            let page = reader
-                .gallery_current(path, account, &thread, LISTS[list], ids)
-                .map_err(|error| error.code())?;
-            shown.extend(page.items.into_iter().map(|item| item.id));
-        }
-    }
     let mut answers = Vec::with_capacity(items.len());
     for batch in items.chunks(MAX_SEARCH_HITS) {
         let asked: Vec<_> = batch.iter().map(|item| (item.id.as_str(), item.at)).collect();
@@ -198,12 +180,31 @@ fn sift(
     Ok(items
         .into_iter()
         .zip(answers)
-        .filter(|(item, answer)| *answer != SearchHit::Gone && !shown.contains(&item.id))
+        .filter(|(_, answer)| *answer != SearchHit::Gone)
         .map(|(item, answer)| Item {
             saved: answer == SearchHit::Saved,
             ..item
         })
         .collect())
+}
+
+#[derive(PartialEq)]
+enum Start {
+    Newest,
+    Before(i64),
+    Ended,
+}
+
+/// Where a list's next page starts, `before` being where its last one ended.
+fn start(store: &mut InboxStore, account: &str, thread: i64, before: Option<i64>) -> Start {
+    match before {
+        Some(ms) => Start::Before(ms),
+        None => match store.older_history(account, &thread.to_string(), 0) {
+            Ok(OlderHistory::Complete) => Start::Ended,
+            Ok(OlderHistory::Before { timestamp_ms, .. }) => Start::Before(timestamp_ms),
+            _ => Start::Newest,
+        },
+    }
 }
 
 impl Shared {
@@ -224,8 +225,9 @@ impl Shared {
         Some(id)
     }
 
-    /// Queue the next page of a list, or the one that failed. False when there
-    /// is none to ask for, or a request of the visit is already open.
+    /// Queue the next page of a list, or the one that failed. The list opened last
+    /// goes first: another one stops waiting and starts from the same place later.
+    /// False when there is none to ask for, or this list's request is open.
     pub(crate) fn queue_shared_media(&self, id: u64, list: usize) -> bool {
         if !self.live() {
             return false;
@@ -234,14 +236,19 @@ impl Shared {
         let Some(visit) = requests.visit.as_mut().filter(|v| v.id == id) else {
             return false;
         };
-        let busy = visit.open.is_some() || visit.tabs.iter().any(|tab| tab.queued);
         let spent = visit.sent >= MAX_REQUESTS;
-        let Some(tab) = visit.tabs.get_mut(list) else {
+        let Some(tab) = visit.tabs.get(list) else {
             return false;
         };
-        if busy || spent || !tab.more || tab.state == State::Unsupported {
+        if spent || !tab.more || matches!(tab.state, State::Pending | State::Unsupported) {
             return false;
         }
+        visit.open = None;
+        for other in visit.tabs.iter_mut().filter(|tab| tab.state == State::Pending) {
+            other.queued = false;
+            other.state = State::Idle;
+        }
+        let tab = &mut visit.tabs[list];
         tab.queued = true;
         tab.state = State::Pending;
         true
@@ -296,32 +303,36 @@ impl Shared {
         }
     }
 
-    pub(super) fn drain_shared_media(&self, connector: &mut Connector, store: &InboxStore) {
-        self.dispatch_shared_media(connector, store, Instant::now());
+    pub(super) fn drain_shared_media(&self, connector: &mut Connector, store: &mut InboxStore, account: &str) {
+        self.dispatch_shared_media(connector, store, account, Instant::now());
     }
 
     fn dispatch_shared_media(
         &self,
         gateway: &mut impl MediaGateway,
-        store: &InboxStore,
+        store: &mut InboxStore,
+        account: &str,
         now: Instant,
     ) {
+        let mut tries = 1;
         let (id, thread, list, before) = {
             let mut requests = lock(&self.shared_media);
             let Some(visit) = requests.visit.as_mut() else {
                 return;
             };
-            if let Some((list, _, until)) = visit.open
-                && now >= until
-            {
-                visit.open = None;
-                visit.tabs[list].state = State::Failed;
+            if let Some((list, _, _, tried)) = visit.open.take_if(|open| now >= open.2) {
+                if tried < TRIES {
+                    tries = tried + 1;
+                    visit.tabs[list].queued = true;
+                } else {
+                    visit.tabs[list].state = State::Failed;
+                }
             }
             let Some(list) = visit.tabs.iter().position(|tab| tab.queued) else {
                 return;
             };
             mem::take(&mut visit.tabs[list].queued);
-            (visit.id, visit.thread, list, visit.tabs[list].before.clone())
+            (visit.id, visit.thread, list, visit.tabs[list].before_ms)
         };
         // Java reads through the lock, so it is not held across these.
         let plain = match store.thread_meta(&thread.to_string()) {
@@ -332,13 +343,20 @@ impl Shared {
                 Err(State::Failed)
             }
         };
+        // The saved list already has everything as far back as the history is whole.
+        let first = start(store, account, thread, before);
+        if plain.is_ok() && first == Start::Ended {
+            if let Some(visit) = lock(&self.shared_media).visit.as_mut().filter(|v| v.id == id) {
+                visit.tabs[list].more = false;
+                visit.tabs[list].state = State::Done;
+            }
+            return;
+        }
+        let before = if let Start::Before(ms) = first { Some(ms) } else { None };
         let tried = plain.is_ok() && self.live();
         let sent = plain.and_then(|()| {
             tried
-                .then(|| {
-                    let before = before.as_ref().map(|(at, id)| (*at, id.as_str()));
-                    gateway.attachments(thread, group(list), before)
-                })
+                .then(|| gateway.attachments(thread, group(list), before))
                 .flatten()
                 .ok_or(State::Failed)
         });
@@ -348,38 +366,51 @@ impl Shared {
         };
         visit.sent += usize::from(tried);
         match sent {
-            Ok(task) => visit.open = Some((list, task, now + MAX_WAIT)),
+            Ok(task) => visit.open = Some((list, task, now + MAX_WAIT, tries)),
             Err(state) => visit.tabs[list].state = state,
         }
     }
 
-    /// An answer. `None` when the request failed or what came could not be read.
-    pub(super) fn shared_media_found(
+    /// The request was answered. What was asked for follows on the sync stream.
+    pub(super) fn shared_media_answered(&self, task: i64, accepted: bool) {
+        let mut requests = lock(&self.shared_media);
+        if let Some(visit) = requests.visit.as_mut()
+            && let Some((list, ..)) = visit.open.take_if(|open| !accepted && open.1 == task)
+        {
+            visit.tabs[list].state = State::Failed;
+        }
+    }
+
+    /// A page of the open list, once the range that closes it has come.
+    fn shared_media_found(
         &self,
-        task: i64,
-        page: Option<ThreadMediaPage>,
+        range: &AttachmentRange,
+        records: &[Record],
         store: &mut InboxStore,
         account: &str,
     ) {
         let (id, thread, list, known) = {
             let mut requests = lock(&self.shared_media);
-            let Some(visit) = requests.visit.as_mut() else {
+            let Some(visit) = requests.visit.as_mut().filter(|v| v.thread == range.thread_key) else {
                 return;
             };
-            let Some((list, ..)) = visit.open.filter(|open| open.1 == task) else {
+            let Some((list, ..)) = visit.open.take_if(|open| group(open.0) as i64 == range.group) else {
                 return;
             };
-            visit.open = None;
-            if page.is_none() {
-                visit.tabs[list].state = State::Failed;
-                return;
-            }
             let known: [HashSet<String>; 3] =
                 std::array::from_fn(|i| visit.items[i].iter().map(|item| item.id.clone()).collect());
             (visit.id, visit.thread, list, known)
         };
-        let Some(page) = page else { return };
-        let listed = attachments::listed(&page.rows, &page.buttons);
+        let mut rows = Vec::new();
+        let mut buttons = Vec::new();
+        for record in records {
+            match record {
+                Record::Attachment(row) if row.thread_key == Some(thread) => rows.push(row.clone()),
+                Record::AttachmentCta(button) if button.thread_key == thread => buttons.push(button.clone()),
+                _ => {}
+            }
+        }
+        let listed = attachments::listed(&rows, &buttons);
         let mut fresh: [Vec<Item>; 3] = Default::default();
         for found in &listed {
             for (on, item) in entries(found) {
@@ -395,12 +426,7 @@ impl Shared {
             if items.is_empty() {
                 continue;
             }
-            let sifted = self
-                .inbox
-                .get()
-                .ok_or("unavailable")
-                .and_then(|(path, _)| sift(path, store, account, thread, on, items, true));
-            match sifted {
+            match sift(store, account, thread, items) {
                 Ok(items) => kept[on] = items,
                 Err(code) => failed = Some(code),
             }
@@ -418,42 +444,21 @@ impl Shared {
             tab.state = State::Failed;
             return;
         }
-        // The next page starts from the oldest attachment received. Another
-        // page is worth asking for only when this one had something older or new.
-        let mut new = false;
-        let mut older = false;
-        for row in &page.rows {
-            let part = row
-                .attachment_id
-                .clone()
-                .unwrap_or_else(|| row.index.map_or_else(String::new, |i| i.to_string()));
-            let unseen = tab.seen.insert((row.message_id.clone(), part));
-            new |= unseen;
-            let Some(at) = row.timestamp_ms else { continue };
-            let oldest = tab.before.as_ref().map(|(oldest, _)| *oldest);
-            if oldest.is_none_or(|oldest| at < oldest) {
-                older = true;
-                tab.before = Some((at, row.message_id.clone()));
-            } else if unseen && oldest == Some(at) {
-                tab.before = Some((at, row.message_id.clone()));
-            }
-        }
-        // Rows were never read on this list, so an answer in other words is no end: the screen says
-        // that it could not load, and offers to try again.
-        let unread = tab.seen.is_empty() && page.puzzling();
-        tab.more = unread || new || older;
-        tab.state = if unread { State::Failed } else { State::Done };
+        // A range that claims more without reaching further back would be asked for forever.
+        let older = range
+            .min_timestamp_ms
+            .filter(|at| *at > 0 && tab.before_ms.is_none_or(|before| *at < before));
+        tab.more = range.has_more_before && older.is_some();
+        tab.before_ms = older.or(tab.before_ms);
+        tab.state = State::Done;
         tab.answers += 1;
         let added: usize = kept.iter().map(Vec::len).sum();
         tab.report = format!(
-            "group={} procedures={} rows={} buttons={} other_chat={} unreadable={} strange={} entries={offered} added={added}",
-            group(list) as u8,
-            page.procedures.join(","),
-            page.rows.len(),
-            page.buttons.len(),
-            page.other_chat,
-            page.unreadable,
-            page.strange,
+            "group={} rows={} buttons={} more={} entries={offered} added={added}",
+            range.group,
+            rows.len(),
+            buttons.len(),
+            range.has_more_before,
         );
         let mut held = Vec::new();
         for (on, items) in kept.into_iter().enumerate() {
@@ -491,14 +496,11 @@ impl Shared {
             }
             (visit.id, visit.thread, mem::take(&mut visit.items))
         };
-        let Some((path, _)) = self.inbox.get() else {
-            return;
-        };
         let mut gone = Vec::new();
         let items = items.map(|items| {
             let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
             // Unreadable storage cannot vouch for any entry.
-            let kept = sift(path, store, account, thread, 0, items, false).unwrap_or_default();
+            let kept = sift(store, account, thread, items).unwrap_or_default();
             let still: HashSet<&str> = kept.iter().map(|item| item.id.as_str()).collect();
             gone.extend(ids.into_iter().filter(|id| !still.contains(id.as_str())));
             kept
@@ -519,6 +521,11 @@ impl Shared {
         account: &str,
         records: &[Record],
     ) {
+        for record in records {
+            if let Record::AttachmentRange(range) = record {
+                self.shared_media_found(range, records, store, account);
+            }
+        }
         if records.iter().any(|record| {
             matches!(
                 record,

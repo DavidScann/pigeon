@@ -87,14 +87,18 @@ public final class ServerMediaTest {
         check(server.want(0, true, true));
         check("open 5 42, more 41 0".equals(session.asked()) && server.loading(0) && !server.offersMore(0));
 
-        // One request at a time, across the lists.
+        // One request at a time. The list on screen goes first, and the other asks again when it is back.
+        check(!server.want(0, true, true) && session.calls.isEmpty());
         server.opened(1);
-        check(!server.want(1, true, true) && !server.want(0, true, true) && session.calls.isEmpty());
+        check(server.want(1, true, true) && "more 41 1".equals(session.asked()));
+        check(server.loading(1) && !server.loading(0));
+        server.opened(0);
+        check(server.want(0, true, true) && "more 41 0".equals(session.asked()));
         check(!server.poll() && server.loading(0));
-        session.results[0] = answer("done", "1", "1", "procedures=x rows=1", photo("mid.a", 50));
+        session.results[0] = answer("done", "1", "1", "group=0 rows=1", photo("mid.a", 50));
         check(server.poll() && !server.loading(0));
         check("mid.a".equals(ids(server.entries(0))) && server.entries(0).get(0).row.unsaved);
-        check("procedures=x rows=1".equals(server.takeReport()) && server.takeReport() == null);
+        check("group=0 rows=1".equals(server.takeReport()) && server.takeReport() == null);
 
         // Never by itself, however near the end the view is.
         check(!server.want(0, true, true) && session.calls.isEmpty() && server.offersMore(0));
@@ -103,7 +107,7 @@ public final class ServerMediaTest {
         check(!server.want(0, true, true) && session.calls.isEmpty());
         // The list opened while the other request was open asks now.
         check(server.want(1, true, true) && "more 41 1".equals(session.asked()));
-        session.results[1] = answer("done", "0", "1", "procedures= rows=0");
+        session.results[1] = answer("done", "0", "1", "group=1 rows=0");
         check(server.poll() && server.ended(1) && !server.offersMore(1) && server.entries(1).isEmpty());
         server.scrolled(1);
         check(!server.want(1, true, true) && session.calls.isEmpty());

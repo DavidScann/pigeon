@@ -69,6 +69,7 @@
 //! | `threadsRangesQuery` | [`ThreadsRangeQuery`] | 0 parent key, 2 is-after, then 4 and 5 if after, else 3 and 6, 7 extra pages |
 //! | `insertNewMessageRange` | [`MessageRange`] | 0 thread, 3 min ID, 4 max ID, 5 min time, 6 max time, 7 more before, 8 more after |
 //! | `updateExistingMessageRange` | [`MessageRangeLimit`] | 0 thread, 1 time, 2 and 3 flags |
+//! | `upsertAttachmentRange` | [`AttachmentRange`] | 0 thread, 1 media group, 2 min time, 3 more before |
 //! | `upsertSequenceId` | `SequenceId` | 0 last applied sequence |
 //! | `taskExists`, `removeTask` | [`TaskSignal`] | 0 task ID |
 //! | `mailboxTaskCompletionApiOnTaskCompletion` | [`TaskSignal`] | 0 task ID, 1 success |
@@ -154,6 +155,7 @@ pub mod procedure {
     pub const THREADS_RANGES_QUERY: &str = "threadsRangesQuery";
     pub const INSERT_NEW_MESSAGE_RANGE: &str = "insertNewMessageRange";
     pub const UPDATE_EXISTING_MESSAGE_RANGE: &str = "updateExistingMessageRange";
+    pub const UPSERT_ATTACHMENT_RANGE: &str = "upsertAttachmentRange";
     pub const UPSERT_SEQUENCE_ID: &str = "upsertSequenceId";
     pub const TASK_EXISTS: &str = "taskExists";
     pub const REMOVE_TASK: &str = "removeTask";
@@ -209,6 +211,7 @@ pub mod procedure {
         THREADS_RANGES_QUERY,
         INSERT_NEW_MESSAGE_RANGE,
         UPDATE_EXISTING_MESSAGE_RANGE,
+        UPSERT_ATTACHMENT_RANGE,
         UPSERT_SEQUENCE_ID,
         TASK_EXISTS,
         REMOVE_TASK,
@@ -780,6 +783,16 @@ pub struct MessageRangeLimit {
     pub flags: (bool, bool),
 }
 
+/// How far back a chat's media, files or links have been sent. It closes a page of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttachmentRange {
+    pub thread_key: i64,
+    /// The number of a [`crate::gateway::media::MediaGroup`].
+    pub group: i64,
+    pub min_timestamp_ms: Option<i64>,
+    pub has_more_before: bool,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct TaskFailure {
     pub task_id: i64,
@@ -988,6 +1001,7 @@ pub enum Record {
     ThreadsRangeQuery(ThreadsRangeQuery),
     MessageRange(MessageRange),
     MessageRangeLimit(MessageRangeLimit),
+    AttachmentRange(AttachmentRange),
     SequenceId {
         last_applied: i64,
     },
@@ -1335,6 +1349,15 @@ impl Record {
                     thread_key: a.i64(0)?,
                     timestamp_ms: a.i64(1)?,
                     flags: (a.flag(2)?, a.flag(3)?),
+                })
+            }
+            p::UPSERT_ATTACHMENT_RANGE => {
+                let a = Args::new(p::UPSERT_ATTACHMENT_RANGE, values, 4)?;
+                Record::AttachmentRange(AttachmentRange {
+                    thread_key: a.i64(0)?,
+                    group: a.i64(1)?,
+                    min_timestamp_ms: a.opt_i64(2)?,
+                    has_more_before: a.flag(3)?,
                 })
             }
             p::UPSERT_SEQUENCE_ID => Record::SequenceId {

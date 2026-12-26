@@ -82,11 +82,14 @@ final class ServerMedia {
 
     /**
      * Asks for one page of {@code list} when the person's last move calls for it: everything saved is listed,
-     * the view is near its end and no request is open. True when what is shown changed.
+     * the view is near its end and its own request is not open. Another list's request makes way and is made
+     * again when that list is shown. True when what is shown changed.
      */
     boolean want(int list, boolean savedAll, boolean nearEnd) {
-        if (off || asking >= 0 || !armed[list] || !savedAll || !nearEnd || !more[list] || failed[list]) return false;
+        if (off || asking == list || !armed[list] || !savedAll || !nearEnd || !more[list] || failed[list]) return false;
         armed[list] = false;
+        if (asking >= 0) armed[asking] = true;
+        asking = -1;
         long now = port.handle();
         if (now != 0 && (now != session || visit == 0)) {
             // Another session knows nothing of the last one's entries.

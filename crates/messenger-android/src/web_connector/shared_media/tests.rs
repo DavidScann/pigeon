@@ -1,11 +1,12 @@
 use super::*;
+use messenger_core::sqlite::inbox::HistorySpan;
 use messenger_protocol::lightspeed::{AttachmentKind, AttachmentRef, UnsentMessage, XmaCard};
 
 // Synthetic values only.
 #[derive(Default)]
 struct Mock {
     refuse: bool,
-    sent: Vec<(i64, MediaGroup, Option<(i64, String)>)>,
+    sent: Vec<(i64, MediaGroup, Option<i64>)>,
 }
 
 impl MediaGateway for Mock {
@@ -13,10 +14,9 @@ impl MediaGateway for Mock {
         &mut self,
         thread: i64,
         group: MediaGroup,
-        before: Option<(i64, &str)>,
+        before_ms: Option<i64>,
     ) -> Option<i64> {
-        self.sent
-            .push((thread, group, before.map(|(at, id)| (at, id.to_owned()))));
+        self.sent.push((thread, group, before_ms));
         (!self.refuse).then_some(self.sent.len() as i64)
     }
 }
@@ -90,17 +90,25 @@ impl Fixture {
 
     fn drain(&mut self) {
         self.shared
-            .dispatch_shared_media(&mut self.gateway, &self.db, self.now);
+            .dispatch_shared_media(&mut self.gateway, &mut self.db, "7", self.now);
     }
 
-    fn answer(&mut self, task: i64, rows: Vec<AttachmentRef>) {
-        let page = ThreadMediaPage {
-            rows,
-            procedures: vec!["insertBlobAttachment".into()],
-            ..Default::default()
-        };
-        self.shared
-            .shared_media_found(task, Some(page), &mut self.db, "7");
+    /// A page of the list asked for last, as far back as its oldest row.
+    fn answer(&mut self, rows: Vec<AttachmentRef>, more: bool) {
+        let group = self.gateway.sent.last().unwrap().1 as i64;
+        let oldest = rows.iter().filter_map(|row| row.timestamp_ms).min();
+        self.page(42, group, rows, oldest, more);
+    }
+
+    fn page(&mut self, thread: i64, group: i64, rows: Vec<AttachmentRef>, oldest: Option<i64>, more: bool) {
+        let mut records: Vec<Record> = rows.into_iter().map(Record::Attachment).collect();
+        records.push(Record::AttachmentRange(AttachmentRange {
+            thread_key: thread,
+            group,
+            min_timestamp_ms: oldest,
+            has_more_before: more,
+        }));
+        self.shared.observe_shared_media(&mut self.db, "7", &records);
     }
 
     /// State, more, then the message IDs of one list.
@@ -181,7 +189,6 @@ fn what_arrives_fills_the_lists_and_is_never_stored() {
     assert!(!f.shared.sending_allowed(), "reading needs no permission to send");
     assert!(f.ask(visit, 0));
     f.answer(
-        1,
         vec![
             photo("mid.new", 80),
             file("mid.doc", 70, "application/pdf"),
@@ -190,12 +197,14 @@ fn what_arrives_fills_the_lists_and_is_never_stored() {
             link("mid.linked", 90),
             photo("mid.saved", 100),
         ],
+        true,
     );
 
     assert_eq!(f.list(visit, 0).2, words(&["mid.new", "mid.clip", "mid.saved"]));
     assert_eq!(f.list(visit, 1).2, words(&["mid.doc"]));
-    // The saved links list already shows the message that has the address in its text.
-    assert_eq!(f.list(visit, 2).2, words(&["mid.link"]));
+    // Also what is saved: the sync stores a page before it is read here.
+    assert_eq!(f.list(visit, 2).2, words(&["mid.link", "mid.linked"]));
+    assert_eq!(f.entry(visit, 2, "mid.linked")[3], "1");
     assert_eq!(
         f.entry(visit, 0, "mid.new"),
         words(&["mid.new", "80", "1", "0", "mid.new.bin", ""])
@@ -205,7 +214,7 @@ fn what_arrives_fills_the_lists_and_is_never_stored() {
     assert_eq!(f.entry(visit, 1, "mid.doc")[2..5], words(&["5", "0", "mid.doc.bin"]));
     assert_eq!(f.entry(visit, 2, "mid.link")[5..], words(&["https://example.org/page"]));
     let report = f.shared.shared_media_result(visit, 0)[3].clone();
-    assert!(report.contains("procedures=insertBlobAttachment rows=6 "), "{report}");
+    assert!(report.contains("group=0 rows=6 "), "{report}");
     for content in ["example", "mid.", "Synthetic", "42"] {
         assert!(!report.contains(content), "{report}");
     }
@@ -236,65 +245,96 @@ fn what_arrives_fills_the_lists_and_is_never_stored() {
 }
 
 #[test]
-fn the_next_page_starts_from_the_oldest_and_stops_when_nothing_is_older_or_new() {
+fn the_next_page_starts_where_the_range_ended_until_there_is_no_more() {
     let mut f = Fixture::new();
     let visit = f.open("42");
     assert!(f.ask(visit, 0));
-    assert_eq!(f.gateway.sent, vec![(42, MediaGroup::Media, None)]);
+    // The newest saved message: below it nothing is known to be whole.
+    assert_eq!(f.gateway.sent, vec![(42, MediaGroup::Media, Some(100))]);
     assert_eq!(f.list(visit, 0).0, "pending");
     assert!(!f.ask(visit, 0), "one request at a time");
-    assert!(!f.ask(visit, 1), "across the lists too");
     assert_eq!(f.gateway.sent.len(), 1);
 
-    f.answer(1, vec![photo("mid.b", 60), photo("mid.a", 40), photo("mid.c", 70)]);
+    // The answer itself brings nothing, and a range of another chat or list is not this one's.
+    f.shared.shared_media_answered(1, true);
+    f.page(44, 0, vec![photo("mid.x", 50)], Some(50), true);
+    f.page(42, 1, vec![photo("mid.x", 50)], Some(50), true);
+    assert_eq!(f.list(visit, 0), ("pending".into(), "1".into(), vec![]));
+
+    f.answer(vec![photo("mid.b", 60), photo("mid.a", 40), photo("mid.c", 70)], true);
     assert_eq!(f.list(visit, 0), ("done".into(), "1".into(), words(&["mid.b", "mid.a", "mid.c"])));
     f.drain();
     assert_eq!(f.gateway.sent.len(), 1, "never by itself");
 
     assert!(f.ask(visit, 0));
-    assert_eq!(f.gateway.sent[1].2, Some((40, "mid.a".into())));
-    // Nothing new and nothing older: the end.
-    f.answer(2, vec![photo("mid.a", 40)]);
+    assert_eq!(f.gateway.sent[1].2, Some(40));
+    f.answer(vec![photo("mid.a", 40), photo("mid.d", 30)], false);
     assert_eq!(f.list(visit, 0).1, "0");
-    assert_eq!(f.list(visit, 0).2.len(), 3);
+    assert_eq!(f.list(visit, 0).2.len(), 4);
     assert!(!f.ask(visit, 0));
 
-    // Each list pages on its own, and an empty answer ends one.
+    // Each list pages on its own, and an empty one ends at once.
     assert!(f.ask(visit, 2));
-    assert_eq!(f.gateway.sent[2], (42, MediaGroup::Links, None));
-    f.answer(3, Vec::new());
+    assert_eq!(f.gateway.sent[2], (42, MediaGroup::Links, Some(100)));
+    f.answer(Vec::new(), false);
     assert_eq!(f.list(visit, 2), ("done".into(), "0".into(), vec![]));
     assert!(!f.ask(visit, 2));
 }
 
 #[test]
-fn an_answer_in_unknown_words_is_not_the_end_of_a_list_never_read() {
+fn a_list_goes_on_from_where_the_saved_history_is_whole() {
     let mut f = Fixture::new();
+    let span = |min_ms, more| HistorySpan {
+        thread: "42".into(),
+        min_ms,
+        min_id: "mid.saved".into(),
+        max_ms: 100,
+        more,
+    };
+    f.db.save_history("7", &[span(95, true)]).unwrap();
     let visit = f.open("42");
-    let strange = || ThreadMediaPage { strange: 2, procedures: vec!["other".into()], ..Default::default() };
     f.ask(visit, 0);
-    f.shared.shared_media_found(1, Some(strange()), &mut f.db, "7");
-    assert_eq!(f.list(visit, 0), ("failed".into(), "1".into(), vec![]));
-    assert_eq!(f.shared.shared_media_result(visit, 0)[2], "1", "its report is still given");
-    // Once rows were read here, the same answer is the end.
+    assert_eq!(f.gateway.sent[0].2, Some(95));
+    // Everything is saved: there is nothing to ask for.
+    f.db.save_history("7", &[span(80, false)]).unwrap();
+    let visit = f.open("42");
     assert!(f.ask(visit, 0));
-    f.answer(2, vec![photo("mid.a", 40)]);
+    assert_eq!(f.list(visit, 0), ("done".into(), "0".into(), vec![]));
+    assert_eq!(f.gateway.sent.len(), 1);
+    // Nothing is saved: the newest page.
+    let visit = f.open("44");
     f.ask(visit, 0);
-    f.shared.shared_media_found(3, Some(strange()), &mut f.db, "7");
-    assert_eq!(f.list(visit, 0), ("done".into(), "0".into(), words(&["mid.a"])));
+    assert_eq!(f.gateway.sent[1], (44, MediaGroup::Media, None));
 }
 
 #[test]
-fn a_new_entry_of_the_same_time_moves_the_starting_point() {
+fn the_list_opened_last_goes_first() {
     let mut f = Fixture::new();
     let visit = f.open("42");
     f.ask(visit, 0);
-    f.answer(1, vec![photo("mid.a", 40)]);
+    assert!(f.ask(visit, 1));
+    assert_eq!(f.gateway.sent[1].1, MediaGroup::Files);
+    assert_eq!(f.list(visit, 0), ("idle".into(), "1".into(), vec![]));
+    f.page(42, 0, vec![photo("mid.late", 50)], Some(50), true);
+    assert!(f.list(visit, 0).2.is_empty(), "the page is asked for again");
+    f.answer(vec![file("mid.doc", 70, "application/pdf")], false);
+    assert_eq!(f.list(visit, 1).2, words(&["mid.doc"]));
+    assert!(f.ask(visit, 0));
+    assert_eq!(f.gateway.sent[2], (42, MediaGroup::Media, Some(100)));
+}
+
+#[test]
+fn a_range_that_does_not_reach_further_back_is_the_end() {
+    let mut f = Fixture::new();
+    let visit = f.open("42");
     f.ask(visit, 0);
-    f.answer(2, vec![photo("mid.a", 40), photo("mid.b", 40)]);
-    assert_eq!(f.list(visit, 0).1, "1");
+    f.answer(vec![photo("mid.a", 40)], true);
     f.ask(visit, 0);
-    assert_eq!(f.gateway.sent[2].2, Some((40, "mid.b".into())));
+    f.page(42, 0, vec![photo("mid.a", 40)], Some(35), true);
+    f.ask(visit, 0);
+    assert_eq!(f.gateway.sent[2].2, Some(35));
+    f.page(42, 0, vec![photo("mid.a", 40)], Some(35), true);
+    assert_eq!(f.list(visit, 0), ("done".into(), "0".into(), words(&["mid.a"])));
 }
 
 #[test]
@@ -309,33 +349,38 @@ fn a_failed_page_waits_for_a_tap() {
 
     f.gateway.refuse = false;
     assert!(f.ask(visit, 0));
-    f.shared.shared_media_found(2, None, &mut f.db, "7");
+    f.shared.shared_media_answered(1, false);
+    assert_eq!(f.list(visit, 0).0, "pending", "another request");
+    f.shared.shared_media_answered(2, false);
     assert_eq!(f.list(visit, 0).0, "failed");
 
+    // No answer: it is asked again twice before it counts as failed.
     assert!(f.ask(visit, 0));
-    f.now += MAX_WAIT - Duration::from_millis(1);
-    f.drain();
-    assert_eq!(f.list(visit, 0).0, "pending");
-    f.now += Duration::from_millis(1);
-    f.drain();
+    for sent in 3..=5 {
+        assert_eq!((f.gateway.sent.len(), f.list(visit, 0).0.as_str()), (sent, "pending"));
+        f.now += MAX_WAIT - Duration::from_millis(1);
+        f.drain();
+        assert_eq!(f.gateway.sent.len(), sent);
+        f.now += Duration::from_millis(1);
+        f.drain();
+    }
     assert_eq!(f.list(visit, 0).0, "failed");
-    f.answer(3, vec![photo("mid.late", 40)]);
+    f.answer(vec![photo("mid.late", 40)], false);
     assert!(f.list(visit, 0).2.is_empty(), "too late");
-    assert_eq!(f.gateway.sent.len(), 3);
+    assert_eq!(f.gateway.sent.len(), 5);
 }
 
 #[test]
-fn at_most_twenty_requests_a_visit() {
+fn a_visit_has_a_limit_of_requests() {
     let mut f = Fixture::new();
     let visit = f.open("42");
     let mut asked = 0i64;
     // Bounded, so that a missing cap fails the test and does not hang it.
-    while asked < 40 && f.ask(visit, (asked % 2) as usize) {
+    while asked < 400 && f.ask(visit, 0) {
         asked += 1;
-        f.answer(asked, vec![photo(&format!("mid.{asked}"), 1_000 - asked)]);
+        f.answer(vec![photo(&format!("mid.{asked}"), 1_000 - asked)], true);
     }
-    assert_eq!(asked, 20);
-    assert_eq!(f.gateway.sent.len(), 20);
+    assert_eq!((asked, f.gateway.sent.len()), (MAX_REQUESTS as i64, MAX_REQUESTS));
     assert_eq!(f.list(visit, 0).1, "0");
     assert_eq!(f.list(visit, 2).1, "0");
     // A new visit starts over.
@@ -370,7 +415,7 @@ fn what_is_unsent_or_cleared_is_not_listed_and_loses_its_link() {
         .unwrap();
     let visit = f.open("42");
     f.ask(visit, 0);
-    f.answer(1, vec![photo("mid.before", 60), photo("mid.a", 50), photo("mid.b", 40)]);
+    f.answer(vec![photo("mid.before", 60), photo("mid.a", 50), photo("mid.b", 40)], true);
     assert_eq!(f.list(visit, 0).2, words(&["mid.a", "mid.b"]));
     assert!(f.shared.parts("42", "mid.before").is_none());
 
@@ -402,8 +447,7 @@ fn closing_the_screen_and_ending_the_session_forget_everything() {
     for end in 0..3 {
         let visit = f.open("42");
         assert!(f.ask(visit, 0));
-        let task = f.gateway.sent.len() as i64;
-        f.answer(task, vec![photo("mid.a", 50)]);
+        f.answer(vec![photo("mid.a", 50)], true);
         assert!(f.shared.parts("42", "mid.a").is_some());
         f.shared.close_shared_media(visit + 100);
         assert!(f.shared.parts("42", "mid.a").is_some(), "another number closes nothing");
@@ -421,7 +465,6 @@ fn closing_the_screen_and_ending_the_session_forget_everything() {
     let visit = f.open("42");
     f.ask(visit, 0);
     f.shared.close_shared_media(visit);
-    let task = f.gateway.sent.len() as i64;
-    f.answer(task, vec![photo("mid.a", 50)]);
+    f.answer(vec![photo("mid.a", 50)], true);
     assert!(f.shared.parts("42", "mid.a").is_none());
 }

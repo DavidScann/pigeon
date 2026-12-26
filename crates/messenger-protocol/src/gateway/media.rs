@@ -1,7 +1,7 @@
 //! The task behind asking the server for one chat's photos, files or links.
 //!
-//! **Unverified on a live account.** The label, queue name and payload keys were read from the
-//! Messenger's stored procedures. None has crossed the wire from this project.
+//! Used on a live account in December 2026. The server answers with the attachments on the sync
+//! stream: see [`crate::connector::Connector::fetch_thread_attachments`].
 //!
 //! | Label | Queue | Payload |
 //! | --- | --- | --- |
@@ -14,9 +14,8 @@ pub const LABEL_FETCH_ATTACHMENTS: &str = "105";
 pub const QUEUE_FETCH_ATTACHMENTS: &str = "arq";
 /// What a first page asks for: everything before this time.
 pub const FIRST_PAGE_TIMESTAMP_MS: i64 = 9_999_999_999_999;
-const MAX_ID_BYTES: usize = 512;
 
-/// The `media_group` of a request. What 1 and 2 mean is inferred.
+/// The `media_group` of a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaGroup {
     /// Photos, videos and GIFs.
@@ -30,8 +29,8 @@ pub enum MediaGroup {
 pub struct FetchAttachments<'a> {
     pub thread_key: i64,
     pub group: MediaGroup,
-    /// The time and message of the oldest attachment received; `None` for the first page.
-    pub before: Option<(i64, &'a str)>,
+    /// Where the last page's range ended; `None` for the first page.
+    pub before_ms: Option<i64>,
     /// The connection's current sync cursor.
     pub cursor: &'a str,
 }
@@ -40,7 +39,7 @@ impl fmt::Debug for FetchAttachments<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FetchAttachments")
             .field("group", &self.group)
-            .field("first_page", &self.before.is_none())
+            .field("first_page", &self.before_ms.is_none())
             .finish_non_exhaustive()
     }
 }
@@ -58,25 +57,17 @@ impl Task for FetchAttachments<'_> {
         if self.thread_key <= 0 {
             return Err(RequestError::InvalidThreadKey);
         }
-        let (before_ms, before_id) = match self.before {
-            Some((ms, id)) => {
-                if ms <= 0 || ms >= FIRST_PAGE_TIMESTAMP_MS {
-                    return Err(RequestError::InvalidField("max_timestamp_ms"));
-                }
-                if id.is_empty() || id.len() > MAX_ID_BYTES || id.chars().any(char::is_control) {
-                    return Err(RequestError::InvalidField("last_loaded_message_id"));
-                }
-                (ms, Some(id))
-            }
-            None => (FIRST_PAGE_TIMESTAMP_MS, None),
-        };
+        if self.before_ms.is_some_and(|ms| ms <= 0 || ms >= FIRST_PAGE_TIMESTAMP_MS) {
+            return Err(RequestError::InvalidField("max_timestamp_ms"));
+        }
+        let before_ms = self.before_ms.unwrap_or(FIRST_PAGE_TIMESTAMP_MS);
         Ok(JsonObject::new()
             .int("thread_key", self.thread_key)
             .int("media_group", self.group as i64)
             .int("max_timestamp_ms", before_ms)
             .string("cursor", self.cursor)
             .int("sync_group", 1)
-            .optional_string("last_loaded_message_id", before_id)
+            .optional_string("last_loaded_message_id", None)
             .finish())
     }
 }
@@ -91,7 +82,7 @@ mod tests {
         FetchAttachments {
             thread_key: 900_000_000_000_007,
             group: MediaGroup::Media,
-            before: None,
+            before_ms: None,
             cursor: "synthetic-cursor",
         }
     }
@@ -109,7 +100,7 @@ mod tests {
         );
         let next = FetchAttachments {
             group: MediaGroup::Links,
-            before: Some((1_700_000_000_000, "mid.synthetic")),
+            before_ms: Some(1_700_000_000_000),
             cursor: "",
             ..task()
         };
@@ -117,7 +108,7 @@ mod tests {
             next.payload().unwrap(),
             concat!(
                 r#"{"thread_key":900000000000007,"media_group":2,"max_timestamp_ms":1700000000000,"#,
-                r#""cursor":"","sync_group":1,"last_loaded_message_id":"mid.synthetic"}"#
+                r#""cursor":"","sync_group":1,"last_loaded_message_id":null}"#
             )
         );
         assert_eq!(MediaGroup::Files as i64, 1);
@@ -132,9 +123,9 @@ mod tests {
         for key in [0, -1] {
             assert!(FetchAttachments { thread_key: key, ..task() }.payload().is_err());
         }
-        for before in [(0, "a"), (-1, "a"), (FIRST_PAGE_TIMESTAMP_MS, "a"), (5, ""), (5, "a\nb")] {
-            let asked = FetchAttachments { before: Some(before), ..task() };
-            assert!(asked.payload().is_err(), "{before:?}");
+        for before_ms in [0, -1, FIRST_PAGE_TIMESTAMP_MS] {
+            let asked = FetchAttachments { before_ms: Some(before_ms), ..task() };
+            assert!(asked.payload().is_err(), "{before_ms}");
         }
     }
 }

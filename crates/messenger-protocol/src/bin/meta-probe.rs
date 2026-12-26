@@ -308,6 +308,7 @@ fn kind_name(record: &Record) -> &'static str {
         Record::ThreadsRangeQuery(_) => "threads_range_query",
         Record::MessageRange(_) => "message_range",
         Record::MessageRangeLimit(_) => "message_range_limit",
+        Record::AttachmentRange(_) => "attachment_range",
         Record::SequenceId { .. } => "sequence_id",
         Record::Task(_) => "task",
         Record::ThreadMute(_) => "thread mute",

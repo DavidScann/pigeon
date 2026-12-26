@@ -2406,122 +2406,72 @@ fn blob_call(thread: i64, id: &str, at: i64) -> Value {
     )
 }
 
-fn media_page(
-    events: &[ConnectorEvent],
-    task: i64,
-) -> Option<Option<crate::lightspeed::ThreadMediaPage>> {
-    events.iter().find_map(|event| match event {
-        ConnectorEvent::MediaFound { task_id, page } if *task_id == task => Some(page.clone()),
-        _ => None,
-    })
-}
-
 #[test]
-fn an_attachment_answer_gives_this_chats_rows_and_no_records_at_all() {
+fn the_attachments_asked_for_arrive_as_records_whenever_the_server_sends_them() {
     let mut h = harness();
+    h.connector.request_initial_sync().unwrap();
+    h.wire.take_sent();
+    let sync = StreamId(0);
+    h.wire.push(&[establish_ok(sync)]);
+    h.poll(1);
     let task_id = h
         .connector
         .fetch_thread_attachments(THREAD, MediaGroup::Media, None)
         .unwrap();
-    let task = sent_task(&h);
+    let sent = h.wire.take_sent();
+    let request = sent.iter().find(|f| matches!(f, Frame::Data(_))).unwrap();
+    let Frame::Data(frame) = request else { unreachable!() };
+    let (stream, request) = (frame.stream.0, request_json(request));
+    let batch: Value = serde_json::from_str(request["payload"].as_str().unwrap()).unwrap();
+    let task = batch["tasks"][0].clone();
+    let request_id = request["request_id"].as_u64().unwrap() as u16;
     assert_eq!((task["label"].as_str(), task["queue_name"].as_str()), (Some("105"), Some("arq")));
     assert_eq!(
         task["payload"].as_str().unwrap(),
         format!(
-            r#"{{"thread_key":{THREAD},"media_group":0,"max_timestamp_ms":9999999999999,"cursor":"","sync_group":1,"last_loaded_message_id":null}}"#
+            r#"{{"thread_key":{THREAD},"media_group":0,"max_timestamp_ms":9999999999999,"cursor":"page-cursor-1b","sync_group":1,"last_loaded_message_id":null}}"#
         )
     );
-    let events = task_answer(
-        &mut h,
-        0,
-        1,
+    let rows = |events: &[ConnectorEvent]| -> usize {
+        events
+            .iter()
+            .map(|event| match event {
+                ConnectorEvent::Records { records, .. } => records
+                    .iter()
+                    .filter(|r| matches!(r, Record::Attachment(_) | Record::AttachmentRange(_)))
+                    .count(),
+                _ => 0,
+            })
+            .sum()
+    };
+    let page = || {
         vec![
-            // Rows a sync would apply. None of them may leave as records.
-            thread_call(THREAD, 1, "Synthetic"),
-            message_call(THREAD, "mid.synthetic.message", "synthetic text"),
             blob_call(THREAD, "mid.synthetic.1", 1_700_000_000_000),
-            blob_call(THREAD + 1, "mid.synthetic.2", 1_700_000_000_000),
-            // A time that is not in milliseconds is no time.
-            blob_call(THREAD, "mid.synthetic.3", 5),
-            call("insertBlobAttachment", vec![]),
-            call("syntheticRangeProcedure", vec![int(THREAD)]),
-        ],
-    );
-    assert!(
-        !events.iter().any(|e| matches!(e, ConnectorEvent::Records { .. })),
-        "{events:?}"
-    );
-    let page = media_page(&events, task_id).unwrap().unwrap();
-    assert_eq!(
-        page.rows.iter().map(|r| (r.message_id.as_str(), r.timestamp_ms)).collect::<Vec<_>>(),
-        [("mid.synthetic.1", Some(1_700_000_000_000)), ("mid.synthetic.3", None)]
-    );
-    assert_eq!((page.other_chat, page.unreadable), (1, 1));
-    assert_eq!(
-        page.procedures,
-        [
-            "deleteThenInsertThread",
-            "insertBlobAttachment",
-            "syntheticRangeProcedure",
-            "upsertMessage"
+            call(
+                "upsertAttachmentRange",
+                vec![int(THREAD), int(0), int(1_700_000_000_000), json!(true), json!(null)],
+            ),
         ]
-    );
-    let shown = format!("{events:?}");
-    assert!(!shown.contains("synthetic") && !shown.contains("fbcdn"), "{shown}");
+    };
+    let answered = |accepted| ConnectorEvent::HistoryAnswered { task_id, accepted };
+    // As seen live: the answer names only the task, and the rows come on another push.
+    let events = task_answer(&mut h, stream, request_id, vec![call("removeTask", vec![int(task_id), json!(true)])]);
+    assert!(events.contains(&answered(true)) && rows(&events) == 0, "{events:?}");
+    h.wire.push(&[data(sync, 0, false, &envelope(None, page()))]);
+    let events = h.poll(2);
+    assert_eq!(rows(&events), 2, "{events:?}");
 
-    // An answer in which every row can be read, so nothing but the routing keeps them out.
+    // Rows inside the answer count as well.
     let mut h = harness();
-    let task_id = h
-        .connector
-        .fetch_thread_attachments(THREAD, MediaGroup::Media, None)
-        .unwrap();
-    let events = task_answer(
-        &mut h,
-        0,
-        1,
-        vec![
-            thread_call(THREAD, 1, "Synthetic"),
-            message_call(THREAD, "mid.synthetic.message", "synthetic text"),
-            blob_call(THREAD, "mid.synthetic.1", 1_700_000_000_000),
-        ],
-    );
-    assert!(media_page(&events, task_id).unwrap().is_some());
-    assert_eq!(events.len(), 1, "{events:?}");
-}
+    h.connector.fetch_thread_attachments(THREAD, MediaGroup::Media, None).unwrap();
+    let events = task_answer(&mut h, 0, 1, page());
+    assert!(rows(&events) == 2 && events.contains(&answered(true)), "{events:?}");
 
-#[test]
-fn an_attachment_answer_that_is_not_this_request_or_says_no_has_no_page() {
-    // Another request's answer on the stream says nothing, and applies nothing.
-    let mut h = harness();
-    let task_id = h
-        .connector
-        .fetch_thread_attachments(THREAD, MediaGroup::Files, Some((1_700_000_000_000, "mid.a")))
-        .unwrap();
-    assert_eq!(payload_of(&sent_task(&h))["last_loaded_message_id"], "mid.a");
-    let events = task_answer(&mut h, 0, 9, vec![message_call(THREAD, "mid.synthetic", "x")]);
-    assert_eq!(media_page(&events, task_id), Some(None));
-    assert!(!events.iter().any(|e| matches!(e, ConnectorEvent::Records { .. })));
-
-    let mut h = harness();
-    let task_id = h
-        .connector
-        .fetch_thread_attachments(THREAD, MediaGroup::Links, None)
-        .unwrap();
-    let refused = call(
-        "mailboxTaskCompletionApiOnTaskCompletion",
-        vec![int(task_id), json!(false)],
-    );
-    let events = task_answer(&mut h, 0, 1, vec![refused, blob_call(THREAD, "mid.a", 1_700_000_000_000)]);
-    assert_eq!(media_page(&events, task_id), Some(None));
-
-    let mut h = harness();
-    let task_id = h
-        .connector
-        .fetch_thread_attachments(THREAD, MediaGroup::Media, None)
-        .unwrap();
     // Never answered: it fails, once.
-    let events = h.poll(6);
-    assert_eq!(media_page(&events, task_id), Some(None));
+    let mut h = harness();
+    h.connector.fetch_thread_attachments(THREAD, MediaGroup::Links, Some(1_700_000_000_000)).unwrap();
+    assert_eq!(payload_of(&sent_task(&h))["max_timestamp_ms"], 1_700_000_000_000_i64);
+    assert!(h.poll(6).contains(&answered(false)));
 }
 
 /// The recorder sees each answer with the request it answered, and the events stay the same.

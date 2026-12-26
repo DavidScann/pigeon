@@ -32,7 +32,7 @@ import java.util.concurrent.RejectedExecutionException;
 
 /**
  * One chat's media, files and links, newest first. It lists what is saved on this device and then, for a chat
- * without end-to-end encryption, what {@link ServerMedia} brings, which is never saved. A full file is fetched
+ * without end-to-end encryption, what {@link ServerMedia} brings. A full file is fetched
  * only when it is opened. Reads run on one worker. Names and addresses are never logged.
  */
 final class SharedMediaScreen {
@@ -283,8 +283,13 @@ final class SharedMediaScreen {
             String report = server.takeReport();
             // Procedure names and counts only, so that a live check can see what an answer held.
             if (report != null) Log.i("MessengerMedia", "shared media " + report);
+            int before = shown.size();
             render();
-            more();
+            // A page of messages the list already shows leaves nothing new to look at.
+            if (shown.size() == before && server.offersMore(tab)) {
+                server.scrolled(tab);
+                askServer();
+            } else more();
         }
         for (int i = 0; i < tabs.length; i++) {
             if (server.loading(i)) {

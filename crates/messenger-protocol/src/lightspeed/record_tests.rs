@@ -1286,6 +1286,19 @@ fn message_range_and_sequence_id() {
     );
 
     assert_eq!(
+        one(
+            "upsertAttachmentRange",
+            vec![int(THREAD), int(2), int(T0), json!(true), json!(null)]
+        ),
+        Ok(Record::AttachmentRange(AttachmentRange {
+            thread_key: THREAD,
+            group: 2,
+            min_timestamp_ms: Some(T0),
+            has_more_before: true,
+        }))
+    );
+
+    assert_eq!(
         one("upsertSequenceId", vec![int(12_345)]),
         Ok(Record::SequenceId {
             last_applied: 12_345

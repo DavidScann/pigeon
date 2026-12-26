@@ -1042,7 +1042,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
             shared.drain_people(&mut connector);
             shared.drain_history(&mut connector,&mut store,&account);
             shared.drain_message_search(&mut connector,&store);
-            shared.drain_shared_media(&mut connector,&store);
+            shared.drain_shared_media(&mut connector,&mut store,&account);
             shared.drain_manage(&mut connector,&store,&account,outbox.uploader());
             shared.drain_polls(&mut connector,&store,&account);
             shared.drain_join(&mut connector,&store,&account);
@@ -1159,8 +1159,10 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                 ConnectorEvent::Draining => {}
                 ConnectorEvent::PresenceAnswered { task_id, answered } => shared.presence_answered(task_id,answered),
                 ConnectorEvent::PeopleFound { task_id, people } => shared.people_found(task_id,people,&store,&account),
-                ConnectorEvent::HistoryAnswered { task_id, accepted } => shared.history_answered(task_id,accepted),
-                ConnectorEvent::MediaFound { task_id, page } => shared.shared_media_found(task_id,page,&mut store,&account),
+                ConnectorEvent::HistoryAnswered { task_id, accepted } => {
+                    shared.history_answered(task_id,accepted);
+                    shared.shared_media_answered(task_id,accepted);
+                }
                 ConnectorEvent::MessagesFound { task_id, page } => shared.messages_found(task_id,page,&mut store,&account),
                 ConnectorEvent::ChatRequest { task_id, outcome, followups } => shared.chat_answered(task_id,outcome,&followups),
                 ConnectorEvent::ManageResult { task_id, outcome, created } => {

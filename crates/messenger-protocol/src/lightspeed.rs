@@ -50,7 +50,6 @@ mod records;
 mod search;
 #[cfg(feature = "shape-recorder")]
 pub mod shape;
-mod thread_media;
 mod value;
 
 pub use decode::{
@@ -60,6 +59,7 @@ pub use decode::{
 pub use records::{
     AttachmentCta, AttachmentKind, AttachmentRef, Contact, ContactSource, DeletedMessage, EarlierVersion, Message, MessageEdit, ReplyQuote, MessageRange,
     MessageRangeLimit,
+    AttachmentRange,
     MessageSource, PinnedMessage, SealedPin, RangeSource, ReactionAction, ReactionUpdate, TypingIndicator, ReadReceipt, DeliveryReceipt, Record, RecordError, SendConfirmation, SendFailure,
     SyncFailure, SyncTransactionEnd, SyncTransactionStart, TaskError, TaskFailure, TaskSignal,
     Thread, ThreadEncryption, ThreadIdentity, ThreadMute, ThreadParticipant, ThreadRead, ThreadSnippet,
@@ -74,7 +74,6 @@ pub use people::{MAX_PEOPLE, Person, is_search_row, people};
 pub use search::{
     ChatHits, MAX_MESSAGE_HITS, MessageHit, MessageSearchPage, is_message_search_row, message_search_page,
 };
-pub use thread_media::{MAX_MEDIA_ROWS, ThreadMediaPage, thread_media_page};
 pub use value::{Value, ValueKind};
 
 #[cfg(test)]
