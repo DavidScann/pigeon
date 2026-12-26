@@ -19,6 +19,7 @@ pub(crate) mod expiry;
 mod people;
 pub(crate) mod cards;
 mod link_preview;
+mod lost_links;
 mod history;
 pub(crate) mod restore;
 mod join;
@@ -503,6 +504,7 @@ pub(crate) struct Shared {
     restore_ids: OnceLock<restore::Ids>,
     message_search: Mutex<message_search::Requests>,
     shared_media: Mutex<shared_media::Requests>,
+    lost_links: Mutex<lost_links::Requests>,
     renewals: renewal::Renewals,
     join: Mutex<join::Requests>,
     manage: Mutex<manage::Requests>,
@@ -537,7 +539,7 @@ pub(crate) fn lock<L: Lock>(value: &L) -> L::Guard<'_> { value.hold() }
 impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Watched::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
-            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), restore: Mutex::default(), unlinked: Mutex::default(), unlinked_cards: Mutex::new(messenger_e2ee::unlinked::Stock::for_cards()), restore_ids: OnceLock::new(), message_search: Mutex::default(), shared_media: Mutex::default(), renewals: Default::default(), join: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(), chat_pins: Mutex::default(), presence: Mutex::default(), full_contacts: Mutex::default(),
+            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), restore: Mutex::default(), unlinked: Mutex::default(), unlinked_cards: Mutex::new(messenger_e2ee::unlinked::Stock::for_cards()), restore_ids: OnceLock::new(), message_search: Mutex::default(), shared_media: Mutex::default(), lost_links: Mutex::default(), renewals: Default::default(), join: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(), chat_pins: Mutex::default(), presence: Mutex::default(), full_contacts: Mutex::default(),
             e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), synced_themes: Mutex::default(), reads: OnceLock::new(), catalog: Mutex::default(), stories: Mutex::default(), story_photos: OnceLock::new(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default(), waker: Waker::new() }
     }
 
@@ -1043,6 +1045,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
             shared.drain_history(&mut connector,&mut store,&account);
             shared.drain_message_search(&mut connector,&store);
             shared.drain_shared_media(&mut connector,&mut store,&account);
+            shared.drain_lost_links(&mut connector,&store);
             shared.drain_manage(&mut connector,&store,&account,outbox.uploader());
             shared.drain_polls(&mut connector,&store,&account);
             shared.drain_join(&mut connector,&store,&account);
@@ -1110,6 +1113,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                             shared.observe_history(&mut store,&account,&records);
                             shared.catch_up(&gaps, Instant::now());
                             shared.observe_message_search(&mut store,&account,&records);
+                            shared.observe_lost_links(&records);
                             shared.observe_shared_media(&mut store,&account,&records);
                             for thread in &threads { seen_threads.insert(thread.thread_id.clone(), thread.encrypted); }
                             for record in &records {
@@ -1162,6 +1166,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                 ConnectorEvent::HistoryAnswered { task_id, accepted } => {
                     shared.history_answered(task_id,accepted);
                     shared.shared_media_answered(task_id,accepted);
+                    shared.lost_links_answered(task_id,accepted);
                 }
                 ConnectorEvent::MessagesFound { task_id, page } => shared.messages_found(task_id,page,&mut store,&account),
                 ConnectorEvent::ChatRequest { task_id, outcome, followups } => shared.chat_answered(task_id,outcome,&followups),
@@ -1216,7 +1221,7 @@ pub(crate) fn start(record: &[u8], inbox: PathBuf, allow_send: bool, e2ee_key: O
     let worker = Arc::clone(&shared);
     // The cookie type is deliberately not Clone; the encrypted client parses its own copy.
     let key = e2ee_key.and_then(|key| Some((Zeroizing::new(key.to_vec()), WebSessionCookies::from_android_record(record).ok()?)));
-    if std::thread::Builder::new().name("web-session".into()).spawn(move || { run(cookies, inbox, key, Arc::clone(&worker)); worker.finish_plain(); worker.finish_people(); worker.finish_history(); worker.finish_message_search(); worker.finish_shared_media(); worker.finish_manage(); worker.finish_polls(); worker.finish_join(); }).is_err() {
+    if std::thread::Builder::new().name("web-session".into()).spawn(move || { run(cookies, inbox, key, Arc::clone(&worker)); worker.finish_plain(); worker.finish_people(); worker.finish_history(); worker.finish_message_search(); worker.finish_shared_media(); worker.finish_lost_links(); worker.finish_manage(); worker.finish_polls(); worker.finish_join(); }).is_err() {
         lock(&shared.status).fail("thread", false);
     }
     handle

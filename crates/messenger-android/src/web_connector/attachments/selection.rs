@@ -62,7 +62,10 @@ impl Shared {
             }
             Some(first.clone())
         };
-        let bytes = Zeroizing::new(self.while_good(thread, id, kind, &resolve()?, true, fetch)?);
+        let link = resolve()?;
+        // Some photos come without a small version. One that is small enough stands in for it.
+        let still = link.preview.is_some() || kind != MessageKind::Image;
+        let bytes = Zeroizing::new(self.while_good(thread, id, kind, &link, still, fetch)?);
         if self.attachment_kind(thread, id)? != (kind, false) {
             return None;
         }
@@ -159,7 +162,8 @@ mod jni_boundary {
     }
 
     /// Only an in-memory lookup. The low six bits count items. The other
-    /// bits version the first preview, including after a URL refresh.
+    /// bits version the first preview, including after a URL refresh. A
+    /// message without a link is noted, so that one is asked for.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_mediaStampNative(
         mut env: JNIEnv<'_>,
@@ -174,7 +178,12 @@ mod jni_boundary {
             let id = crate::inbox_jni::identifier(&mut env, &id).ok()?;
             let pictures = lock(&shared.pictures);
             let parts = pictures.attachments.shown(&thread, &id);
-            Some((parts.first()?.token << 6) | parts.len() as i64)
+            let stamp = parts.first().map(|first| (first.token << 6) | parts.len() as i64);
+            drop(pictures);
+            if stamp.is_none() {
+                shared.lost_link(&thread, &id, std::time::Instant::now());
+            }
+            stamp
         }))
         .ok()
         .flatten()
@@ -193,6 +202,7 @@ mod jni_boundary {
             let shared = session(handle as u64)?;
             let thread = crate::inbox_jni::identifier(&mut env, &thread).ok()?;
             let id = crate::inbox_jni::identifier(&mut env, &id).ok()?;
+            shared.await_link(&thread, &id);
             let choices = shared.parts(&thread, &id)?;
             let class = env
                 .find_class("org/messengpui/nativeapp/NativeWebSession$Part")

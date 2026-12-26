@@ -9,15 +9,19 @@ pub(super) use incoming::{Incoming, Listed, listed};
 use super::*;
 use crate::e2ee_store::EncryptedFileStore;
 use messenger_core::sqlite::inbox::{InboxReader, MessageKind};
+use messenger_protocol::connector::sent_about;
 use serde::{Deserialize, Serialize};
 
-const MAX_LINKS: usize = 512;
+/// Links in memory. An older one is asked for again when it is shown: see `lost_links`.
+const MAX_LINKS: usize = 2_048;
+/// Links kept across a restart, of the messages sent last.
+const MAX_SAVED: usize = 512;
 const MAX_INDEX_BYTES: usize = 6 * 1024 * 1024;
 
 const MAX_PARTS: usize = 32;
 /// Selection tokens of server-listed links start here, so they never repeat a saved one.
 const HELD_TOKENS: i64 = 1 << 40;
-type Key = (String, String);
+pub(super) type Key = (String, String);
 
 // A repeated key on disk is another attachment of the same message. Old
 // single-link files do not include a kind, filename, position or part ID.
@@ -262,10 +266,21 @@ impl Links {
             return None;
         }
         self.dirty = false;
+        // Old pages come while scrolling back. They must not push out what a start shows first.
+        let mut keys: Vec<&Key> = self.order.iter().collect();
+        keys.sort_by_key(|key| sent_about(&key.1).unwrap_or(i64::MAX));
+        let mut room = MAX_SAVED;
+        let from = keys.iter().rposition(|key| match room.checked_sub(self.entries[*key].len()) {
+            Some(left) => {
+                room = left;
+                false
+            }
+            None => true,
+        });
         Some(
-            self.order
+            keys[from.map_or(0, |at| at + 1)..]
                 .iter()
-                .flat_map(|k| self.entries[k].iter().map(move |v| (k.clone(), v.clone())))
+                .flat_map(|k| self.entries[*k].iter().map(move |v| ((*k).clone(), v.clone())))
                 .collect(),
         )
     }
@@ -424,6 +439,26 @@ mod tests {
     }
 
     #[test]
+    fn links_of_the_messages_sent_last_are_the_ones_saved() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let id = |n: u64| {
+            let mut bytes = vec![0x80; 13];
+            bytes.extend(((1_700_000_000_000 + n) << 16).to_be_bytes());
+            format!("mid.${}x", URL_SAFE_NO_PAD.encode(bytes))
+        };
+        let mut links = Links::default();
+        // Scrolling back: the older ones come later.
+        for n in (0..MAX_SAVED as u64 + 100).rev() {
+            links.remember(("42".into(), id(n)), link());
+        }
+        let saved = links.snapshot().unwrap();
+        assert_eq!(saved.len(), MAX_SAVED);
+        assert_eq!(saved[0].0.1, id(100));
+        assert_eq!(saved.last().unwrap().0.1, id(MAX_SAVED as u64 + 99));
+        assert!(links.get("42", &id(0)).is_some(), "still here until the next start");
+    }
+
+    #[test]
     fn persisted_links_are_bounded_authenticated_and_checked_against_the_inbox() {
         let root = std::env::temp_dir().join(format!(
             "messengpui-attachment-check-{}",
@@ -479,7 +514,7 @@ mod tests {
         let next = Shared::new(false);
         next.inbox.set((path.clone(), "7".into())).unwrap();
         restore(&next, Some(&file));
-        assert_eq!(lock(&next.pictures).attachments.len(), MAX_LINKS);
+        assert_eq!(lock(&next.pictures).attachments.len(), MAX_SAVED);
         assert!(next.sticker("42", "latest").is_none());
         store
             .upsert_threads(

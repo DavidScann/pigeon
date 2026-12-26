@@ -303,6 +303,13 @@ impl Shared {
         }
     }
 
+    /// Whether a page of this chat is on its way to the screen, or about to be asked for.
+    pub(super) fn shared_media_open(&self, thread: i64) -> bool {
+        lock(&self.shared_media).visit.as_ref().is_some_and(|visit| {
+            visit.thread == thread && (visit.open.is_some() || visit.tabs.iter().any(|tab| tab.queued))
+        })
+    }
+
     pub(super) fn drain_shared_media(&self, connector: &mut Connector, store: &mut InboxStore, account: &str) {
         self.dispatch_shared_media(connector, store, account, Instant::now());
     }
@@ -320,6 +327,9 @@ impl Shared {
             let Some(visit) = requests.visit.as_mut() else {
                 return;
             };
+            if self.lost_links_open(visit.thread, now) {
+                return;
+            }
             if let Some((list, _, _, tried)) = visit.open.take_if(|open| now >= open.2) {
                 if tried < TRIES {
                     tries = tried + 1;

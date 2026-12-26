@@ -352,12 +352,16 @@ final class SharedMediaScreen {
                 list.add(new SharedMedia.Entry(row, null, null, 0));
             } else {
                 SharedMedia.Entry old = known.get(row.id);
-                if (old != null && old.row.body.equals(row.body)) {
+                // A file whose link has come since has a name now.
+                if (old != null && old.row.body.equals(row.body)
+                        && (page.encrypted || !old.name.equals(NativeInbox.Message.placeholder(row.kind)))) {
                     list.add(new SharedMedia.Entry(row, null, old.name, old.size));
                     continue;
                 }
                 long session = host.handle();
-                NativeWebSession.Part[] parts = session == 0 ? null : host.parts(session, row);
+                // Reading the parts waits for a link that is not here. The stamp only asks for it.
+                NativeWebSession.Part[] parts = session == 0 || !page.encrypted && host.stamp(row) == 0 ? null
+                        : host.parts(session, row);
                 int count = parts == null ? 0 : parts.length;
                 String name = SharedMedia.fileName(row.kind, row.body, page.encrypted,
                         count == 0 ? null : parts[0].filename, count);
@@ -380,7 +384,7 @@ final class SharedMediaScreen {
         if (server.refresh()) {
             render();
             more();
-        }
+        } else if (tab == SharedMedia.MEDIA) refresh(); // A link may have come for a tile that had none.
         for (int i = 0; i < tabs.length; i++) {
             final int which = i;
             List<String[]> groups = tabs[which].checks();
