@@ -1,10 +1,16 @@
 # Clean-room record
 
-`messenger-signal` is written without reading any GPL/AGPL
-Signal implementation. This file lists every source consulted. Update it
-whenever a new source is used.
+The code of `messenger-signal` was written from the sources below, without
+opening a GPL or AGPL Signal implementation while writing it. This file lists
+every source consulted. Update it whenever a new source is used.
 
-## Not consulted (and must not be)
+One of them was not written that way: `docs/e2ee-wire-notes.md` describes
+Messenger's wire format, and for some facts in its section 8 whoever wrote it
+looked at `go.mau.fi/libsignal` (GPL-3.0) and cites the lines. The notes hold
+facts in their own words, no code. So this is a careful separation, not a
+strict clean room.
+
+## Not opened while writing the crate (and must not be)
 
 - `libsignal` (AGPL-3.0)
 - `go.mau.fi/libsignal` (GPL-3.0)

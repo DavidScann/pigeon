@@ -1,12 +1,12 @@
 # Messenger E2EE (Labyrinth-over-WhatsApp-stack) — implementation notes for a Rust client
 
-Status: research only. Nothing here was exercised against Meta. Anything not read in source is marked **unverified**.
+Status: notes from before the client was written; [e2ee-client.md](e2ee-client.md) says what was tried since. Anything not read in source is marked **unverified**.
 
 ## 0. Sources and conventions
 
 | Short | What | Licence |
 |---|---|---|
-| `MM:` | mautrix/meta v0.2611.0, `pkg/…` (scratchpad `ref/mautrix-meta`) | AGPL-3.0 |
+| `MM:` | mautrix/meta v0.2611.0, `pkg/…` | AGPL-3.0 |
 | `WM:` | whatsmeow, shallow clone of `tulir/whatsmeow` HEAD `6986d87` (2026-12-16) | MPL-2.0 |
 | `LS:` | `tulir/libsignal-protocol-go` (imported as `go.mau.fi/libsignal` v0.2.3) | GPL-3.0 (LICENSE header read) |
 

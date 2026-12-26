@@ -16,7 +16,7 @@ See `CLEAN-ROOM.md` for sources.
 | `SignalMessage` fields | 1 ratchet key, 2 counter, 3 previous counter, 4 ciphertext | recalled, unverified |
 | `PreKeySignalMessage` fields | 1 one-time prekey id, 2 base key, 3 identity key, 4 message, 5 registration id, 6 signed prekey id | recalled, unverified |
 | Previous counter | number of messages sent in the previous sending chain (spec `PN`); the receiver does not depend on it | Double Ratchet spec |
-| Skip bounds | 2000 counters per jump, 2000 stored skipped keys (oldest evicted), 5 receiver chains | task brief |
+| Skip bounds | 2000 counters per jump, 2000 stored skipped keys (oldest evicted), 5 receiver chains | our choice |
 | Sender chain | message key seed `HMAC(chain_key, 0x01)`, chain advance `HMAC(chain_key, 0x02)` | notes sections 3.4 and 8 |
 | Sender message key | `HKDF-SHA256(salt = none, ikm = seed, info = "WhisperGroup")`, 48 bytes: IV = first 16, AES-256 key = last 32; AES-256-CBC with PKCS#7 | label and split recalled, unverified |
 | `SenderKeyDistributionMessage` | `0x33 ‖ protobuf{1: chain id, 2: iteration, 3: chain key (32B), 4: signing key (33B)}` | field numbers recalled, unverified |
