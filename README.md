@@ -5,34 +5,62 @@
   </picture>
 </h1>
 
-<p align="center">A light, native Messenger client for Android.<br>As light as an avian messenger. Get it?</p>
+<p align="center">A light, native Messenger client for mobile devices*.<br>As light as an avian messenger. Get it?</p>
+<p align="center"><i>*iOS support experimental.</i></p>
 
-The interface is plain Android views, and everything behind it is Rust. An iPhone app is being built on the
-same core.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/preview-dark.webp">
+    <img src="assets/brand/preview-light.webp" alt="Pigeon's chat list with notes, an encrypted chat, a themed group and a song note">
+  </picture>
+</p>
+
+Pigeon seeks to be a lighter, more performant chat client; on a Pixel 9 Pro XL:
+| | Pigeon | Messenger |
+| --- | --- | --- |
+| Cold start, to the first frame | 142 ms | 346 ms |
+| Memory, about 10 s after opening | 163–191 MB | 485–526 MB |
+| APK size | 13 MB | 115 MB |
+
+<sub>December 2026, Messenger 590.0.0.61.199. Ten cold starts each, median shown. The first frame is not the fully loaded chat list.</sub>
+
+[insert charts and analysis here, if relevant and can be kept short]
+
+The interface is plain native views, with a Rust core. The iOS application is much the same, only with a Swift frontend.
+A lot of inspiration was taken from [mautrix/meta](https://github.com/mautrix/meta) and [whatsmeow](https://github.com/tulir/whatsmeow), and Pigeon owes a lot of the protocol work to it, with some snippets referenced from both repositories. Thank you to the very nice maintainers of this project. 
 
 > **Pigeon is unofficial.** It is not made, endorsed or supported by Meta. Meta does not document the interfaces it
 > uses, and they can stop working at any time. Using it may break Meta's terms and could get an account restricted.
-> It has had no security audit.
+> It has had no security audit. Please do not rely on this as your sole Messenger replacement.
 
 ## What works
-
 - One-to-one chats with end-to-end encryption, and ordinary chats and groups
 - Photos, videos, files, voice messages, stickers, GIFs, replies, reactions, edits and unsends
-- Notes and stories, search, chat themes, notifications with reply, bubbles
-- Writing without a connection: messages wait and go by themselves
+- Search and chat themes
+- Notifications with reply, bubbles 
+- Notes and stories <i>(experimental! Off by default.)</i>
 
-Calls open Meta's own app. Encrypted groups are not supported. The [feature inventory](docs/feature-inventory.md)
-compares the app with Messenger line by line, and says what was only tested offline.
+
+## What doesn't
+- Calls. Can probably be implemented. Pigeon currently opts to open Messenger for these.
+- Instants. This will not work, unless Meta implements Instants support for the web client.
+- Basic Story support. You can see, reply, and react to Stories and Notes, but you cannot create Stories outside of a basic photo.
+- Encrypted group chats are UNTESTED, but they SHOULD work.
+- among others...
+
+Create an issue if you want to see a feature added!
 
 ## Your login
 
-You sign in on Facebook's own page, inside the app. Pigeon never sees the password. It keeps the session cookies on the
-phone, encrypted with a key in Android's Keystore. It talks to Meta's servers, to GIPHY's when a chat
-shows a GIF from there, and to the sites of links it previews.
+TL;DR: Your own phone stores and uses the session token from logging onto Facebook to act as the web client, while interacting with the API to give messages to you in a nicer interface. 
 
-## Build
+Pigeon never phones home to anywhere but Meta's own servers and other third parties Meta works with (e.g. GIPHY). 
 
-You need Linux, a stable Rust toolchain, a JDK, and an Android SDK with platform 35, build tools 35.0.0 and
+Your tokens are encrypted with the chosen platform's encrypted vault. (i.e. Android's Keystore, iOS' Keychain)
+
+## Development & Build
+
+You need Linux (WSL works) (macOS is untested), a stable Rust toolchain, a JDK, and an Android SDK with platform 35, build tools 35.0.0 and
 NDK 27.1.12297006.
 
 ```sh
@@ -56,12 +84,12 @@ python3 apps/android-native/tests/run_inbox_view_regressions.py
 `bash tools/native-android-build/check_daily.sh NAME` runs every suite and builds for all three processor types. No
 test needs an account. Some need the `org.json` library; point `JSON_JAR` at its jar.
 
-## Where things are
+## Onboarding; where things are
 
 | Folder | What |
 | --- | --- |
 | `apps/android-native` | The Android app |
-| `apps/ios` | The iPhone app |
+| `apps/ios` | The WIP iPhone app |
 | `crates/messenger-core` | The local database, and what it does to chats |
 | `crates/messenger-protocol` | Facebook's web session and the connection for ordinary chats |
 | `crates/messenger-e2ee`, `messenger-signal`, `messenger-history` | Encrypted chats and their history |
@@ -70,25 +98,17 @@ test needs an account. Some need the `org.json` library; point `JSON_JAR` at its
 
 ## Contributing
 
-Make a short branch off `main`, one logical change per commit, each of which builds. Never put real names, message
+Make a short branch off `main`, one logical change per commit, each of which builds. Be careful not to put real names, message
 text, IDs, cookies or anything of Meta's into code, tests or issues. `crates/messenger-signal` is written without
 reading GPL or AGPL code; see [its record](crates/messenger-signal/CLEAN-ROOM.md) before changing it.
 
-### Design and motion
-
-Design decisions and animations follow the platforms' own guidelines: Google's
-[Material Design](https://m3.material.io), [accessibility](https://developer.android.com/guide/topics/ui/accessibility/apps)
-and [haptics](https://developer.android.com/develop/ui/views/haptics/haptics-principles) on Android, and Apple's
-[Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines) on iOS. In short:
-
-- Motion has a purpose, is quick, and never makes anyone wait. Small things take 50–200 ms.
-- With animations turned off everything still works, and motion or colour is never the only sign of something.
-- Every gesture has a plain button that does the same, at least 48 dp (Android) or 44 pt (iOS) in size.
-- Text has a contrast of at least 4.5:1 in light, dark and every chat theme, and follows the system's text size.
+Just a note, if you're going to be contributing things that's going to be changing the UI, make sure to reference [Google's](https://m3.material.io) and [Apple's](https://developer.apple.com/design/human-interface-guidelines) design guidelines, particularly regarding animations and UI design.
 
 ## License
 
-[AGPL-3.0-or-later](LICENSE), except `crates/messenger-e2ee/src/tokens.rs`, whose tables come from
-[whatsmeow](https://github.com/tulir/whatsmeow) under the [MPL 2.0](crates/messenger-e2ee/LICENSE-MPL-2.0).
+Pigeon is free software under the [GNU AGPL, version 3 or later](LICENSE).
+
+I am, however, open to the idea of licensing the parts of that aren't  upon request, depending on your use case. Feel free to ask me first at
+davidscann@saltcute.moe. [LICENSING.md](LICENSING.md) has the details and lists the parts by others.
 
 Messenger and Facebook are trademarks of Meta.
