@@ -2749,6 +2749,8 @@ public final class NativeInboxViewTest {
         public void details(String thread, Runnable refresh, Runnable search) {}
         public void dispose() {}
         int found = NativeHistory.FINDING;
+        String own = "Someone else";
+        @Override public void ownName(java.util.function.Consumer<String> done) { done.accept(own); }
         @Override public int findMessage(String thread, String id, boolean ask) {
             check(all || SECOND.threadId.equals(thread), "in its own chat");
             calls.add((ask ? "find " : "look ") + id);
@@ -3018,6 +3020,18 @@ public final class NativeInboxViewTest {
             check("end 5".equals(server.asked()) && h.search.getVisibility() == View.GONE,
                     "leaving search forgets it");
             check(session.sent.isEmpty(), "nothing is sent");
+        } finally { senderForNext = null; featuresForNext = null; }
+
+        ServerFeatures ours = new ServerFeatures();
+        ours.own = "Ada";
+        try (Inbox h = openFind(ours, new ScriptedSender(), false)) {
+            type(h, "some");
+            check(h.search.runDelayed(), "pause");
+            h.drain();
+            h.complete(SECOND.threadId, null, page(null, MATCH));
+            arrive(h, ours, 1, matches("done", false, "mid:far", 20, false));
+            check(h.row(1, null).getContentDescription().toString().startsWith("Open matching message from You · "),
+                    "one of ours, wherever it was found");
         } finally { senderForNext = null; featuresForNext = null; }
 
         ServerFeatures offline = new ServerFeatures();

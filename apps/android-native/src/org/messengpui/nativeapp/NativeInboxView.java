@@ -1310,7 +1310,11 @@ final class NativeInboxView {
         adapter.firstUnread = history ? state.firstUnread : null;
         adapter.chatName = history ? heading.getText().toString() : null;
         showStart();
-        if (state.screen == Screen.SEARCH) adapter.searching(state.messageQuery);
+        if (state.screen == Screen.SEARCH) {
+            adapter.searching(state.messageQuery);
+            adapter.ownName = ownName;
+            if (routeChanged && features != null && ownName.isEmpty()) readOwnName();
+        }
         if (features != null && state.screen == Screen.THREADS && !changed && !firstPage && !routeChanged && !reset
                 && rows.visiblePosition() == 0) reorder();
         boolean waited = adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply,
@@ -1747,7 +1751,10 @@ final class NativeInboxView {
         features.ownName(name -> {
             if (disposed || name.equals(ownName)) return;
             ownName = name;
-            fillMenu();
+            if (menuList != null) fillMenu();
+            if (displayed.screen != Screen.SEARCH || adapter.ownName.equals(name)) return;
+            adapter.ownName = name;
+            adapter.notifyDataSetChanged();
         });
     }
 

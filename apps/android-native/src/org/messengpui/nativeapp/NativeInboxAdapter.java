@@ -174,6 +174,8 @@ final class NativeInboxAdapter extends BaseAdapter {
     private String searchedFor;
     /** The words of the search on show, to mark in its results. */
     private SearchWords searched;
+    /** The name of the signed-in account, or nothing while unknown. */
+    String ownName = "";
     /** The match being fetched, by message ID, or null. */
     private String opening;
     private float glow;
@@ -815,7 +817,9 @@ final class NativeInboxAdapter extends BaseAdapter {
     /** Names and a time over a signed-in match: the chat only in the search of all chats, and never an ID. */
     private String foundIn(NativeInbox.Message message) {
         String chat = message.chat == null || message.chat.equals(message.threadId) ? "" : message.chat.trim();
-        String name = mine(message) ? "You" : message.senderName == null ? "" : message.senderName.trim();
+        // The server names who sent a match, and gives no ID.
+        boolean own = mine(message) || message.senderId.isEmpty() && ownName.equals(message.senderName);
+        String name = own ? "You" : message.senderName == null ? "" : message.senderName.trim();
         StringBuilder text = new StringBuilder(chat);
         for (String part : new String[] {name.equals(chat) ? "" : name, time.format(new Date(message.timestampMs)),
                 message.id.equals(opening) ? "Opening…" : ""}) {
