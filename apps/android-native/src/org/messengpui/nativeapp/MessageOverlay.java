@@ -12,6 +12,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -467,7 +468,7 @@ final class MessageOverlay extends ViewGroup {
                 canvas.translate(left(part, now.row) - left, top(part, now.row) - top + offset);
                 // A picture and a card round their corners with an outline, which drawing by hand leaves out.
                 if (part.getClipToOutline()) {
-                    float radius = dp(part instanceof LinkCardView ? 16 : 14);
+                    float radius = dp(part instanceof LinkCardView ? 16 : part instanceof FrameLayout ? 18 : 14);
                     clip.reset();
                     clip.addRoundRect(0, 0, part.getWidth(), part.getHeight(), radius, radius, Path.Direction.CW);
                     canvas.clipPath(clip);

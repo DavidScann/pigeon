@@ -196,6 +196,9 @@ public class View implements Drawable.Callback {
     public void setPivotX(float x) {}
     public void setPivotY(float y) {}
     public void setScaleX(float scale) {}
+    private float rotation;
+    public void setRotation(float degrees) { rotation = degrees; }
+    public float getRotation() { return rotation; }
     public void setScaleY(float scale) {}
     public boolean postDelayed(Runnable task, long delay) {
         if (delay <= 0) throw new AssertionError("missing delay");

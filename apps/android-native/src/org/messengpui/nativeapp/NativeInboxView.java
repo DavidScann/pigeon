@@ -192,6 +192,8 @@ final class NativeInboxView {
         default boolean reminders() { return false; }
         default void remind(NativeInbox.Message row) {}
         void openMedia(NativeInbox.Message row);
+        /** Opens a page of all the pictures of a pile, in their order. */
+        default void openSet(List<NativeInbox.Message> set) {}
         /** Opens someone else's view-once photo or video. */
         default void openOnce(NativeInbox.Message row) {}
         /** A card shown under an event line that carries a poll, or null for the line alone. */
@@ -1276,7 +1278,6 @@ final class NativeInboxView {
             features.historyChanged();
             if (sendBar != null) sendBar.nameReply();
         }
-        if (history) adapter.reading(onScreen(), end);
         adapter.archivedList = state.screen == Screen.THREADS && state.list == ThreadList.ARCHIVED;
         adapter.firstUnread = history ? state.firstUnread : null;
         adapter.chatName = history ? heading.getText().toString() : null;
@@ -1415,15 +1416,6 @@ final class NativeInboxView {
                 return true;
             }
         });
-    }
-
-    /** The messages of the rows on screen. */
-    private Set<String> onScreen() {
-        Set<String> ids = new HashSet<>();
-        // A list on its way to its end names its last row as the first: the rows before it are on screen.
-        int first = Math.max(0, Math.min(rows.visiblePosition(), adapter.getCount() - rows.getChildCount()));
-        for (int i = 0; i < rows.getChildCount(); i++) ids.addAll(adapter.keys(first + i));
-        return ids;
     }
 
     /** Whether the list on show is at its newest end: not a search, nor a window around a message. */
@@ -1917,10 +1909,9 @@ final class NativeInboxView {
         if (!readOnly || displayed.screen != Screen.HISTORY || !thread.equals(displayed.selectedThreadId)) {
             return false;
         }
-        boolean revealed = adapter.reveal(id);
         int at = adapter.find(id);
         if (at < 0) return false;
-        boolean move = revealed || !rows.shows(at);
+        boolean move = !rows.shows(at);
         boolean animate = ValueAnimator.areAnimatorsEnabled();
         highlight(id);
         if (move) {

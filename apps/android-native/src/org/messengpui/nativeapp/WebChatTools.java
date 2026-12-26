@@ -153,6 +153,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private boolean targetMedia;
 
     private SharedMediaScreen sharedMedia;
+    private PhotoSetPage photoSet;
     /** A viewer kept over a turn of the phone, waiting for the details screen that was under it. */
     private ViewerKept waitingViewer;
     /** The list the media screen's chosen photo came from, until the viewer takes it. */
@@ -312,6 +313,7 @@ final class WebChatTools implements NativeInboxView.Features {
         if (composer != null) composer.dismiss();
         if (forwarding != null) forwarding.close();
         if (sharedMedia != null) sharedMedia.dismiss();
+        if (photoSet != null) photoSet.dismiss();
         closeDetails();
         if (viewer != null) viewer.close();
         if (waitingViewer != null) waitingViewer.release();
@@ -3240,6 +3242,22 @@ final class WebChatTools implements NativeInboxView.Features {
         catch (RuntimeException | LinkageError unavailable) { return 0; }
     }
 
+    @Override public void openSet(List<NativeInbox.Message> set) {
+        if (gone() || photoSet != null) return;
+        // The viewer steps from the newest to the oldest.
+        List<NativeInbox.Message> newestFirst = new ArrayList<>(set);
+        java.util.Collections.reverse(newestFirst);
+        photoSet = new PhotoSetPage(activity, palette, set, new PhotoSetPage.Pictures() {
+            @Override public boolean show(ImageView view, NativeInbox.Message row, int width) {
+                return media.preview(view, row, width, mediaStamp(row));
+            }
+            @Override public void drop(ImageView view) { media.drop(view); }
+        }, row -> {
+            viewerAround = newestFirst;
+            openMedia(row);
+        }, () -> photoSet = null);
+    }
+
     @Override public void openMedia(NativeInbox.Message row) {
         long session = source.session();
         if (session == 0 || row.unsent) { note("Reconnect to open this attachment"); return; }
@@ -3710,6 +3728,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 AttachmentExport copy) { saveCopy(row, part, data, copy); }
         public void showInChat(NativeInbox.Message row) {
             if (sharedMedia != null) sharedMedia.dismiss();
+        if (photoSet != null) photoSet.dismiss();
             if (!disposed && showInChat != null) showInChat.accept(row);
         }
         public ViewerAnswer answer(NativeInbox.Message row) {
@@ -3718,6 +3737,7 @@ final class WebChatTools implements NativeInboxView.Features {
         public boolean reply(ViewerAnswer answer) {
             // The viewer may have come from a chat's details, which would cover the composer.
             if (sharedMedia != null) sharedMedia.dismiss();
+        if (photoSet != null) photoSet.dismiss();
             closeDetails();
             if (disposed || !answer.reply()) return false;
             if (composerBar != null) composerBar.keyboardOnReturn();

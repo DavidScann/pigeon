@@ -39,15 +39,9 @@ public final class PhotoGridTest {
     }
 
     private static void firstUnreadSplitsAPhotoRun() {
-        List<NativeInbox.Message> photos = run("p", "peer", 16, 100);
-        List<PhotoRuns.Line> lines = PhotoRuns.arrange(photos, m -> true, java.util.Collections.emptyList(),
-                java.util.Collections.emptySet(), java.util.Collections.emptySet(), "p12");
-        int boundary = -1;
-        for (int i = 0; i < lines.size(); i++) if ("p12".equals(lines.get(i).ids[0])) boundary = i;
-        check(boundary > 0 && lines.get(boundary).top && lines.get(boundary - 1).bottom,
-                "a divider starts its own grid, even behind +N");
-        check(lines.get(boundary).of == 5 && lines.get(boundary - 1).of == 11,
-                "read and unread pictures are grouped separately");
+        List<PhotoRuns.Line> lines = PhotoRuns.arrange(run("p", "peer", 16, 100), m -> true, "p12");
+        check(lines.size() == 2 && lines.get(0).size() == 11 && lines.get(1).size() == 5
+                && lines.get(1).ids[0].equals("p12"), "a divider is never inside a pile");
     }
 
     // ---- messages -------------------------------------------------------------------------------
@@ -64,14 +58,21 @@ public final class PhotoGridTest {
         return new NativeInbox.Message(id, THREAD, sender, "words " + id, at);
     }
 
+    /** In the same set as another, {@code by} places after it. */
+    static NativeInbox.Message after(NativeInbox.Message row, NativeInbox.Message of, int by) {
+        row.set = of.set;
+        row.setIndex = of.setIndex + by;
+        return row;
+    }
+
     static NativeInbox.Message unsent(NativeInbox.Message of) {
         return new NativeInbox.Message(of.id, THREAD, of.senderId, "", of.timestampMs, null, null, null, false, -1,
                 null, false, of.kind, false, true, null, null);
     }
 
     static NativeInbox.Message reacted(NativeInbox.Message of, String reactions) {
-        return new NativeInbox.Message(of.id, THREAD, of.senderId, of.body, of.timestampMs, null, null, null, false,
-                -1, null, false, of.kind, false, false, reactions, null);
+        return after(new NativeInbox.Message(of.id, THREAD, of.senderId, of.body, of.timestampMs, null, null, null, false,
+                -1, null, false, of.kind, false, false, reactions, null), of, 0);
     }
 
     static NativeInbox.Message answer(String id, long at, NativeInbox.Message to) {
@@ -81,10 +82,15 @@ public final class PhotoGridTest {
 
     private static final long MINUTE = 60_000L;
 
-    /** {@code count} photos a second apart, newest first: p{count} down to p1, from {@code base}. */
+    /** {@code count} photos sent together, newest first: p{count} down to p1, from {@code base}. */
     static List<NativeInbox.Message> run(String name, String sender, int count, long base) {
         List<NativeInbox.Message> rows = new ArrayList<>();
-        for (int i = count; i >= 1; i--) rows.add(photo(name + i, sender, base + i * 1000L));
+        for (int i = count; i >= 1; i--) {
+            NativeInbox.Message row = photo(name + i, sender, base + i);
+            row.set = "SET-" + name + base;
+            row.setIndex = i - 1;
+            rows.add(row);
+        }
         return rows;
     }
 
@@ -125,6 +131,8 @@ public final class PhotoGridTest {
         final NativeInboxViewTest.ScriptedSender session = new NativeInboxViewTest.ScriptedSender();
         /** The messages a tap opened in the viewer. */
         final List<String> opened = new ArrayList<>();
+        /** The messages of the last page of a pile. */
+        final List<String> piled = new ArrayList<>();
         /** Every picture asked for: the view, the message and the widest box wanted. */
         final List<Object[]> asked = new ArrayList<>();
         Consumer<NativeInbox.Message> showInChat;
@@ -142,6 +150,10 @@ public final class PhotoGridTest {
             NativeInboxViewTest.featuresForNext = new NativeInboxView.Features() {
                 public void avatar(TextView view, String thread) {}
                 public void openMedia(NativeInbox.Message row) { opened.add(row.id); }
+                public void openSet(List<NativeInbox.Message> set) {
+                    piled.clear();
+                    for (NativeInbox.Message row : set) piled.add(row.id);
+                }
                 public void pick(String thread, NativeSendBar bar) {}
                 public int accent(String thread) { return Palette.LIGHT.outgoing; }
                 public void details(String thread, Runnable refresh, Runnable search) {}
@@ -218,7 +230,15 @@ public final class PhotoGridTest {
             LinearLayout row = row(id);
             if (row.getBackgroundColor() == Palette.LIGHT.selection) return true;
             List<View> parts = h.adapter.heldParts(row, id);
-            return parts != null && parts.stream().anyMatch(part -> part.getForeground() != null);
+            if (parts == null) return false;
+            for (View part : parts) {
+                if (part.getForeground() != null) return true;
+                // Of a pile the front card.
+                android.view.ViewGroup group = part instanceof android.view.ViewGroup ? (android.view.ViewGroup) part : null;
+                for (int i = 0; group != null && i < group.getChildCount(); i++)
+                    if (group.getChildAt(i) instanceof android.widget.FrameLayout && group.getChildAt(i).getForeground() != null) return true;
+            }
+            return false;
         }
 
         void quote(String id) {
@@ -277,7 +297,8 @@ public final class PhotoGridTest {
                 try (Chat chat = new Chat(page(null, rows))) {
                     chat.scrollTo(held, -20);
                     chat.now(replaced(rows, gone, PhotoGridTest::unsent), null);
-                    chat.held(held, -20, gone + " unsent while " + held + " is read");
+                    // A set that comes apart is as many rows: the first of them takes its place.
+                    chat.held(held.startsWith("p") ? "p1" : held, -20, gone + " unsent while " + held + " is read");
                     for (NativeInbox.Message row : five) check(chat.at(row.id) >= 0, row.id + " is there");
                 }
             }
@@ -310,7 +331,7 @@ public final class PhotoGridTest {
     private static void aPictureJoinsFurtherUp() {
         List<NativeInbox.Message> three = run("p", "peer", 3, 1_000_000);
         List<NativeInbox.Message> rows = all(three, BEFORE, words("z", 20, -10 * 20 * MINUTE));
-        NativeInbox.Message fourth = photo("p4", "peer", 1_004_000);
+        NativeInbox.Message fourth = after(photo("p4", "peer", 1_000_004), three.get(0), 1);
         for (String held : new String[] {"o1", "z20", "z19"}) {
             try (Chat chat = new Chat(page(null, rows))) {
                 chat.scrollTo(held, -15);
@@ -322,10 +343,10 @@ public final class PhotoGridTest {
     }
 
     private static void aPictureJoinsAtTheEnd() {
-        List<NativeInbox.Message> rows = all(run("p", "peer", 3, 1_000_000), BEFORE);
+        List<NativeInbox.Message> three = run("p", "peer", 3, 1_000_000), rows = all(three, BEFORE);
         try (Chat chat = new Chat(page(null, rows))) {
             check(chat.atEnd(), "at the end");
-            chat.now(all(java.util.Collections.singletonList(photo("p4", "peer", 1_004_000)), rows), null);
+            chat.now(all(java.util.Collections.singletonList(after(photo("p4", "peer", 1_000_004), three.get(0), 1)), rows), null);
             check(chat.atEnd() && chat.at("p4") == chat.h.adapter.getCount() - 1, "and stays at it");
         }
     }
@@ -362,7 +383,6 @@ public final class PhotoGridTest {
                     all(words, five.subList(0, 3)).toArray(new NativeInbox.Message[0]), null, "newest", 0));
             chat.settle();
             check(chat.lit("p2"), "the picture jumped to is lit");
-            check(!chat.lit("p5"), "and not another");
             chat.h.view.back();
             chat.settle();
             check(chat.state().selectedMessageId == null, "back in the chat");
@@ -382,7 +402,7 @@ public final class PhotoGridTest {
     // ---- one message, one set of actions --------------------------------------------------------
 
     private static void everyPictureIsItsOwnMessage() {
-        List<NativeInbox.Message> five = run("p", "peer", 5, 1_000_000);
+        List<NativeInbox.Message> five = run("p", "peer", 3, 1_000_000);
         for (NativeInbox.Message target : five) {
             try (Chat chat = new Chat(page(null, all(five, BEFORE)))) {
                 List<View> parts = chat.parts(target.id);

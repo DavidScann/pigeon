@@ -3,12 +3,12 @@ package org.messengpui.nativeapp;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.widget.AbsListView;
 import android.widget.FrameLayout;
@@ -20,13 +20,19 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * One line of a grid of pictures, as one row of the chat: up to three square tiles, each its own message with
- * its own tap, long press, reactions, mark and words for TalkBack. The lines of one bubble sit
- * close together and only its outer ends are rounded. An implementation choice.
+ * Pictures that were sent together, as one row of the chat, laid out as Messenger does. Two or three are square
+ * cards that step from side to side, each its own message with its own tap, long press, reactions, mark and words
+ * for TalkBack. More are a pile with the first in front: a tap opens a page of them all, and anything else is for
+ * the one in front.
  */
 final class PhotoGridRow {
-    private static final int GAP_DP = 2, WIDTH_DP = 260, MIN_WIDTH_DP = 120, CORNER_DP = 14;
-    private static final int PICTURE_DP = 28, GUTTER_DP = 36, READER_DP = 14, COLUMNS = 3;
+    /** The side of a card, how far one is below the one before, and how far they step aside. */
+    private static final int CARD_DP = 160, STEP_DP = 140, ASIDE_DP = 56, CORNER_DP = 18;
+    /** The room around the front card of a pile, for those behind it. */
+    private static final int PILE_TOP_DP = 22, PILE_SIDE_DP = 17;
+    /** Where each card of a pile lies from the front one, across and down, and how far it is turned. */
+    private static final int[][] LIES = {{0, 0, 0}, {-11, -4, -4}, {12, -12, 4}, {3, -16, -4}};
+    private static final int PICTURE_DP = 28, GUTTER_DP = 36, READER_DP = 14;
 
     /** What the chat list lends a row. */
     interface Host {
@@ -40,12 +46,15 @@ final class PhotoGridRow {
         /** Counts the rows submitted: a press on a row bound before the last one does nothing. */
         long generation();
         void open(NativeInbox.Message message);
+        void openSet(List<NativeInbox.Message> set);
         void actions(NativeInbox.Message message);
         /** Below 0 when the message takes no reply now. */
         long replyGeneration(NativeInbox.Message message);
         void reply(NativeInbox.Message message);
         /** The state mark a message carries, or null. */
         Integer mark(String id);
+        /** The mark under the last thing on its way, or null. */
+        Integer mark(NativeSendFlow.Waiting row);
         /** How strongly a message is lit, or below 0 when it is not. */
         float lit(String id);
         /** A sender's picture, or with a null message a view that waits for none. */
@@ -80,14 +89,19 @@ final class PhotoGridRow {
         final Picture picture = new Picture(context);
         /** In place of a picture that was unsent, or that there is none to show of. */
         private TextView label;
-        private TextView more;
         private TextView pinned;
         private TextView reactions;
         private StateMark mark;
         private GradientDrawable pill;
+        private SendRing ring;
         NativeInbox.Message message;
 
         Tile() {
+            frame.setOutlineProvider(new ViewOutlineProvider() {
+                @Override public void getOutline(View view, android.graphics.Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(CORNER_DP));
+                }
+            });
             frame.setClipToOutline(true);
             picture.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -107,24 +121,6 @@ final class PhotoGridRow {
             }
             label.setVisibility(words == null ? View.GONE : View.VISIBLE);
             label.setText(words == null ? "" : words);
-        }
-
-        /** Over the picture and under the pills. */
-        private void more(int hidden) {
-            if (more == null) {
-                if (hidden == 0) return;
-                more = new TextView(context);
-                // "+4" also on a right-to-left screen.
-                more.setTextDirection(View.TEXT_DIRECTION_LTR);
-                more.setGravity(Gravity.CENTER);
-                more.setTextSize(22);
-                more.setTextColor(Color.WHITE);
-                more.setBackgroundColor(0x99000000);
-                more.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                frame.addView(more, frame.indexOfChild(picture) + 1, new FrameLayout.LayoutParams(-1, -1));
-            }
-            more.setVisibility(hidden > 0 ? View.VISIBLE : View.GONE);
-            more.setText(hidden > 0 ? "+" + (hidden + 1) : "");
         }
 
         private void pinned(boolean pin) {
@@ -166,82 +162,134 @@ final class PhotoGridRow {
             if (state != null) mark.show(state, host.accent(), host.palette().background);
         }
 
+        /** How far one on its way is, over its picture. */
+        private void ring(NativeSendFlow.Waiting row) {
+            if (ring == null) {
+                if (row == null) return;
+                ring = new SendRing(context);
+                frame.addView(ring, new FrameLayout.LayoutParams(dp(SendRing.SIZE_DP), dp(SendRing.SIZE_DP), Gravity.CENTER));
+            }
+            boolean under = row != null && row.trip != null && !row.confirmed();
+            ring.show(row != null && (under || row.thing == NativeSendFlow.Thing.VIDEO) ? row : null, under);
+        }
+
+        /** A picture on its way. In a pile only the front one says so, for {@code last}, the last to go. */
+        void go(NativeSendFlow.Waiting row, NativeSendFlow.Waiting last, String which, boolean front) {
+            empty();
+            frame.setVisibility(View.VISIBLE);
+            picture.setImageDrawable((Drawable) row.picture);
+            picture.setVisibility(View.VISIBLE);
+            label(null);
+            pinned(false);
+            bindReactions(null, null);
+            ring(front ? row : null);
+            Integer state = front ? host.mark(last) : null;
+            mark(state);
+            frame.setImportantForAccessibility(front ? View.IMPORTANT_FOR_ACCESSIBILITY_YES : View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            if (!front) return;
+            frame.setContentDescription(which + ". You. " + (row.confirmed() ? "Sent" : "Sending"));
+            frame.setFocusable(true);
+        }
+
         /** Nothing is shown here: no late picture may land, and no press reaches a message. */
-        void empty(int visibility) {
+        void empty() {
             message = null;
             picture.setTag(null);
             picture.setImageDrawable(null);
             picture.setForeground(null);
             frame.setForeground(null);
-            frame.setTranslationX(0);
             frame.setContentDescription(null);
             frame.setOnClickListener(null);
             frame.setOnLongClickListener(null);
             frame.setClickable(false);
             frame.setLongClickable(false);
             frame.setFocusable(false);
-            frame.setVisibility(visibility);
+            frame.setVisibility(View.GONE);
         }
 
-        /** @param behind the pictures this tile also stands for, oldest first */
-        void show(NativeInbox.Message next, Info info, int number, int of, List<NativeInbox.Message> behind,
-                int edge) {
-            int hidden = behind.size();
+        /** The picture itself, or the words in place of it. True when there is one. */
+        private boolean draw(NativeInbox.Message next, int edge) {
             message = next;
+            ring(null);
             frame.setVisibility(View.VISIBLE);
-            frame.setTranslationX(0);
-            boolean video = next.kind == NativeInbox.KIND_VIDEO;
             GradientDrawable ground = new GradientDrawable();
-            ground.setColor(next.unsent ? host.palette().background : host.palette().surface);
-            if (next.unsent) ground.setStroke(dp(1), host.palette().divider);
+            ground.setColor(host.palette().surface);
             frame.setBackground(ground);
             NativeInboxView.Features features = host.features();
-            boolean shown = features.preview(picture, next, edge, next.unsent ? 0 : features.mediaStamp(next));
+            boolean shown = features.preview(picture, next, edge, features.mediaStamp(next));
             if (!shown) {
                 picture.setTag(null);
                 picture.setImageDrawable(null);
                 picture.setForeground(null);
             }
             picture.setVisibility(shown ? View.VISIBLE : View.GONE);
-            String words = next.unsent ? next.unsentNotice(info.own) : video ? "🎥 Video" : "📷 Photo";
-            label(shown ? null : words);
-            more(hidden);
-            boolean pin = next.pinned && !next.unsent;
-            pinned(pin);
-            String counts = next.unsent ? null : next.reactions;
-            String told = bindReactions(next, counts);
-            // The mark of the newest it stands for, so that nothing looks further along than it is known to be.
-            NativeInbox.Message marked = next;
-            for (NativeInbox.Message one : behind) if (host.mark(one.id) != null) marked = one;
-            mark(host.mark(marked.id));
-            String reached = !info.own || marked.unsent ? null
-                    : NativeE2eeText.reached(marked.seenBy, marked.seen, marked.delivered);
-            String which = (video ? "Video " : "Photo ") + number + " of " + of
-                    + (info.said.isEmpty() ? "" : ". " + info.said);
-            String after = (next.unsent ? ". " + words : "") + (pin ? ". Pinned" : "") + told
-                    + (hidden > 0 ? ". " + hidden + " more not shown" : "") + (reached == null ? "" : ". " + reached);
-            // Data saving may have left the picture for a tap. "+N" opens the rest at once, as ever.
-            boolean waits = shown && hidden == 0 && features.waitsForTap(picture);
-            frame.setContentDescription(which + (waits ? ". Tap to load" : "") + after);
-            boolean alive = !next.unsent;
+            label(shown ? null : video(next) ? "🎥 Video" : "📷 Photo");
+            return shown;
+        }
+
+        /** One of a pile that is not in front: only its edges can be seen. */
+        void behind(NativeInbox.Message next, List<NativeInbox.Message> set, int edge) {
+            draw(next, edge);
+            pinned(false);
+            bindReactions(next, null);
+            mark(null);
+            frame.setContentDescription(null);
+            frame.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             long bound = host.generation();
-            frame.setOnClickListener(!alive ? null : view -> {
+            frame.setOnClickListener(view -> { if (bound == host.generation()) host.openSet(set); });
+            hold(set.get(0), bound);
+            frame.setFocusable(false);
+        }
+
+        private void hold(NativeInbox.Message next, long bound) {
+            frame.setOnLongClickListener(view -> {
+                if (bound != host.generation()) return false;
+                host.actions(next);
+                return true;
+            });
+        }
+
+        /** @param pile whether this card stands for all of the set */
+        void show(NativeInbox.Message next, Info info, String which, boolean pile, int edge) {
+            List<NativeInbox.Message> set = PhotoGridRow.this.set;
+            NativeInboxView.Features features = host.features();
+            boolean shown = draw(next, edge);
+            // The front card says what is known of any behind it.
+            NativeInbox.Message reacted = next, marked = next;
+            boolean pin = next.pinned;
+            if (pile) {
+                for (NativeInbox.Message one : set) {
+                    if (reacted.reactions == null) reacted = one;
+                    if (host.mark(one.id) != null) marked = one;
+                    pin |= one.pinned;
+                }
+            }
+            pinned(pin);
+            String told = bindReactions(reacted, reacted.reactions);
+            mark(pile && !going.isEmpty() ? host.mark(going.get(going.size() - 1)) : host.mark(marked.id));
+            String reached = !info.own ? null : NativeE2eeText.reached(marked.seenBy, marked.seen, marked.delivered);
+            String who = which + (info.said.isEmpty() ? "" : ". " + info.said);
+            String after = (pin ? ". Pinned" : "") + told + (reached == null ? "" : ". " + reached);
+            // Data saving may have left the picture for a tap. A pile opens its page at once, as ever.
+            boolean waits = shown && !pile && features.waitsForTap(picture);
+            frame.setContentDescription(who + (waits ? ". Tap to load" : "") + after);
+            frame.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            long bound = host.generation();
+            frame.setOnClickListener(view -> {
                 if (bound != host.generation()) return;
-                if (hidden > 0 || !features.waitsForTap(picture)) {
+                if (pile) {
+                    host.openSet(set);
+                    return;
+                }
+                if (!features.waitsForTap(picture)) {
                     host.open(next);
                     return;
                 }
                 features.loadNow(next);
                 features.preview(picture, next, edge, features.mediaStamp(next));
-                frame.setContentDescription(which + after);
+                frame.setContentDescription(who + after);
             });
-            frame.setOnLongClickListener(!alive ? null : view -> {
-                if (bound != host.generation()) return false;
-                host.actions(next);
-                return true;
-            });
-            frame.setClickable(alive);
-            frame.setLongClickable(alive);
+            hold(next, bound);
             frame.setFocusable(true);
         }
 
@@ -286,14 +334,23 @@ final class PhotoGridRow {
         }
     }
 
+    private static boolean video(NativeInbox.Message message) { return message.kind == NativeInbox.KIND_VIDEO; }
+
+    /** "7 photos", in what they are. */
+    static String counted(List<NativeInbox.Message> set) {
+        int videos = 0;
+        for (NativeInbox.Message one : set) if (video(one)) videos++;
+        return set.size() + (videos == 0 ? " photos" : videos == set.size() ? " videos" : " photos and videos");
+    }
+
     /**
-     * The tiles side by side. A short, distinctly horizontal drag on one of them replies to that message and
-     * moves the whole bubble, as in Messenger; everything else is Android's own.
+     * The cards. A short, distinctly horizontal drag on one of them replies to that message and moves all of
+     * them, as in Messenger; everything else is Android's own.
      */
-    private final class Strip extends LinearLayout {
+    private final class Strip extends FrameLayout {
         private Tile target;
         private long page, opened;
-        private final ReplySwipe swipe = new ReplySwipe(this, density, this::slide);
+        private final ReplySwipe swipe = new ReplySwipe(this, density, this::setTranslationX);
 
         Strip() { super(context); }
 
@@ -302,28 +359,15 @@ final class PhotoGridRow {
             target = null;
         }
 
-        private void slide(float offset) {
-            setTranslationX(offset);
-            // The other lines of the bubble are rows of their own around this one.
-            if (!(container.getParent() instanceof ViewGroup)) return;
-            ViewGroup list = (ViewGroup) container.getParent();
-            int at = list.indexOfChild(container);
-            PhotoGridRow row = PhotoGridRow.this;
-            for (int i = at - 1; i >= 0 && !row.roundTop && (row = of(list.getChildAt(i))) != null; i--)
-                row.strip.setTranslationX(offset);
-            row = PhotoGridRow.this;
-            for (int i = at + 1; i < list.getChildCount() && !row.roundBottom && (row = of(list.getChildAt(i))) != null; i++)
-                row.strip.setTranslationX(offset);
-        }
-
         @Override public boolean dispatchTouchEvent(MotionEvent event) {
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                 reset();
                 float x = event.getX(), y = event.getY();
+                // The first lies over the next. A pile answers as its front, wherever it is touched.
                 for (Tile tile : tiles) {
                     View frame = tile.frame;
-                    if (tile.message == null || tile.message.unsent || x < frame.getLeft()
-                            || x >= frame.getRight() || y < frame.getTop() || y >= frame.getBottom()) {
+                    if (tile.message == null || !pile && (x < frame.getLeft() || x >= frame.getRight()
+                            || y < frame.getTop() || y >= frame.getBottom())) {
                         continue;
                     }
                     opened = host.replyGeneration(tile.message);
@@ -351,11 +395,6 @@ final class PhotoGridRow {
         }
     }
 
-    /** The row this view is, or null when it is none of pictures. */
-    private static PhotoGridRow of(View view) {
-        return view.getTag() instanceof PhotoGridRow ? (PhotoGridRow) view.getTag() : null;
-    }
-
     private final Context context;
     private final float density;
     private final Host host;
@@ -363,12 +402,14 @@ final class PhotoGridRow {
     private final TextView date, identity, face;
     private final GradientDrawable circle = new GradientDrawable();
     private final Strip strip;
-    private final Tile[] tiles = new Tile[COLUMNS];
+    /** The first is the front one. */
+    private final Tile[] tiles = new Tile[PhotoRuns.PILE];
+    private List<NativeInbox.Message> set = Collections.emptyList();
+    private List<NativeSendFlow.Waiting> going = Collections.emptyList();
     private LinearLayout readers;
     private TextView moreReaders;
     private final List<TextView> faces = new ArrayList<>();
-    private boolean own;
-    private boolean roundTop, roundBottom;
+    private boolean own, pile;
 
     PhotoGridRow(Context context, float density, Host host) {
         this.context = context;
@@ -388,19 +429,12 @@ final class PhotoGridRow {
         identity.setMaxLines(2);
         container.addView(identity, new LinearLayout.LayoutParams(-1, -2));
         strip = new Strip();
-        for (int i = 0; i < COLUMNS; i++) {
+        // The cards of a pile are turned, and reach past their own square.
+        strip.setClipChildren(false);
+        for (int i = tiles.length - 1; i >= 0; i--) {
             tiles[i] = new Tile();
-            strip.addView(tiles[i].frame, new LinearLayout.LayoutParams(0, 0));
+            strip.addView(tiles[i].frame, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.START));
         }
-        strip.setOutlineProvider(new ViewOutlineProvider() {
-            @Override public void getOutline(View view, android.graphics.Outline outline) {
-                int round = dp(CORNER_DP);
-                // A rectangle that runs past a square end leaves that end unrounded.
-                outline.setRoundRect(0, roundTop ? 0 : -round, view.getWidth(),
-                        view.getHeight() + (roundBottom ? 0 : round), round);
-            }
-        });
-        strip.setClipToOutline(true);
         container.addView(strip, new LinearLayout.LayoutParams(-2, -2));
         face = new TextView(context);
         circle.setCornerRadius(dp(PICTURE_DP / 2));
@@ -418,48 +452,76 @@ final class PhotoGridRow {
         container.setTag(this);
     }
 
+    /** What a card shows: a saved message, or one on its way. */
+    private static Object at(List<NativeInbox.Message> saved, List<NativeSendFlow.Waiting> going, int place) {
+        // Both lists are in the order the pictures were picked. One that failed for a while can come in late.
+        int one = 0, other = 0;
+        for (;; place--) {
+            boolean first = other == going.size() || one < saved.size() && saved.get(one).setIndex <= going.get(other).setIndex;
+            Object now = first ? saved.get(one++) : going.get(other++);
+            if (place == 0) return now;
+        }
+    }
+
     /**
-     * @param shown  the messages of the line's tiles, oldest first
-     * @param hidden those behind the last tile
+     * @param next  the saved pictures in the order they were picked
+     * @param going those still on their way
      */
-    void bind(PhotoRuns.Line line, List<NativeInbox.Message> shown, List<NativeInbox.Message> hidden, Info info) {
+    void bind(List<NativeInbox.Message> next, List<NativeSendFlow.Waiting> going, Info info) {
+        this.going = going;
+        int count = next.size() + going.size();
         strip.reset();
         strip.setTranslationX(0);
+        set = next;
         own = info.own;
-        roundTop = line.top;
-        roundBottom = line.bottom;
+        pile = count > PhotoRuns.SPREAD;
         container.setBackgroundColor(host.ground());
         date.setTextColor(host.words(host.palette().subtle));
         identity.setTextColor(host.words(host.palette().muted));
         if (moreReaders != null) moreReaders.setTextColor(host.words(host.palette().muted));
         container.setGravity(own ? Gravity.END : Gravity.START);
-        boolean start = info.start && line.top;
-        container.setPaddingRelative(info.side, dp(start ? 6 : 0), info.end, dp(2));
+        container.setPaddingRelative(info.side, dp(6), info.end, dp(8));
         date.setPaddingRelative(Math.max(0, info.end - info.side), dp(8), Math.max(0, info.side - info.end), dp(8));
         date.setVisibility(info.date == null ? View.GONE : View.VISIBLE);
         date.setText(info.date == null ? "" : info.date);
         identity.setVisibility(info.name == null ? View.GONE : View.VISIBLE);
         identity.setText(info.name == null ? "" : info.name);
         identity.setTextAlignment(own ? View.TEXT_ALIGNMENT_VIEW_END : View.TEXT_ALIGNMENT_VIEW_START);
-        int screen = context.getResources().getDisplayMetrics().widthPixels;
-        int width = Math.max(dp(MIN_WIDTH_DP), Math.min(dp(WIDTH_DP), screen * 7 / 10));
-        int edge = (width - dp(GAP_DP) * (line.columns - 1)) / line.columns;
-        int number = line.number, next = 0;
-        for (int column = 0; column < COLUMNS; column++) {
-            Tile tile = tiles[column];
-            LinearLayout.LayoutParams size = (LinearLayout.LayoutParams) tile.frame.getLayoutParams();
-            size.width = size.height = column < line.columns ? edge : 0;
-            size.setMarginStart(column == 0 ? 0 : dp(GAP_DP));
-            tile.frame.setLayoutParams(size);
-            if (next < line.slots.length && line.slots[next] == column) {
-                tile.show(shown.get(next), info, number++, line.of,
-                        next == shown.size() - 1 ? hidden : Collections.emptyList(), edge);
-                next++;
-            } else {
-                tile.empty(column < line.columns ? View.INVISIBLE : View.GONE);
+        int edge = dp(CARD_DP);
+        for (int i = 0; i < tiles.length; i++) {
+            Tile tile = tiles[i];
+            if (i >= count) {
+                tile.empty();
+                continue;
             }
+            FrameLayout.LayoutParams at = (FrameLayout.LayoutParams) tile.frame.getLayoutParams();
+            at.width = at.height = edge;
+            if (pile) {
+                at.topMargin = dp(PILE_TOP_DP);
+                at.setMarginStart(dp(PILE_SIDE_DP));
+                at.setMarginEnd(dp(PILE_SIDE_DP));
+            } else {
+                // The last one is at the edge its sender's messages keep to.
+                boolean aside = (count - 1 - i) % 2 == 1;
+                at.topMargin = dp(STEP_DP) * i;
+                at.setMarginStart(own != aside ? dp(ASIDE_DP) : 0);
+                at.setMarginEnd(0);
+            }
+            tile.frame.setLayoutParams(at);
+            tile.frame.setTranslationX(pile ? dp(LIES[i][0]) : 0);
+            tile.frame.setTranslationY(pile ? dp(LIES[i][1]) : 0);
+            tile.frame.setRotation(pile ? LIES[i][2] : 0);
+            Object card = at(set, going, i);
+            String which = pile ? going.isEmpty() ? counted(set) : count + " photos"
+                    : (card instanceof NativeInbox.Message ? video((NativeInbox.Message) card)
+                            : ((NativeSendFlow.Waiting) card).thing == NativeSendFlow.Thing.VIDEO) ? "Video " + (i + 1) + " of " + count
+                    : "Photo " + (i + 1) + " of " + count;
+            if (card instanceof NativeSendFlow.Waiting) {
+                NativeSendFlow.Waiting row = (NativeSendFlow.Waiting) card;
+                tile.go(row, pile ? going.get(going.size() - 1) : row, which, !pile || i == 0);
+            } else if (pile && i > 0) tile.behind((NativeInbox.Message) card, set, edge);
+            else tile.show((NativeInbox.Message) card, info, which, pile, edge);
         }
-        strip.invalidateOutline();
         if (info.face == null) {
             face.setVisibility(View.GONE);
             host.face(face, null);
@@ -468,14 +530,18 @@ final class PhotoGridRow {
             face.setVisibility(View.VISIBLE);
             host.face(face, info.face);
         }
-        bindReaders(shown, hidden);
+        bindReaders();
         paint();
     }
 
-    /** Lights the one picture that was jumped to. */
+    /** Lights the one picture that was jumped to, or the front of the pile it is in. */
     void paint() {
         for (Tile tile : tiles) {
             float level = tile.message == null ? -1 : host.lit(tile.message.id);
+            if (pile) {
+                level = -1;
+                if (tile == tiles[0]) for (NativeInbox.Message one : set) level = Math.max(level, host.lit(one.id));
+            }
             if (level < 0) {
                 tile.frame.setForeground(null);
                 continue;
@@ -488,28 +554,25 @@ final class PhotoGridRow {
 
     /** What a long press lifts for this message, or null when no tile here is it. */
     List<View> parts(String id) {
-        for (Tile tile : tiles) {
-            if (tile.message != null && tile.message.id.equals(id)) {
-                List<View> parts = new ArrayList<>();
-                parts.add(tile.frame);
-                return parts;
-            }
+        for (int i = 0; i < set.size(); i++) {
+            // A pile is lifted as it lies.
+            if (!set.get(i).id.equals(id)) continue;
+            if (pile) return Collections.singletonList(strip);
+            for (Tile tile : tiles) if (tile.message == set.get(i)) return Collections.singletonList(tile.frame);
         }
         return null;
     }
 
-    /** Who read up to a message of this line, under it. */
-    private void bindReaders(List<NativeInbox.Message> shown, List<NativeInbox.Message> hidden) {
+    /** Who read up to one of these messages, under them. */
+    private void bindReaders() {
         List<String[]> who = new ArrayList<>();
         int beyond = 0;
-        for (List<NativeInbox.Message> part : java.util.Arrays.asList(shown, hidden)) {
-            for (NativeInbox.Message message : part) {
-                if (!own || message.unsent || message.readers == null) continue;
-                for (int i = 0; i + 1 < message.readers.length; i += 2) {
-                    who.add(new String[] {message.readers[i], message.readers[i + 1], message.threadId});
-                }
-                beyond += message.moreReaders;
+        for (NativeInbox.Message message : set) {
+            if (!own || message.readers == null) continue;
+            for (int i = 0; i + 1 < message.readers.length; i += 2) {
+                who.add(new String[] {message.readers[i], message.readers[i + 1], message.threadId});
             }
+            beyond += message.moreReaders;
         }
         if (readers == null) {
             if (who.isEmpty()) return;

@@ -849,6 +849,8 @@ final class ChatMedia {
         }
         int[] size = ScreenParts.box(known == null ? 0 : known.width, known == null ? 0 : known.height, maxWidth, maxHeight,
                 dp(MIN_SIDE_DP), defaultSize(kind));
+        if (view instanceof PhotoSetPage.Picture)
+            size = ((PhotoSetPage.Picture) view).box(known == null ? 0 : known.width, known == null ? 0 : known.height);
         ViewGroup.LayoutParams params = view.getLayoutParams();
         if (params != null && (params.width != size[0] || params.height != size[1])) {
             params.width = size[0];

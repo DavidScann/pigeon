@@ -11,14 +11,14 @@ import java.util.List;
 import org.messengpui.nativeapp.PhotoGridTest.Chat;
 
 /**
- * The grid itself: which messages share a row, which rows keep their shape, what each tile carries and how
- * many views and pictures a chat full of them costs. {@link PhotoGridTest} holds the checks that were true
+ * Pictures sent together: which messages share a row, how the cards lie, what each carries and how many views
+ * and pictures a chat full of them costs. {@link PhotoGridTest} holds the checks that were true
  * before there was a grid.
  */
 public final class PhotoGridRowsTest {
     private static final String THREAD = NativeInboxViewTest.SECOND.threadId;
     private static final String OWNER = "local-owner";
-    private static final long MINUTE = 60_000L, SECOND = 1000L;
+    private static final long MINUTE = 60_000L;
     private static int assertions;
 
     private static void check(boolean condition, String message) {
@@ -27,16 +27,17 @@ public final class PhotoGridRowsTest {
     }
 
     public static void main(String[] args) {
-        shapes();
+        howTheyLie();
         whatMayNotShare();
-        rowsOnScreenKeepTheirShape();
+        withoutASet();
         arrivals();
-        unsentAndGoneInAGridOnScreen();
-        nothingToSeeBehindThePlus();
+        onTheirWayTheyLieAsTheyWill();
+        unsentAndGone();
+        theFrontSpeaksForThePile();
         eachTileCarriesItsOwn();
         aSparedNetworkWaitsForATap();
         swipingATileRepliesToIt();
-        aSwipeMovesTheWholeBubble();
+        aSwipeOnAPileAnswersItsFront();
         aRecycledRowForgets();
         cost();
         sample();
@@ -60,8 +61,6 @@ public final class PhotoGridRowsTest {
     private static boolean isTile(Chat chat, String id) {
         return chat.row(id).getTag() instanceof PhotoGridRow;
     }
-
-    private static int column(View tile) { return ((ViewGroup) tile.getParent()).indexOfChild(tile); }
 
     private static String told(Chat chat, String id) {
         CharSequence words = tile(chat, id).getContentDescription();
@@ -108,56 +107,71 @@ public final class PhotoGridRowsTest {
 
     // ---- shapes ---------------------------------------------------------------------------------
 
-    private static void shapes() {
-        String[][] lines = {
-                {"p1 p2"}, {"p1 p2 p3"}, {"p1 p2", "p3 p4"}, {"p1 p2", "p3 p4 p5"},
-                {"p1 p2", "p3 p4", "p5 p6 p7"}, {"p1 p2", "p3 p4 p5", "p6 p7 p8"},
-                {"p1 p2 p3", "p4 p5 p6", "p7 p8 p9"}, {"p1 p2 p3", "p4 p5 p6", ids(7, 10)},
-                {"p1 p2 p3", "p4 p5 p6", ids(7, 12)}};
-        int[] counts = {2, 3, 4, 5, 7, 8, 9, 10, 12};
-        for (int n = 0; n < counts.length; n++) {
-            int count = counts[n];
-            try (Chat chat = new Chat(PhotoGridTest.page(null, chat(run(count))))) {
-                shape(chat, count + " pictures", lines[n]);
-                check(chat.h.adapter.getCount() == lines[n].length + 3, count + " pictures take a row a line");
-                int width = 0;
-                for (String line : lines[n]) {
-                    String first = line.split(" ")[0];
-                    check(isTile(chat, first), "a grid row");
-                    View tile = tile(chat, first);
-                    android.view.ViewGroup.LayoutParams size = tile.getLayoutParams();
-                    int columns = Math.min(3, line.split(" ").length);
-                    check(size.width > 0 && size.width == size.height, "square");
-                    // Every line is as wide as the others, to the pixels lost to rounding.
-                    int across = size.width * columns + 2 * (columns - 1);
-                    check(width == 0 || Math.abs(across - width) < 3, "lines of one width: " + across + " " + width);
-                    width = across;
-                    ViewGroup strip = (ViewGroup) tile.getParent();
-                    for (int i = 0; i < 3; i++) {
-                        check(strip.getChildAt(i).getVisibility() == (i < columns ? View.VISIBLE : View.GONE),
-                                "no place to spare in " + line);
+    private static android.widget.FrameLayout.LayoutParams at(View tile) {
+        return (android.widget.FrameLayout.LayoutParams) tile.getLayoutParams();
+    }
+
+    private static List<View> cards(View strip) {
+        List<View> found = new ArrayList<>();
+        // The one in front is drawn last.
+        for (int i = ((ViewGroup) strip).getChildCount() - 1; i >= 0; i--) {
+            View card = ((ViewGroup) strip).getChildAt(i);
+            if (card.getVisibility() == View.VISIBLE) found.add(card);
+        }
+        return found;
+    }
+
+    private static void howTheyLie() {
+        for (String sender : new String[] {"peer", OWNER}) {
+            for (int count = 2; count <= 12; count++) {
+                String why = count + " of " + sender;
+                try (Chat chat = new Chat(PhotoGridTest.page(null,
+                        chat(PhotoGridTest.run("p", sender, count, 1_000_000))))) {
+                    shape(chat, why, ids(1, count));
+                    check(chat.h.adapter.getCount() == 4 && isTile(chat, "p1"), "one row");
+                    if (count > 3) {
+                        check(tile(chat, "p" + count) instanceof ViewGroup && cards(tile(chat, "p" + count)).size() == 4,
+                                "a pile is held as one");
+                        List<View> cards = cards(tile(chat, "p1"));
+                        check(cards.size() == 4, "four can be seen of " + why);
+                        for (int i = 0; i < 4; i++) {
+                            check((cards.get(i).getRotation() == 0) == (i == 0), "only the front one lies straight");
+                            check((cards.get(i).getContentDescription() != null) == (i == 0), "and is the one read out");
+                        }
+                        check(cards.get(0).getContentDescription().toString().startsWith(count + " photos. "),
+                                cards.get(0).getContentDescription().toString());
+                        cards.get(count % 4).performClick();
+                        check(chat.opened.isEmpty() && String.join(" ", chat.piled).equals(ids(1, count)),
+                                "a tap anywhere opens them all in order: " + chat.piled);
+                        continue;
                     }
-                }
-                for (int i = 1; i <= Math.min(count, 9); i++) {
-                    check(told(chat, "p" + i).startsWith("Photo " + i + " of " + count + ". peer"),
-                            told(chat, "p" + i));
-                }
-                if (count > 9) {
-                    check(words(tile(chat, "p9")).contains("+" + (count - 8)), "p9 says how many more: "
-                            + words(tile(chat, "p9")));
-                    check(told(chat, "p9").contains((count - 9) + " more not shown"), told(chat, "p9"));
-                } else {
-                    check(words(tile(chat, "p" + count)).stream().noneMatch(text -> text.startsWith("+")),
-                            "nothing hidden");
+                    int own = sender.equals(OWNER) ? 1 : 0, before = -1;
+                    for (int i = 1; i <= count; i++) {
+                        View card = tile(chat, "p" + i);
+                        check(at(card).width > 0 && at(card).width == at(card).height && card.getRotation() == 0, "square");
+                        check(at(card).topMargin > before, "one under the other");
+                        before = at(card).topMargin;
+                        // The last is at the edge, the one before steps aside, and so on.
+                        check((at(card).getMarginStart() > 0 ? 1 : 0) == ((count - i) % 2 == 0 ? own : 1 - own),
+                                why + ": p" + i + " at " + at(card).getMarginStart());
+                        check(told(chat, "p" + i).startsWith("Photo " + i + " of " + count + ". "), told(chat, "p" + i));
+                    }
+                    View first = tile(chat, "p1");
+                    check(cards((View) first.getParent()).get(0) == first, "the first lies on top");
                 }
             }
         }
         List<NativeInbox.Message> mixed = PhotoGridTest.replaced(run(5), "p3",
-                row -> PhotoGridTest.video("p3", "peer", row.timestampMs));
+                row -> PhotoGridTest.after(PhotoGridTest.video("p3", "peer", row.timestampMs), row, 0));
         try (Chat chat = new Chat(PhotoGridTest.page(null, chat(mixed)))) {
-            shape(chat, "a video among photos", "p1 p2", "p3 p4 p5");
-            check(told(chat, "p3").startsWith("Video 3 of 5"), told(chat, "p3"));
-            check(told(chat, "p4").startsWith("Photo 4 of 5"), told(chat, "p4"));
+            shape(chat, "a video among photos", ids(1, 5));
+            check(cards(tile(chat, "p1")).get(0).getContentDescription().toString().startsWith("5 photos and videos"), "said");
+        }
+        // Stamped alike, they are kept in any order; the set knows theirs.
+        List<NativeInbox.Message> shuffled = new ArrayList<>(run(3));
+        Collections.swap(shuffled, 0, 2);
+        try (Chat chat = new Chat(PhotoGridTest.page(null, chat(shuffled)))) {
+            shape(chat, "in the order they were picked", "p1 p2 p3");
         }
     }
 
@@ -174,10 +188,10 @@ public final class PhotoGridRowsTest {
 
     private static void whatMayNotShare() {
         NativeInbox.Message a = PhotoGridTest.photo("a", "peer", 1_000_000);
-        NativeInbox.Message b = PhotoGridTest.photo("b", "peer", 1_002_000);
+        a.set = "SET";
+        NativeInbox.Message b = PhotoGridTest.after(PhotoGridTest.photo("b", "peer", 1_002_000), a, 1);
         alone(Arrays.asList(b, PhotoGridTest.said("s", "peer", 1_001_000), a), "words between");
-        alone(Arrays.asList(PhotoGridTest.photo("b", "other", 1_002_000), a), "another sender");
-        alone(Arrays.asList(PhotoGridTest.photo("b", "peer", a.timestampMs + PhotoRuns.JOIN_MS), a), "far apart");
+        alone(Arrays.asList(PhotoGridTest.after(PhotoGridTest.photo("b", "other", 1_002_000), a, 1), a), "another sender");
         alone(Arrays.asList(new NativeInbox.Message("b", THREAD, "peer", "a caption", 1_002_000,
                 NativeInbox.KIND_IMAGE), a), "words with it");
         alone(Arrays.asList(new NativeInbox.Message("b", THREAD, "peer", "", 1_002_000, null, null, null, false, -1,
@@ -196,123 +210,105 @@ public final class PhotoGridRowsTest {
         } finally {
             Chat.stamps = row -> 0;
         }
-        try (Chat chat = new Chat(PhotoGridTest.page(null, chat(Arrays.asList(
-                PhotoGridTest.photo("b", "peer", a.timestampMs + PhotoRuns.JOIN_MS - 1), a))))) {
-            shape(chat, "just in time", "a b");
+        try (Chat chat = new Chat(PhotoGridTest.page(null, chat(Arrays.asList(b, a))))) {
+            shape(chat, "sent together, however long it took", "a b");
         }
     }
 
-    // ---- rows on screen -------------------------------------------------------------------------
-
-    private static void rowsOnScreenKeepTheirShape() {
-        List<NativeInbox.Message> whole = run(5);
-        List<NativeInbox.Message> after = PhotoGridTest.words("t", 20, 2_000_000);
-        for (String held : new String[] {"p4", "t1"}) {
-            try (Chat chat = new Chat(PhotoGridTest.page("older", PhotoGridTest.all(after, whole.subList(0, 2))))) {
-                chat.scrollTo(held, 0);
-                shape(chat, "the newest page", "p4 p5");
-                chat.h.complete(THREAD, "older",
-                        PhotoGridTest.page(null, PhotoGridTest.all(whole.subList(2, 5), PhotoGridTest.words("o", 3, 0))));
-                chat.settle();
-                if (held.equals("p4")) {
-                    shape(chat, "read across the page", "p4 p5", "p1 p2 p3");
-                    check(column(tile(chat, "p4")) == 0 && column(tile(chat, "p5")) == 1, "where they were");
-                } else {
-                    shape(chat, "not on screen", "p1 p2", "p3 p4 p5");
-                }
-                check(told(chat, "p4").startsWith("Photo 4 of 5"), "one bubble all the same: " + told(chat, "p4"));
-            }
+    /** What was saved before a set was kept, and pictures sent one after the other. */
+    private static void withoutASet() {
+        NativeInbox.Message a = PhotoGridTest.photo("a", "peer", 1_000_000);
+        alone(Arrays.asList(PhotoGridTest.photo("b", "peer", 1_001_014), a), "sent one after the other");
+        alone(Arrays.asList(PhotoGridTest.photo("b", "peer", a.timestampMs + PhotoRuns.TOGETHER_MS), a), "too far apart");
+        try (Chat chat = new Chat(PhotoGridTest.page(null, chat(Arrays.asList(
+                PhotoGridTest.photo("b", "peer", 1_000_002), a))))) {
+            shape(chat, "stamped at once", "a b");
         }
-        // A row on screen below the first one is held too.
-        List<NativeInbox.Message> rows = PhotoGridTest.all(PhotoGridTest.words("t", 3, 2_000_000), run(3),
-                PhotoGridTest.words("o", 30, -40 * MINUTE));
-        for (int screen : new int[] {3, 1}) {
-            try (Chat chat = new Chat(PhotoGridTest.page(null, rows))) {
-                chat.h.rows.showRowsForTest(screen);
-                chat.scrollTo("o29", 0);
-                check(!chat.atEnd(), "away from the end");
-                chat.now(PhotoGridTest.replaced(rows, "p2", PhotoGridTest::unsent), null);
-                if (screen == 3) shape(chat, "third row on screen", "p1 p2 p3");
-                else shape(chat, "off screen", "p1", "p2", "p3");
-            }
-        }
+        NativeInbox.Message other = PhotoGridTest.photo("b", "peer", 1_000_001), third = PhotoGridTest.photo("c", "peer", 1_000_002);
+        other.set = "ONE";
+        third.set = "TWO";
+        alone(Arrays.asList(third, other, a), "two sets and none");
     }
 
     // ---- arrivals -------------------------------------------------------------------------------
 
     private static void arrivals() {
         List<NativeInbox.Message> o = PhotoGridTest.words("o", 30, 0);
-        NativeInbox.Message p1 = PhotoGridTest.photo("p1", "peer", 2_000_000);
-        NativeInbox.Message p2 = PhotoGridTest.photo("p2", "peer", 2_001_000);
-        try (Chat chat = new Chat(PhotoGridTest.page(null, PhotoGridTest.all(Arrays.asList(p1), o)))) {
-            check(chat.atEnd() && !isTile(chat, "p1"), "one picture, its own row");
-            chat.now(PhotoGridTest.all(Arrays.asList(p2, p1), o), null);
-            shape(chat, "the next one arrives under the reader's eyes", "p1 p2");
-            check(chat.atEnd(), "still at the end");
-            NativeInbox.Message late = PhotoGridTest.photo("p9", "peer", p2.timestampMs + PhotoRuns.JOIN_MS);
-            chat.now(PhotoGridTest.all(Arrays.asList(late, p2, p1), o), null);
-            shape(chat, "too late to join", "p1 p2", "p9");
-        }
-        // A reader at the end of a run that was split over two pages.
         List<NativeInbox.Message> five = run(5);
-        NativeInbox.Message sixth = PhotoGridTest.photo("p6", "peer", 1_006_000);
-        for (boolean picture : new boolean[] {false, true}) {
-            try (Chat chat = new Chat(PhotoGridTest.page("older", five.subList(0, 2)))) {
-                chat.h.complete(THREAD, "older", PhotoGridTest.page(null, five.subList(2, 5)));
-                chat.settle();
-                shape(chat, "as it was read", "p4 p5", "p1 p2 p3");
-                check(chat.atEnd(), "at the end");
-                NativeInbox.Message next = picture ? sixth : PhotoGridTest.said("s", "peer", 1_006_000);
-                chat.h.rows.showRowsForTest(2);
-                chat.now(PhotoGridTest.all(Collections.singletonList(next), five), null);
-                if (picture) shape(chat, "a picture joins and the run is laid out again", "p1 p2 p3", "p4 p5 p6");
-                else shape(chat, "words move nothing", "p4 p5", "p1 p2 p3", "s");
+        try (Chat chat = new Chat(PhotoGridTest.page(null, PhotoGridTest.all(five.subList(4, 5), o)))) {
+            check(chat.atEnd() && !isTile(chat, "p1"), "one picture, its own row");
+            for (int i = 2; i <= 5; i++) {
+                chat.now(PhotoGridTest.all(five.subList(5 - i, 5), o), null);
+                shape(chat, "the next one arrives", ids(1, i));
                 check(chat.atEnd(), "still at the end");
             }
         }
-        try (Chat chat = new Chat(PhotoGridTest.page(null,
-                PhotoGridTest.all(Arrays.asList(PhotoGridTest.said("s", "peer", 3_000_000), p1), o)))) {
-            chat.scrollTo("p1", 0);
-            check(!chat.atEnd(), "reading above the end");
-            chat.now(PhotoGridTest.all(Arrays.asList(PhotoGridTest.said("s", "peer", 3_000_000), p2, p1), o), null);
-            shape(chat, "the picture being read keeps its row", "p1", "p2");
-            check(!isTile(chat, "p1"), "and its size");
+        try (Chat chat = new Chat(PhotoGridTest.page("older", five.subList(0, 2)))) {
+            chat.h.complete(THREAD, "older", PhotoGridTest.page(null, five.subList(2, 5)));
+            chat.settle();
+            shape(chat, "read in two pages", ids(1, 5));
+        }
+    }
+
+    /** From the press on, and as one after the other is saved, nothing moves. */
+    private static void onTheirWayTheyLieAsTheyWill() {
+        for (int count : new int[] {3, 5}) {
+            NativeSendFlow flow = ConversationLookTest.accepting(new java.util.HashMap<>());
+            int[] stopped = {0};
+            for (int i = 0; i < count; i++) {
+                String place = "SET-p1000000 " + count + " " + i;
+                flow.make("thread", NativeSendFlow.Thing.PHOTO, "", null, new android.graphics.drawable.GradientDrawable(),
+                        new NativeSendFlow.Trip() {
+                            @Override public float done() { return .5f; }
+                            @Override public boolean stoppable() { return true; }
+                            @Override public void stop() { stopped[0]++; }
+                            @Override public void again(NativeSendFlow.Waiting row) {}
+                            @Override public void over() {}
+                            @Override public String set() { return place; }
+                        });
+            }
+            List<NativeSendFlow.Waiting> way = flow.waiting(id -> false);
+            List<NativeInbox.Message> mine = PhotoGridTest.run("p", OWNER, count, 1_000_000);
+            String lies = null;
+            for (int saved = 0; saved <= count; saved++) {
+                try (Chat chat = new Chat(PhotoGridTest.page(null, chat(mine.subList(count - saved, count))))) {
+                    chat.h.adapter.waiting(way.subList(saved, count));
+                    check(chat.h.adapter.getCount() == 4, "one row with " + saved + " of " + count + " saved");
+                    ViewGroup strip = (ViewGroup) chat.h.row(3, null).getChildAt(2);
+                    List<View> cards = cards(strip);
+                    check(cards.size() == Math.min(4, count), "every card is there");
+                    StringBuilder now = new StringBuilder();
+                    for (View card : cards) now.append(at(card).topMargin).append(' ').append(at(card).getMarginStart()).append(' ')
+                            .append(card.getRotation()).append(' ');
+                    check(lies == null || lies.contentEquals(now), "none moves: " + lies + " and " + now);
+                    lies = now.toString();
+                    String told = cards.get(0).getContentDescription().toString();
+                    if (count == 3) check(told.startsWith("Photo 1 of 3. You. " + (saved == 0 ? "Sending" : "Sent")), told);
+                    if (saved == 0) {
+                        ViewGroup front = (ViewGroup) cards.get(0);
+                        for (int i = 0; i < front.getChildCount(); i++)
+                            if (front.getChildAt(i) instanceof SendRing) front.getChildAt(i).performClick();
+                        check(stopped[0] == 1, "its ring takes it back");
+                    }
+                    check(Integer.valueOf(saved == count ? StateMark.SENT : StateMark.SENDING).equals(
+                            mark(cards.get(count == 3 ? 2 : 0))), "the mark is for the last one");
+                }
+            }
         }
     }
 
     // ---- unsent and gone ------------------------------------------------------------------------
 
-    private static void unsentAndGoneInAGridOnScreen() {
+    private static void unsentAndGone() {
         List<NativeInbox.Message> three = run(3);
         List<NativeInbox.Message> rows = PhotoGridTest.all(PhotoGridTest.words("t", 20, 2_000_000), three,
                 PhotoGridTest.words("o", 3, 0));
-        for (String held : new String[] {"p1", "t18"}) {
-            try (Chat chat = new Chat(PhotoGridTest.page(null, rows))) {
-                chat.scrollTo(held, -10);
-                chat.now(PhotoGridTest.replaced(rows, "p2", PhotoGridTest::unsent), null);
-                if (!held.equals("p1")) {
-                    shape(chat, "off screen the run splits", "p1", "p2", "p3");
-                    continue;
-                }
-                shape(chat, "the line stands as it did", "p1 p2 p3");
-                View gone = tile(chat, "p2");
-                check(column(gone) == 1, "in its place");
-                check(words(gone).size() == 1 && words(gone).get(0).contains("unsent"), "which says so: " + words(gone));
-                check(told(chat, "p2").contains("unsent"), told(chat, "p2"));
-                check(!gone.performClick() && !gone.performLongClick(), "and does nothing");
-                check(tile(chat, "p3").performClick(), "its neighbour still does");
-                check(chat.opened.equals(Collections.singletonList("p3")), "for itself: " + chat.opened);
-            }
-            try (Chat chat = new Chat(PhotoGridTest.page(null, rows))) {
-                chat.scrollTo(held, -10);
-                chat.now(PhotoGridTest.without(rows, "p2"), null);
-                if (!held.equals("p1")) continue;
-                shape(chat, "nothing moves into the place of one that is gone", "p1 p3");
-                check(column(tile(chat, "p1")) == 0 && column(tile(chat, "p3")) == 2, "where they were");
-                View empty = ((ViewGroup) tile(chat, "p1").getParent()).getChildAt(1);
-                check(empty.getVisibility() == View.INVISIBLE && !empty.performClick() && !empty.performLongClick(),
-                        "an empty place");
-            }
+        try (Chat chat = new Chat(PhotoGridTest.page(null, rows))) {
+            chat.scrollTo("p1", -10);
+            chat.now(PhotoGridTest.replaced(rows, "p2", PhotoGridTest::unsent), null);
+            shape(chat, "each on its own", "p1", "p2", "p3");
+            chat.now(PhotoGridTest.without(rows, "p2"), null);
+            shape(chat, "the others close up", "p1 p3");
         }
         // A press on a row bound before the chat was read again does nothing.
         try (Chat chat = new Chat(PhotoGridTest.page(null, rows))) {
@@ -324,53 +320,48 @@ public final class PhotoGridRowsTest {
         }
     }
 
-    // ---- behind the plus ------------------------------------------------------------------------
+    // ---- a pile ---------------------------------------------------------------------------------
 
     private static NativeInbox.Message pinned(NativeInbox.Message of) {
-        NativeInbox.Message copy = PhotoGridTest.photo(of.id, of.senderId, of.timestampMs);
+        NativeInbox.Message copy = PhotoGridTest.after(PhotoGridTest.photo(of.id, of.senderId, of.timestampMs), of, 0);
         copy.pinned = true;
         return copy;
     }
 
-    private static void nothingToSeeBehindThePlus() {
-        List<NativeInbox.Message> twelve = run(12);
-        List<NativeInbox.Message> rows = PhotoGridTest.all(PhotoGridTest.words("t", 20, 2_000_000), twelve,
-                PhotoGridTest.words("o", 3, 0));
-        String[] open = {"p1 p2 p3", "p4 p5 p6", "p7 p8 p9", "p10 p11 p12"};
-        try (Chat chat = new Chat(PhotoGridTest.page(null,
-                PhotoGridTest.replaced(rows, "p11", row -> PhotoGridTest.reacted(row, "❤️ 1"))))) {
-            shape(chat, "a reaction is shown, not counted", open);
-            check(words(tile(chat, "p11")).contains("❤️ 1"), "on its picture");
-        }
-        try (Chat chat = new Chat(PhotoGridTest.page(null, PhotoGridTest.replaced(rows, "p12", row -> pinned(row))))) {
-            shape(chat, "so is a pin", open);
-            check(words(tile(chat, "p12")).contains("Pinned") && told(chat, "p12").contains("Pinned"), "on its picture");
-        }
+    private static void theFrontSpeaksForThePile() {
+        List<NativeInbox.Message> rows = PhotoGridTest.all(PhotoGridTest.words("t", 20, 2_000_000),
+                PhotoGridTest.replaced(PhotoGridTest.replaced(run(12), "p11", row -> PhotoGridTest.reacted(row, "❤️ 1")),
+                        "p12", row -> pinned(row)), PhotoGridTest.words("o", 3, 0));
         try (Chat chat = new Chat(PhotoGridTest.page(null, rows))) {
-            shape(chat, "nothing to show", "p1 p2 p3", "p4 p5 p6", ids(7, 12));
+            View front = cards(tile(chat, "p1")).get(0);
+            check(words(front).contains("❤️ 1") && words(front).contains("Pinned"), "what is on any of them: " + words(front));
+            ViewGroup frame = (ViewGroup) front;
+            for (int i = 0; i < frame.getChildCount(); i++) {
+                View child = frame.getChildAt(i);
+                if (child instanceof TextView && "❤️ 1".contentEquals(((TextView) child).getText())) child.performClick();
+            }
+            check(chat.reactors.equals(Collections.singletonList("p11")), "for its own message: " + chat.reactors);
             chat.scrollTo("t18", 0);
-            chat.showInChat.accept(twelve.get(1)); // p11, which is behind the plus.
+            chat.showInChat.accept(rows.get(21)); // p11
             chat.h.drain();
-            shape(chat, "a jump brings it out", open);
-            check(chat.h.rows.glidedToForTest() == chat.at("p11"), "and goes to it");
-            check(chat.lit("p11") && !chat.lit("p9") && !chat.lit("p10") && !chat.lit("p12"), "lit on its own");
-        }
-        try (Chat chat = new Chat(PhotoGridTest.page(null, rows))) {
-            chat.scrollTo("p7", 0);
-            chat.now(PhotoGridTest.replaced(rows, "p4", row -> PhotoGridTest.reacted(row, "😮 1")), null);
-            shape(chat, "the grid on screen stays as it is", "p1 p2 p3", "p4 p5 p6", ids(7, 12));
+            check(chat.h.rows.glidedToForTest() == chat.at("p11") && cards(tile(chat, "p1")).get(0).getForeground() != null,
+                    "a jump goes to the pile it is in and lights it");
+            check(front.performLongClick() || cards(tile(chat, "p1")).get(0).performLongClick(), "it can be held");
+            chat.h.tap("❤️");
+            check(chat.session.sent.equals(Collections.singletonList(THREAD + "|react|p1|❤️")),
+                    "which is for the front one: " + chat.session.sent);
         }
     }
 
     // ---- one tile, one message ------------------------------------------------------------------
 
     private static void aSparedNetworkWaitsForATap() {
-        try (Chat chat = new Chat(PhotoGridTest.page(null, chat(run(12))))) {
+        try (Chat chat = new Chat(PhotoGridTest.page(null, chat(run(3))))) {
             check(!told(chat, "p1").contains("Tap to load"), "nothing waits while the network is free");
             chat.sparing = true;
             chat.h.adapter.notifyDataSetChanged();
             chat.settle();
-            check(told(chat, "p1").startsWith("Photo 1 of 12") && told(chat, "p1").contains(". Tap to load"),
+            check(told(chat, "p1").startsWith("Photo 1 of 3") && told(chat, "p1").contains(". Tap to load"),
                     told(chat, "p1"));
             tile(chat, "p1").performClick();
             check(chat.loaded.equals(Collections.singletonList("p1")) && chat.opened.isEmpty(),
@@ -380,16 +371,18 @@ public final class PhotoGridRowsTest {
                     "only the one tapped stops waiting");
             tile(chat, "p1").performClick();
             check(chat.opened.equals(Collections.singletonList("p1")), "the next tap opens it: " + chat.opened);
-            check(!told(chat, "p9").contains("Tap to load"), told(chat, "p9"));
-            tile(chat, "p9").performClick();
-            check(chat.opened.equals(Arrays.asList("p1", "p9")) && chat.loaded.size() == 1,
-                    "the plus opens the rest at once");
+        }
+        try (Chat chat = new Chat(PhotoGridTest.page(null, chat(run(12))))) {
+            chat.sparing = true;
+            cards(tile(chat, "p1")).get(0).performClick();
+            check(chat.loaded.isEmpty() && chat.piled.size() == 12, "a pile opens its page at once");
         }
     }
 
     private static void eachTileCarriesItsOwn() {
         List<NativeInbox.Message> mine = PhotoGridTest.run("p", OWNER, 3, 1_000_000);
-        NativeInbox.Message delivered = PhotoGridTest.photo("p2", OWNER, mine.get(1).timestampMs);
+        NativeInbox.Message delivered = PhotoGridTest.after(PhotoGridTest.photo("p2", OWNER, mine.get(1).timestampMs),
+                mine.get(1), 0);
         delivered.delivered = true;
         List<NativeInbox.Message> rows = chat(Arrays.asList(mine.get(0), delivered, mine.get(2)));
         try (Chat chat = new Chat(PhotoGridTest.page(null, rows))) {
@@ -401,15 +394,15 @@ public final class PhotoGridRowsTest {
             check(!told(chat, "p3").contains("Delivered"), told(chat, "p3"));
         }
         try (Chat chat = new Chat(PhotoGridTest.page(null, chat(PhotoGridTest.run("p", OWNER, 12, 1_000_000))))) {
-            check(Integer.valueOf(StateMark.SENT).equals(mark(tile(chat, "p9"))),
-                    "the mark of the newest behind the plus is on the tile that stands for it");
+            check(Integer.valueOf(StateMark.SENT).equals(mark(cards(tile(chat, "p1")).get(0))),
+                    "the mark of the newest is on the front of the pile");
         }
-        List<NativeInbox.Message> five = run(5);
-        NativeInbox.Message answered = PhotoGridTest.answer("q", 9_000_000, five.get(2)); // p3
+        List<NativeInbox.Message> five = run(3);
+        NativeInbox.Message answered = PhotoGridTest.answer("q", 9_000_000, five.get(0)); // p3
         try (Chat chat = new Chat(PhotoGridTest.page(null, PhotoGridTest.all(Collections.singletonList(answered),
                 PhotoGridTest.replaced(five, "p3", row -> PhotoGridTest.reacted(row, "❤️ 1")),
                 PhotoGridTest.words("o", 3, 0))))) {
-            for (int i = 1; i <= 5; i++) {
+            for (int i = 1; i <= 3; i++) {
                 check(words(tile(chat, "p" + i)).contains("❤️ 1") == (i == 3), "the reaction is on p3 alone");
                 check(told(chat, "p" + i).contains("Reactions: ❤️ 1") == (i == 3), told(chat, "p" + i));
             }
@@ -418,7 +411,7 @@ public final class PhotoGridRowsTest {
             check(chat.reactors.equals(Collections.singletonList("p3")), "for its own message: " + chat.reactors);
             chat.quote("q");
             check(chat.lit("p3"), "the quoted picture is lit");
-            for (int i = 1; i <= 5; i++) if (i != 3) check(!chat.lit("p" + i), "p" + i + " is not");
+            for (int i = 1; i <= 3; i++) if (i != 3) check(!chat.lit("p" + i), "p" + i + " is not");
         }
     }
 
@@ -458,45 +451,32 @@ public final class PhotoGridRowsTest {
         }
     }
 
-    /** Five pictures are two lines, a row each, and a sixth of somebody else stands under them. */
-    private static void aSwipeMovesTheWholeBubble() {
-        List<NativeInbox.Message> rows = chat(PhotoGridTest.run("p", "peer", 5, 1_000_000));
-        try (Chat chat = new Chat(PhotoGridTest.page(null, rows))) {
-            ViewGroup first = (ViewGroup) tile(chat, "p1").getParent(), second = (ViewGroup) tile(chat, "p5").getParent();
-            check(first != second, "two lines");
-            android.widget.LinearLayout list = new android.widget.LinearLayout(new android.content.Context());
-            for (ViewGroup strip : new ViewGroup[] {first, second}) {
-                View line = (View) strip.getParent();
-                if (line.getParent() instanceof ViewGroup) ((ViewGroup) line.getParent()).removeView(line);
-                list.addView(line);
-            }
-            View other = new View(new android.content.Context());
-            list.addView(other);
-            for (int i = 0; i < second.getChildCount(); i++) second.getChildAt(i).layout(i * 80, 0, i * 80 + 78, 78);
-            second.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 40, 40, 0, 1));
-            second.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 90, 40, 40, 1));
-            check(second.getTranslationX() == 50 && first.getTranslationX() == 50, "both lines move: " + first.getTranslationX());
-            check(other.getTranslationX() == 0 && second.getChildAt(0).getTranslationX() == 0, "nothing else does");
-            second.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_CANCEL, 90, 40, 80, 1));
+    private static void aSwipeOnAPileAnswersItsFront() {
+        try (Chat chat = new Chat(PhotoGridTest.page(null, chat(run(5))))) {
+            View strip = tile(chat, "p1");
+            strip.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 3, 4, 0, 1));
+            strip.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 53, 4, 40, 1));
+            check(strip.getTranslationX() == 50, "all of it moves: " + strip.getTranslationX());
+            strip.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 83, 4, 60, 1));
+            strip.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 83, 4, 80, 1));
+            chat.settle();
+            check(reply(chat) && chat.session.sent.get(0).contains("|p1|"), "to the front one: " + chat.session.sent);
             android.animation.ValueAnimator.lastForTest.advanceForTest(1);
-            check(second.getTranslationX() == 0 && first.getTranslationX() == 0, "and both go back");
+            check(strip.getTranslationX() == 0, "and goes back");
         }
     }
 
-    /** The tiles of the one grid row, laid side by side as Android would. */
+    /** The tiles of the one grid row, laid side by side. */
     private static final class LinkedRow {
         final ViewGroup strip;
 
         LinkedRow(Chat chat, int direction) {
             strip = (ViewGroup) tile(chat, "p1").getParent();
             strip.setLayoutDirection(direction);
-            for (int i = 0; i < 3; i++) {
-                int column = direction == View.LAYOUT_DIRECTION_RTL ? 2 - i : i;
-                strip.getChildAt(i).layout(column * 80, 0, column * 80 + 78, 78);
-            }
+            for (int i = 0; i < 3; i++) cards(strip).get(i).layout(i * 80, 0, i * 80 + 78, 78);
         }
 
-        float middle(int target) { return strip.getChildAt(target - 1).getLeft() + 39; }
+        float middle(int target) { return cards(strip).get(target - 1).getLeft() + 39; }
     }
 
     /** Sends a word and says whether it went as a reply. */
@@ -545,11 +525,11 @@ public final class PhotoGridRowsTest {
             View again = chat.h.row(chat.at("q1"), (android.widget.LinearLayout) used);
             check(again == used, "the row is used again");
             ViewGroup strip = (ViewGroup) ((ViewGroup) again).getChildAt(2);
-            View spare = strip.getChildAt(2);
+            View spare = strip.getChildAt(1);
             check(spare.getVisibility() == View.GONE && spare.getContentDescription() == null
                     && !spare.performClick() && !spare.performLongClick(), "the third place is empty");
             for (int i = 0; i < 2; i++) {
-                View tile = strip.getChildAt(i);
+                View tile = cards(strip).get(i);
                 check(tile.getContentDescription().toString().startsWith("Photo " + (i + 1) + " of 2"),
                         tile.getContentDescription().toString());
                 check(words(tile).isEmpty(), "nothing left over: " + words(tile));

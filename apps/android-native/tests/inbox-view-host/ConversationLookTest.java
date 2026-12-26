@@ -492,7 +492,7 @@ public final class ConversationLookTest {
     }
 
     /** A checked plain chat whose sends are all taken and end as {@code outcomes} says. */
-    private static NativeSendFlow accepting(Map<Long, NativeSendFlow.Outcome> outcomes) {
+    static NativeSendFlow accepting(Map<Long, NativeSendFlow.Outcome> outcomes) {
         NativeSendFlow flow = new NativeSendFlow(new NativeSendFlow.Sender() {
             private long next = 1;
             @Override public boolean allowed() { return true; }
