@@ -107,12 +107,12 @@ final class ChatLinks {
     static void openProfile(Context context, String id) {
         String url = PersonPage.profile(id);
         if (url == null) return;
-        for (String app : new String[] {"com.facebook.katana", "com.facebook.lite"}) {
-            try {
-                context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(app));
-                return;
-            } catch (ActivityNotFoundException | SecurityException absent) { /* The next one. */ }
-        }
+        // Its own address: two parts of the app take the web one, and Android would ask which.
+        try {
+            context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("fb://profile/" + id))
+                    .setPackage("com.facebook.katana"));
+            return;
+        } catch (ActivityNotFoundException | SecurityException absent) { /* The browser, then. */ }
         open(context, url);
     }
 
