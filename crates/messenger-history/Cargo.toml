@@ -2,7 +2,7 @@
 name = "messenger-history"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "AGPL-3.0-or-later AND MIT"
 rust-version = "1.89"
 description = "Offline decryption of an owner's encrypted message history with their own recovery code"
 
