@@ -240,7 +240,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | --- | --- | --- | --- |
 | Dark mode | **yes** | `SettingsScreen.java:119` | — |
 | Transitions between pages, tabs, sheets and for a new message | **yes**: chats fade, details slide, as seen in Messenger 589; the rest is our own | `PageMotion.java:22` | live |
-| Turn Active Status on or off, appear offline | **partly**: the account's own setting is read live (December 24) and can be changed with Allow sending on; the change is not yet tried live | `ActiveStatus.java`, `web_session/active_status.rs` | live |
+| Turn Active Status on or off, appear offline | **partly**: the account's own setting is read live (December 24) and can be changed with Allow sending on (turned on live December 26) | `ActiveStatus.java`, `web_session/active_status.rs` | live |
 | Turn read receipts and typing off | **yes** | `SettingsRows.java:106` | live |
 | Block and unblock | **yes**: from a chat | `ChatDetails.java:189` | live |
 | List of blocked people | **partly**: people this app has seen, and a link to Facebook's own list when Messenger's cannot be read (the web endpoint answered our query with errors on December 24; the web client has no list either, R70) | `PeopleScreen.java` | facts |
