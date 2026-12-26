@@ -530,6 +530,10 @@ fn refusal_words(answer: &[u8]) -> String {
 }
 
 fn network() -> Option<Client> {
+    settings().build().ok()
+}
+
+fn settings() -> reqwest::blocking::ClientBuilder {
     Client::builder()
         .https_only(true)
         .redirect(Policy::none())
@@ -537,12 +541,21 @@ fn network() -> Option<Client> {
         .no_gzip()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(20))
-        .build()
-        .ok()
 }
 
 /// The client all downloads share, so that a screen of pictures does not open a connection for each.
 static DOWNLOADS: std::sync::Mutex<Option<Client>> = std::sync::Mutex::new(None);
+
+/// The client uploads share, so that several photos in a row go up one connection. An upload cannot be
+/// asked for again as a download can, so a connection is let go of soon, before its network changes.
+fn uploads() -> Option<Client> {
+    static UPLOADS: std::sync::Mutex<Option<Client>> = std::sync::Mutex::new(None);
+    let mut kept = UPLOADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if kept.is_none() {
+        *kept = settings().pool_idle_timeout(Duration::from_secs(10)).build().ok();
+    }
+    kept.clone()
+}
 
 /// One GET over a kept connection. One that was kept may have died with the network it was opened on:
 /// then, and only then, it is asked once more over a new one. No cookie is kept or sent.
@@ -694,9 +707,8 @@ pub fn gif_url(raw: &str) -> Option<Url> {
 /// passes the same host check as the first link, and no cookie is sent.
 pub fn gif_attachment(raw: &str, max: usize) -> Option<Vec<u8>> {
     let mut url = gif_url(raw)?;
-    let client = network()?;
     for _ in 0..=MAX_AVATAR_HOPS {
-        let response = client.get(url.clone()).send().ok()?;
+        let response = download(&url, |get| get)?;
         if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             let location = response.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
             url = gif_url(url.join(location).ok()?.as_str())?;
@@ -709,13 +721,13 @@ pub fn gif_attachment(raw: &str, max: usize) -> Option<Vec<u8>> {
 
 /// The photo or video of a story, held in memory like a view-once file.
 pub fn story_file(raw: &str) -> Option<Vec<u8>> {
-    bounded(network()?.get(avatar_url(raw)?).send().ok()?, MAX_ONCE_BYTES)
+    bounded(download(&avatar_url(raw)?, |get| get)?, MAX_ONCE_BYTES)
 }
 
 /// A plain attachment of any size up to [`MAX_LARGE_BYTES`], for one the person asked for.
 pub fn plain_fetch(raw: &str, target: &Target<'_>) -> Result<Received, Refusal> {
-    let response = network()
-        .and_then(|client| client.get(avatar_url(raw)?).send().ok())
+    let response = avatar_url(raw)
+        .and_then(|url| download(&url, |get| get))
         .ok_or(Refusal::Failed)?;
     if response.status().as_u16() != 200 {
         return Err(Refusal::Failed);
@@ -923,7 +935,7 @@ impl Connection {
         let mut token = [0; 32];
         OsRng.fill_bytes(&mut token);
         let url = upload_url(kind, hash, &token, &self.auth)?;
-        let mut request = network()?
+        let mut request = uploads()?
             .post(url)
             .header("Origin", "https://www.facebook.com")
             .header("Referer", "https://www.facebook.com/")

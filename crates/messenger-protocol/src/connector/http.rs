@@ -93,6 +93,7 @@ pub trait Http {
 
 /// [`Http`] over the blocking `reqwest` client: HTTPS only, no redirects,
 /// 30 s timeout, body capped at [`MAX_BODY_BYTES`].
+#[derive(Clone)]
 pub struct ReqwestHttp {
     client: reqwest::blocking::Client,
 }

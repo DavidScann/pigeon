@@ -950,16 +950,17 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
     shared.set_phase(Phase::Connecting);
     let mut connector = Connector::new(&cookies, &bootstrap);
     let uploads = messenger_protocol::web_session::upload::PlainUploads::new(bootstrap.host, &cookies, &bootstrap.page).ok();
+    // All of them ask the same host, so they share its connections, the one that brought the page among them.
+    let (lists, stories) = (http.clone(), http.clone());
     let mut outbox = plain::Outbox::new(uploads, http);
-    // The pickers' lists have a client of their own, on the same session.
-    if let (Ok(session), Ok(client)) = (GraphqlSession::new(bootstrap.host, &cookies, &bootstrap.page), ReqwestHttp::new()) {
+    if let Ok(session) = GraphqlSession::new(bootstrap.host, &cookies, &bootstrap.page) {
         let _ = shared.reads.set(catalog::Reads::new(session, Box::new(move |request| {
-            client.post_graphql(request, messenger_protocol::web_session::catalog::MAX_ANSWER_BYTES).ok()
+            lists.post_graphql(request, messenger_protocol::web_session::catalog::MAX_ANSWER_BYTES).ok()
         })));
     }
-    if let (Ok(uploads), Ok(client)) = (messenger_protocol::web_session::upload::PlainUploads::new(bootstrap.host, &cookies, &bootstrap.page), ReqwestHttp::new()) {
+    if let Ok(uploads) = messenger_protocol::web_session::upload::PlainUploads::new(bootstrap.host, &cookies, &bootstrap.page) {
         let own = account.clone();
-        let _ = shared.story_photos.set(Box::new(move |jpeg| uploads.story_photo(&client, &own, jpeg).ok()));
+        let _ = shared.story_photos.set(Box::new(move |jpeg| uploads.story_photo(&stories, &own, jpeg).ok()));
     }
     let _ = shared.inbox.set((inbox.clone(),account.clone()));
     if let Some(session) = bootstrap.page.messenger_web_init().and_then(|init| init.session_id()) {
