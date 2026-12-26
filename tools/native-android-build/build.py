@@ -48,10 +48,14 @@ def source_identity():
     return records, hashlib.sha256(joined.encode()).hexdigest()
 
 
+# Builds made before the project was published counted a longer history. Later ones must come after them.
+VERSION_BASE = 2000
+
+
 def version_code():
     """Grows with every commit, so that Android can tell a newer build from an older one."""
     count = subprocess.run(["git", "rev-list", "--count", "HEAD"], cwd=ROOT, capture_output=True, text=True)
-    return count.stdout.strip() if count.returncode == 0 else "1"
+    return str(VERSION_BASE + (int(count.stdout) if count.returncode == 0 else 0))
 
 
 def zip_add(archive, source, name):
