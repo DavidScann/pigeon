@@ -365,11 +365,11 @@ public final class NativeInboxViewTest {
         try (Inbox h = new Inbox()) {
             check(!h.search.isSaveEnabled() && h.search.getImportantForAutofill() == View.IMPORTANT_FOR_AUTOFILL_NO,
                     "the filter stays out of saved UI state and autofill");
-            h.notice("Loading local messages…");
+            h.notice("Loading messages…");
             action(h.retry, false);
             action(h.more, false);
             h.complete(null, null, NativeInbox.Page.failure(NativeInbox.Error.INVALID_REQUEST));
-            h.notice("The local inbox could not be read.");
+            h.notice("Couldn’t read your messages.");
             action(h.retry, true);
             h.retry.performClick();
             h.retry.performClick();
@@ -385,7 +385,7 @@ public final class NativeInboxViewTest {
             h.complete(null, null, page(null, SECOND));
             h.row(0, null).performClick();
             h.complete(SECOND.threadId, null, NativeInbox.Page.failure(NativeInbox.Error.READ_FAILED));
-            h.notice("The local inbox could not be read.");
+            h.notice("Couldn’t read your messages.");
             h.retry.performClick();
             h.complete(SECOND.threadId, null, page(null));
             h.notice("No local messages are available.");
@@ -415,7 +415,7 @@ public final class NativeInboxViewTest {
             h.drain();
             check(QUERY.equals(h.controller.state().query) && h.adapter.getCount() == 0,
                     "latest keystroke wins over the queued page, error and old row");
-            h.notice("Loading local messages…");
+            h.notice("Loading messages…");
             h.complete(null, null, page(THREADS, OLDER));
             h.notice("No matches yet. Load older pages to keep searching.");
             action(h.more, true);
@@ -429,7 +429,7 @@ public final class NativeInboxViewTest {
                     "replaced rows stay inactive after rendering");
             h.more.performClick();
             h.complete(null, "last", NativeInbox.Page.failure(NativeInbox.Error.READ_FAILED));
-            h.notice("The local inbox could not be read.");
+            h.notice("Couldn’t read your messages.");
             check(h.adapter.getItem(0) == SECOND, "failed continuation keeps existing hits");
             action(h.more, false);
             action(h.retry, true);
@@ -584,7 +584,7 @@ public final class NativeInboxViewTest {
                     && h.search.getText().length() == 0 && !h.search.isSaveEnabled()
                     && (h.search.getImeOptions() & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) == 0,
                     "a private empty search field keeps the thread filter separate");
-            h.notice("Search the text of messages stored on this device.");
+            h.notice("Search your messages.");
             h.search.setText("  \u00a0\u2003");
             h.drain();
             h.search.performEditorAction(EditorInfo.IME_ACTION_SEARCH);
@@ -596,7 +596,7 @@ public final class NativeInboxViewTest {
             h.search.setText("  earlier  ");
             check(h.search.performEditorAction(EditorInfo.IME_ACTION_SEARCH), "IME Search is consumed");
             h.drain();
-            h.notice("Searching local messages…");
+            h.notice("Searching…");
             h.complete(null, null, page(RESULTS, SECOND, OLDER));
             check("  earlier  ".equals(h.requestedQuery), "IME uses the last edit before its render");
             h.notice("2 matches shown · More available");
@@ -608,7 +608,7 @@ public final class NativeInboxViewTest {
             h.more.performClick();
             h.more.performClick();
             h.complete(null, RESULTS, NativeInbox.Page.failure(NativeInbox.Error.BUSY));
-            h.notice("The local inbox could not be read.");
+            h.notice("Couldn’t read your messages.");
             check(h.adapter.getCount() == 2, "continuation error retains the matching rows");
             action(h.retry, true);
             h.retry.performClick();
@@ -1980,7 +1980,7 @@ public final class NativeInboxViewTest {
                     && "Back to conversation".contentEquals(h.back.getContentDescription())
                     && h.worker.isEmpty() && h.composition.getChildCount() == 0,
                     "after save, search only the conversation");
-            h.notice("Search received messages in this conversation.");
+            h.notice("Search this conversation.");
             h.search.setText(QUERY);
             h.drain();
             h.search.performEditorAction(EditorInfo.IME_ACTION_SEARCH);
@@ -2688,7 +2688,7 @@ public final class NativeInboxViewTest {
             h.drain();
             h.complete(SECOND.threadId, null, page(null));
             check(h.controller.state().screen == NativeInboxController.Screen.HISTORY, "nothing to search");
-            h.notice("No messages saved on this device to search.");
+            h.notice("No messages to search yet.");
         }
         try (Inbox h = signedIn(new ScriptedSender(), SECOND)) {
             h.row(0, null).performLongClick();
@@ -2725,7 +2725,7 @@ public final class NativeInboxViewTest {
             check(h.adapter.getCount()==2 && h.adapter.getItem(1)==SECOND,"append filtered results");
             h.search.setText("missing");
             h.complete(null,null,page(null));
-            h.notice("No matching chats on this device.");
+            h.notice("No matching chats.");
             h.search.setText("too long");
             h.complete(null,null,NativeInbox.Page.failure(NativeInbox.Error.INVALID_REQUEST));
             h.notice("Try a shorter search or change the text.");
@@ -3003,7 +3003,7 @@ public final class NativeInboxViewTest {
             { String got = server.asked(); check("search other".equals(got), "Search asks at once: " + got); }
             check(!h.search.runDelayed(), "and cancels the pause");
             arrive(h, server, 4, matches("failed", false));
-            h.notice("Showing messages saved on this phone");
+            h.notice("Couldn’t search older messages");
             check("mid:match".equals(shown(h)), "saved matches stay");
             action(h.retry, true);
             layoutAtEnd(h);
@@ -3041,7 +3041,7 @@ public final class NativeInboxViewTest {
             check(h.search.runDelayed(), "pause");
             h.drain();
             h.complete(SECOND.threadId, null, page(null, MATCH));
-            h.notice("Showing messages saved on this phone");
+            h.notice("Couldn’t search older messages");
             check("mid:match".equals(shown(h)) && !h.status.runDelayed(), "nothing to wait for");
         } finally { senderForNext = null; featuresForNext = null; }
 

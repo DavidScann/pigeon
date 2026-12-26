@@ -51,8 +51,8 @@ final class SharedMediaScreen {
     }
 
     private static final String[] TITLES = {"Media", "Files", "Links"};
-    private static final String[] EMPTY = {"No photos or videos saved on this device",
-            "No files saved on this device", "No links saved on this device"};
+    private static final String[] EMPTY = {"No photos or videos",
+            "No files", "No links"};
     private static final String[] NONE = {"No photos or videos", "No files", "No links"};
     private static final long REBIND_MS = 250, CHECK_MS = 200, RETRY_MS = 1_000;
 
@@ -251,8 +251,8 @@ final class SharedMediaScreen {
         SharedMedia.Tab state = tabs[tab];
         shown = ServerMedia.merge(state.entries, server.entries(tab));
         String message = !shown.isEmpty() ? null
-                : state.failed ? "Couldn’t read the saved messages. Tap to try again."
-                : !state.complete() ? "Looking through saved messages…"
+                : state.failed ? "Couldn’t load these. Tap to try again."
+                : !state.complete() ? "Loading…"
                 : server.ended(tab) ? NONE[tab] : EMPTY[tab];
         status.setVisibility(message == null ? View.GONE : View.VISIBLE);
         status.setText(message == null ? "" : message);

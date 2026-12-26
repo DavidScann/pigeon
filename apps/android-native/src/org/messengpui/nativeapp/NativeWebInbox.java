@@ -7,7 +7,7 @@ import java.util.regex.Pattern;
 /** The signed-in inbox reads local snapshots. Only its separate sender can transmit text. */
 final class NativeWebInbox {
     static final String READ_ONLY_NOTICE = "Read-only";
-    static final String EMPTY = "No messages saved on this device";
+    static final String EMPTY = "No messages yet";
     private static final Pattern SPACING = Pattern.compile("[\\s\\p{Z}]+");
 
     private NativeWebInbox() {}

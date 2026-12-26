@@ -903,7 +903,7 @@ final class NativeInboxView {
         if (displayed.loading || !pane.loaded) return;
         pendingFind = null;
         if (pane.rows.isEmpty()) {
-            lastActionNotice = "No messages saved on this device to search.";
+            lastActionNotice = "No messages to search yet.";
             showNotice();
             return;
         }
@@ -1268,10 +1268,8 @@ final class NativeInboxView {
                 && NativeInboxController.hasQueryText(state.query);
         showAction(searchMessages, offer);
         if (offer) searchMessages.setText("Search messages for \u201c" + state.query.trim() + "\u201d");
-        // The signed-in chat list and search have no standing line; other screens say what they cover.
-        baseBanner = readOnly ? (history ? readOnlyLabel
-                : state.screen == Screen.SEARCH || state.list == ThreadList.CHATS ? ""
-                : "Messages saved on this device")
+        // The signed-in lists and search have no standing line.
+        baseBanner = readOnly ? (history ? readOnlyLabel : "")
                 : "Offline · No Messenger connection";
         if (!readOnly && pane.newerCount > 0) {
             baseBanner = "Offline · " + pane.newerCount
@@ -2745,13 +2743,13 @@ final class NativeInboxView {
 
     private String notice(State state, NativeInboxController.Pane pane, boolean invalid) {
         boolean searching = state.screen == Screen.SEARCH;
-        if (state.loading && !(readOnly && pane.loaded)) return searching ? "Searching local messages…" : "Loading local messages…";
+        if (state.loading && !(readOnly && pane.loaded)) return searching ? "Searching…" : "Loading messages…";
         if (invalid) return "Try a shorter search or change the text.";
-        if (pane.error != NativeInbox.Error.NONE) return "The local inbox could not be read.";
+        if (pane.error != NativeInbox.Error.NONE) return "Couldn’t read your messages.";
         if (searching) {
             if (!state.submitted) return state.searchThreadId == null
-                    ? "Search the text of messages stored on this device."
-                    : "Search received messages in this conversation.";
+                    ? "Search your messages."
+                    : "Search this conversation.";
             int chats = 0;
             for (NativeInbox.Message row : pane.rows) if (row.serverMatch == NativeInbox.Message.MATCH_CHAT) chats++;
             int count = pane.rows.size() - chats;
@@ -2764,12 +2762,11 @@ final class NativeInboxView {
                                 : count + " matches shown · Searching older messages…";
                     case FAILED:
                         return !server.hits.isEmpty() ? "Couldn’t load more matches"
-                                : count == 0 ? "No matches in messages saved on this phone"
-                                : "Showing messages saved on this phone";
+                                : "Couldn’t search older messages";
                     default: more |= server.canLoadMore();
                 }
             }
-            if (count == 0) return chats == 0 ? "No matching messages." : "No matches saved on this phone";
+            if (count == 0) return chats == 0 ? "No matching messages." : "";
             if (more) return count + " matches shown · More available";
             return count == 1 ? "1 matching message" : count + " matching messages";
         }
@@ -2778,7 +2775,7 @@ final class NativeInboxView {
         }
         boolean filtering = state.screen == Screen.THREADS && NativeInboxController.hasQueryText(state.query);
         if (readOnly && filtering && pane.loaded) {
-            if (pane.rows.isEmpty()) return "No matching chats on this device.";
+            if (pane.rows.isEmpty()) return "No matching chats.";
             return "";
         }
         if (pane.loaded && pane.rows.isEmpty()) {

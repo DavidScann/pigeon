@@ -30,7 +30,7 @@ final class NewMessageFlow {
     static final String SEARCHING = "Searching…";
     static final String NONE = "No people found";
     static final String FAILED = "Could not search for more people. Check the connection and try again.";
-    static final String OFFLINE = "Offline. Showing chats saved on this phone.";
+    static final String OFFLINE = "You’re offline. Showing recent chats.";
     static final String SENDING_OFF = "To start a new chat, turn on Allow sending in Settings.";
     static final String NOT_SENT = "You are offline. Nothing was sent.";
     static final String REFUSED = "Could not start the chat. Nothing was sent. Search again to retry.";
