@@ -1749,6 +1749,7 @@ mod tests {
                 id: 31,
                 label: String::new(),
                 picture: "https://scontent.xx.fbcdn.net/31.png".into(),
+                moving: String::new(),
             }];
             lock(&shared.catalog).learn(&found);
             let mut gateway = Mock::default();

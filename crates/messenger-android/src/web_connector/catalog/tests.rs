@@ -285,12 +285,31 @@ fn a_pack_pages_by_itself() {
 }
 
 #[test]
+fn a_sticker_that_moves_is_found_by_its_moving_picture() {
+    fixture(|shared, _, _| {
+        let sticker = |id: i64, moving: &str| Sticker {
+            id, label: String::new(), picture: format!("https://scontent.xx.fbcdn.net/{id}.png"), moving: moving.into(),
+        };
+        lock(&shared.catalog).learn(&[
+            sticker(1, "https://scontent.xx.fbcdn.net/1.webp"),
+            sticker(2, ""),
+            sticker(3, "https://example.invalid/3.webp"),
+        ]);
+        assert_eq!(shared.moving_sticker_address(1).as_deref(), Some("https://scontent.xx.fbcdn.net/1.webp"));
+        for still in [2, 3, 4] {
+            assert_eq!(shared.moving_sticker_address(still), None);
+        }
+    });
+}
+
+#[test]
 fn remembered_stickers_are_bounded_and_need_an_allowed_address() {
     let mut memory = Memory::default();
     let sticker = |id: i64, host: &str| Sticker {
         id,
         label: String::new(),
         picture: format!("https://{host}/{id}.png"),
+        moving: String::new(),
     };
     assert!(memory.learn(&[sticker(1, "example.invalid")]).is_empty());
     let many: Vec<_> = (1..=MAX_STICKERS_KNOWN as i64 + 5)

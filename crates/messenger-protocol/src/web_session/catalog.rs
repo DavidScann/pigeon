@@ -228,6 +228,8 @@ pub struct Sticker {
     pub label: String,
     /// Where its still picture is. Not checked here.
     pub picture: String,
+    /// Where its moving picture is, or empty for one that stands still. Not checked here.
+    pub moving: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -482,6 +484,7 @@ fn stickers(connection: &Value) -> Option<Vec<Sticker>> {
                     id,
                     label: name,
                     picture,
+                    moving: address(node.get("animated_image")),
                 })
             })
             .filter(|sticker| seen.insert(sticker.id))
@@ -745,7 +748,8 @@ mod tests {
             [Sticker {
                 id: 5,
                 label: "Wave".into(),
-                picture: "https://scontent.xx.fbcdn.net/5.png".into()
+                picture: "https://scontent.xx.fbcdn.net/5.png".into(),
+                moving: String::new(),
             }]
         );
     }

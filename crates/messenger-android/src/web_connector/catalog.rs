@@ -67,7 +67,8 @@ impl Reads {
 /// Where the lists a person is paging through stand.
 #[derive(Default)]
 pub(super) struct Memory {
-    pictures: HashMap<i64, String>,
+    /// Of each sticker listed, where its still and its moving picture are; the second may be empty.
+    pictures: HashMap<i64, (String, String)>,
     order: VecDeque<i64>,
     /// The tray's store and where its next page starts.
     tray: Option<(i64, String)>,
@@ -103,7 +104,7 @@ impl Memory {
             .iter()
             .filter(|sticker| messenger_e2ee::media::avatar_url(&sticker.picture).is_some())
             .map(|sticker| {
-                if self.pictures.insert(sticker.id, sticker.picture.clone()).is_none() {
+                if self.pictures.insert(sticker.id, (sticker.picture.clone(), sticker.moving.clone())).is_none() {
                     self.order.push_back(sticker.id);
                 }
                 while self.order.len() > MAX_STICKERS_KNOWN {
@@ -808,7 +809,14 @@ impl Shared {
     }
 
     pub(super) fn sticker_address(&self, sticker: i64) -> Option<String> {
-        lock(&self.catalog).pictures.get(&sticker).cloned()
+        lock(&self.catalog).pictures.get(&sticker).map(|(still, _)| still.clone())
+    }
+
+    /// Where the moving picture of a listed sticker is. Nothing for one that stands still.
+    pub(super) fn moving_sticker_address(&self, sticker: i64) -> Option<String> {
+        let memory = lock(&self.catalog);
+        let (_, moving) = memory.pictures.get(&sticker)?;
+        messenger_e2ee::media::avatar_url(moving).map(|_| moving.clone())
     }
 
     /// The cover of a pack this session listed.
@@ -1078,6 +1086,20 @@ mod jni_boundary {
     ) -> jbyteArray {
         bytes(env, || {
             let address = session(handle)?.sticker_address(sticker)?;
+            messenger_e2ee::media::avatar(&address)
+        })
+    }
+
+    /// Worker only. The moving picture of a sticker this session listed, or null for one that stands still.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_movingStickerNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        sticker: jlong,
+    ) -> jbyteArray {
+        bytes(env, || {
+            let address = session(handle)?.moving_sticker_address(sticker)?;
             messenger_e2ee::media::avatar(&address)
         })
     }
