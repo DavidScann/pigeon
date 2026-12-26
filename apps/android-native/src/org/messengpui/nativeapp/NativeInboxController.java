@@ -941,10 +941,18 @@ final class NativeInboxController implements AutoCloseable {
             // A detached or recycled result must never become a navigation target.
             if (screen != Screen.SEARCH || match == null || match.id == null
                     || origin != null && !origin.thread.equals(match.threadId)
-                    || !shownResultsLocked().rows.contains(match)) return Change.IGNORE;
+                    || !offersLocked(match)) return Change.IGNORE;
             if (match.serverMatch == NativeInbox.Message.MATCH_CHAT) return openLocked(match.threadId, null, true);
             return openLocked(match.threadId, match.id, true);
         });
+    }
+
+    /** The results may have been read again since: the same match can be another row by now. */
+    private boolean offersLocked(NativeInbox.Message match) {
+        for (NativeInbox.Message row : shownResultsLocked().rows) {
+            if (row == match || reader.readOnly() && row.id.equals(match.id) && row.threadId.equals(match.threadId)) return true;
+        }
+        return false;
     }
 
     /** A notification can outlive the saved row. Come back at the end if it has vanished. */

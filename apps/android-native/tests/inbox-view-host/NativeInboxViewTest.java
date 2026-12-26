@@ -2936,7 +2936,14 @@ public final class NativeInboxViewTest {
             h.drain();
             check("mid:new mid:match mid:far".equals(shown(h)) && server.calls.isEmpty(), "kept");
 
+            // Its page is saved, and the results are read again, before anybody looks.
             h.row(2, null).performClick();
+            server.answers.put(1L, matches("done", false,
+                    "mid:far", 20, true, "mid:new", 60, true, "mid:match", 50, true));
+            NativeInbox.Changes.publish("/fixture/inbox.sqlite", "local-owner");
+            h.drain();
+            h.complete(SECOND.threadId, null, page(null, MATCH));
+            check(h.row(2, null).getContentDescription().toString().contains("Opening…"), "still on its way");
             server.found = NativeHistory.FOUND;
             check(h.status.runDelayed(), "it came");
             server.asked();
