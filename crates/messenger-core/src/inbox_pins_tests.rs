@@ -429,3 +429,15 @@ fn an_older_store_opens_unchanged_and_gains_the_table_when_written() {
     assert_eq!(added, [DDL]);
     assert!(before.iter().all(|sql| after.contains(sql)));
 }
+
+#[test]
+fn only_pins_without_a_saved_message_are_asked_for_and_only_in_plain_chats() {
+    let dir = Dir::new();
+    let mut store = dir.store();
+    put(&mut store, &[set("4", "old", 1), set("4", "a", 2), set("4", "older", 3), set("5", "x", 4)]);
+    put(&mut store, &[set("6", "7009", 2)]);
+    assert_eq!(store.unsaved_pins("7", "4").unwrap(), ["older", "old"]);
+    assert!(store.unsaved_pins("7", "6").unwrap().is_empty());
+    assert!(store.unsaved_pins("7", "99").unwrap().is_empty());
+    assert!(store.unsaved_pins("8", "4").is_err());
+}

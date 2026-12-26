@@ -14,6 +14,7 @@
 mod chat_state;
 mod core;
 mod history;
+pub use self::history::sent_about;
 mod mailbox;
 mod http;
 mod join;

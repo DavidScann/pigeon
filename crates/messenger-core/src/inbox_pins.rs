@@ -216,6 +216,26 @@ impl InboxStore {
         Ok(changed)
     }
 
+    /// The pins of a plain chat whose messages are not saved here, the latest pinned first.
+    pub fn unsaved_pins(&self, account: &str, thread: &str) -> Result<Vec<String>, StorageError> {
+        if account != self.account {
+            return Err(error("owner_mismatch", "Inbox belongs to another account"));
+        }
+        valid_id(thread)?;
+        let db = &self.connection;
+        if !available(db)? || read_thread(db, thread)?.is_none_or(|meta| meta.encrypted) {
+            return Ok(Vec::new());
+        }
+        Ok(db
+            .prepare_cached(
+                "SELECT message_id FROM inbox_pins p WHERE thread_id=?1
+                 AND NOT EXISTS(SELECT 1 FROM inbox_messages m WHERE m.id=p.message_id)
+                 ORDER BY pinned_at DESC,message_id LIMIT ?2",
+            )?
+            .query_map(params![thread, MAX_PINS_PER_CHAT as i64], |r| r.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
     /// Whether `id` is a saved message of this chat that can be pinned, and whether it is
     /// pinned: what a request to pin or unpin it is checked against. A message that was taken back
     /// or is set to disappear cannot be pinned, nor in an encrypted chat one without an offline
