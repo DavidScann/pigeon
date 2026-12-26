@@ -2,8 +2,8 @@ package org.messengpui.nativeapp;
 
 /**
  * One press on the microphone, with no Android types so a host test can drive it. A short press is left to the
- * button as a tap. A held one records until it is let go, which hands the recording to the review; sliding away
- * first, or losing the touch, keeps nothing. Nothing here sends.
+ * button as a tap. A held one records until it is let go, which sends the recording; sliding to the start side
+ * first, or losing the touch, keeps nothing. Sliding up locks it: it goes on without the finger.
  */
 final class HoldToRecord {
     /** A recording shorter than this when let go is dropped. An implementation choice. */
@@ -12,7 +12,9 @@ final class HoldToRecord {
     interface Recorder {
         /** Starts recording. False when none started. */
         boolean start();
-        /** Ends the recording and shows it for review. */
+        /** Goes on recording without the finger. */
+        void lock();
+        /** Ends the recording and sends it. */
         void finish();
         /** Ends the recording and keeps nothing. {@code tooShort} when it was let go at once. */
         void discard(boolean tooShort);
@@ -23,14 +25,18 @@ final class HoldToRecord {
     private final Recorder recorder;
     /** How far the finger goes to throw the recording away. */
     private final float away;
+    /** How far up it goes to lock it. */
+    private final float lock;
     private State state = State.IDLE;
     private float x, y;
     private long since;
     private boolean leaving;
+    private float sideways, upwards;
 
-    HoldToRecord(Recorder recorder, float away) {
+    HoldToRecord(Recorder recorder, float away, float lock) {
         this.recorder = recorder;
         this.away = away;
+        this.lock = lock;
     }
 
     void down(float atX, float atY) {
@@ -38,6 +44,7 @@ final class HoldToRecord {
         x = atX;
         y = atY;
         leaving = false;
+        sideways = upwards = 0;
     }
 
     /** The long-press delay passed with the finger still down. */
@@ -48,12 +55,27 @@ final class HoldToRecord {
         if (!recorder.start()) state = State.SPENT;
     }
 
+    /** {@code atX} grows towards the end of the line: right to left it is mirrored by the caller. */
     void move(float atX, float atY) {
-        boolean far = Math.hypot(atX - x, atY - y) > away;
-        if (state == State.HELD) leaving = far;
-        // Gone before anything started: neither a tap nor a recording.
-        else if (state == State.PRESSED && far) state = State.SPENT;
+        if (state == State.PRESSED) {
+            // Gone before anything started: neither a tap nor a recording.
+            if (Math.hypot(atX - x, atY - y) > away) state = State.SPENT;
+            return;
+        }
+        if (state != State.HELD) return;
+        sideways = Math.max(0, x - atX) / away;
+        upwards = Math.max(0, y - atY) / lock;
+        leaving = sideways > 1;
+        // Clearly up, not on the way to the bin.
+        if (upwards < 1 || y - atY < x - atX) return;
+        state = State.SPENT;
+        leaving = false;
+        recorder.lock();
     }
+
+    /** How far on the way to being thrown away and to being locked it is, from 0 to 1. */
+    float sideways() { return state == State.HELD ? Math.min(1, sideways) : 0; }
+    float upwards() { return state == State.HELD ? Math.min(1, upwards) : 0; }
 
     /** The finger was lifted. True when this was a tap, which the button then handles. */
     boolean up(long now) {

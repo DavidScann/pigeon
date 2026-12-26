@@ -744,29 +744,52 @@ public final class ChatFixtureActivity extends Activity {
         private final android.os.Handler clock = new android.os.Handler(android.os.Looper.getMainLooper());
         private NativeSendBar bar;
         private long since;
+        private boolean stopped, playing;
 
         boolean start(NativeSendBar wanted) {
             bar = wanted;
+            stopped = playing = false;
             since = android.os.SystemClock.elapsedRealtime();
+            bar.voiceState(true);
             run();
             return true;
         }
 
-        @Override public void run() {
-            if (bar == null) return;
-            bar.voiceState(true, VoiceRecorder.elapsed(android.os.SystemClock.elapsedRealtime() - since));
-            clock.postDelayed(this, 250);
+        /** Something like speech: words, with a breath between them. */
+        private float speech(double seconds) {
+            double word = Math.max(0, Math.sin(seconds * 2.1) + .55), syllable = .55 + .45 * Math.sin(seconds * 17) * Math.sin(seconds * 5.3);
+            return (float)Math.max(.03, Math.min(1, word * syllable * .75));
         }
 
-        void end(boolean review) {
+        @Override public void run() {
+            if (bar == null) return;
+            long at = android.os.SystemClock.elapsedRealtime() - since;
+            if (!stopped) bar.voiceHeard(speech(at / 1000d), VoiceRecorder.elapsed(at));
+            else if (playing) {
+                playing = at < 7_000;
+                bar.voicePlays(playing, playing ? at / 7000f : 0, VoiceRecorder.elapsed(playing ? at : 7_000));
+            }
+            clock.postDelayed(this, VoiceRecorder.SAMPLE_MILLIS);
+        }
+
+        void stop() {
+            stopped = true;
+            byte[] heights = new byte[VoiceRecorder.BARS];
+            for (int i = 0; i < heights.length; i++) heights[i] = (byte)(100 * speech(i * .11));
+            bar.voiceReview(heights, "0:07");
+        }
+
+        void play() {
+            playing = !playing;
+            since = android.os.SystemClock.elapsedRealtime();
+            if (!playing) bar.voicePlays(false, 0, "0:07");
+        }
+
+        void end() {
             NativeSendBar was = bar;
             bar = null;
             clock.removeCallbacks(this);
-            if (was == null) return;
-            was.voiceState(false, null);
-            if (review) new android.app.AlertDialog.Builder(ChatFixtureActivity.this).setTitle("Send this voice note?")
-                    .setMessage("Sample: nothing was recorded and nothing is sent.")
-                    .setPositiveButton("Close", null).show();
+            if (was != null) was.voiceState(false);
         }
     }
 
@@ -834,14 +857,19 @@ public final class ChatFixtureActivity extends Activity {
                     ((Consumer<String>) args[0]).accept("Sample Person");
                     return null;
                 case "voice":
-                    if (microphone.bar != null) microphone.end(true);
-                    else microphone.start((NativeSendBar) args[1]);
+                    microphone.start((NativeSendBar) args[1]);
                     return null;
                 case "voiceHold":
                     return microphone.start((NativeSendBar) args[1]);
-                case "voiceRelease":
+                case "voiceStop":
+                    microphone.stop();
+                    return null;
+                case "voicePlay":
+                    microphone.play();
+                    return null;
+                case "voiceSend":
                 case "voiceDiscard":
-                    microphone.end("voiceRelease".equals(method.getName()));
+                    microphone.end();
                     return null;
                 // Someone types in the "look" group now and then, so that the bubble comes and goes.
                 case "typingThreads":

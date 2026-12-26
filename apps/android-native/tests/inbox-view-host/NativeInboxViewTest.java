@@ -2342,7 +2342,7 @@ public final class NativeInboxViewTest {
                 LinearLayout panel=(LinearLayout)((LinearLayout)bar.getChildAt(0)).getChildAt(1);
                 TextView quote=(TextView)panel.getChildAt(0);
                 LinearLayout entry=(LinearLayout)bar.getChildAt(1);
-                EditText input=(EditText)entry.getChildAt(5);
+                EditText input=(EditText)entry.getChildAt(4);
                 input.setText("abcde");
                 input.setSelection(1,4);
                 LinearLayout row=h.row(0,null);
@@ -2380,7 +2380,7 @@ public final class NativeInboxViewTest {
                 check(panel.getVisibility()==View.VISIBLE && quote.getText().toString().contains("earlier")
                         && "abcde".contentEquals(input.getText()) && session.sent.isEmpty(),"incoming swipe keeps text, sends nothing");
                 input.setSelection(1,4);
-                entry.getChildAt(6).performClick();
+                entry.getChildAt(5).performClick();
                 emoji.remove().accept("🚲");
                 check("a🚲e".contentEquals(input.getText()) && input.getSelectionStart()==3,"emoji replaces selection once");
                 h.view.back();
@@ -2394,7 +2394,7 @@ public final class NativeInboxViewTest {
                         input.setText("ae");
                         input.setSelection(1);
                     }
-                    entry.getChildAt(6).performClick();
+                    entry.getChildAt(5).performClick();
                     body.performLongClick();
                     h.tap("+");
                     touch(row,MotionEvent.ACTION_DOWN,0,0,0);
@@ -4314,8 +4314,8 @@ public final class NativeInboxViewTest {
             LinearLayout bar = (LinearLayout) part(h.rootView, 7);
             LinearLayout list = (LinearLayout) ((LinearLayout) bar.getChildAt(0)).getChildAt(2);
             LinearLayout entry = (LinearLayout) bar.getChildAt(1);
-            EditText input = (EditText) entry.getChildAt(5);
-            TextView send = (TextView) entry.getChildAt(7);
+            EditText input = (EditText) entry.getChildAt(4);
+            TextView send = (TextView) entry.getChildAt(6);
 
             input.typeForTest("hi");
             check(list.getVisibility() == View.GONE && asked[0] == 0, "nothing is read without an @");
@@ -4896,7 +4896,7 @@ public final class NativeInboxViewTest {
             LinearLayout root = (LinearLayout) parent.getChildAt(0);
             LinearLayout state = (LinearLayout) root.getChildAt(0);
             LinearLayout row = (LinearLayout) root.getChildAt(1);
-            input = (EditText) row.getChildAt(5);
+            input = (EditText) row.getChildAt(4);
             send = (TextView) row.getChildAt(row.getChildCount()-1);
             status = (TextView) state.getChildAt(0);
             mode = (LinearLayout) state.getChildAt(1);
@@ -5122,12 +5122,12 @@ public final class NativeInboxViewTest {
         chat.bar.refresh();
         check(chat.bar.acceptsFile(OLDER.threadId, initial) && chat.sender.checks.isEmpty(),
                 "an unrelated update keeps the pending picker and skips a route read");
-        chat.bar.voiceState(true, "0:08");
+        chat.bar.voiceState(true);
         chat.sender.routeChanges.put("other", 301L);
         chat.bar.refresh();
         check(chat.bar.generation()==initial && chat.sender.checks.isEmpty(),
                 "an unrelated update does not retire a recording");
-        chat.bar.voiceState(false, null);
+        chat.bar.voiceState(false);
         chat.sender.online = false;
         chat.bar.refresh();
         check(!chat.send.performClick() && chat.input.isEnabled() && chat.bar.notice().contains("unavailable"),
@@ -5246,7 +5246,7 @@ public final class NativeInboxViewTest {
             check(restrictedAsked.equals(java.util.Collections.singletonList(SECOND.threadId)),
                     "the open chat's restricted line is asked for once, where it can be written in");
             LinearLayout root = (LinearLayout) part(h.rootView, 7);
-            EditText input = (EditText)((LinearLayout) root.getChildAt(1)).getChildAt(5);
+            EditText input = (EditText)((LinearLayout) root.getChildAt(1)).getChildAt(4);
             input.setText("local typing");
             input.setSelection(2,7);
             int reads = h.reads;
@@ -5546,7 +5546,7 @@ public final class NativeInboxViewTest {
             h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
             session.checks.remove(0).accept(Kind.ENCRYPTED);
             LinearLayout bar = (LinearLayout) part(h.rootView, 7);
-            ((LinearLayout) bar.getChildAt(1)).getChildAt(6).performClick();
+            ((LinearLayout) bar.getChildAt(1)).getChildAt(5).performClick();
             View panel = bar.getChildAt(2);
             check(panel.getVisibility() == View.VISIBLE, "the panel is open");
             ((TextView) h.row(0, null).getChildAt(4)).performLongClick();

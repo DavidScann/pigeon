@@ -128,7 +128,10 @@ final class VoiceRecorder {
         try {
             File cache = context.getCacheDir();
             if (cache == null) throw new java.io.IOException();
-            // An earlier recording may still be waiting on the reader worker.
+            // Left by a process that was killed; a younger one may still wait to be sent.
+            File[] old = cache.listFiles((dir, name) -> name.startsWith("voice-recording-"));
+            if (old != null) for (File left : old)
+                if (System.currentTimeMillis() - left.lastModified() > 60 * 60_000L) left.delete();
             file = File.createTempFile("voice-recording-", opus ? ".ogg" : ".m4a", cache);
             recorder = new MediaRecorder();
             recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
@@ -156,6 +159,16 @@ final class VoiceRecorder {
         if (recorder == null || samples == loudness.length) return;
         try { loudness[samples] = Math.max(0, recorder.getMaxAmplitude()); samples++; }
         catch (RuntimeException failed) { /* The bars are only a picture. */ }
+    }
+
+    /** The last loudness noted, as {@link #level} draws it. */
+    float level() { return samples == 0 ? 0 : level(loudness[samples - 1]); }
+
+    /** How tall a sound is drawn as it comes, 0 to 1. The ear hears loudness in steps, not in sums: quiet speech shows. */
+    static float level(int amplitude) {
+        if (amplitude <= 0) return 0;
+        double decibels = 20 * Math.log10(amplitude / 32767d);
+        return (float)Math.max(0, Math.min(1, (decibels + 48) / 42));
     }
 
     /** {@link #shape} of what was recorded. */

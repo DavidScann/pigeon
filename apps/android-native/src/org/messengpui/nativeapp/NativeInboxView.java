@@ -241,14 +241,18 @@ final class NativeInboxView {
         /** The camera, or the photos to choose from, without the sheet between. */
         default void take(String thread, NativeSendBar bar, boolean gallery) {}
         default void styleTools(TextView camera, TextView gallery) {}
-        /** The mic was tapped: start or stop a voice note. The bar shows the recording state. */
+        /** The mic was tapped: start a voice message, which goes on by itself. The bar shows how it stands. */
         default void voice(String thread, NativeSendBar bar) {}
-        /** The cancel control was tapped: discard the recording in progress, if any. */
+        /** Delete what is being or was recorded, if anything. */
         default void voiceDiscard() {}
+        /** End the recording and keep it, to be heard before it is sent. */
+        default void voiceStop() {}
+        /** Play what was recorded, or pause it. */
+        default void voicePlay() {}
+        /** Send it, ending the recording first if it still runs. */
+        default void voiceSend() {}
         /** The microphone is being held: start a recording that lasts until it is let go. False when none started. */
         default boolean voiceHold(String thread, NativeSendBar bar) { return false; }
-        /** The held microphone was let go: end the recording and show it for review. */
-        default void voiceRelease() {}
         /** Pictures from the keyboard or clipboard. True when taken: {@code release} then runs after the copy. */
         default boolean pictures(String thread, NativeSendBar bar, java.util.List<android.net.Uri> from,
                 Runnable release) { return false; }

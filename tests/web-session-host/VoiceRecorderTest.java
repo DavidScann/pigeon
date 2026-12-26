@@ -56,6 +56,11 @@ public final class VoiceRecorderTest {
         check(machine.start(50_000), "a new recording can start after the first ended");
         check(machine.elapsed(53_000) == 3_000, "the new recording counts from its own start");
 
+        // How tall a sound is drawn as it comes.
+        check(VoiceRecorder.level(0) == 0 && VoiceRecorder.level(-5) == 0 && VoiceRecorder.level(32_767) == 1, "silence and the loudest");
+        check(VoiceRecorder.level(100) < .1f && VoiceRecorder.level(1_500) > .4f && VoiceRecorder.level(1_500) < VoiceRecorder.level(8_000),
+                "quiet speech shows, and louder is taller");
+
         // What a sent note states: whole seconds, rounded up, and its loudness as bars.
         byte[] shape = VoiceRecorder.shape(259_100, new int[] { 0, 8_000, 16_000, 4_000 }, 4);
         check(shape.length == 4 + VoiceRecorder.BARS && shape[2] == 1 && shape[3] == 4, "260 seconds, high byte first");

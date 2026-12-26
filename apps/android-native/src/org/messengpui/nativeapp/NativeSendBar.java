@@ -67,7 +67,10 @@ final class NativeSendBar {
     private final LinearLayout restricted;
     private String restrictedFor;
     private Consumer<String> heldChanged;
-    private TextView attach, camera, gallery, emojis, mic, micCancel;
+    private TextView attach, camera, gallery, emojis, mic;
+    /** The row of the box and its buttons, and what stands over it while a voice message is made. */
+    private LinearLayout entry;
+    private RecordBar record;
     /** The line shown while the microphone is held. */
     private TextView holdHint;
     private HoldToRecord hold;
@@ -77,9 +80,9 @@ final class NativeSendBar {
     private Runnable sizeTimer;
     private String sizedEmoji;
     private long sizedIn;
-    /** The composer generation the microphone was pressed in, and the recording's time so far. */
+    /** The composer generation the microphone was pressed in, and where on the screen. */
     private long pressedIn;
-    private String heldFor = "0:00";
+    private float pressedX, pressedY;
     /** The emoji and sticker panel in the keyboard's place; null where the host offers none. */
     private final ComposerPanel panel;
     private final ComposerFold fold = new ComposerFold();
@@ -232,7 +235,7 @@ final class NativeSendBar {
         status.addView(restricted);
         if (linkRow != null) status.addView(linkRow);
         root.addView(status);
-        LinearLayout bar = new LinearLayout(context);
+        LinearLayout bar = entry = new LinearLayout(context);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(4), dp(8), dp(4), dp(8));
         input = new EditText(context) {
@@ -306,13 +309,7 @@ final class NativeSendBar {
             gallery = tool("", "Open photo gallery");
             gallery.setOnClickListener(v -> take(true));
             bar.addView(gallery, touch(gallery, 48));
-            // The mic and its discard control stand before the box. They show only for an
-            // enabled chat, and only while the box is empty or a recording is in flight.
-            micCancel = tool(DISCARD, "Discard the voice note");
-            micCancel.setTextSize(22);
-            micCancel.setVisibility(View.GONE);
-            micCancel.setOnClickListener(v -> { if (features != null) features.voiceDiscard(); });
-            bar.addView(micCancel, touch(micCancel, 48));
+            // Only for an enabled chat, and only while the box is empty or a recording is in flight.
             mic = tool(RECORD, "Record voice message");
             mic.setVisibility(View.GONE);
             mic.setOnClickListener(v -> { if (features != null && ready() && flow.canWrite()) features.voice(thread, NativeSendBar.this); });
@@ -357,6 +354,15 @@ final class NativeSendBar {
             host.watch(root, panel::keyboardMoved);
             input.setOnClickListener(v -> { if (panel.open()) panel.toKeyboard(); });
         }
+        if (features != null) {
+            record = new RecordBar(context, palette, density, new RecordBar.Control() {
+                @Override public void discard() { features.voiceDiscard(); }
+                @Override public void stop() { features.voiceStop(); }
+                @Override public void play() { features.voicePlay(); }
+                @Override public void send() { features.voiceSend(); }
+            });
+            root.addView(record, new LinearLayout.LayoutParams(-1, dp(64)));
+        }
         parent.addView(root, new LinearLayout.LayoutParams(-1, -2));
         keepHintOnOneLine();
     }
@@ -369,31 +375,38 @@ final class NativeSendBar {
         hold = new HoldToRecord(new HoldToRecord.Recorder() {
             @Override public boolean start() {
                 if (!ready() || !flow.canWrite() || flow.generation() != pressedIn) return false;
-                heldFor = "0:00";
                 if (!features.voiceHold(thread, NativeSendBar.this)) return false;
                 button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                 return true;
             }
+            @Override public void lock() {
+                holdHint.setVisibility(View.GONE);
+                button.setPressed(false);
+                button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                hideSoftInput();
+                record.locked();
+            }
             @Override public void finish() {
                 holdHint.setVisibility(View.GONE);
-                features.voiceRelease();
+                features.voiceSend();
             }
             @Override public void discard(boolean tooShort) {
                 features.voiceDiscard();
-                flash(tooShort ? "Hold longer to record, or tap" : "Recording discarded");
+                flash(tooShort ? "Hold longer to record, or tap" : "Recording deleted");
             }
-        }, dp(96));
+        }, dp(96), dp(72));
         holdTimer = () -> { hold.held(System.nanoTime() / 1_000_000L); showHold(); };
         hideHint = () -> { if (!hold.holding()) holdHint.setVisibility(View.GONE); };
         boolean[] ours = {false};
         button.setOnTouchListener((view, event) -> {
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
-                // While a tapped recording runs, the button stops it as before.
                 ours[0] = !recording && !exploring();
                 if (!ours[0]) return false;
                 pressedIn = flow.generation();
-                hold.down(event.getRawX(), event.getRawY());
+                hold.down(along(view, event), event.getRawY());
+                pressedX = event.getRawX();
+                pressedY = event.getRawY();
                 view.setPressed(true);
                 // Nothing above may take the finger away to scroll while it is held.
                 if (view.getParent() != null) view.getParent().requestDisallowInterceptTouchEvent(true);
@@ -401,7 +414,7 @@ final class NativeSendBar {
                 return true;
             }
             if (!ours[0]) return false;
-            if (action == MotionEvent.ACTION_MOVE) hold.move(event.getRawX(), event.getRawY());
+            if (action == MotionEvent.ACTION_MOVE) hold.move(along(view, event), event.getRawY());
             else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 view.removeCallbacks(holdTimer);
                 view.setPressed(false);
@@ -411,6 +424,11 @@ final class NativeSendBar {
             showHold();
             return true;
         });
+    }
+
+    /** Where the finger is along the line of writing. */
+    private static float along(View view, MotionEvent event) {
+        return view.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? -event.getRawX() : event.getRawX();
     }
 
     /**
@@ -500,8 +518,10 @@ final class NativeSendBar {
     private void showHold() {
         if (!hold.holding()) return;
         holdHint.removeCallbacks(hideHint);
-        holdHint.setText(heldFor + (hold.leaving() ? " \u00b7 Let go to discard"
-                : " \u00b7 Slide away to cancel. Let go to review."));
+        String words = hold.leaving() ? "Release to cancel recording"
+                : (mic.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? "Slide right" : "Slide left") + " to cancel, up to lock. Release to send.";
+        if (!words.contentEquals(holdHint.getText())) holdHint.setText(words);
+        record.slid(hold.sideways(), hold.upwards(), hold.leaving());
         holdHint.setVisibility(View.VISIBLE);
     }
 
@@ -621,7 +641,7 @@ final class NativeSendBar {
         emojis.setContentDescription(panelOpen() ? "Show keyboard" : "Insert emoji");
         // With no key before it the box keeps the screen's side margin itself.
         boolean first = true;
-        for (TextView key : new TextView[]{attach, camera, gallery, micCancel, mic}) first &= key.getVisibility() == View.GONE;
+        for (TextView key : new TextView[]{attach, camera, gallery, mic}) first &= key.getVisibility() == View.GONE;
         LinearLayout.LayoutParams box = (LinearLayout.LayoutParams) input.getLayoutParams();
         int start = first ? dp(12) : 0;
         if (box.getMarginStart() == start) return;
@@ -708,41 +728,68 @@ final class NativeSendBar {
         cancelContext.setTextColor(color);
         if (linkRow != null) linkRow.leave.setTextColor(color);
         if (attach != null) for (TextView key : new TextView[]{attach, camera, gallery, emojis}) key.setTextColor(color);
-        if (mic != null) { mic.setTextColor(color); micCancel.setTextColor(color); }
+        if (mic != null) {
+            mic.setTextColor(color);
+            record.color(color, quiet());
+        }
         send.setTextColor(ready() && flow.canWrite() ? color : quiet());
         styleComposer();
     }
 
     /**
-     * The recording state the voice-note host drives. While recording, the mic reads the elapsed time
-     * and the discard control shows; stopping hands the finished note to the host for confirmation.
-     * The mic is only offered while the box is empty or recording.
+     * The recording state the voice-note host drives: true from the first sound until the message was sent or
+     * deleted, also while it is only listened to. The composer lies under the bar for as long.
      */
-    void voiceState(boolean isRecording, String elapsed) {
+    void voiceState(boolean isRecording) {
+        boolean was = recording;
         recording = isRecording;
         if (mic == null) return;
-        if (isRecording) {
-            if (elapsed != null) heldFor = elapsed;
-            showHold();
-        } else if (hold.holding()) {
-            hold.ended();
-            holdHint.setVisibility(View.GONE);
-        }
-        micCancel.setVisibility(isRecording ? View.VISIBLE : View.GONE);
-        if (isRecording) {
-            mic.setText(elapsed == null ? "0:00" : elapsed);
-            mic.setTextSize(14);
-            mic.setContentDescription("Stop the voice note and review it");
-        } else {
-            mic.setText(RECORD);
-            mic.setTextSize(26);
-            mic.setContentDescription("Record voice message");
+        if (isRecording && !was) {
+            closePanel();
+            entry.setAlpha(0);
+            entry.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            // The panel is closed, so the bar comes to lie right over the row above it.
+            int tall = Math.max(entry.getHeight(), dp(64));
+            LinearLayout.LayoutParams over = new LinearLayout.LayoutParams(-1, tall);
+            over.topMargin = -tall;
+            record.setLayoutParams(over);
+            record.color(accent, quiet());
+            if (hold.holding()) record.held(pressedX, pressedY);
+            else {
+                hideSoftInput();
+                record.locked();
+            }
+        } else if (!isRecording) {
+            if (hold.holding()) {
+                hold.ended();
+                holdHint.setVisibility(View.GONE);
+            }
+            record.hide();
+            entry.setAlpha(1);
+            entry.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         }
         refreshMic();
         arrange();
         styleComposer();
         refreshPanel();
     }
+
+    /** What the microphone heard just now, from 0 to 1, and the time so far. */
+    void voiceHeard(float level, String elapsed) { if (recording && mic != null) record.heard(level, elapsed); }
+
+    /** The recording ended and waits to be sent: its bars from 0 to 100, and how long it is. */
+    void voiceReview(byte[] heights, String length) {
+        if (!recording || mic == null) return;
+        if (hold.holding()) {
+            hold.ended();
+            mic.setPressed(false);
+            holdHint.setVisibility(View.GONE);
+        }
+        record.review(heights, length);
+    }
+
+    /** How far it has been played, from 0 to 1, and the time to show. */
+    void voicePlays(boolean on, float part, String clock) { if (recording && mic != null) record.playing(on, part, clock); }
 
     /** The mic shows while the box is empty or a recording is in flight. */
     private void refreshMic() {

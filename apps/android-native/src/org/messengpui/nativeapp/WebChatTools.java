@@ -123,6 +123,30 @@ final class WebChatTools implements NativeInboxView.Features {
     private VoiceRecorder recorder;
     private NativeSendBar voiceBar;
     private String voiceThread;
+    /** What was recorded and is not sent yet, and its player once it was asked for. */
+    private Recorded recorded;
+    private android.media.MediaPlayer listening;
+    private final Runnable listener = new Runnable() {
+        @Override public void run() {
+            if (listening == null || recorded == null || voiceBar == null) return;
+            int at = listening.getCurrentPosition();
+            voiceBar.voicePlays(true, at / (float)Math.max(1, recorded.millis), VoiceRecorder.elapsed(at));
+            voiceTick.postDelayed(this, 50);
+        }
+    };
+
+    private static final class Recorded {
+        final File file;
+        final long millis;
+        final byte[] shape;
+        /** On its way: a second press does nothing. */
+        boolean leaving;
+        Recorded(File file, long millis, byte[] shape) {
+            this.file = file;
+            this.millis = millis;
+            this.shape = shape;
+        }
+    }
     private NativeSendBar pendingVoiceBar;
     private String pendingVoiceThread;
     /** Held while a held recording runs, so that a ringing phone ends it. */
@@ -133,8 +157,12 @@ final class WebChatTools implements NativeInboxView.Features {
             if (recorder == null) return;
             long elapsed = recorder.elapsed();
             recorder.sample();
-            if (voiceBar != null) voiceBar.voiceState(true, VoiceRecorder.elapsed(elapsed));
-            if (elapsed >= VoiceRecorder.MAX_MILLIS) { stopVoiceNote(); return; }
+            if (voiceBar != null) voiceBar.voiceHeard(recorder.level(), VoiceRecorder.elapsed(elapsed));
+            if (elapsed >= VoiceRecorder.MAX_MILLIS) {
+                voiceStop();
+                note("Recording time limit reached.");
+                return;
+            }
             voiceTick.postDelayed(this, VoiceRecorder.SAMPLE_MILLIS);
         }
     };
@@ -295,9 +323,9 @@ final class WebChatTools implements NativeInboxView.Features {
         closeReactions();
         closeHistory();
         if (viewer != null) viewer.pause();
-        // The mic must not stay hot while the screen is away. Implementation choice: a recording is
-        // dropped rather than resumed, so no partial note lingers and no capture reaches the account.
-        discardVoiceNote();
+        // The mic must not stay hot while the screen is away. What was said until then is kept, to be heard and sent.
+        voiceStop();
+        stopListening();
     }
 
     @Override public void dispose() {
@@ -1785,17 +1813,7 @@ final class WebChatTools implements NativeInboxView.Features {
         int size = dp(48);
         if (attach != null) ChatHeaderIcon.apply(attach, ChatHeaderIcon.Icon.ATTACH, size);
         if (emojis != null) ChatHeaderIcon.apply(emojis, ChatHeaderIcon.Icon.FACE, size);
-        if (recording) {
-            // The elapsed time takes the icon's place, and large text needs more than the icon's box.
-            ChatHeaderIcon.clear(mic);
-            android.view.ViewGroup.LayoutParams timer = mic.getLayoutParams();
-            if (timer.width != -2 || timer.height != -2) {
-                timer.width = timer.height = -2;
-                mic.setMinWidth(size);
-                mic.setMinHeight(size);
-                mic.setLayoutParams(timer);
-            }
-        } else ChatHeaderIcon.apply(mic, ChatHeaderIcon.Icon.MIC, size);
+        ChatHeaderIcon.apply(mic, ChatHeaderIcon.Icon.MIC, size);
         for (TextView key : new TextView[]{attach, emojis, mic, send}) if (key != null) PageMotion.gives(key);
         // The quick reaction and the arrow take each other's place.
         if (send.getBackground() instanceof ChatHeaderIcon != (sendingText && !editing)) PageMotion.pop(send);
@@ -2276,10 +2294,10 @@ final class WebChatTools implements NativeInboxView.Features {
 
     // ---- Voice notes ---------------------------------------------------
 
-    /** The mic was tapped: stop a recording in progress, or start one once the microphone is allowed. */
+    /** The mic was tapped: start a recording once the microphone is allowed. */
     @Override public void voice(String thread, NativeSendBar bar) {
         if (disposed) return;
-        if (recorder != null) { stopVoiceNote(); return; }
+        if (recorder != null || recorded != null) return;
         if (pendingVoiceBar != null) return; // a permission ask is already on screen
         long opened = bar.generation();
         if (thread == null || !bar.acceptsFile(thread, opened)) return;
@@ -2299,7 +2317,7 @@ final class WebChatTools implements NativeInboxView.Features {
      * answer comes, so the answer starts nothing.
      */
     @Override public boolean voiceHold(String thread, NativeSendBar bar) {
-        if (disposed || recorder != null || pendingVoiceBar != null || !activity.hasWindowFocus()) return false;
+        if (disposed || recorder != null || recorded != null || pendingVoiceBar != null || !activity.hasWindowFocus()) return false;
         long opened = bar.generation();
         if (thread == null || !bar.acceptsFile(thread, opened)) return false;
         if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -2307,27 +2325,21 @@ final class WebChatTools implements NativeInboxView.Features {
             catch (RuntimeException unavailable) { /* Asked again at the next press. */ }
             return false;
         }
+        startRecording(bar, thread, opened);
+        return recorder != null;
+    }
+
+    private boolean takeFocus() {
         AudioFocusRequest wanted = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
                 .setOnAudioFocusChangeListener(change -> {
                     // A call takes the sound. A passing notification that only asks to duck does not.
-                    if (change != AudioManager.AUDIOFOCUS_LOSS && change != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) return;
-                    discardVoiceNote();
-                    note("Recording discarded");
+                    if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) voiceStop();
                 }, voiceTick).build();
         AudioManager sound = (AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
-        if (sound == null || sound.requestAudioFocus(wanted) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            note("Could not start recording");
-            return false;
-        }
+        if (sound == null || sound.requestAudioFocus(wanted) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false;
         focus = wanted;
-        startRecording(bar, thread, opened);
-        if (recorder != null) return true;
-        leaveFocus();
-        return false;
+        return true;
     }
-
-    /** The held microphone was let go. The note is reviewed, as after a tap; only Send there sends it. */
-    @Override public void voiceRelease() { stopVoiceNote(); }
 
     private void leaveFocus() {
         AudioManager sound = focus == null ? null : (AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
@@ -2360,95 +2372,135 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private void startRecording(NativeSendBar bar, String thread, long opened) {
         sounding.pause();
-        if (disposed || recorder != null || !bar.acceptsFile(thread, opened)) return;
+        if (disposed || recorder != null || recorded != null || !bar.acceptsFile(thread, opened)) return;
         VoiceRecorder rec = new VoiceRecorder(activity);
-        if (!rec.start()) { note("Could not start recording"); return; }
+        if (!takeFocus() || !rec.start()) {
+            leaveFocus();
+            note("Could not start recording");
+            return;
+        }
         recorder = rec;
         voiceGeneration = opened;
         voiceBar = bar;
         voiceThread = thread;
-        bar.voiceState(true, VoiceRecorder.elapsed(0));
+        bar.voiceState(true);
+        bar.voiceHeard(0, VoiceRecorder.elapsed(0));
         voiceTick.removeCallbacks(voiceTicker);
         voiceTick.post(voiceTicker);
     }
 
-    /** Stops the recording, reads it off the main thread, deletes the file, then confirms before sending. */
-    private void stopVoiceNote() {
+    /** Ends the recording and keeps it. False when there is nothing to keep, which was said. */
+    private boolean endRecording() {
         voiceTick.removeCallbacks(voiceTicker);
         leaveFocus();
         VoiceRecorder rec = recorder;
-        NativeSendBar bar = voiceBar;
-        String thread = voiceThread;
         recorder = null;
-        voiceBar = null;
-        voiceThread = null;
-        if (bar != null) bar.voiceState(false, null);
-        if (rec == null) return;
-        final long opened = voiceGeneration;
-        final long duration = rec.elapsed();
-        final byte[] shape = rec.shape(duration);
-        final File file = rec.file();
-        if (!rec.stop()) { note("Nothing was recorded"); return; }
-        if (file == null || !file.isFile() || file.length() == 0) {
-            if (file != null) file.delete();
-            note("Nothing was recorded");
+        long millis = rec.elapsed();
+        byte[] shape = rec.shape(millis);
+        File file = rec.file();
+        if (rec.stop() && file != null && file.isFile() && file.length() > 0) {
+            recorded = new Recorded(file, millis, shape);
+            return true;
+        }
+        if (file != null) file.delete();
+        discardVoiceNote();
+        note("Nothing was recorded");
+        return false;
+    }
+
+    @Override public void voiceStop() { if (recorder != null && endRecording()) showRecorded(); }
+
+    private void showRecorded() {
+        // Its first four bytes are its length.
+        byte[] heights = recorded.shape.length > 4 ? Arrays.copyOfRange(recorded.shape, 4, recorded.shape.length) : null;
+        if (voiceBar != null) voiceBar.voiceReview(heights, VoiceRecorder.elapsed(recorded.millis));
+    }
+
+    @Override public void voicePlay() {
+        if (recorded == null || recorded.leaving || disposed) return;
+        if (listening != null) {
+            stopListening();
             return;
         }
+        sounding.pause();
+        android.media.MediaPlayer player = new android.media.MediaPlayer();
+        try {
+            player.setDataSource(recorded.file.getAbsolutePath());
+            player.setOnCompletionListener(done -> stopListening());
+            player.setOnErrorListener((failed, what, extra) -> { stopListening(); return true; });
+            player.prepare();
+            player.start();
+        } catch (java.io.IOException | RuntimeException unplayable) {
+            player.release();
+            note("Couldn’t play the recording. Try again.");
+            return;
+        }
+        listening = player;
+        listener.run();
+    }
+
+    /** Back to its start: a voice message is short. */
+    private void stopListening() {
+        voiceTick.removeCallbacks(listener);
+        if (listening == null) return;
+        listening.release();
+        listening = null;
+        if (recorded != null && voiceBar != null) voiceBar.voicePlays(false, 0, VoiceRecorder.elapsed(recorded.millis));
+    }
+
+    /** Ends the recording if it runs, reads it off the main thread and sends it. What cannot be sent stays to try again. */
+    @Override public void voiceSend() {
+        if (recorder != null && !endRecording()) return;
+        Recorded note = recorded;
+        NativeSendBar bar = voiceBar;
+        if (note == null || note.leaving || bar == null) return;
+        stopListening();
+        note.leaving = true;
+        String thread = voiceThread;
+        long opened = voiceGeneration;
         files.execute(() -> {
             byte[] bytes = null;
-            try (InputStream in = new FileInputStream(file)) {
-                if (!disposed) bytes = AttachmentInput.read(in, file.length());
-            } catch (Exception failed) { bytes = null; }
-            finally { file.delete(); }
-            final byte[] data = bytes;
+            try (InputStream in = new FileInputStream(note.file)) { bytes = AttachmentInput.read(in, note.file.length()); }
+            catch (Exception failed) { /* Said below. */ }
+            byte[] data = bytes;
             activity.runOnUiThread(() -> {
-                if (disposed) { if (data != null) Arrays.fill(data, (byte) 0); return; }
-                if (data == null || data.length == 0) { note("The recording could not be read"); return; }
-                confirmVoiceNote(bar, thread, opened, data, duration, shape);
+                boolean sent = false;
+                // Deleted or left meanwhile: it is not sent.
+                if (recorded == note && !disposed && data != null && data.length > 0 && bar.generation() == opened) {
+                    boolean opus = VoiceRecorder.opusForSdk(Build.VERSION.SDK_INT);
+                    // The composer takes nothing while it is busy with this.
+                    bar.voiceState(false);
+                    sent = MediaSends.of(activity).send(bar, thread, new NativeSendFlow.File(VoiceRecorder.recordingName(opus),
+                            VoiceRecorder.mimeForSdk(Build.VERSION.SDK_INT), data, false, false, true, 0, 0, note.shape));
+                    if (!sent) bar.voiceState(true);
+                }
+                if (data != null) Arrays.fill(data, (byte) 0);
+                if (recorded != note) return;
+                note.leaving = false;
+                if (sent) discardVoiceNote();
+                else {
+                    showRecorded();
+                    note("Couldn’t send the voice message. Try again.");
+                }
             });
         });
     }
 
-    private void confirmVoiceNote(NativeSendBar bar, String thread, long opened, byte[] bytes, long duration,
-            byte[] shape) {
-        if (bar.generation() != opened || activity.isFinishing() || activity.isDestroyed()) {
-            Arrays.fill(bytes, (byte) 0);
-            return;
-        }
-        boolean opus = VoiceRecorder.opusForSdk(Build.VERSION.SDK_INT);
-        NativeSendFlow.File file = new NativeSendFlow.File(VoiceRecorder.recordingName(opus),
-                VoiceRecorder.mimeForSdk(Build.VERSION.SDK_INT), bytes, false, false, true, 0, 0, shape);
-        // Preview the exact encoded bytes from memory. Playback starts only on Play.
-        ChatPlayer player = new ChatPlayer(activity, bytes, false, false);
-        AlertDialog choice = new ChatQuestion(activity).setTitle("Send this voice note?")
-                .setView(player)
-                .setMessage(VoiceRecorder.elapsed(duration) + " · "
-                        + android.text.format.Formatter.formatFileSize(activity, bytes.length)
-                        + (bar.encrypted() ? "\nEnd-to-end encrypted" : "\nNo end-to-end encryption"))
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Send", (d, w) -> { if (bar.generation() != opened || !MediaSends.of(activity).send(bar, thread, file)) note("Voice note was not queued"); })
-                .create();
-        playback = choice;
-        choice.setOnDismissListener(d -> {
-            player.release();
-            Arrays.fill(bytes, (byte) 0);
-            if (dialog == choice) dialog = null;
-            if (playback == choice) playback = null;
-        });
-        show(choice);
-    }
-
-    /** Drops the recording in progress and any pending permission ask's recorder, keeping no partial file. */
+    /** Drops the recording in progress or waiting, keeping no file. */
     private void discardVoiceNote() {
         voiceTick.removeCallbacks(voiceTicker);
         leaveFocus();
+        stopListening();
         VoiceRecorder rec = recorder;
+        Recorded note = recorded;
         NativeSendBar bar = voiceBar;
         recorder = null;
+        recorded = null;
         voiceBar = null;
         voiceThread = null;
         if (rec != null) rec.discard();
-        if (bar != null) bar.voiceState(false, null);
+        if (note != null) note.file.delete();
+        if (bar != null) bar.voiceState(false);
     }
 
     private void closeTray() {

@@ -231,8 +231,8 @@ public final class ComposerTest {
             root = (LinearLayout) parent.getChildAt(0);
             entry = (LinearLayout) root.getChildAt(1);
             attach = (TextView) entry.getChildAt(0);
-            emojis = (TextView) entry.getChildAt(6);
-            input = (EditText) entry.getChildAt(5);
+            emojis = (TextView) entry.getChildAt(5);
+            input = (EditText) entry.getChildAt(4);
             chat("100");
         }
 
@@ -270,11 +270,14 @@ public final class ComposerTest {
         @Override public void voice(String thread, NativeSendBar from) { voice.add("tap"); }
         @Override public boolean voiceHold(String thread, NativeSendBar from) {
             voice.add("hold " + thread);
-            from.voiceState(true, "0:00");
+            from.voiceState(true);
             return true;
         }
-        @Override public void voiceRelease() { voice.add("review"); bar.voiceState(false, null); }
-        @Override public void voiceDiscard() { voice.add("discard"); bar.voiceState(false, null); }
+        @Override public void voiceSend() { voice.add("send"); bar.voiceState(false); }
+        @Override public void voiceStop() { voice.add("stop"); bar.voiceReview(null, "0:07"); }
+        @Override public void voicePlay() { voice.add("play"); bar.voicePlays(true, .5f, "0:03"); }
+        RecordBar record() { return (RecordBar) root.getChildAt(3); }
+        @Override public void voiceDiscard() { voice.add("discard"); bar.voiceState(false); }
         final List<String> pictures = new ArrayList<>();
         @Override public boolean pictures(String thread, NativeSendBar from, List<android.net.Uri> handed,
                 Runnable release) {
@@ -493,7 +496,7 @@ public final class ComposerTest {
         c.bar.refresh();
         c.input.setText("typing");
         check(c.screen.stickers.size() == 1 && c.screen.stickersClosed == 0, "not read again for the same chat");
-        ((TextView) c.entry.getChildAt(7)).performClick();
+        ((TextView) c.entry.getChildAt(6)).performClick();
         check(c.sender.sent.size() == 1 && c.screen.stickers.size() == 1 && c.screen.stickersClosed == 0
                 && c.panelShows(), "a send in flight keeps the tray up");
         check(c.bar.acceptsFile("100", generation) && c.bar.offersStickers("100", generation),
@@ -671,7 +674,7 @@ public final class ComposerTest {
 
     private static void holdingTheMicrophone() {
         Composer c = new Composer();
-        TextView mic = (TextView) c.entry.getChildAt(4);
+        TextView mic = (TextView) c.entry.getChildAt(3);
         android.widget.TextView hint = (TextView) ((LinearLayout) c.root.getChildAt(0)).getChildAt(3);
         check("Record voice message".contentEquals(mic.getContentDescription()), "this is the microphone");
 
@@ -683,24 +686,50 @@ public final class ComposerTest {
         c.voice.clear();
         touch(mic, android.view.MotionEvent.ACTION_DOWN, 0, 0);
         check(mic.runDelayed() && c.voice.equals(java.util.Arrays.asList("hold 100")), "held past the delay");
-        check(hint.getVisibility() == View.VISIBLE && hint.getText().toString().startsWith("0:00")
-                && hint.getText().toString().contains("Slide away to cancel"), "the hint and the time: " + hint.getText());
-        c.bar.voiceState(true, "0:03");
-        check(hint.getText().toString().startsWith("0:03"), "the time goes on");
+        check(hint.getVisibility() == View.VISIBLE && hint.getText().toString().startsWith("Slide left to cancel, up to lock"),
+                "how it goes on: " + hint.getText());
+        check(c.record().shows.equals("held") && c.entry.getAlpha() == 0, "the bar lies over the box");
+        c.bar.voiceHeard(.5f, "0:03");
+        check(c.record().heard == 1 && c.record().clock.equals("0:03"), "the sound and the time go on");
         touch(mic, android.view.MotionEvent.ACTION_MOVE, -200, 0);
-        check(hint.getText().toString().contains("Let go to discard"), "slid away");
+        check(hint.getText().toString().contains("Release to cancel") && c.record().leaving, "slid away");
         touch(mic, android.view.MotionEvent.ACTION_UP, -200, 0);
         check(c.voice.equals(java.util.Arrays.asList("hold 100", "discard"))
-                && hint.getText().toString().equals("Recording discarded") && c.sender.sent.isEmpty(), "nothing kept");
+                && hint.getText().toString().equals("Recording deleted") && c.sender.sent.isEmpty()
+                && !c.record().showing() && c.entry.getAlpha() == 1, "nothing kept, and the box is back");
 
         c.voice.clear();
         touch(mic, android.view.MotionEvent.ACTION_DOWN, 0, 0);
         mic.runDelayed();
-        c.bar.voiceState(true, "0:04");
+        c.bar.voiceHeard(0, "0:04");
         try { Thread.sleep(HoldToRecord.MIN_MILLIS + 50); } catch (InterruptedException stopped) { throw new AssertionError(stopped); }
         touch(mic, android.view.MotionEvent.ACTION_UP, 0, 0);
-        check(c.voice.equals(java.util.Arrays.asList("hold 100", "review")) && hint.getVisibility() == View.GONE,
-                "let go: the review, and no hint left behind");
+        check(c.voice.equals(java.util.Arrays.asList("hold 100", "send")) && hint.getVisibility() == View.GONE,
+                "let go: sent, and no hint left behind");
+
+        // Slid up, it goes on without the finger, until a button ends it.
+        c.voice.clear();
+        touch(mic, android.view.MotionEvent.ACTION_DOWN, 0, 0);
+        mic.runDelayed();
+        touch(mic, android.view.MotionEvent.ACTION_MOVE, 0, -40);
+        check(c.record().up > .5f && c.record().shows.equals("held"), "on the way to the lock");
+        touch(mic, android.view.MotionEvent.ACTION_MOVE, 0, -80);
+        touch(mic, android.view.MotionEvent.ACTION_UP, 0, -80);
+        check(c.record().shows.equals("locked") && c.voice.equals(java.util.Arrays.asList("hold 100"))
+                && hint.getVisibility() == View.GONE, "locked: letting go neither sends nor deletes");
+        c.record().control.stop();
+        check(c.record().shows.equals("review") && c.record().clock.equals("0:07"), "stopped, to be heard first");
+        c.record().control.play();
+        check(c.record().playing && c.record().clock.equals("0:03"), "and it is");
+        check(!c.bar.acceptsFile("100", c.bar.generation()), "nothing else goes out meanwhile");
+        c.record().control.send();
+        check(c.voice.equals(java.util.Arrays.asList("hold 100", "stop", "play", "send")) && !c.record().showing()
+                && c.entry.getAlpha() == 1, "then sent");
+        // Started with a tap it stands there at once.
+        c.bar.voiceState(true);
+        check(c.record().shows.equals("locked"), "a tap needs no finger");
+        c.chat("100");
+        check(!c.record().showing(), "leaving the chat ends it");
 
         // A touch the system takes away, an incoming call for one, ends the recording and keeps nothing.
         c.voice.clear();
@@ -708,12 +737,12 @@ public final class ComposerTest {
         mic.runDelayed();
         touch(mic, android.view.MotionEvent.ACTION_CANCEL, 0, 0);
         check(c.voice.equals(java.util.Arrays.asList("hold 100", "discard"))
-                && hint.getText().toString().equals("Recording discarded"), "a lost touch, not a release");
+                && hint.getText().toString().equals("Recording deleted"), "a lost touch, not a release");
 
         // Leaving the chat or the screen before the delay: the timer starts nothing.
         for (boolean away : new boolean[] {false, true}) {
             Composer left = new Composer();
-            TextView button = (TextView) left.entry.getChildAt(4);
+            TextView button = (TextView) left.entry.getChildAt(3);
             touch(button, android.view.MotionEvent.ACTION_DOWN, 0, 0);
             if (away) left.bar.pauseTyping();
             else left.chat("200");
@@ -837,7 +866,7 @@ public final class ComposerTest {
         bar.open("100");
         sender.checks.remove(0).accept(Kind.PLAIN);
         LinearLayout root = (LinearLayout) parent.getChildAt(0);
-        ((LinearLayout) root.getChildAt(1)).getChildAt(6).performClick();
-        check(root.getChildCount() == 2 && popups.size() == 1 && !bar.closePanel(), "a host with no panel keeps the pop-up");
+        ((LinearLayout) root.getChildAt(1)).getChildAt(5).performClick();
+        check(root.getChildCount() == 3 && popups.size() == 1 && !bar.closePanel(), "a host with no panel keeps the pop-up");
     }
 }
