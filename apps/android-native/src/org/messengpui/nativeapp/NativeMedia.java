@@ -43,6 +43,11 @@ final class NativeMedia implements MediaTransfer.Calls {
             boolean voiceNote, int descriptor, long length, String directory, int width, int height,
             byte[] thumbnail, String caption, boolean viewOnce, boolean forwarded,
             String reply);
+    /**
+     * A piece of a video, of {@link MediaPieces#VIDEO} bytes, as {@link MediaPieces.Source} has it. Null too when
+     * it can only be had whole. Blocks.
+     */
+    static native byte[] videoPieceNative(long session, String thread, String message, long token, int index);
     /** The bytes of a view-once photo or video, in memory only, or null. Uses nothing up; blocks. */
     static native byte[] viewOnceNative(long session, String thread, String message);
     /** Whether it may be shown now. True uses up one opening and tells the sender. */

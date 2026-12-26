@@ -20,7 +20,7 @@ final class MediaData {
     /** How much of a large file is in memory at once. */
     static final int PIECE = 64 * 1024;
     /** Enough to tell what kind of file it is. */
-    private static final int HEAD = 64;
+    static final int HEAD = 64;
 
     /** What the holders share. Guarded by itself. */
     private static final class Content {

@@ -289,14 +289,15 @@ impl Shared {
         messenger_e2ee::media::plain_attachment(&cover)
     }
 
-    /// A piece of a listed song, or of the song of a listed note: see [`messenger_e2ee::media::piece`].
+    /// A piece of a listed song, of the song of a listed note, or of the video of a listed story: see
+    /// [`messenger_e2ee::media::piece`] and `video_piece`.
     fn story_piece(&self, id: &str, song: bool, index: u32) -> Option<Vec<u8>> {
-        let address = {
+        let (address, sound) = {
             let memory = lock(&self.stories);
-            if song { memory.songs.get(id)?.address.clone() }
-            else { memory.files.get(id).filter(|kept| kept.note.is_some())?.file.clone()? }
+            if song { (memory.songs.get(id)?.address.clone(), true) }
+            else { let kept = memory.files.get(id)?; (kept.file.clone()?, kept.note.is_some()) }
         };
-        messenger_e2ee::media::piece(&address, index)
+        if sound { messenger_e2ee::media::piece(&address, index) } else { messenger_e2ee::media::video_piece(&address, index) }
     }
 
     /// `song` is the number of one and where in it the note starts, in milliseconds.

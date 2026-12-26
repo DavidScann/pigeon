@@ -417,15 +417,23 @@ final class StoryScreen {
         worker.execute(() -> {
             if (mine != turn) return;
             byte[] bytes = null;
-            try { bytes = NativeStories.fileNative(handle, what.id, false); }
-            catch (RuntimeException | LinkageError failed) { /* Said below. */ }
+            MediaPieces pieces = null;
+            try {
+                if (what.video()) pieces = MediaPieces.video(index -> NativeStories.pieceNative(handle, what.id, false, index));
+                if (pieces == null) bytes = NativeStories.fileNative(handle, what.id, false);
+            } catch (RuntimeException | LinkageError failed) { /* Said below. */ }
+            MediaPieces coming = pieces;
             Drawable picture = bytes == null || what.video() ? null : GifShelf.drawable(activity, bytes, EDGE, true);
             byte[] file = bytes;
             main.post(() -> {
-                if (closed || mine != turn) return;
+                if (closed || mine != turn) {
+                    if (coming != null) coming.close();
+                    return;
+                }
                 stage.removeAllViews();
                 onShow = file;
-                if (what.video() && file != null) video(what, file);
+                if (coming != null) video(what, new ChatPlayer(activity, coming, false));
+                else if (what.video() && file != null) video(what, new ChatPlayer(activity, file, true, false));
                 else if (picture != null) {
                     ImageView image = new ImageView(activity);
                     image.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -441,12 +449,20 @@ final class StoryScreen {
         });
     }
 
-    private void video(Stories.Card what, byte[] file) {
-        ChatPlayer own = player = new ChatPlayer(activity, file, true, false);
-        own.onFirstFrame(() -> { if (own == player && !ready) shown(what); });
+    private void video(Stories.Card what, ChatPlayer own) {
+        player = own;
         own.onEnd(() -> { if (own == player) main.post(next); });
         if (stays()) own.pause();
         stage.addView(own, new FrameLayout.LayoutParams(-1, -1));
+        ProgressBar wait = new ProgressBar(activity);
+        wait.setContentDescription("Loading…");
+        stage.addView(wait, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER));
+        own.onFirstFrame(() -> {
+            if (own != player) return;
+            wait.setVisibility(View.GONE);
+            if (!ready) shown(what);
+        });
+        own.onWait(waits -> wait.setVisibility(waits ? View.VISIBLE : View.GONE));
     }
 
     /** It is on screen: it counts as opened, and its time runs. */

@@ -247,6 +247,8 @@ pub(super) struct Sealed {
     pub(super) plain_hash: Vec<u8>,
     pub(super) hash: Vec<u8>,
     pub(super) length: u64,
+    /// For a video, so that it can be played while it comes: see [`stream`](super::stream).
+    pub(super) tags: Vec<u8>,
 }
 
 /// Encrypts exactly `length` bytes of `source` into `out`, piece by piece, to the same bytes as
@@ -267,6 +269,7 @@ pub(super) fn seal_to(
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&k[48..80]).ok()?;
     mac.update(&k[..16]);
     let (mut plain_hash, mut hash) = (Sha256::new(), Sha256::new());
+    let mut tags = (kind == MediaKind::Video).then(|| super::stream::Tags::new(&k));
     let mut buffer = Zeroizing::new(vec![0u8; PIECE + 16]);
     let (mut left, mut sealed) = (length, 0u64);
     while left > 0 {
@@ -288,16 +291,23 @@ pub(super) fn seal_to(
         encryptor.encrypt_blocks(blocks);
         mac.update(&buffer[..size]);
         hash.update(&buffer[..size]);
+        if let Some(tags) = &mut tags {
+            tags.feed(&buffer[..size]);
+        }
         out.write_all(&buffer[..size]).ok()?;
         sealed += size as u64;
     }
     let tag = mac.finalize().into_bytes();
     hash.update(&tag[..TAG]);
+    if let Some(tags) = &mut tags {
+        tags.feed(&tag[..TAG]);
+    }
     out.write_all(&tag[..TAG]).ok()?;
     Some(Sealed {
         plain_hash: plain_hash.finalize().to_vec(),
         hash: hash.finalize().to_vec(),
         length: sealed + TAG as u64,
+        tags: tags.map(super::stream::Tags::finish).unwrap_or_default(),
     })
 }
 

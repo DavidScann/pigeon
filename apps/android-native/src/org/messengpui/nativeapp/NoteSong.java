@@ -21,7 +21,7 @@ final class NoteSong {
 
     private final VoiceOutput output;
     private final VoiceOutput.Sound engine;
-    private final SongPieces pieces;
+    private final MediaPieces pieces;
     private final Told told;
     private final Runnable tick = this::tick;
     private int from, state = LOADING, last = -1, moving;
@@ -29,10 +29,10 @@ final class NoteSong {
     private boolean ready, playing, closed;
 
     /** {@code from} is where the part starts, in milliseconds. Starts by itself as soon as enough of it has come. */
-    NoteSong(Context context, SongPieces.Source source, int from, Told told) {
+    NoteSong(Context context, MediaPieces.Source source, int from, Told told) {
         output = VoiceOutput.music(context);
         engine = output.sound();
-        pieces = new SongPieces(source);
+        pieces = new MediaPieces(source);
         this.from = from;
         this.told = told;
         told.state(LOADING);

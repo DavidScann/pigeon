@@ -74,12 +74,8 @@ final class VoiceOutput implements VoicePlayer.Host {
         }
 
         /** Plays what comes piece by piece. Close {@code song} before this is released. */
-        void load(SongPieces song, Runnable ready, Runnable ended, Runnable broken) {
-            load(new MediaDataSource() {
-                @Override public long getSize() { return song.length(); }
-                @Override public int readAt(long at, byte[] into, int offset, int count) { return song.readAt(at, into, offset, count); }
-                @Override public void close() {}
-            }, ready, ended, broken);
+        void load(MediaPieces song, Runnable ready, Runnable ended, Runnable broken) {
+            load(ChatPlayer.source(song), ready, ended, broken);
         }
 
         private void load(MediaDataSource source, Runnable ready, Runnable ended, Runnable broken) {

@@ -24,7 +24,7 @@ final class SongShape {
     private static final int SLICE_MS = 5_000;
     private static final int STEPS = SLICE_MS / STEP_MS;
 
-    private final SongPieces pieces;
+    private final MediaPieces pieces;
     private final Runnable changed;
     private final boolean whole;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -37,7 +37,7 @@ final class SongShape {
     private boolean closed;
 
     /** {@code changed} runs on the main thread when more is known. */
-    SongShape(Context context, SongPieces pieces, int from, boolean all, Runnable changed) {
+    SongShape(Context context, MediaPieces pieces, int from, boolean all, Runnable changed) {
         this.pieces = pieces;
         this.changed = changed;
         near = from;

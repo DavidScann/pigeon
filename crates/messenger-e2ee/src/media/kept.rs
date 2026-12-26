@@ -141,16 +141,24 @@ fn lasting(url: &reqwest::Url) -> Vec<u8> {
     out
 }
 
-/// A piece of a file goes under the file's name and its own number.
-fn part_of(url: &reqwest::Url, index: u32) -> Vec<u8> {
+/// A piece of a file goes under the file's name, how large its pieces are and its own number.
+fn part_of(url: &reqwest::Url, index: u32, size: usize) -> Vec<u8> {
     let mut key = lasting(url);
-    key.extend_from_slice(format!("#{index}").as_bytes());
+    key.extend_from_slice(format!("#{size}#{index}").as_bytes());
     key
 }
 
+/// A piece of what came sealed goes under the file's own key, which stands only in the descriptor.
+fn own_part(key: &[u8], index: u32) -> Vec<u8> { [key, format!("#{index}").as_bytes()].concat() }
+
+pub(super) fn own_piece(key: &[u8], index: u32) -> Option<Vec<u8>> { opened(own_part(key, index)) }
+
+/// Only for what was found to be as it was sent.
+pub(super) fn keep_own_piece(key: &[u8], index: u32, data: &[u8]) { close(own_part(key, index), data) }
+
 pub(super) fn plain(url: &reqwest::Url) -> Option<Vec<u8>> { opened(lasting(url)) }
 
-pub(super) fn piece(url: &reqwest::Url, index: u32) -> Option<Vec<u8>> { opened(part_of(url, index)) }
+pub(super) fn piece(url: &reqwest::Url, index: u32, size: usize) -> Option<Vec<u8>> { opened(part_of(url, index, size)) }
 
 fn opened(key: Vec<u8>) -> Option<Vec<u8>> {
     let data = read(&key)?;
@@ -161,7 +169,9 @@ fn opened(key: Vec<u8>) -> Option<Vec<u8>> {
 
 pub(super) fn keep_plain(url: &reqwest::Url, data: &[u8]) { close(lasting(url), data) }
 
-pub(super) fn keep_piece(url: &reqwest::Url, index: u32, data: &[u8]) { close(part_of(url, index), data) }
+pub(super) fn keep_piece(url: &reqwest::Url, index: u32, size: usize, data: &[u8]) {
+    close(part_of(url, index, size), data)
+}
 
 fn close(key: Vec<u8>, data: &[u8]) {
     if data.len() > LARGEST - 64 {
@@ -192,9 +202,9 @@ mod tests {
         keep_plain(&url("stp=a&oh=1"), b"synthetic picture");
         assert_eq!(plain(&url("stp=a&oh=2&oe=3")).as_deref(), Some(&b"synthetic picture"[..]), "a new signature");
         assert_eq!(plain(&url("stp=b&oh=1")), None, "another size is another picture");
-        keep_piece(&url("oh=1"), 1, b"synthetic piece");
-        assert_eq!(piece(&url("oh=2"), 1).as_deref(), Some(&b"synthetic piece"[..]));
-        assert!(piece(&url("oh=2"), 2).is_none() && plain(&url("oh=2")).is_none(), "a piece is only itself");
+        keep_piece(&url("oh=1"), 1, 9, b"synthetic piece");
+        assert_eq!(piece(&url("oh=2"), 1, 9).as_deref(), Some(&b"synthetic piece"[..]));
+        assert!(piece(&url("oh=2"), 2, 9).is_none() && piece(&url("oh=2"), 1, 8).is_none() && plain(&url("oh=2")).is_none(), "a piece is only itself");
         for entry in fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             let data = fs::read(&path).unwrap();

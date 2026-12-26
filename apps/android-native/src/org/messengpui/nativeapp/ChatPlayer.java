@@ -34,11 +34,21 @@ final class ChatPlayer extends LinearLayout {
     private boolean still;
     private Runnable firstFrame = () -> {}, end = () -> {};
     private int duration;
+    /** What comes while it plays, or null. */
+    private MediaPieces pieces;
+    private Runnable failed;
+    private java.util.function.Consumer<Boolean> waiting = waits -> {};
+    private int last = -1;
+    private boolean waits;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (!prepared || released) return;
             try {
-                if (!scrubbing) update(player.getCurrentPosition());
+                int now = player.getCurrentPosition();
+                if (!scrubbing) update(now);
+                // It says that it plays, and stands still: what comes next is not here yet.
+                if (pieces != null) waits(player.isPlaying() && now == last);
+                last = now;
                 if (player.isPlaying()) postDelayed(this, 400);
             } catch (IllegalStateException failed) { unavailable(); }
         }
@@ -55,6 +65,12 @@ final class ChatPlayer extends LinearLayout {
     /** Plays what is held, from memory or from its private file. The caller keeps holding it. */
     ChatPlayer(Context context, MediaData data, boolean video, boolean gif) {
         this(context, source(data), video, gif);
+    }
+
+    /** Plays a video while it comes. {@code data} is closed with this. */
+    ChatPlayer(Context context, MediaPieces data, boolean gif) {
+        this(context, source(data), true, gif);
+        pieces = data;
     }
 
     private ChatPlayer(Context context, MediaDataSource media, boolean video, boolean gif) {
@@ -138,6 +154,7 @@ final class ChatPlayer extends LinearLayout {
         player.setOnCompletionListener(p -> {
             if (released) return;
             removeCallbacks(tick);
+            waits(false);
             finished = true;
             update(duration);
             toggle.setText("Replay");
@@ -172,6 +189,18 @@ final class ChatPlayer extends LinearLayout {
 
     /** Runs when it has played to its end, or cannot go on. */
     void onEnd(Runnable action) { end = action; }
+
+    /** Runs in place of the end when it cannot go on. */
+    void onFail(Runnable action) { failed = action; }
+
+    /** Told when it has to wait for more of the video, and when it goes on. */
+    void onWait(java.util.function.Consumer<Boolean> action) { waiting = action; }
+
+    private void waits(boolean now) {
+        if (waits == now) return;
+        waits = now;
+        waiting.accept(now);
+    }
 
     /** Goes on after {@link #pause}, at once or when it can. */
     void carryOn() {
@@ -238,6 +267,7 @@ final class ChatPlayer extends LinearLayout {
         try {
             if (!player.isPlaying()) return;
             player.pause();
+            waits(false);
             removeCallbacks(tick);
             toggle.setText("Play");
         } catch (IllegalStateException failed) { unavailable(); }
@@ -306,19 +336,30 @@ final class ChatPlayer extends LinearLayout {
         };
     }
 
+    static MediaDataSource source(MediaPieces data) {
+        return new MediaDataSource() {
+            @Override public long getSize() { return data.length(); }
+            @Override public int readAt(long pos, byte[] dest, int offset, int count) { return data.readAt(pos, dest, offset, count); }
+            @Override public void close() {}
+        };
+    }
+
     private void unavailable() {
         if (released) return;
         toggle.setText("Playback unavailable");
         toggle.setEnabled(false);
         position.setEnabled(false);
         release();
-        end.run();
+        if (failed != null) failed.run();
+        else end.run();
     }
 
     void release() {
         if (!released) {
             released = true;
             removeCallbacks(tick);
+            // First, as the player may be waiting for a piece.
+            if (pieces != null) pieces.close();
             player.release();
         }
     }

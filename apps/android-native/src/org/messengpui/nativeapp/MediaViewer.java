@@ -51,6 +51,8 @@ final class MediaViewer {
         NativeWebSession.Part[] parts(long session, NativeInbox.Message row);
         /** The verified file, of any size, which the caller lets go of. Null when {@code transfer} says why. */
         MediaData open(long session, NativeInbox.Message row, long token, MediaTransfer transfer);
+        /** A video that plays while it comes, or null when it can only be had whole. Blocks for its beginning. */
+        default MediaPieces stream(long session, NativeInbox.Message row, long token) { return null; }
         boolean loop(long session, NativeInbox.Message row);
         Drawable picture(MediaData data, int edge);
         boolean canForward(NativeInbox.Message row);
@@ -81,6 +83,8 @@ final class MediaViewer {
         long session;
         /** Null when nothing was fetched: offline, or several entries to choose from first. */
         MediaData data;
+        /** In its place for a video that plays while it comes. The whole is only fetched to be saved or sent on. */
+        MediaPieces pieces;
         Drawable image;
         boolean loop;
         /** Takes it off the screen. Main thread; null while it was never put there. */
@@ -94,6 +98,8 @@ final class MediaViewer {
             detach = null;
             if (data != null) data.release();
             data = null;
+            if (pieces != null) pieces.close();
+            pieces = null;
             image = null;
         }
     }
@@ -115,6 +121,8 @@ final class MediaViewer {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService loads = Executors.newSingleThreadExecutor();
     private final ExecutorService reads = Executors.newSingleThreadExecutor();
+    /** For the whole of a video, which other entries do not wait for. */
+    private final ExecutorService bulk = Executors.newSingleThreadExecutor();
     private final MediaLoad<Shown> load = new MediaLoad<>(loads, main::post);
     private final ColorDrawable black = new ColorDrawable(Color.BLACK);
     private final Runnable changed = () -> main.post(this::later);
@@ -122,6 +130,8 @@ final class MediaViewer {
     private final Runnable progress = this::progress;
     /** The download of the entry on screen, so that leaving it stops it. */
     private MediaTransfer transfer;
+    /** The same while the whole of a video that plays is fetched, or null. */
+    private MediaTransfer whole;
     /** The person asked for this entry, by tapping it or "Load". One swiped to was not asked for. */
     private boolean requested = true;
     private NativeInbox.Changes changes;
@@ -299,19 +309,19 @@ final class MediaViewer {
         share = button(context, "Share", 15, () -> {
             Shown shown = load.held();
             MediaAlbum.Item item = album.current();
-            if (shown == null || shown.data == null || item == null) return;
-            leaving = true;
-            host.share(item.row, shown.part, shown.data, copy(shown));
+            whole(shown, () -> {
+                leaving = true;
+                host.share(item.row, shown.part, shown.data, copy(shown));
+            });
         });
         gallery = button(context, "Save to gallery", 15, () -> {
             Shown shown = load.held();
-            if (shown != null && shown.data != null) host.gallery(shown.data, copy(shown));
+            whole(shown, () -> host.gallery(shown.data, copy(shown)));
         });
         forward = button(context, "Forward", 15, () -> {
             Shown shown = load.held();
             MediaAlbum.Item item = album.current();
-            if (shown != null && shown.data != null && item != null)
-                host.forward(item.row, shown.part, shown.data, shown.loop);
+            whole(shown, () -> host.forward(item.row, shown.part, shown.data, shown.loop));
         });
         for (TextView action : new TextView[] {share, gallery, forward})
             actions.addView(action, new LinearLayout.LayoutParams(0, -2, 1));
@@ -388,6 +398,10 @@ final class MediaViewer {
             next.paused = paused != null && paused.getAsBoolean();
             // The next viewer wipes it now.
             shown.data = null;
+        } else if (shown != null && shown.pieces != null && player != null) {
+            // What came of it is kept on this phone, or comes again.
+            next.position = player.position();
+            next.playing = player.playing();
         }
         next.bars = bars;
         next.leaving = leaving;
@@ -431,6 +445,7 @@ final class MediaViewer {
         }
         loads.shutdownNow();
         reads.shutdownNow();
+        bulk.shutdownNow();
         closed.run();
     }
 
@@ -493,6 +508,7 @@ final class MediaViewer {
         actions(null);
         int edge = ViewerMath.decodeEdge(activity.getResources().getDisplayMetrics().widthPixels,
                 activity.getResources().getDisplayMetrics().heightPixels);
+        fetched();
         if (transfer != null) transfer.cancel();
         MediaTransfer mine = transfer = new MediaTransfer(!requested && DataSaver.metered(activity));
         // Releases the held file before the next one is fetched.
@@ -532,6 +548,14 @@ final class MediaViewer {
         }
         shown.part = part;
         if (!wanted.getAsBoolean() || host.handle() != session) return null;
+        if (part.kind == NativeInbox.KIND_VIDEO && transfer.whole()) {
+            shown.pieces = host.stream(session, item.row, part.token);
+            if (!wanted.getAsBoolean() || transfer.cancelled()) {
+                shown.release();
+                return null;
+            }
+            if (shown.pieces != null) return prepare(shown, item, edge, null);
+        }
         shown.data = host.open(session, item.row, part.token, transfer);
         if (shown.data == null) return null;
         return prepare(shown, item, edge, null);
@@ -570,7 +594,7 @@ final class MediaViewer {
             return;
         }
         if (shown.parts != null) album.resolved(shown.parts, shown.session, arrived);
-        if (shown.data == null) {
+        if (shown.data == null && shown.pieces == null) {
             // Several in one message: they are entries of their own now.
             showCurrent(ViewerMath.STAY);
             return;
@@ -602,6 +626,10 @@ final class MediaViewer {
 
     private void stopLoading() {
         if (done || transfer == null) return;
+        if (whole != null) {
+            fetched();
+            return;
+        }
         transfer.cancel();
         main.removeCallbacks(progress);
         load.release();
@@ -617,14 +645,34 @@ final class MediaViewer {
         Context context = dialog.getContext();
         if (shown.part.kind == NativeInbox.KIND_VIDEO) {
             stage.zoomable(false);
-            ChatPlayer made = new ChatPlayer(context, shown.data, true, shown.loop);
+            boolean comes = shown.pieces != null;
+            ChatPlayer made = comes ? new ChatPlayer(context, shown.pieces, shown.loop)
+                    : new ChatPlayer(context, shown.data, true, shown.loop);
             player = made;
+            if (comes) {
+                Runnable turns = () -> { if (player == made && whole == null) status(null); };
+                turns.run();
+                made.onWait(waits -> {
+                    if (waits) turns.run();
+                    else if (player == made && whole == null) waiting.setVisibility(View.GONE);
+                });
+                made.onFail(() -> main.post(() -> {
+                    if (done || player != made) return;
+                    load.release();
+                    failed(MediaTransfer.FAILED);
+                    actions(null);
+                }));
+            }
             if (shown.position >= 0) made.resume(shown.position, shown.playing);
             stage.content.addView(made, new FrameLayout.LayoutParams(-1, -1));
             controls.addView(made.controls());
             // The surface cuts through what is under it, so the still stays above it until there is a frame.
             poster.bringToFront();
-            made.onFirstFrame(() -> { if (player == made) clear(poster); });
+            made.onFirstFrame(() -> {
+                if (player != made) return;
+                clear(poster);
+                if (comes && whole == null) waiting.setVisibility(View.GONE);
+            });
             shown.detach = () -> {
                 made.release();
                 stage.content.removeView(made);
@@ -676,14 +724,58 @@ final class MediaViewer {
         stop.setVisibility(View.GONE);
     }
 
+    /** Stops fetching the whole of what plays, if that is under way. */
+    private void fetched() {
+        if (whole == null) return;
+        whole.cancel();
+        whole = null;
+        main.removeCallbacks(progress);
+        waiting.setVisibility(View.GONE);
+    }
+
+    /** Runs {@code then} once the whole file is here: a video that plays while it comes is fetched for it first. */
+    private void whole(Shown shown, Runnable then) {
+        MediaAlbum.Item item = album.current();
+        if (shown == null || item == null) return;
+        if (shown.data != null) {
+            then.run();
+            return;
+        }
+        if (shown.pieces == null || whole != null) return;
+        MediaTransfer mine = whole = transfer = new MediaTransfer(false);
+        status(null);
+        main.postDelayed(progress, CHECK_MS);
+        try {
+            bulk.execute(() -> {
+                MediaData got = null;
+                try { got = host.open(shown.session, item.row, shown.part.token, mine); }
+                catch (RuntimeException | LinkageError | OutOfMemoryError failed) { /* Said below. */ }
+                MediaData data = got;
+                main.post(() -> {
+                    if (done || whole != mine || load.held() != shown) {
+                        if (data != null) data.release();
+                        return;
+                    }
+                    fetched();
+                    if (data == null) {
+                        Toast.makeText(activity, MediaProgress.refusal(mine.failure()), Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    shown.data = data;
+                    then.run();
+                });
+            });
+        } catch (RejectedExecutionException closing) { fetched(); }
+    }
+
     private static AttachmentExport copy(Shown shown) {
         return AttachmentExport.suggest(shown.part.kind, AttachmentExport.filename(shown.part, null),
-                shown.data.head(), shown.loop);
+                shown.data != null ? shown.data.head() : shown.pieces.head(MediaData.HEAD), shown.loop);
     }
 
     private void actions(Shown shown) {
         MediaAlbum.Item item = album.current();
-        boolean loaded = shown != null && shown.data != null && item != null;
+        boolean loaded = shown != null && (shown.data != null || shown.pieces != null) && item != null;
         share.setVisibility(loaded ? View.VISIBLE : View.GONE);
         gallery.setVisibility(loaded && ViewerActions.galleryAllowed(Build.VERSION.SDK_INT, shown.part.kind,
                 copy(shown).mime) ? View.VISIBLE : View.GONE);
@@ -767,12 +859,14 @@ final class MediaViewer {
     private void overflow(View anchor) {
         PopupMenu menu = new PopupMenu(anchor.getContext(), anchor);
         Shown shown = load.held();
-        if (shown != null && shown.data != null) menu.getMenu().add("Save a copy").setOnMenuItemClickListener(i -> {
+        if (shown != null && (shown.data != null || shown.pieces != null)) menu.getMenu().add("Save a copy").setOnMenuItemClickListener(i -> {
             // The entry can have changed while the menu was open.
             MediaAlbum.Item item = album.current();
-            if (load.held() != shown || shown.data == null || item == null) return true;
-            leaving = true;
-            host.export(item.row, shown.part, shown.data, copy(shown));
+            if (load.held() != shown || item == null) return true;
+            whole(shown, () -> {
+                leaving = true;
+                host.export(item.row, shown.part, shown.data, copy(shown));
+            });
             return true;
         });
         MediaAlbum.Item open = album.current();

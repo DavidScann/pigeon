@@ -4074,6 +4074,8 @@ final class WebChatTools implements NativeInboxView.Features {
         byte[] load(long session, NativeInbox.Message row, long token);
         byte[] preview(long session, NativeInbox.Message row, long token);
         /** The whole attachment, of any size, which the caller lets go of. Null when {@code transfer} says why. */
+        /** A video that plays while it comes, or null. Blocks for its beginning. */
+        default MediaPieces stream(long session, NativeInbox.Message row, long token) { return null; }
         default MediaData open(long session, NativeInbox.Message row, long token, MediaTransfer transfer) {
             return MediaData.of(load(session, row, token));
         }
@@ -4119,6 +4121,9 @@ final class WebChatTools implements NativeInboxView.Features {
             // "Save photos": only what was loaded anyway, and only where that switch is on.
             saver.offer(row, data);
             return data;
+        }
+        @Override public MediaPieces stream(long s, NativeInbox.Message row, long token) {
+            return MediaPieces.video(index -> NativeMedia.videoPieceNative(s, row.threadId, row.id, token, index));
         }
         @Override public MediaData open(long s, NativeInbox.Message row, long token, MediaTransfer transfer) {
             MediaData data = transfer.fetch(NativeMedia.SESSION, MediaFiles.in(activity.getNoBackupFilesDir()), s,
@@ -4601,6 +4606,9 @@ final class WebChatTools implements NativeInboxView.Features {
         public boolean listing() { return sharedMedia != null; }
         public MediaData open(long session, NativeInbox.Message row, long token, MediaTransfer transfer) {
             return source.open(session, row, token, transfer);
+        }
+        public MediaPieces stream(long session, NativeInbox.Message row, long token) {
+            return source.stream(session, row, token);
         }
         public boolean loop(long session, NativeInbox.Message row) { return source.loop(session, row); }
         public Drawable picture(MediaData data, int edge) { return WebChatTools.this.picture(data, edge); }

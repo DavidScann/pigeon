@@ -20,8 +20,10 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 mod kept;
+mod stream;
 mod transfer;
 pub use kept::{forget as forget_kept, keep_in};
+pub use stream::{PIECE, VIDEO_PIECE, piece, streams, video_piece};
 pub use transfer::{Received, Counted, MAX_LARGE_BYTES, MAX_LARGE_SEND, Progress, Refusal, Staged, Target};
 
 /// What is held whole in memory: previews, tiles and whatever loads by itself. Larger files go
@@ -577,6 +579,13 @@ fn uploads() -> Option<Client> {
 /// One GET over a kept connection. One that was kept may have died with the network it was opened on:
 /// then, and only then, it is asked once more over a new one. No cookie is kept or sent.
 fn download(url: &Url, dress: impl Fn(reqwest::blocking::RequestBuilder) -> reqwest::blocking::RequestBuilder) -> Option<Response> {
+    ANSWERED.set(0);
+    let response = send(url, dress)?;
+    ANSWERED.set(response.status().as_u16());
+    Some(response)
+}
+
+fn send(url: &Url, dress: impl Fn(reqwest::blocking::RequestBuilder) -> reqwest::blocking::RequestBuilder) -> Option<Response> {
     let shared = || DOWNLOADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let kept = shared().clone();
     let again = kept.is_some();
@@ -697,40 +706,6 @@ pub fn plain_attachment(raw: &str) -> Option<Vec<u8>> {
     Some(data)
 }
 
-/// How much of a song is asked for at once: about five seconds of one as Messenger keeps them.
-pub const PIECE: usize = 32 * 1024;
-
-/// One piece of a recording, so that it plays before the rest has come: how long the whole is, in four
-/// bytes with the high one first, then the bytes from `index` times [`PIECE`]. One download, kept.
-pub fn piece(raw: &str, index: u32) -> Option<Vec<u8>> {
-    let url = avatar_url(raw)?;
-    if let Some(data) = kept::piece(&url, index) {
-        return Some(data);
-    }
-    let from = u64::from(index) * PIECE as u64;
-    let response = download(&url, |get| get.header("Range", format!("bytes={from}-{}", from + PIECE as u64 - 1)))?;
-    if response.status().as_u16() != 206 {
-        return None;
-    }
-    let (whole, here) = ranged(response.headers().get("Content-Range")?.to_str().ok()?, from)?;
-    let mut out = whole.to_be_bytes().to_vec();
-    response.take(PIECE as u64 + 1).read_to_end(&mut out).ok()?;
-    if out.len() != here + 4 {
-        return None;
-    }
-    kept::keep_piece(&url, index, &out);
-    Some(out)
-}
-
-/// The length of the whole file and of the piece that starts at `from`, when that is what was answered.
-fn ranged(said: &str, from: u64) -> Option<(u32, usize)> {
-    let (range, whole) = said.strip_prefix("bytes ")?.split_once('/')?;
-    let (start, end) = range.split_once('-')?;
-    let (start, end, whole): (u64, u64, u32) = (start.parse().ok()?, end.parse().ok()?, whole.parse().ok()?);
-    let last = (from + PIECE as u64).min(u64::from(whole));
-    (start == from && from < last && end + 1 == last && whole as usize <= MAX_BYTES).then(|| (whole, (last - from) as usize))
-}
-
 /// GIPHY's own hosts: `i.giphy.com`, `media.giphy.com` and the numbered `media0` to `media99`.
 fn giphy_host(host: &str) -> bool {
     let Some(name) = host.strip_suffix(".giphy.com") else { return false };
@@ -820,7 +795,10 @@ impl DownloadHost {
         open_and_keep(POSTER_KEYS, &d, data)
     }
 
-    fn ask(&self, media_type: &str, d: &Descriptor<'_>) -> Option<Response> {
+    fn ask(&self, media_type: &str, d: &Descriptor<'_>) -> Option<Response> { self.ask_part(media_type, d, None) }
+
+    /// `range` as the header has it, for less than the whole.
+    fn ask_part(&self, media_type: &str, d: &Descriptor<'_>, range: Option<&str>) -> Option<Response> {
         let host = &self.0;
         let sep = if d.path.contains('?') { '&' } else { '?' };
         let url = Url::parse(&format!(
@@ -832,12 +810,13 @@ impl DownloadHost {
         if url.host_str() != Some(host.as_str()) {
             return None;
         }
-        ANSWERED.set(0);
-        let response = download(&url, |get| {
-            get.header("Origin", "https://www.facebook.com").header("Referer", "https://www.facebook.com/")
-        })?;
-        ANSWERED.set(response.status().as_u16());
-        Some(response)
+        download(&url, |get| {
+            let get = get.header("Origin", "https://www.facebook.com").header("Referer", "https://www.facebook.com/");
+            match range {
+                Some(range) => get.header("Range", range),
+                None => get,
+            }
+        })
     }
 
     pub fn download(&self, kind: MediaKind, payload: &[u8]) -> Option<Vec<u8>> {
@@ -921,6 +900,11 @@ impl Connection {
         OsRng.fill_bytes(&mut key[..]);
         let data = seal(key_info(file.kind), &key[..], &file.bytes)?;
         let hash = Sha256::digest(&data);
+        let tags = if file.kind == MediaKind::Video {
+            let mut tags = stream::Tags::new(&*keys(file.kind, &key[..])?);
+            tags.feed(&data);
+            tags.finish()
+        } else { Vec::new() };
         // Our own picture is shown from what was sent, not fetched back.
         let sent = (!file.view_once && data.len() <= kept::LARGEST).then(|| data.clone());
         let (path, object_id) = self.post(upload_kind(file), &hash, data.into(), None)?;
@@ -935,6 +919,7 @@ impl Connection {
             &path,
             object_id.as_deref(),
             self.put_poster(file).as_ref(),
+            &tags,
         ))
     }
 
@@ -973,6 +958,7 @@ impl Connection {
             &path,
             object_id.as_deref(),
             self.put_poster(meta).as_ref(),
+            &sealed.tags,
         ))
     }
 
@@ -1046,6 +1032,7 @@ impl Upload {
         path: &str,
         object_id: Option<&str>,
         poster: Option<&Poster>,
+        tags: &[u8],
     ) -> MediaStub {
         let mut inner = Writer::new();
         inner
@@ -1106,6 +1093,10 @@ impl Upload {
                     .boolean(3, self.gif)
                     .uint64(4, h)
                     .uint64(5, w);
+                // With these the other side can play it while it comes.
+                if !tags.is_empty() {
+                    extra.bytes(6, tags);
+                }
             }
             MediaKind::Audio => {
                 if let Some((seconds, bars)) = self.thumbnail.split_first_chunk::<4>() {
@@ -1137,18 +1128,6 @@ mod tests {
         Content, decode_message,
         encode::{encode_media_application, encode_transport},
     };
-    #[test]
-    fn a_piece_is_what_was_asked_for() {
-        let size = PIECE as u64;
-        assert_eq!(ranged("bytes 0-32767/1183162", 0), Some((1_183_162, PIECE)));
-        assert_eq!(ranged("bytes 32768-32777/32778", size), Some((32_778, 10)), "the last one is short");
-        for wrong in ["bytes 0-32767/1183162", "bytes 32768-40000/1183162", "bytes 32768-65535/*", "bytes 32768-65535/999999999", "32768-65535/70000", ""] {
-            assert_eq!(ranged(wrong, size), None, "{wrong}");
-        }
-        assert_eq!(ranged("bytes 32768-32767/32768", size), None, "past the end");
-        assert!(piece("https://example.invalid/song.mp4", 0).is_none(), "no strange host");
-    }
-
     #[test]
     fn a_refused_upload_says_only_the_servers_words_for_it() {
         assert_eq!(refusal_words(br#"{"debug_info":{"type":"AUTH_FAILURE","message":"Not this"}}"#),
@@ -1270,7 +1249,7 @@ mod tests {
     /// The stub of an upload whose bytes are in memory.
     fn stub_of(file: &Upload, key: &[u8], hash: &[u8], path: &str, object: Option<&str>) -> MediaStub {
         let plain = Sha256::digest(&*file.bytes);
-        file.stub(&plain, file.bytes.len() as u64, key, hash, path, object, None)
+        file.stub(&plain, file.bytes.len() as u64, key, hash, path, object, None, &[])
     }
 
     fn varint(data: &[u8], number: u32) -> Option<u64> {
@@ -1359,7 +1338,7 @@ mod tests {
             path: "/v1/still?sig=fake".into(),
             object_id: Some("synthetic".into()),
         };
-        let stub = file.stub(&[1; 32], 64, &[2; 32], &[3; 32], "/v1/f", None, Some(&still));
+        let stub = file.stub(&[1; 32], 64, &[2; 32], &[3; 32], "/v1/f", None, Some(&still), &[]);
         let payload = &stub.transport_payload;
         assert!(has_poster(payload));
         let d = poster(payload).unwrap();
@@ -1372,7 +1351,7 @@ mod tests {
         assert!(!has_poster(&stub_of(&file, &[1; 32], &[2; 32], "/v1/f", None).transport_payload));
         assert!(!has_poster(b""));
         let odd = Poster { path: "https://example.org/x".into(), ..still };
-        assert!(!has_poster(&file.stub(&[1; 32], 64, &[2; 32], &[3; 32], "/v1/f", None, Some(&odd)).transport_payload));
+        assert!(!has_poster(&file.stub(&[1; 32], 64, &[2; 32], &[3; 32], "/v1/f", None, Some(&odd), &[]).transport_payload));
         let url = upload_url(POSTER_TYPE, &[0xff; 32], &[1; 32], "a").unwrap();
         assert!(url.path().starts_with("/wa-msgr/mms/preview/"));
     }

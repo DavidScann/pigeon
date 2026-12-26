@@ -113,6 +113,21 @@ impl Shared {
     }
 }
 
+impl Shared {
+    /// A piece of a video that plays while it comes, as [`messenger_e2ee::media::video_piece`] has it. `None`
+    /// also for one that can only be had whole. The message is looked at again each time, like one opened whole.
+    pub(crate) fn video_piece(&self, thread: &str, id: &str, token: i64, index: u32) -> Option<Zeroizing<Vec<u8>>> {
+        let kind = self.attachment_kind(thread, id)?;
+        if !kind.1 {
+            return self.plain_checked(thread, id, kind.0, Some(token), |url| messenger_e2ee::media::video_piece(url, index)).map(Zeroizing::new);
+        }
+        if token != 0 || !self.descriptor(id)?.read().ok()?.is_some_and(|file| messenger_e2ee::media::streams(&file)) {
+            return None;
+        }
+        self.fetch_sealed(thread.to_owned(), id.to_owned(), false, |host, _, payload| host.video_piece(payload, index).map(Zeroizing::new), |_| None)
+    }
+}
+
 /// A file read from its start without moving its offset, which Java's copy of the descriptor shares.
 #[cfg(unix)]
 struct FromStart {
@@ -313,6 +328,24 @@ mod jni_boundary {
                     Some(path.into_raw())
                 }
             }
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeMedia_videoPieceNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, id: JString<'_>, token: jlong,
+        index: jint,
+    ) -> jbyteArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = crate::web_connector::session(handle as u64)?;
+            let thread = crate::inbox_jni::identifier(&mut env, &thread).ok()?;
+            let id = crate::inbox_jni::identifier(&mut env, &id).ok()?;
+            let piece = shared.video_piece(&thread, &id, token, u32::try_from(index).ok()?)?;
+            crate::web_connector::session(handle as u64)?;
+            Some(env.byte_array_from_slice(&piece).ok()?.into_raw())
         }))
         .ok()
         .flatten()

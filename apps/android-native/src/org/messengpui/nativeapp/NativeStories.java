@@ -42,7 +42,7 @@ final class NativeStories {
     /** Where the best parts of the listed songs start, a song a line: number, then milliseconds, the best first. */
     static native String[] highlightsNative(long handle, String search);
     static native byte[] coverNative(long handle, String song);
-    /** A piece of a listed song, or of the song of a listed note, as {@link SongPieces.Source} has it. */
+    /** A piece of a listed song, of the song of a listed note or of the video of a listed story, as {@link MediaPieces.Source} has it. */
     static native byte[] pieceNative(long handle, String id, boolean song, int index);
     /** Uploads a photo and puts it in the account's story. */
     static native int newPhotoNative(long handle, byte[] jpeg);

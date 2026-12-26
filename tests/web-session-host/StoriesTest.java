@@ -184,7 +184,7 @@ public final class StoriesTest {
     }
 
     private static byte[] piece(int index, int length) {
-        int from = index * SongPieces.PIECE, size = Math.min(SongPieces.PIECE, length - from);
+        int from = index * MediaPieces.PIECE, size = Math.min(MediaPieces.PIECE, length - from);
         byte[] out = new byte[size + 4];
         java.nio.ByteBuffer.wrap(out).putInt(length);
         for (int i = 0; i < size; i++) out[i + 4] = (byte) ((from + i) * 31 >> 3);
@@ -192,10 +192,10 @@ public final class StoriesTest {
     }
 
     private static void pieces() throws Exception {
-        int length = SongPieces.PIECE * 20 + 100;
+        int length = MediaPieces.PIECE * 20 + 100;
         List<Integer> asked = Collections.synchronizedList(new java.util.ArrayList<>());
         java.util.concurrent.atomic.AtomicInteger refusals = new java.util.concurrent.atomic.AtomicInteger(1);
-        SongPieces song = new SongPieces(index -> {
+        MediaPieces song = new MediaPieces(index -> {
             asked.add(index);
             if (index == 19 && refusals.getAndDecrement() > 0) return null;
             return index == 9 ? null : piece(index, length);
@@ -205,20 +205,20 @@ public final class StoriesTest {
         check(Boolean.TRUE.equals(opened.poll(5, java.util.concurrent.TimeUnit.SECONDS)) && song.length() == length, "the first piece tells the length");
         check(asked.equals(Collections.singletonList(0)), "and nothing else is asked for");
         byte[] into = new byte[50];
-        int at = SongPieces.PIECE * 13 - 20;
+        int at = MediaPieces.PIECE * 13 - 20;
         check(song.readAt(at, into, 0, 50) == 50, "a read across two pieces is whole");
         boolean same = true;
         for (int i = 0; i < 50; i++) same &= into[i] == (byte) ((at + i) * 31 >> 3);
         check(same && !asked.contains(5) && !asked.contains(11), "it is the right place, and what was jumped over is not asked for");
         check(song.readAt(length - 10, into, 0, 50) == 10 && song.readAt(length, into, 0, 50) == -1, "it ends where it ends");
-        check(song.readAt(SongPieces.PIECE * 19, into, 0, 1) == 1 && !song.broken(), "a refusal is tried again");
+        check(song.readAt(MediaPieces.PIECE * 19, into, 0, 1) == 1 && !song.broken(), "a refusal is tried again");
         check(Collections.frequency(asked, 12) == 1 && Collections.frequency(asked, 13) == 1, "no piece twice");
-        check(song.readAt(SongPieces.PIECE * 9, into, 0, 1) == -1 && song.broken(), "one that cannot be had is said");
+        check(song.readAt(MediaPieces.PIECE * 9, into, 0, 1) == -1 && song.broken(), "one that cannot be had is said");
         song.close();
         check(song.readAt(0, into, 0, 1) == -1, "nothing after it was closed");
 
         java.util.concurrent.CountDownLatch never = new java.util.concurrent.CountDownLatch(1);
-        SongPieces stuck = new SongPieces(index -> {
+        MediaPieces stuck = new MediaPieces(index -> {
             try { never.await(); } catch (InterruptedException stopped) { /* Closed. */ }
             return null;
         });

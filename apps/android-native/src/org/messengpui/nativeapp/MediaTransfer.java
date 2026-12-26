@@ -46,6 +46,9 @@ final class MediaTransfer {
         if (transfer != 0) calls.cancel(transfer);
     }
 
+    /** Whether it may take a file of any size. */
+    boolean whole() { return !smallOnly; }
+
     synchronized boolean cancelled() { return cancelled; }
 
     /** Bytes done and in all, or null while nothing runs. */
