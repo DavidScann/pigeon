@@ -259,7 +259,7 @@ public final class MainActivity extends Activity {
     private void submitLogin() {
         if(!loginResumed || demo || !"login".equals(authRoute))return;
         hideAuthKeyboard();
-        // The status screen signs in first when no session is saved, then connects read-only.
+        // The status screen signs in first when no session is saved, then connects.
         startActivity(new android.content.Intent(this, WebSessionStatusActivity.class));
     }
     private void hideAuthKeyboard() {

@@ -6,8 +6,6 @@ public final class NativeCore {
     private NativeCore() { }
     public static native String dispatch(String snapshot, String action);
 
-    /** Blocking login transport: call only on the login worker. Result contains no session authority. */
-
     /** Opaque process-local session; its contents remain owned by Rust. */
     public static native String openSession(String snapshot);
     public static native String searchSession(long handle, long generation, String query);
