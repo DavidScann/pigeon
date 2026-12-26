@@ -8,6 +8,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.widget.AbsListView;
 import android.widget.FrameLayout;
@@ -20,7 +21,7 @@ import java.util.List;
 
 /**
  * One line of a grid of pictures, as one row of the chat: up to three square tiles, each its own message with
- * its own tap, long press, swipe to reply, reactions, mark and words for TalkBack. The lines of one bubble sit
+ * its own tap, long press, reactions, mark and words for TalkBack. The lines of one bubble sit
  * close together and only its outer ends are rounded. An implementation choice.
  */
 final class PhotoGridRow {
@@ -286,8 +287,8 @@ final class PhotoGridRow {
     }
 
     /**
-     * The tiles side by side. A short, distinctly horizontal drag on one of them replies to that message, as a
-     * drag on a bubble does; everything else is Android's own.
+     * The tiles side by side. A short, distinctly horizontal drag on one of them replies to that message and
+     * moves the whole bubble, as in Messenger; everything else is Android's own.
      */
     private final class Strip extends LinearLayout {
         private Tile target;
@@ -302,9 +303,17 @@ final class PhotoGridRow {
         }
 
         private void slide(float offset) {
-            // A tile on its way out is not cut at the strip's edge.
-            setClipToOutline(offset == 0);
-            target.frame.setTranslationX(offset);
+            setTranslationX(offset);
+            // The other lines of the bubble are rows of their own around this one.
+            if (!(container.getParent() instanceof ViewGroup)) return;
+            ViewGroup list = (ViewGroup) container.getParent();
+            int at = list.indexOfChild(container);
+            PhotoGridRow row = PhotoGridRow.this;
+            for (int i = at - 1; i >= 0 && !row.roundTop && (row = of(list.getChildAt(i))) != null; i--)
+                row.strip.setTranslationX(offset);
+            row = PhotoGridRow.this;
+            for (int i = at + 1; i < list.getChildCount() && !row.roundBottom && (row = of(list.getChildAt(i))) != null; i++)
+                row.strip.setTranslationX(offset);
         }
 
         @Override public boolean dispatchTouchEvent(MotionEvent event) {
@@ -340,6 +349,11 @@ final class PhotoGridRow {
                 default: return super.dispatchTouchEvent(event);
             }
         }
+    }
+
+    /** The row this view is, or null when it is none of pictures. */
+    private static PhotoGridRow of(View view) {
+        return view.getTag() instanceof PhotoGridRow ? (PhotoGridRow) view.getTag() : null;
     }
 
     private final Context context;
@@ -410,6 +424,7 @@ final class PhotoGridRow {
      */
     void bind(PhotoRuns.Line line, List<NativeInbox.Message> shown, List<NativeInbox.Message> hidden, Info info) {
         strip.reset();
+        strip.setTranslationX(0);
         own = info.own;
         roundTop = line.top;
         roundBottom = line.bottom;

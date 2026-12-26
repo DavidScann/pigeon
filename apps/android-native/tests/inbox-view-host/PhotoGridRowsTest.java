@@ -36,6 +36,7 @@ public final class PhotoGridRowsTest {
         eachTileCarriesItsOwn();
         aSparedNetworkWaitsForATap();
         swipingATileRepliesToIt();
+        aSwipeMovesTheWholeBubble();
         aRecycledRowForgets();
         cost();
         sample();
@@ -449,11 +450,36 @@ public final class PhotoGridRowsTest {
                                         "to the picture dragged: " + chat.session.sent);
                             }
                             if (toReply) android.animation.ValueAnimator.lastForTest.advanceForTest(1);
-                            check(row.strip.getChildAt(target - 1).getTranslationX() == 0, "which goes back");
+                            check(row.strip.getTranslationX() == 0, "which goes back");
                         }
                     }
                 }
             }
+        }
+    }
+
+    /** Five pictures are two lines, a row each, and a sixth of somebody else stands under them. */
+    private static void aSwipeMovesTheWholeBubble() {
+        List<NativeInbox.Message> rows = chat(PhotoGridTest.run("p", "peer", 5, 1_000_000));
+        try (Chat chat = new Chat(PhotoGridTest.page(null, rows))) {
+            ViewGroup first = (ViewGroup) tile(chat, "p1").getParent(), second = (ViewGroup) tile(chat, "p5").getParent();
+            check(first != second, "two lines");
+            android.widget.LinearLayout list = new android.widget.LinearLayout(new android.content.Context());
+            for (ViewGroup strip : new ViewGroup[] {first, second}) {
+                View line = (View) strip.getParent();
+                if (line.getParent() instanceof ViewGroup) ((ViewGroup) line.getParent()).removeView(line);
+                list.addView(line);
+            }
+            View other = new View(new android.content.Context());
+            list.addView(other);
+            for (int i = 0; i < second.getChildCount(); i++) second.getChildAt(i).layout(i * 80, 0, i * 80 + 78, 78);
+            second.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 40, 40, 0, 1));
+            second.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 90, 40, 40, 1));
+            check(second.getTranslationX() == 50 && first.getTranslationX() == 50, "both lines move: " + first.getTranslationX());
+            check(other.getTranslationX() == 0 && second.getChildAt(0).getTranslationX() == 0, "nothing else does");
+            second.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_CANCEL, 90, 40, 80, 1));
+            android.animation.ValueAnimator.lastForTest.advanceForTest(1);
+            check(second.getTranslationX() == 0 && first.getTranslationX() == 0, "and both go back");
         }
     }
 

@@ -77,7 +77,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Older history from the server | **partly**: plain chats page; encrypted chats page from the secure storage once restored with the PIN, seen live | `NativeInboxView.java:465`, `web_connector/restore.rs` | owner, live |
 | Time stamps between messages and on tap | **yes** | `NativeInboxAdapter.java:43` | — |
 | Jump to latest button | **yes** | `LatestButton.java:20` | — |
-| Swipe a message to reply | **yes**: starts anywhere in the row, allows a slant, vibrates at the reply point | `ReplySwipe.java` | live |
+| Swipe a message to reply | **yes**: starts anywhere in the row, allows a slant, vibrates at the reply point; in photos shown together all of them move, and the one under the finger is answered | `ReplySwipe.java` | live |
 | Tap a quote to jump to the original | **yes** | `NativeInboxAdapter.java:293` | — |
 | Sending, sent, delivered and seen marks | **yes**: delivery never observed live | `StateMark.java:14` | live |
 | Who has seen a group message | **yes** | ref “Seen by %s”, `NativeInbox.java:175` | live |
