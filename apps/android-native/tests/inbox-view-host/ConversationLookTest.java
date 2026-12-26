@@ -40,6 +40,14 @@ public final class ConversationLookTest {
         final Map<TextView, String> waiting = new WeakHashMap<>();
         final Map<String, Drawable> pictures = new HashMap<>();
         final List<NativeInbox.Message> reactors = new ArrayList<>();
+        /** The originals asked for as small pictures, by the view that shows them. */
+        final List<String> quoted = new ArrayList<>();
+
+        @Override public boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx, long stamp) {
+            if (!(view instanceof QuotedPicture)) return false;
+            quoted.add(row.threadId + "/" + row.id + "/" + row.kind + "/" + maxWidthPx);
+            return true;
+        }
 
         @Override public void avatar(TextView view, String key) {
             if (key == null) {
@@ -238,6 +246,19 @@ public final class ConversationLookTest {
         }
         Chat empty = new Chat(answer("ada", "Ada", to("bo", "Bo", "")));
         check("Attachment".contentEquals(quote(empty.row(0)).getText()), "an original without words");
+
+        // A picture shows itself instead of being named, and is named after all where it cannot be had.
+        Chat pictured = new Chat(answer(OWNER, null, to("bo", "Bo", NativeInbox.Message.placeholder(NativeInbox.KIND_IMAGE) + "\nlook")));
+        LinearLayout small = pictured.row(0);
+        check(small.getChildAt(3) instanceof QuotedPicture && quote(small).getVisibility() == View.GONE
+                && small.getChildAt(3).getVisibility() == View.VISIBLE, "the photo that was answered");
+        check(pictured.look.quoted.equals(Arrays.asList(GROUP + "/target/" + NativeInbox.KIND_IMAGE + "/120")), "that photo: " + pictured.look.quoted);
+        check(small.getChildAt(3).performClick() && pictured.opened.size() == 1, "it leads to the original");
+        ((QuotedPicture) small.getChildAt(3)).unavailable();
+        check(quote(small).getVisibility() == View.VISIBLE && small.getChildAt(3).getVisibility() == View.GONE, "its name without it");
+        check(QuotedPicture.original(to("bo", "Bo", "Photo"), null, GROUP) == null
+                && QuotedPicture.original(new Reply("", "bo", NativeInbox.Message.placeholder(NativeInbox.KIND_IMAGE), "Bo"), null, GROUP) == null,
+                "words, and an original that is not here, have no picture");
 
         // The server's copy of an original that is not saved here can be read, but leads nowhere.
         Chat copy = new Chat(answer("ada", "Ada", new Reply("", "bo", "first", "Bo")));

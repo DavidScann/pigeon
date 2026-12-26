@@ -149,7 +149,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | React with any emoji and take it back | **yes** | `MessageOverlay.java:205` | live |
 | Double tap to react † | **yes** | `DoubleTap.java` | live |
 | See who reacted | **yes**: from saved data | `ReactionSheet.java:73` | — |
-| Reply with a quote | **yes** | `MessageActions.java:16` | live |
+| Reply with a quote | **yes**: a photo, video or sticker that is answered shows itself, small, behind the reply and beside the line over the box; where it cannot be loaded it is named | `MessageActions.java`, `QuotedPicture.java` | live |
 | Copy text | **yes** | `MessageActions.java:16` | — |
 | Forward to several chats | **yes**: one Send per chat | `ForwardSheet.java:50` | live |
 | Reply with a photo, video, file, voice message, GIF, sticker or place | **yes** | `NativeSendBar.java` `answered`, `encode_media_reply` | photo in an encrypted chat live, the rest offline only |

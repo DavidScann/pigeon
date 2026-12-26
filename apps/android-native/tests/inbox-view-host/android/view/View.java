@@ -16,6 +16,9 @@ public class View implements Drawable.Callback {
     public int getLayoutDirection() { return direction; }
     public void setTranslationX(float x) { translationX = x; }
     public float getTranslationX() { return translationX; }
+    private float alpha = 1;
+    public void setAlpha(float value) { alpha = value; }
+    public float getAlpha() { return alpha; }
     private float translationY;
     public void setTranslationY(float y) { translationY = y; }
     public float getTranslationY() { return translationY; }

@@ -487,8 +487,8 @@ final class ChatMedia {
             if (cached == null) view.setImageDrawable(new PictureMark(palette.muted));
             else view.setImageBitmap(cached.bitmap);
         }
-        if (!sparing && (cached != null || !plainSticker(row, token))) offer(view, row, key, handle, token, full);
-        if (held && full == null && loadsFull(row.kind)) view.setForeground(new LoadMark());
+        if (!sparing && !(view instanceof QuotedPicture) && (cached != null || !plainSticker(row, token))) offer(view, row, key, handle, token, full);
+        if (held && full == null && loadsFull(row.kind) && !(view instanceof QuotedPicture)) view.setForeground(new LoadMark());
         if (full == null && handle != 0 && retryAllowed(failedAt.get(key), now)
                 && DataSaver.starts(cached != null, token == 0, loadsFull(row.kind), held)
                 && loadingPreviews.add(key)) {
@@ -804,10 +804,10 @@ final class ChatMedia {
                     view.setImageBitmap(bitmap);
                     if (!(view instanceof Tile)) {
                         style(view, row, sized, dp(PHOTO_WIDTH_DP));
-                        if (!full && loadsFull(row.kind) && held(row)) view.setForeground(new LoadMark());
+                        if (!full && loadsFull(row.kind) && held(row) && !(view instanceof QuotedPicture)) view.setForeground(new LoadMark());
                     }
                 }
-                if ((moves || !full && plainSticker(row, tokenOf(key))) && !(view instanceof Tile) && !saver.sparing()) {
+                if ((moves || !full && plainSticker(row, tokenOf(key))) && !(view instanceof Tile) && !(view instanceof QuotedPicture) && !saver.sparing()) {
                     offer(view, row, key, source.session(), tokenOf(key), full ? sized : null);
                     motion.place();
                 }
@@ -843,6 +843,10 @@ final class ChatMedia {
         int screen = activity.getResources().getDisplayMetrics().widthPixels;
         int maxWidth = sticker ? dp(STICKER_DP) : Math.max(dp(MIN_SIDE_DP), Math.min(Math.min(maxWidthPx, dp(PHOTO_WIDTH_DP)), screen * 7 / 10));
         int maxHeight = sticker ? dp(STICKER_DP) : dp(PHOTO_HEIGHT_DP);
+        if (view instanceof QuotedPicture) {
+            maxWidth = Math.min(maxWidth, dp(QuotedPicture.WIDTH_DP));
+            maxHeight = Math.min(maxHeight, dp(QuotedPicture.HEIGHT_DP));
+        }
         int[] size = ScreenParts.box(known == null ? 0 : known.width, known == null ? 0 : known.height, maxWidth, maxHeight,
                 dp(MIN_SIDE_DP), defaultSize(kind));
         ViewGroup.LayoutParams params = view.getLayoutParams();

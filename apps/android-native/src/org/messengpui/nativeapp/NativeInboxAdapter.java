@@ -814,7 +814,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         NativeInbox.Message bound = held.container.bound;
         if (held.container != row || bound == null || !bound.id.equals(id)) return null;
         List<View> parts = new ArrayList<>();
-        for (View part : new View[] {held.quote, held.preview, held.voice, held.body, held.card, held.readable,
+        for (View part : new View[] {held.quote, held.quoted, held.preview, held.voice, held.body, held.card, held.readable,
                 held.reactions}) {
             if (part != null && part.getVisibility() == View.VISIBLE) parts.add(part);
         }
@@ -823,9 +823,10 @@ final class NativeInboxAdapter extends BaseAdapter {
 
     /** The callback belongs to the current binding only. A failed worker
      * must check the view tag before invoking it. */
-    static final class PreviewImage extends ImageView {
+    static class PreviewImage extends ImageView {
         private Runnable fallback;
         PreviewImage(Context context) { super(context); }
+        final void otherwise(Runnable show) { fallback = show; }
         void unavailable() {
             Runnable show = fallback;
             fallback = null;
@@ -901,6 +902,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             /** The whole message moves: what it quotes and the reactions on it stay with the bubble. */
             private void slide(float offset) {
                 quote.setTranslationX(offset);
+                if (quoted != null) quoted.setTranslationX(offset);
                 body.setTranslationX(offset);
                 preview.setTranslationX(offset);
                 slid = offset;
@@ -924,6 +926,8 @@ final class NativeInboxAdapter extends BaseAdapter {
                 return isClickable() ? "android.widget.Button" : super.getAccessibilityClassName();
             }
         };
+        /** In place of the quote where the original is a picture. */
+        private QuotedPicture quoted;
         /** The sender's picture, or their initial on a color. Decorative: the name is read with the message. */
         final TextView avatar = new TextView(context);
         final GradientDrawable circle = new GradientDrawable();
@@ -1005,10 +1009,10 @@ final class NativeInboxAdapter extends BaseAdapter {
             identity.setEllipsize(TextUtils.TruncateAt.END);
             container.addView(identity, new LinearLayout.LayoutParams(-1, -2));
             container.setClipToPadding(false);
-            GradientDrawable quoted = new GradientDrawable();
-            quoted.setColor(palette.quote);
-            quoted.setCornerRadius(dp(18));
-            quote.setBackground(quoted);
+            GradientDrawable paper = new GradientDrawable();
+            paper.setColor(palette.quote);
+            paper.setCornerRadius(dp(18));
+            quote.setBackground(paper);
             quote.setTextSize(14);
             quote.setTextColor(palette.muted);
             quote.setMaxWidth(dp(300));
@@ -1154,7 +1158,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             Reply reference = message.reply;
             String answered = reference == null ? null : replyLine(message, reference, own, author);
             // The line that says who answered whom already names the sender.
-            String found = selected ? (quoted ? "Original · " : "Match · ") + author : "";
+            String found = selected ? (NativeInboxAdapter.this.quoted ? "Original · " : "Match · ") + author : "";
             String sent = message.forwarded && !message.unsent ? forwardLine(message, author) : null;
             String heading = answered != null ? (found.isEmpty() ? "" : found + "\n") + (message.kind == NativeInbox.KIND_BUMPED ? "" : "↪ ") + answered
                     : sent != null ? (found.isEmpty() ? "" : found + "\n") + sent
@@ -1165,7 +1169,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             edited.setTextColor(onGround(palette.subtle));
             seen.setTextColor(onGround(palette.muted));
             dressQuote(quote);
-            bindQuote(message, reference, (found.isEmpty() ? "" : found + ". ") + answered);
+            boolean brought = reference != null && message.kind == NativeInbox.KIND_BUMPED && fromOwner != null;
+            bindQuote(message, reference, brought, (found.isEmpty() ? "" : found + ". ") + answered);
             // Received messages of the signed-in chat keep room for the sender's picture.
             boolean theirs = fromOwner != null && !own;
             int side = theirs ? dp(16) + dp(GUTTER_DP) : dp(16);
@@ -1176,7 +1181,6 @@ final class NativeInboxAdapter extends BaseAdapter {
             bindPicture(message, theirs && (next == null || next.event() || startsRun(next, message)));
             // A bump is the message it brings up, once more, as in Messenger. One that is not among the rows here
             // is told by its words.
-            boolean brought = reference != null && message.kind == NativeInbox.KIND_BUMPED && fromOwner != null;
             NativeInbox.Message original = brought ? among(reference.id) : null;
             NativeInbox.Message said = original == null || original.unsent ? message : original;
             if (brought) quote.setVisibility(View.GONE);
@@ -1508,7 +1512,7 @@ final class NativeInboxAdapter extends BaseAdapter {
          * The quoted text, which opens the original. A missing or unsent original has none, since the store
          * gives no reply for it. {@code line} is what the heading above says.
          */
-        private void bindQuote(NativeInbox.Message message, Reply reference, String line) {
+        private void bindQuote(NativeInbox.Message message, Reply reference, boolean brought, String line) {
             String excerpt = excerpt(reference);
             quote.setVisibility(reference == null ? View.GONE : View.VISIBLE);
             quote.setText(excerpt);
@@ -1525,13 +1529,18 @@ final class NativeInboxAdapter extends BaseAdapter {
                 actions.accept(message);
                 return true;
             };
-            quote.setOnClickListener(show);
-            quote.setOnLongClickListener(hold);
-            quote.setLongClickable(canOpen);
-            quote.setClickable(canOpen);
-            quote.setFocusable(canOpen);
-            quote.setContentDescription(reference == null ? null
-                    : (canOpen ? "Open original message. " : "Reply. ") + line + ". " + excerpt);
+            quoted = QuotedPicture.show(quoted, container, quote, features, fromOwner == null || brought ? null
+                    : QuotedPicture.original(reference, reference == null ? null : among(reference.id), message.threadId));
+            for (View part : new View[] {quote, quoted}) {
+                if (part == null) continue;
+                part.setOnClickListener(show);
+                part.setOnLongClickListener(hold);
+                part.setLongClickable(canOpen);
+                part.setClickable(canOpen);
+                part.setFocusable(canOpen);
+                part.setContentDescription(reference == null ? null
+                        : (canOpen ? "Open original message. " : "Reply. ") + line + ". " + excerpt);
+            }
             // The heading is a second place to tap. TalkBack reads it with the quote instead.
             identity.setOnClickListener(show);
             identity.setOnLongClickListener(hold);
@@ -1732,6 +1741,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         final TextView under = new TextView(context) {
             @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
         };
+        private QuotedPicture quoted;
         private NativeSendFlow.Waiting shown;
         private final Runnable tell = this::tell;
         final StateMark mark = new StateMark(context);
@@ -1815,6 +1825,9 @@ final class NativeInboxAdapter extends BaseAdapter {
                     + (mine(answered) ? "yourself" : name.isEmpty() ? "a message" : name));
             String excerpt = answered == null ? "" : Reply.from(answered).excerpt.replace('\n', ' ');
             quote.setText(answered != null && excerpt.isEmpty() ? "Attachment" : excerpt);
+            quoted = QuotedPicture.show(quoted, container, quote, features, answered == null ? null
+                    : QuotedPicture.original(Reply.from(answered), answered, answered.threadId));
+            if (quoted != null) quoted.setContentDescription(quote.getText());
             String said = said(row);
             boolean big = row.thing == null && EmojiText.isBig(said);
             bubble.setColor(big ? 0 : accent);

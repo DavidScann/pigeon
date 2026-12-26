@@ -43,7 +43,7 @@ def main():
         "EmojiCatalog", "EmojiSearch", "EmojiGlyphs", "EmojiGrid", "PanelKey", "HeldKey",
         "VoiceBubble", "VoicePlayer", "VoiceRows", "MediaFacts", "TypingDots","ChatMotion",
         "ScreenParts", "PinnedList", "ViewerAnswer", "ReactionSheet", "SettingsRows", "RestoreHistory", "RestoreView", "SettingsList", "DarkMode", "LogOutQuestion", "ActiveStatus", "ActiveStatusQuestion", "MessengerSyncState",
-        "ChatDetails", "CompareKeys", "ExpiryRules", "PersonPage", "DoubleTap", "PullRefresh", "RecentPanel", "SwipeRow", "DataSaver", "PhotoRuns", "PhotoGridRow", "ReplySwipe", "Presence", "PresenceDot", "AgoBadge", "MuteSign", "ReachSign", "ChatStart", "ActiveRow", "ListStage", "Stories", "StoryRow", "TabRules", "MainTabs", "PigeonView", "PigeonName",
+        "ChatDetails", "CompareKeys", "ExpiryRules", "PersonPage", "DoubleTap", "PullRefresh", "RecentPanel", "SwipeRow", "DataSaver", "PhotoRuns", "QuotedPicture", "PhotoGridRow", "ReplySwipe", "Presence", "PresenceDot", "AgoBadge", "MuteSign", "ReachSign", "ChatStart", "ActiveRow", "ListStage", "Stories", "StoryRow", "TabRules", "MainTabs", "PigeonView", "PigeonName",
     )]
     sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
     android = Path(sdk or Path.home() / "Android/Sdk").resolve() / "platforms/android-35/android.jar"

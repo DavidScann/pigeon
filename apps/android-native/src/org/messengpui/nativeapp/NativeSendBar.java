@@ -20,6 +20,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.ArrayList;
@@ -115,6 +116,8 @@ final class NativeSendBar {
     private Runnable sent;
     private final LinearLayout contextRow;
     private final TextView contextText, cancelContext;
+    /** What is answered where that is a picture, beside the line that says so. */
+    private QuotedTile contextPicture;
     /** The card of a link in the box, or null without a host. */
     private final LinkDraftRow linkRow;
     /** Names inserted into the box. Kept aside while an edit borrows it. */
@@ -871,6 +874,34 @@ final class NativeSendBar {
         return true;
     }
 
+    private static final class QuotedTile extends ImageView implements PhotoRuns.Cell {
+        QuotedTile(Context context) { super(context); }
+    }
+
+    private void pictureReply() {
+        NativeInbox.Message original = editing() || features == null ? null : QuotedPicture.original(quote, null, thread);
+        if (original == null && contextPicture == null) return;
+        if (contextPicture == null) {
+            contextPicture = new QuotedTile(context);
+            contextPicture.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            contextPicture.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            GradientDrawable round = new GradientDrawable();
+            round.setCornerRadius(dp(8));
+            round.setColor(palette.divider);
+            contextPicture.setBackground(round);
+            contextPicture.setClipToOutline(true);
+            LinearLayout.LayoutParams first = new LinearLayout.LayoutParams(dp(40), dp(40));
+            first.setMarginEnd(dp(12));
+            contextRow.addView(contextPicture, 0, first);
+        }
+        boolean shown = original != null && features.preview(contextPicture, original, dp(40), features.mediaStamp(original));
+        if (!shown) {
+            contextPicture.setTag(null);
+            contextPicture.setImageDrawable(null);
+        }
+        contextPicture.setVisibility(shown ? View.VISIBLE : View.GONE);
+    }
+
     void namesAuthors(java.util.function.Function<NativeInboxCompose.Reply, String> author) { this.author = author; }
 
     /** Writes the line over the box again, as once the open messages are read and can name someone. */
@@ -896,6 +927,7 @@ final class NativeSendBar {
     private void updateMode() {
         boolean active = editing() || quote != null;
         nameReply();
+        pictureReply();
         cancelContext.setContentDescription(editing() ? "Cancel edit message" : "Cancel reply");
         if (active && contextRow.getVisibility() != View.VISIBLE && features != null) features.appear(contextRow);
         contextRow.setVisibility(active ? View.VISIBLE : View.GONE);
