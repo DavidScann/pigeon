@@ -549,6 +549,9 @@ public final class VideoMakerTest {
         root = java.nio.file.Files.createTempDirectory("video-test").toFile();
         files = MediaFiles.in(root);
         try {
+            // They mostly wait, and count for their own thread alone, so they run beside the rest.
+            Memory[] memory = {new Memory("audio/mp4a-latm"), new Memory("audio/opus")};
+            for (Memory one : memory) one.start();
             converted();
             repacked();
             silentVideo();
@@ -563,7 +566,7 @@ public final class VideoMakerTest {
             crawls();
             oneAtATime();
             room();
-            memory();
+            for (Memory one : memory) one.told();
         } finally {
             String[] left = files.directory.list();
             if (left != null) for (String name : left) new File(files.directory, name).delete();
@@ -923,12 +926,22 @@ public final class VideoMakerTest {
     }
 
     /** What is allocated on the working thread does not grow with the length. */
-    private static void memory() throws Exception {
-        com.sun.management.ThreadMXBean threads =
-                (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
-        long[] used = new long[2];
-        int[] seconds = {20, 600};
-        for (String sound : new String[] {"audio/mp4a-latm", "audio/opus"}) {
+    private static final class Memory extends Thread {
+        private final String sound;
+        private final long[] used = new long[2];
+        private final int[] seconds = {20, 600};
+        private Throwable failed;
+
+        Memory(String sound) { this.sound = sound; }
+
+        @Override public void run() {
+            try { measure(); }
+            catch (Exception | Error broken) { failed = broken; }
+        }
+
+        private void measure() throws Exception {
+            com.sun.management.ThreadMXBean threads =
+                    (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
             // Once before, so that loading classes is not counted.
             for (int i = -1; i < 2; i++) {
                 Fake codecs = new Fake();
@@ -945,10 +958,15 @@ public final class VideoMakerTest {
                 out.delete();
                 if (i >= 0) used[i] = bytes;
             }
+        }
+
+        void told() throws Exception {
+            join();
+            if (failed != null) throw new AssertionError("memory of " + sound, failed);
             System.out.println("PEAK java convert " + sound + ": " + seconds[0] + " s " + used[0] + " bytes, "
                     + seconds[1] + " s " + used[1] + " bytes allocated");
             // Thirty times the frames; a few bytes for each would be far over this.
-            check(used[1] < used[0] + 100_000, "no allocation for a frame: " + used[0] + " " + used[1]);
+            check(used[0] > 0 && used[1] < used[0] + 100_000, "no allocation for a frame: " + used[0] + " " + used[1]);
         }
     }
 }
