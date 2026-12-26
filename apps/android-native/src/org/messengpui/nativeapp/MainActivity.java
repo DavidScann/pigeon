@@ -216,7 +216,7 @@ public final class MainActivity extends Activity {
     }
     /** One way in: Meta's own page asks for the account, and has its own ways to recover or create one. */
     private void linkSource(TextView note) {
-        android.text.SpannableStringBuilder words = new android.text.SpannableStringBuilder(note.getText()).append(' ');
+        android.text.SpannableStringBuilder words = new android.text.SpannableStringBuilder(note.getText()).append('\n');
         int start = words.length();
         words.append("Here’s the source code.");
         words.setSpan(new android.text.style.URLSpan(SOURCE_CODE), start, words.length(), 0);
