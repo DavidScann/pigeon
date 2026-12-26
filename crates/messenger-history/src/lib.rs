@@ -7,7 +7,7 @@
 //! public clients, mautrix/meta above all (see `copies.rs` and `enrol.rs`). Field
 //! numbers of `BackupMessage` are interoperability facts from whatsmeow's
 //! `WAArmadilloBackupMessage.proto` and `WAArmadilloBackupCommon.proto` (MPL-2.0); the files
-//! are not copied. **None of this has been checked against the real service.**
+//! are not copied. Joining with a PIN and reading older pages have worked on a real account.
 //!
 //! Everything taken from the server is treated as hostile.
 
