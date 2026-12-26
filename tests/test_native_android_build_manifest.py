@@ -13,6 +13,21 @@ BUILD = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BUILD)
 
 
+class VersionTest(unittest.TestCase):
+    def test_only_a_clean_tagged_checkout_is_a_release(self):
+        name = BUILD.version_name
+        self.assertEqual("0.1.0", name("0.1.0", ["ios-1", "v0.1.0"], "abcd1234", False))
+        self.assertEqual("0.1.0+abcd1234", name("0.1.0", [], "abcd1234", False))
+        self.assertEqual("0.1.0+abcd1234", name("0.1.0", ["v0.1.1"], "abcd1234", False))
+        self.assertEqual("0.1.0+abcd1234-edited", name("0.1.0", ["v0.1.0"], "abcd1234", True))
+
+    def test_codes_grow_with_time_and_pass_those_of_the_first_builds(self):
+        december = 1798304400
+        self.assertGreater(int(BUILD.version_code(december)), 4000)
+        self.assertGreater(int(BUILD.version_code(december + 60)), int(BUILD.version_code(december)))
+        self.assertLess(int(BUILD.version_code(december + 100 * 365 * 86400)), 2100000000)
+
+
 class SourceIdentityTest(unittest.TestCase):
     def test_hashes_all_first_party_crates_deterministically(self):
         with tempfile.TemporaryDirectory() as directory:

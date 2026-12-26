@@ -96,11 +96,13 @@ def verify(directory, abi, head, sources, digest):
     require(metadata["apk"]["sha256"] == sha(data) and metadata["apk"]["bytes"] == len(data), "Stale APK manifest")
     sdk = Path(os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME") or Path.home() / "Android/Sdk")
     tools = sdk / "build-tools" / "35.0.0"
-    signed = run(tools / "apksigner", "verify", "--verbose", "--print-certs", apk)
+    signed = run(tools / "apksigner", "verify", "--verbose", apk)
     for scheme in (2, 3):
         require(f"Verified using v{scheme} scheme (APK Signature Scheme v{scheme}): true" in signed,
                 f"Missing v{scheme} signature")
-    certs = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$", signed, re.MULTILINE)
+    # From Android 9 on, which knows about a key that took over from another.
+    shown = run(tools / "apksigner", "verify", "--min-sdk-version", "28", "--print-certs", apk)
+    certs = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$", shown, re.MULTILINE)
     require(len(certs) == 1, "Expected a single signer")
     run(tools / "zipalign", "-c", "-P", "16", "4", apk)
     badging = run(tools / "aapt2", "dump", "badging", apk).splitlines()

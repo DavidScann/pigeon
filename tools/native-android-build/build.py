@@ -7,10 +7,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tomllib
 import zipfile
 
 # What a phone knows the app as. The Java package keeps its old name: Rust's JNI names are made from it.
-PACKAGE = "moe.saltcute.pigeon"
+PACKAGE = RELEASED = "moe.saltcute.pigeon"
+START_OF_2026 = 1767225600
 ROOT = Path(__file__).resolve().parents[2]
 ABIS = {
     "x86_64": ("x86_64-linux-android", "x86_64-linux-android"),
@@ -48,14 +50,36 @@ def source_identity():
     return records, hashlib.sha256(joined.encode()).hexdigest()
 
 
-# Builds made before the project was published counted a longer history. Later ones must come after them.
-VERSION_BASE = 2000
+def git(*args):
+    done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else ""
 
 
-def version_code():
-    """Grows with every commit, so that Android can tell a newer build from an older one."""
-    count = subprocess.run(["git", "rev-list", "--count", "HEAD"], cwd=ROOT, capture_output=True, text=True)
-    return str(VERSION_BASE + (int(count.stdout) if count.returncode == 0 else 0))
+def version_code(committed=None):
+    """Minutes from 2026 to the commit, so that Android can tell a newer build from an older one in any clone."""
+    committed = committed or git("show", "-s", "--format=%ct", "HEAD") or START_OF_2026
+    return str(max(1, (int(committed) - START_OF_2026) // 60))
+
+
+def version_name(release, tags, head, edited):
+    """The bare number for a release alone; Settings shows the rest, so that a phone can say which build it has."""
+    if "v" + release in tags and not edited:
+        return release
+    return release + "+" + head + ("-edited" if edited else "")
+
+
+def signing(folder):
+    """What apksigner is told: the release key where there is one, otherwise a key made for this checkout."""
+    if (folder / "release.p12").is_file():
+        # Android 8 knows no change of keys and still checks the first one.
+        return ["--ks", folder / "first.keystore", "--ks-key-alias", "androiddebugkey", "--ks-pass", f"file:{folder / 'first.password'}",
+                "--next-signer", "--ks", folder / "release.p12", "--ks-key-alias", "pigeon", "--ks-pass", f"file:{folder / 'password'}",
+                "--lineage", folder / "lineage", "--rotation-min-sdk-version", "28"]
+    key = ROOT / ".cache/native-android/debug.keystore"
+    key.parent.mkdir(parents=True, exist_ok=True)
+    if not key.exists():
+        run("keytool", "-genkeypair", "-keystore", key, "-storepass", "android", "-keypass", "android", "-alias", "androiddebugkey", "-dname", "CN=Pigeon development build", "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000")
+    return ["--ks", key, "--ks-key-alias", "androiddebugkey", "--ks-pass", "pass:android", "--key-pass", "pass:android"]
 
 
 def zip_add(archive, source, name):
@@ -126,10 +150,9 @@ def main():
             run(aapt2, "compile", "--dir", resource_dir, "-o", build / "resources")
             resource_args = [str(path) for path in sorted((build / "resources").rglob("*.flat"))]
         base = build / "resources.apk"
-        # Settings shows this, so that a phone can say which build it has.
-        head = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], cwd=ROOT, text=True).strip()
-        edited = subprocess.check_output(["git", "status", "--porcelain", "-uno"], cwd=ROOT, text=True).strip()
-        version = "0.1-" + head + ("-edited" if edited else "")
+        release = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+        version = version_name(release, git("tag", "--points-at", "HEAD").split(), git("rev-parse", "--short=8", "HEAD"),
+                               bool(git("status", "--porcelain", "-uno")))
         run(aapt2, "link", "-I", android_jar, "--manifest", tool(app / "AndroidManifest.xml"), "--min-sdk-version", "26", "--target-sdk-version", "35", "--version-code", version_code(), "--version-name", version, "--replace-version", "--rename-manifest-package", PACKAGE, "--rename-resources-package", PACKAGE, "--java", build / "generated", "-o", base, *resource_args)
         sources = sorted((app / "src").rglob("*.java")) + sorted((build / "generated").rglob("*.java"))
         if not sources:
@@ -147,13 +170,11 @@ def main():
         aligned = build / "aligned.apk"
         run(zipalign, "-P", "16", "-f", "4", unsigned, aligned)
         run(zipalign, "-c", "-P", "16", "4", aligned)
-        # Local development signing identity; never a production signing key.
-        key = ROOT / ".cache/native-android/debug.keystore"
-        key.parent.mkdir(parents=True, exist_ok=True)
-        if not key.exists():
-            run("keytool", "-genkeypair", "-keystore", key, "-storepass", "android", "-keypass", "android", "-alias", "androiddebugkey", "-dname", "CN=Native Android Local Demo,O=messengpui,C=US", "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000")
+        # Only the app itself gets the release key, never a test build under another name.
+        folder = Path(os.environ.get("PIGEON_SIGNING", Path.home() / ".config/pigeon/signing"))
+        signer = signing(folder if PACKAGE == RELEASED else ROOT / "none")
         apk = output / "messenger-native.apk"
-        run(apksigner, "sign", "--ks", key, "--ks-key-alias", "androiddebugkey", "--ks-pass", "pass:android", "--key-pass", "pass:android", "--lib-page-alignment", "16384", "--out", apk, aligned)
+        run(apksigner, "sign", *signer, "--lib-page-alignment", "16384", "--out", apk, aligned)
         run(apksigner, "verify", "--verbose", apk)
         # Signing can change offsets. Check the file a device actually installs.
         run(zipalign, "-c", "-P", "16", "4", apk)
