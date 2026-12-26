@@ -632,7 +632,7 @@ fn a_group_message_names_the_members_who_read_it() {
         store.apply_participants(ME, &[join(ME), join("a"), join("b"), join("c"), join("d"), join("e")]).unwrap();
         let named = |id: &str, name: &str| ContactName { contact_id: id.into(), name: Some(name.into()) };
         store.upsert_contacts(ME, &[named("a", "Ada"), named("b", "Bo"), named("c", "Cy"), named("d", "Di")]).unwrap();
-        add(&mut store, &[message("old", ME, "one", 1000), message("new", ME, "two", 2000), message("theirs", "a", "three", 2500)]);
+        add(&mut store, &[message("old", ME, "one", 1000), message("new", ME, "two", 2000), message("theirs", "a", "three", 900)]);
         let line = |store: &InboxStore, id: &str| store.message_detail(id).unwrap().seen_by;
         let read = |contact: &str, through_ms| GroupRead { thread: THREAD.into(), contact: contact.into(), through_ms };
 
@@ -772,7 +772,7 @@ fn a_plain_delivery_position_covers_what_is_at_or_before_it_and_never_moves_back
         // Before any message is saved, so a position that comes first is not lost.
         assert_eq!(store.note_delivery(ME, &[mark("a", 2000)]).unwrap(), 1);
         add(&mut store, &[message("one", ME, "x", 1000), message("two", ME, "x", 2000), message("three", ME, "x", 2001),
-            message("theirs", "a", "x", 1500)]);
+            message("theirs", "a", "x", 500)]);
         assert_eq!(states(&store, &["one", "two", "three", "theirs"]), ["delivered", "delivered", "-", "-"]);
         let elsewhere = GroupRead { thread: "elsewhere".into(), ..mark("a", 9000) };
         // Backwards, a stranger, ourselves, another chat and no time change nothing.
@@ -806,7 +806,7 @@ fn an_encrypted_delivery_receipt_marks_only_the_messages_it_names() {
         let mut store = db.open();
         let members: &[&str] = if kind == 15 { &["a"] } else { &["a", "b"] };
         chat(&mut store, kind, members);
-        add(&mut store, &[message("one", ME, "x", 1000), message("two", ME, "x", 2000), message("theirs", "a", "x", 1500)]);
+        add(&mut store, &[message("one", ME, "x", 1000), message("two", ME, "x", 2000), message("theirs", "a", "x", 500)]);
         let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
         // A stranger, ourselves, someone else's message and an unknown one.
         assert!(!store.note_delivered(ME, group, "stranger", &ids(&["two"])).unwrap());
@@ -857,6 +857,23 @@ fn one_to_one_seen_stays_on_the_newest_message_they_read() {
         assert_eq!(who(&store, "two").0, ["peer"]);
         assert!(read(&mut store, "three", 3000));
         assert_eq!((who(&store, "two").0.len(), who(&store, "three").0.len()), (0, 1));
+    }
+}
+
+#[test]
+fn whoever_answers_has_read_what_came_before_without_a_receipt() {
+    for kind in [1, 2, 15, 16] {
+        let db = Database::new();
+        let mut store = db.open();
+        chat(&mut store, kind, if kind == 1 || kind == 15 { &["peer"] } else { &["peer", "other"] });
+        add(&mut store, &[message("one", ME, "x", 1000), message("two", ME, "x", 2000), message("answer", "peer", "x", 3000),
+            message("same", ME, "x", 3000), message("three", ME, "x", 4000)]);
+        assert_eq!(states(&store, &["one", "two", "same", "three"]), ["seen", "seen", "-", "-"], "kind {kind}");
+        assert_eq!(who(&store, "two"), (vec!["peer".to_string()], 0));
+        assert_eq!(store.message_detail("two").unwrap().seen_by.is_some(), kind == 2 || kind == 16);
+        // Someone who is not in the chat, as after leaving a group, says nothing.
+        add(&mut store, &[message("gone", "stranger", "x", 5000)]);
+        assert_eq!(states(&store, &["three"]), ["-"]);
     }
 }
 

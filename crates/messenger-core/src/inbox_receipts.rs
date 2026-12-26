@@ -495,14 +495,14 @@ fn readings(conn: &Connection, account: &str, own: &[OwnMessage], seen: bool, gr
     let mut arms = Vec::new();
     if groups {
         arms.push(format!(
-            "SELECT r.thread_id,r.contact_id,r.through_ms AS at,1 AS grouped FROM inbox_group_reads r
+            "SELECT r.thread_id AS thread_id,r.contact_id AS contact_id,r.through_ms AS at,1 AS grouped FROM inbox_group_reads r
              JOIN inbox_threads t ON t.thread_id=r.thread_id
              JOIN inbox_participants p ON p.thread_id=r.thread_id AND p.contact_id=r.contact_id
              WHERE r.thread_id IN ({chats}) AND ((t.kind=16 AND t.encrypted=1) OR (t.kind=2 AND t.encrypted=0))"));
     }
     if seen {
         arms.push(format!(
-            "SELECT r.thread_id,r.seen_by,s.timestamp_ms,0 FROM inbox_read_state r
+            "SELECT r.thread_id AS thread_id,r.seen_by AS contact_id,s.timestamp_ms AS at,0 AS grouped FROM inbox_read_state r
              JOIN inbox_messages s ON s.id=r.seen_id AND s.thread_id=r.thread_id
              JOIN inbox_threads t ON t.thread_id=r.thread_id
              JOIN inbox_participants p ON p.thread_id=r.thread_id AND p.contact_id=r.seen_by
@@ -510,9 +510,14 @@ fn readings(conn: &Connection, account: &str, own: &[OwnMessage], seen: bool, gr
                AND (SELECT count(*) FROM inbox_participants q WHERE q.thread_id=r.thread_id)=2
                AND EXISTS(SELECT 1 FROM inbox_participants me WHERE me.thread_id=r.thread_id AND me.contact_id=?1)"));
     }
-    if arms.is_empty() {
-        return Ok(Vec::new());
-    }
+    // Whoever writes has read what stood above it, as Messenger counts it too. Their receipt may never come.
+    arms.push(format!(
+        "SELECT w.thread_id AS thread_id,w.sender_id AS contact_id,w.at-1 AS at,t.kind IN (2,16) AS grouped FROM
+             (SELECT thread_id,sender_id,max(timestamp_ms) AS at FROM inbox_messages
+              WHERE thread_id IN ({chats}) AND timestamp_ms>CAST(?2 AS INTEGER) AND sender_id<>?1 GROUP BY thread_id,sender_id) w
+         JOIN inbox_threads t ON t.thread_id=w.thread_id
+         JOIN inbox_participants p ON p.thread_id=w.thread_id AND p.contact_id=w.sender_id
+         WHERE (t.kind IN (15,16) AND t.encrypted=1) OR (t.kind IN (1,2) AND t.encrypted=0)"));
     let (name, nickname) = if super::nicknames::available(conn)? {
         ("coalesce(n.name,c.name)", "LEFT JOIN inbox_nicknames n ON n.thread_id=x.thread_id AND n.contact_id=x.contact_id")
     } else {
@@ -528,7 +533,7 @@ fn readings(conn: &Connection, account: &str, own: &[OwnMessage], seen: bool, gr
              WHERE m.thread_id=x.thread_id AND m.timestamp_ms<=x.at AND m.timestamp_ms>=CAST(?2 AS INTEGER)
                AND m.sender_id=?1 AND coalesce(s.unsent,0)=0
              ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT 1)
-         FROM ({}) x LEFT JOIN inbox_contacts c ON c.contact_id=x.contact_id {nickname}
+         FROM (SELECT thread_id,contact_id,max(at) AS at,max(grouped) AS grouped FROM ({}) GROUP BY thread_id,contact_id) x LEFT JOIN inbox_contacts c ON c.contact_id=x.contact_id {nickname}
          WHERE x.contact_id<>?1 ORDER BY x.at,x.contact_id", arms.join(" UNION ALL ")))?
         .query_map(params_from_iter(bound), |r| {
             Ok(Reading { thread: r.get(0)?, contact: r.get(1)?, at: r.get(2)?, group: r.get(3)?, name: r.get(4)?,
