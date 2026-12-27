@@ -27,6 +27,7 @@ mod parts;
 mod people;
 mod pick;
 mod pin;
+mod recent;
 mod room;
 mod row;
 mod settings;

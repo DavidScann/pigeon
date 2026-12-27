@@ -212,6 +212,8 @@ impl Room {
                 let again = room.reading.take() == Some(true);
                 room.seek_on(cx);
                 if again { room.read(cx); }
+                // Too few to scroll through, so nothing else would ever ask for what came before them.
+                else if room.rows.len() < 20 { room.reached_top(cx); }
                 cx.notify();
             });
         }).detach();

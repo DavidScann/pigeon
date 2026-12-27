@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -15,6 +15,8 @@ pub struct Saved {
     pub muted: BTreeMap<String, i64>,
     /// How chats look on this computer only.
     pub looks: BTreeMap<String, crate::look::Own>,
+    /// Short chats of which every message is here.
+    pub whole: BTreeSet<String>,
     /// Newest first.
     pub emoji: Vec<String>,
     /// Messages up to here were told of, or were there before there was anything to tell.
@@ -41,7 +43,7 @@ pub struct Saved {
 impl Default for Saved {
     fn default() -> Self {
         Self {
-            drafts: BTreeMap::new(), muted: BTreeMap::new(), looks: BTreeMap::new(), emoji: Vec::new(), told: None, dark: None, notices: true, previews: true,
+            drafts: BTreeMap::new(), muted: BTreeMap::new(), looks: BTreeMap::new(), whole: BTreeSet::new(), emoji: Vec::new(), told: None, dark: None, notices: true, previews: true,
             receipts: true, active: true, folded: false, details: false, stories: true, asked: false, still: false,
         }
     }

@@ -211,6 +211,9 @@ pub struct Core {
     /// What to say when one of these requests fails, and whose reaction it takes back.
     acts: HashMap<i64, (String, &'static str)>,
     themes_asked: bool,
+    /// Older messages of the newest chats are on their way.
+    pub syncing: bool,
+    synced: bool,
     /// Whether this connection asked how the secure storage stands.
     restore_looked: bool,
     watching: Option<Task<()>>,
@@ -231,7 +234,7 @@ impl Core {
             phase: "starting".into(), sealed: "off".into(), expired: false, typing: HashMap::new(), active: HashMap::new(), open: None, items: Vec::new(),
             chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), worn: HashMap::new(), theme_asked: HashMap::new(), stories: Stories::default(), restore: Restore::default(), asking: None, trying: false, toast: None,
             in_front: true, covered: false, demo, folder: PathBuf::new(), secrets: None, cursor: None, signature: String::new(), appearance: -1, failures: 0, registered: false,
-            reading: None, pumping: false, changing: false, swept: 0, toasts: 0, acts: HashMap::new(), themes_asked: false, restore_looked: false, watching: None,
+            reading: None, pumping: false, changing: false, swept: 0, toasts: 0, acts: HashMap::new(), themes_asked: false, syncing: false, synced: false, restore_looked: false, watching: None,
         };
         if demo { core.start_demo(cx); } else { core.read_vault(cx); }
         core
@@ -398,7 +401,7 @@ impl Core {
         let answer = engine::ask(&json!({ "op": "start", "cookies": secrets.cookies, "key": secrets.key, "inbox": *inbox, "send": true }));
         let Ok(answer) = answer else { self.phase = "failed".into(); return cx.notify() };
         self.place.session = answer["session"].as_u64().unwrap_or(0);
-        (self.registered, self.restore_looked, self.appearance, self.phase) = (false, false, -1, "starting".into());
+        (self.registered, self.restore_looked, self.synced, self.appearance, self.phase) = (false, false, false, -1, "starting".into());
         let (place, receipts) = (self.place.clone(), self.keep.saved.receipts);
         self.ask(cx, move |place| { let _ = place.chat("", json!({ "activity": { "share": receipts } })); }).detach();
         let (tell, mut told) = mpsc::unbounded();
@@ -481,6 +484,8 @@ impl Core {
         }
         self.around(now, cx);
         self.read_stories(cx);
+        // The list of chats comes first, or there would be nothing to go by.
+        if self.online() && !self.synced && self.loaded && !self.chats.is_empty() { self.synced = true; self.sync_recent(cx); }
         self.pump(cx);
         if matches!(self.phase.as_str(), "failed" | "disconnected" | "stopped") {
             let permanent = status.flag("permanent");
@@ -508,6 +513,7 @@ impl Core {
             3..=6 if self.asking == Some(Asking::First) && before.stage != 7 => self.restore_later(cx),
             _ => {}
         }
+        if stage == 3 && self.synced { self.sync_recent(cx); }
         cx.notify();
     }
 
