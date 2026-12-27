@@ -14,7 +14,7 @@ import android.widget.TextView;
  * The accessible button label and click handling belong to the TextView. */
 final class ChatHeaderIcon extends Drawable {
     enum Icon { BACK, FIND, PHONE, VIDEO, MORE, ATTACH, FACE, MIC, SEND, BELL, BELL_OFF, COMPOSE, CHEVRON, KEYBOARD, CAMERA, PHOTOS, FILE, STICKER,
-            SETTINGS, REQUESTS, SPAM, ARCHIVE, MOON, PREVIEW, SEEN, SIGNAL, DATA, LOG_OUT, LOCK, PERSON, BLOCK, CODE, PIN, CHATS, MENU }
+            SETTINGS, REQUESTS, SPAM, ARCHIVE, MOON, PREVIEW, SEEN, SIGNAL, DATA, LOG_OUT, LOCK, PERSON, BLOCK, CODE, PIN, CHATS, MENU, MIC_OFF, SPEAKER, HANG_UP }
     private final Icon icon;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -61,7 +61,7 @@ final class ChatHeaderIcon extends Drawable {
             path.lineTo(3.5f,21.5f); path.close();
         } else if (icon == Icon.MENU) {
             for (int y=6; y<=18; y+=6) { path.moveTo(3.5f,y); path.lineTo(20.5f,y); }
-        } else if (icon == Icon.MIC) {
+        } else if (icon == Icon.MIC || icon == Icon.MIC_OFF) {
             path.addRoundRect(8,1,16,15,4,4, Path.Direction.CW);
         } else if (icon == Icon.SEND) {
             path.moveTo(2,3);
@@ -73,7 +73,10 @@ final class ChatHeaderIcon extends Drawable {
             path.lineTo(4,13.2f); path.lineTo(15.8f,12); path.lineTo(4,10.8f);
             path.close();
             setAutoMirrored(true);
-        } else if (icon == Icon.PHONE) {
+        } else if (icon == Icon.SPEAKER) {
+            path.moveTo(3,9.5f); path.lineTo(6.5f,9.5f); path.lineTo(11.5f,5); path.lineTo(11.5f,19); path.lineTo(6.5f,14.5f); path.lineTo(3,14.5f);
+            path.close();
+        } else if (icon == Icon.PHONE || icon == Icon.HANG_UP) {
             path.moveTo(7.1f,2.7f);
             path.quadTo(6.3f,1.6f,4.7f,2.6f);
             path.cubicTo(1.5f,4.6f,1.4f,8.9f,7.8f,15.6f);
@@ -238,11 +241,20 @@ final class ChatHeaderIcon extends Drawable {
             paint.setStyle(Paint.Style.STROKE);
             canvas.drawCircle(10.3f,10.3f,6.9f,paint);
             canvas.drawLine(15.5f,15.5f,21,21,paint);
-        } else if (icon == Icon.MIC) {
+        } else if (icon == Icon.MIC || icon == Icon.MIC_OFF) {
             canvas.drawPath(path,paint);
             paint.setStyle(Paint.Style.STROKE);
             canvas.drawArc(4,4,20,19,0,180,false,paint);
             canvas.drawLine(12,19,12,22,paint);
+            if (icon == Icon.MIC_OFF) canvas.drawLine(3,2.5f,21,20.5f,paint);
+        } else if (icon == Icon.SPEAKER) {
+            canvas.drawPath(path,paint);
+            paint.setStyle(Paint.Style.STROKE);
+            canvas.drawArc(10,8.5f,17,15.5f,-50,100,false,paint);
+            canvas.drawArc(8,5,22,19,-50,100,false,paint);
+        } else if (icon == Icon.HANG_UP) {
+            canvas.rotate(135,12,12);
+            canvas.drawPath(path,paint);
         } else if (icon == Icon.ATTACH) {
             canvas.drawCircle(12,12,10.4f,paint);
             paint.setColor(Palette.LIGHT.inkOn(color));
