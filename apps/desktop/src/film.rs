@@ -10,7 +10,8 @@ static MUTED: AtomicBool = AtomicBool::new(false);
 /// How far the arrow keys go, in seconds.
 const STEP: f64 = 5.;
 
-pub enum Signal { Picture, Ended, Broken }
+/// `Ready` is only said of a sound, once it can be moved within.
+pub enum Signal { Picture, Ready, Ended, Broken }
 
 pub struct Ended;
 
@@ -56,6 +57,7 @@ impl Film {
                 if let Some(long) = long { self.long = long; }
                 if let Some(at) = at && !self.dragged { self.at = at; }
             }
+            Signal::Ready => {}
             Signal::Ended => { (self.playing, self.ended, self.at) = (false, true, self.long); cx.emit(Ended); }
             Signal::Broken => { (self.playing, self.broken) = (false, true); self.works.rest(); }
         }
@@ -136,7 +138,7 @@ impl Render for Film {
 }
 
 #[cfg(target_os = "linux")]
-mod works {
+pub mod works {
     use super::Signal;
     use futures::channel::mpsc::UnboundedSender;
     use gpui::RenderImage;
@@ -177,17 +179,40 @@ mod works {
             out.set_callbacks(AppSinkCallbacks::builder().new_sample(move |out| shows(out.pull_sample())).new_preroll(move |out| first(out.pull_preroll())).build());
             let pipe = gst::ElementFactory::make("playbin").property("uri", gst::glib::filename_to_uri(file, None).ok()?.as_str()).property("video-sink", &sink).build().ok()?;
             pipe.set_property_from_str("flags", "video+audio+soft-volume");
-            pipe.bus()?.set_sync_handler(move |_, message| {
+            let works = Self { pipe: Some(pipe), slot };
+            works.listen(send, false)?;
+            works.play(true);
+            Some(works)
+        }
+
+        /// Only the sound of a file. It waits to be played.
+        pub fn sound(file: &Path, send: UnboundedSender<Signal>) -> Option<Self> {
+            gst::init().ok()?;
+            let pipe = gst::ElementFactory::make("playbin").property("uri", gst::glib::filename_to_uri(file, None).ok()?.as_str()).build().ok()?;
+            pipe.set_property_from_str("flags", "audio+soft-volume");
+            let works = Self { pipe: Some(pipe), slot: Slot::default() };
+            works.listen(send, true)?;
+            works.play(false);
+            Some(works)
+        }
+
+        fn listen(&self, send: UnboundedSender<Signal>, ready: bool) -> Option<()> {
+            self.pipe.as_ref()?.bus()?.set_sync_handler(move |_, message| {
                 match message.view() {
+                    gst::MessageView::AsyncDone(_) if ready => { let _ = send.unbounded_send(Signal::Ready); }
                     gst::MessageView::Eos(_) => { let _ = send.unbounded_send(Signal::Ended); }
                     gst::MessageView::Error(_) => { let _ = send.unbounded_send(Signal::Broken); }
                     _ => {}
                 }
                 gst::BusSyncReply::Drop
             });
-            let works = Self { pipe: Some(pipe), slot };
-            works.play(true);
-            Some(works)
+            Some(())
+        }
+
+        /// To the start of this part, in seconds. At its end `Ended` is said.
+        pub fn part(&self, from: f64, to: f64) {
+            let at = |seconds: f64| gst::ClockTime::from_nseconds((seconds * 1e9) as u64);
+            if let Some(pipe) = &self.pipe { let _ = pipe.seek(1., gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, gst::SeekType::Set, at(from), gst::SeekType::Set, at(to)); }
         }
 
         pub fn picture(&self) -> Option<Arc<RenderImage>> { self.slot.lock().unwrap_or_else(PoisonError::into_inner).take() }
@@ -215,7 +240,7 @@ mod works {
 
 /// Elsewhere films open in the system's player.
 #[cfg(not(target_os = "linux"))]
-mod works {
+pub mod works {
     use super::Signal;
     use futures::channel::mpsc::UnboundedSender;
     use gpui::RenderImage;
@@ -226,6 +251,8 @@ mod works {
 
     impl Works {
         pub fn start(_: &Path, _: UnboundedSender<Signal>) -> Option<Self> { None }
+        pub fn sound(_: &Path, _: UnboundedSender<Signal>) -> Option<Self> { None }
+        pub fn part(&self, _: f64, _: f64) {}
         pub fn picture(&self) -> Option<Arc<RenderImage>> { None }
         pub fn place(&self) -> (Option<f64>, Option<f64>) { (None, None) }
         pub fn play(&self, _: bool) {}

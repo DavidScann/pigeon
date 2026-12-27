@@ -36,27 +36,34 @@ pub struct Card {
     /// Its owner takes an answer.
     pub answerable: bool,
     pub sort: Sort,
-    song: String,
+    title: String,
+    artist: String,
+    /// Where in its song a note starts, in milliseconds. Nothing when there is no recording.
+    pub from: Option<u32>,
     pub text: String,
 }
 
 impl Card {
     fn read(line: &str) -> Option<(&str, Self)> {
         let part: Vec<&str> = line.splitn(10, '\t').collect();
-        let [owner, id, at, seen, answerable, sort, title, artist, _, text] = part[..] else { return None };
+        let [owner, id, at, seen, answerable, sort, title, artist, from, text] = part[..] else { return None };
         let sort = match sort { "note" => Sort::Note, "video" => Sort::Video, "photo" => Sort::Photo, _ => return None };
-        let song = if artist.is_empty() { title.to_owned() } else { format!("{title} · {artist}") };
-        Some((owner, Self { id: id.into(), at: at.parse().ok()?, seen: seen == "1", answerable: answerable == "1", sort, song, text: text.into() }))
+        Some((owner, Self { id: id.into(), at: at.parse().ok()?, seen: seen == "1", answerable: answerable == "1", sort, title: title.into(), artist: artist.into(), from: from.parse().ok(), text: text.into() }))
     }
 
     /// Its words, then its song.
     pub fn words(&self) -> String {
-        match (self.text.as_str(), self.song.as_str()) { (text, "") => text.into(), ("", song) => format!("♪ {song}"), (text, song) => format!("{text}\n♪ {song}") }
+        let song = if self.artist.is_empty() { self.title.clone() } else { format!("{} · {}", self.title, self.artist) };
+        match (self.text.as_str(), song.as_str()) { (text, "") => text.into(), ("", song) => format!("♪ {song}"), (text, song) => format!("{text}\n♪ {song}") }
     }
+
+    /// Title and artist of its song.
+    pub fn song(&self) -> Option<(&str, &str)> { (!self.title.is_empty()).then_some((self.title.as_str(), self.artist.as_str())) }
 
     #[cfg(feature = "demo")]
     pub fn made_up(id: &str, minutes: i64, sort: Sort, text: &str, song: &str, seen: bool) -> Self {
-        Self { id: id.into(), at: now_ms() / 1000 - minutes * 60, seen, answerable: true, sort, song: song.into(), text: text.into() }
+        let (title, artist) = song.split_once(" · ").unwrap_or((song, ""));
+        Self { id: id.into(), at: now_ms() / 1000 - minutes * 60, seen, answerable: true, sort, title: title.into(), artist: artist.into(), from: (!song.is_empty()).then_some(5_000), text: text.into() }
     }
 }
 
@@ -259,6 +266,7 @@ mod tests {
         stories.fill(&asked, &["2\ta\t100\t0\t1\tnote\tSong\tSinger\t0\tone\ttwo".into(), "2\tb\t100\t0\t1\tphoto\t\t\t\t".into(), "3\tc\t100\t0\t0\tvideo\t\t\t\t".into(), "broken".into()]);
         let near = stories.of("2").unwrap();
         assert_eq!(near.note().unwrap().words(), "one\ttwo\n♪ Song · Singer");
+        assert_eq!((near.note().unwrap().song(), near.note().unwrap().from), (Some(("Song", "Singer")), Some(0)));
         assert!(near.has_story() && !near.unseen(), "opened here before");
         assert!(stories.of("3").unwrap().unseen());
         assert_eq!(stories.of("5").unwrap().cards, Some(Vec::new()));

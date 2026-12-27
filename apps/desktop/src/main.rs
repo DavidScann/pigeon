@@ -39,6 +39,7 @@ mod settings;
 mod shelf;
 mod sharp;
 mod shell;
+mod song;
 mod stories;
 mod story;
 mod viewer;

@@ -72,6 +72,9 @@ pub fn people(me: &str) -> Vec<Person> {
 /// A video of one's own to try the player with.
 pub fn film() -> Option<PathBuf> { std::env::var_os("PIGEON_DEMO_FILM").map(PathBuf::from) }
 
+/// A song of one's own for the note that has one.
+pub fn song() -> Option<PathBuf> { std::env::var_os("PIGEON_DEMO_SONG").map(PathBuf::from) }
+
 pub fn story(id: &str) -> PathBuf {
     let file = std::env::temp_dir().join(format!("pigeon-story-{}-{id}.jpg", std::process::id()));
     if !file.exists() { let _ = sunset(id.bytes().map(u32::from).sum(), Some((900, 1600))).save(&file); }

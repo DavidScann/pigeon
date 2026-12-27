@@ -1,7 +1,7 @@
 //! Notes and stories, drawn: the row over the chats, the sheet of one note, and the page a story fills.
 
 use crate::{
-    core::Core, engine::Read, files, film::{Ended, Film}, icons::icon, input::{TextBox, Typed}, look::faded, motion::{CALM, eased}, over,
+    core::Core, engine::Read, files, film::{Ended, Film}, icons::icon, song::Song, input::{TextBox, Typed}, look::faded, motion::{CALM, eased}, over,
     parts::{chat_face, dots, face, paint, person_face, round, wide}, people::line,
     stories::{Card, NOTE_LIMIT, Person, REACTIONS, Sort, audience}, when::{ago, now_ms},
 };
@@ -171,7 +171,7 @@ impl Render for Answers {
 enum Asking { Nothing, Delete }
 
 /// One note: another person's with an answer to it, or one's own with a new one.
-struct Sheet { core: Entity<Core>, person: Person, answers: Option<Entity<Answers>>, field: Entity<TextBox>, writing: bool, asking: Asking, audience: Option<String>, busy: bool, _subs: [Subscription; 2] }
+struct Sheet { song: Option<Entity<Song>>, core: Entity<Core>, person: Person, answers: Option<Entity<Answers>>, field: Entity<TextBox>, writing: bool, asking: Asking, audience: Option<String>, busy: bool, _subs: [Subscription; 2] }
 
 impl Sheet {
     fn open(core: &Entity<Core>, person: &Person, event: &ClickEvent, window: &mut Window, cx: &mut App) {
@@ -187,7 +187,9 @@ impl Sheet {
                 _ => cx.notify(),
             });
             let seen = cx.observe(&core, |_, _, cx| cx.notify());
-            let this = Self { core: core.clone(), person: person.clone(), answers, field, writing, asking: Asking::Nothing, audience: None, busy: false, _subs: [typed, seen] };
+            let song = person.note().and_then(|note| Song::of(&core, note, cx));
+            if let Some(song) = &song { cx.observe(song, |_, _, cx| cx.notify()).detach(); }
+            let this = Self { song, core: core.clone(), person: person.clone(), answers, field, writing, asking: Asking::Nothing, audience: None, busy: false, _subs: [typed, seen] };
             if person.own { this.ask_audience(cx); }
             this
         });
@@ -250,7 +252,9 @@ impl Render for Sheet {
             .child(div().flex_1().min_w_0().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(if self.person.own { "Your note".to_owned() } else { self.person.name.clone() }))
                 .when_some(self.person.note(), |this, note| this.child(small(ago(note.at * 1000, now_ms())))));
         let sheet = div().w(px(330.)).p(px(16.)).flex().flex_col().gap(px(14.)).child(head);
-        let said = self.person.note().filter(|_| !self.writing).map(|note| div().px(px(14.)).py(px(10.)).rounded(px(16.)).bg(colors.incoming).text_size(px(16.)).line_height(px(22.)).child(note.words()));
+        let said = self.person.note().filter(|_| !self.writing).map(|note| div().flex().flex_col().gap(px(10.))
+            .when(!note.text.is_empty(), |this| this.child(div().px(px(14.)).py(px(10.)).rounded(px(16.)).bg(colors.incoming).text_size(px(16.)).line_height(px(22.)).child(note.text.clone())))
+            .children(self.song.clone()));
         let id = self.person.id.clone();
         let story = self.person.has_story().then(|| wide("view-story", if self.person.own { "View your story" } else { "View story" }, colors.button, colors.ink).on_click(cx.listener(move |this, _, window, cx| {
             let (core, id) = (this.core.clone(), id.clone());
@@ -269,7 +273,7 @@ impl Render for Sheet {
         let add = wide("add-story", "Add to story", colors.button, colors.ink).flex_1().on_click(cx.listener(|this, _, _, cx| if !this.busy { this.add_photo(cx) }));
         if !self.writing {
             return sheet.children(said).child(div().flex().gap(px(8.))
-                .child(wide("new-note", "New note", colors.button, colors.ink).flex_1().on_click(cx.listener(|this, _, window, cx| { this.writing = true; let focus = this.field.focus_handle(cx); window.focus(&focus, cx); cx.notify(); })))
+                .child(wide("new-note", "New note", colors.button, colors.ink).flex_1().on_click(cx.listener(|this, _, window, cx| { this.writing = true; this.song = None; let focus = this.field.focus_handle(cx); window.focus(&focus, cx); cx.notify(); })))
                 .child(wide("ask-delete", "Delete", colors.button, colors.danger).flex_1().on_click(cx.listener(|this, _, _, cx| { this.asking = Asking::Delete; cx.notify(); }))))
                 .child(div().flex().child(add)).children(story).into_any_element();
         }
@@ -395,7 +399,9 @@ impl Page {
         if let Some(film) = crate::demo::film() { return self.start(&film, window, cx); }
         let id = card.id.clone();
         let core = self.core.read(cx);
-        let file = core.media.home(&format!("story/{}", card.id)).join("film.mp4");
+        let home = core.media.home(&format!("story/{}", card.id));
+        let _ = std::fs::create_dir_all(&home);
+        let file = home.join("film.mp4");
         let known = file.exists();
         let fetched = core.ask_far("", json!({ "story_file": { "story": card.id, "still": false, "to": file } }));
         let core = self.core.clone();
