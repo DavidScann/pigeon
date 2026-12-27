@@ -1,0 +1,140 @@
+//! What only this computer knows about the chats and the window: drafts, mutes, choices. One file beside
+//! the inbox, replaced whole.
+
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Saved {
+    pub drafts: BTreeMap<String, String>,
+    /// Until when, as Unix milliseconds; -1 until turned off.
+    pub muted: BTreeMap<String, i64>,
+    /// Newest first.
+    pub emoji: Vec<String>,
+    /// Messages up to here were told of, or were there before there was anything to tell.
+    pub told: Option<(i64, String)>,
+    /// Nothing follows the system.
+    pub dark: Option<bool>,
+    pub notices: bool,
+    /// Whether a notice shows who wrote and what.
+    pub previews: bool,
+    /// Others see when this account read, and types.
+    pub receipts: bool,
+    pub active: bool,
+    /// The chat list is folded to its pictures.
+    pub folded: bool,
+    pub details: bool,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Self {
+            drafts: BTreeMap::new(), muted: BTreeMap::new(), emoji: Vec::new(), told: None, dark: None, notices: true, previews: true,
+            receipts: true, active: true, folded: false, details: false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Keep {
+    pub saved: Saved,
+    file: Option<PathBuf>,
+}
+
+impl Keep {
+    pub fn open(folder: &Path) -> Self {
+        let file = folder.join("keep.json");
+        let saved = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        Self { saved, file: Some(file) }
+    }
+
+    pub fn change(&mut self, edit: impl FnOnce(&mut Saved)) {
+        let before = self.saved.clone();
+        edit(&mut self.saved);
+        if before != self.saved { self.write(); }
+    }
+
+    fn write(&self) {
+        let Some(file) = &self.file else { return };
+        let next = file.with_extension("next");
+        let _ = serde_json::to_vec(&self.saved).map_err(std::io::Error::from)
+            .and_then(|bytes| std::fs::write(&next, bytes)).and_then(|()| std::fs::rename(&next, file));
+    }
+
+    pub fn muted(&self, thread: &str, now_ms: i64) -> bool { self.saved.muted.get(thread).is_some_and(|until| *until < 0 || *until > now_ms) }
+
+    pub fn draft(&mut self, thread: &str, text: &str) {
+        self.change(|saved| {
+            if text.trim().is_empty() { saved.drafts.remove(thread); } else { saved.drafts.insert(thread.into(), text.into()); }
+        });
+    }
+
+    pub fn used_emoji(&mut self, emoji: &str) {
+        self.change(|saved| {
+            saved.emoji.retain(|one| one != emoji);
+            saved.emoji.insert(0, emoji.into());
+            saved.emoji.truncate(27);
+        });
+    }
+}
+
+/// Where the inbox of an account lies. Nobody else on this computer may look into it.
+pub fn folder(account: &str) -> std::io::Result<PathBuf> {
+    let folder = base()?.join(format!("account-{account}"));
+    let mut maker = std::fs::DirBuilder::new();
+    maker.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut maker, 0o700);
+    for part in ["", "faces", "media", "outbox"] { maker.create(folder.join(part))?; }
+    Ok(folder)
+}
+
+/// Whether an account was ever opened on this computer.
+pub fn any() -> bool {
+    base().and_then(std::fs::read_dir).is_ok_and(|mut found| found.any(|file| file.is_ok_and(|file| file.file_name().to_string_lossy().starts_with("account-"))))
+}
+
+fn base() -> std::io::Result<PathBuf> {
+    let home = || std::env::var_os("HOME").map(PathBuf::from).ok_or(std::io::ErrorKind::NotFound);
+    if cfg!(target_os = "macos") { return Ok(home()?.join("Library/Application Support/Pigeon")); }
+    match std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|path| path.is_absolute()) {
+        Some(data) => Ok(data.join("pigeon")),
+        None => Ok(home()?.join(".local/share/pigeon")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drafts_and_choices_are_there_again() {
+        let folder = std::env::temp_dir().join(format!("pigeon-keep-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut keep = Keep::open(&folder);
+        assert!(keep.saved.notices && keep.saved.drafts.is_empty());
+        keep.draft("1", "half a");
+        keep.draft("2", "x");
+        keep.draft("2", "  ");
+        keep.change(|saved| { saved.dark = Some(true); saved.muted.insert("1".into(), 50); saved.muted.insert("2".into(), -1); });
+        let again = Keep::open(&folder);
+        assert_eq!(again.saved, keep.saved);
+        assert_eq!(again.saved.drafts.len(), 1);
+        assert_eq!((again.muted("1", 49), again.muted("1", 50), again.muted("2", 99), again.muted("3", 0)), (true, false, true, false));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_new_folder_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let made = folder(&format!("test-{}", std::process::id())).unwrap();
+        assert_eq!(std::fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(any());
+        std::fs::remove_dir_all(made).unwrap();
+    }
+}

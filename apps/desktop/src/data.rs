@@ -1,0 +1,501 @@
+//! What the core answers, as the window needs it. The rules are those of the phone apps.
+
+use crate::engine::Read;
+use serde_json::Value;
+
+/// What a message is. The names are the core's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Text,
+    Image, Video, Voice, Audio, Document, Sticker, Gif, Location, Contact, Poll, Invite, Bumped,
+    /// A photo or video to be opened once.
+    Once,
+    Viewed,
+    Other,
+}
+
+impl Kind {
+    pub fn named(name: &str) -> Self {
+        match name {
+            "" | "Text" => Self::Text,
+            "Image" | "Camera" => Self::Image,
+            "Video" => Self::Video,
+            "Voice" => Self::Voice,
+            "Audio" => Self::Audio,
+            "Document" => Self::Document,
+            "Sticker" => Self::Sticker,
+            "Gif" => Self::Gif,
+            "Location" | "LiveLocation" => Self::Location,
+            "Contact" => Self::Contact,
+            "Poll" => Self::Poll,
+            "Invite" => Self::Invite,
+            "Bumped" => Self::Bumped,
+            "ViewOnce" | "OncePhoto" | "OnceVideo" | "ReplayPhoto" | "ReplayVideo" => Self::Once,
+            "ViewedPhoto" | "ViewedVideo" => Self::Viewed,
+            _ => Self::Other,
+        }
+    }
+
+    /// Shown as a picture in the chat.
+    pub fn pictured(self) -> bool { matches!(self, Self::Image | Self::Video | Self::Gif | Self::Sticker) }
+
+    /// Has a file that can be opened.
+    pub fn filed(self) -> bool { self.pictured() || matches!(self, Self::Voice | Self::Audio | Self::Document) }
+
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Text => "",
+            Self::Image => "Photo",
+            Self::Video => "Video",
+            Self::Voice => "Voice message",
+            Self::Audio => "Audio",
+            Self::Document => "File",
+            Self::Sticker => "Sticker",
+            Self::Gif => "GIF",
+            Self::Location => "Location",
+            Self::Contact => "Contact",
+            Self::Poll => "Poll",
+            Self::Invite => "Group invite",
+            Self::Bumped => "Bumped a message",
+            Self::Once => "View once message",
+            Self::Viewed => "Opened",
+            Self::Other => "Attachment",
+        }
+    }
+
+    /// What the chat list says someone did.
+    fn sent(self) -> &'static str {
+        match self {
+            Self::Image => "sent a photo.",
+            Self::Video => "sent a video.",
+            Self::Voice => "sent a voice message.",
+            Self::Sticker => "sent a sticker.",
+            Self::Gif => "sent a GIF.",
+            Self::Location => "sent a location.",
+            _ => "sent an attachment.",
+        }
+    }
+}
+
+pub const NOBODY: &str = "Messenger user";
+
+fn first_name(name: &str) -> &str { name.split_whitespace().next().unwrap_or(name) }
+
+/// One line of the chat list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chat {
+    pub id: String,
+    pub name: String,
+    pub line: String,
+    pub at: i64,
+    pub encrypted: bool,
+    pub group: bool,
+    pub unread: bool,
+    pub pinned: bool,
+    pub muted: bool,
+    /// The account wrote the newest message, and what became of it.
+    pub own: bool,
+    pub delivered: bool,
+    pub seen: bool,
+    /// Who read it, for the small pictures.
+    pub readers: Vec<(String, String)>,
+}
+
+impl Chat {
+    pub fn read(row: &Value, me: &str) -> Self {
+        let kind = Kind::named(row.text("kind"));
+        let own = row.text("sender") == me;
+        let group = row.flag("group");
+        let who = row.words("sender_name");
+        let first = who.as_deref().map(first_name);
+        let line = if let Some(reaction) = row.row("reaction") {
+            format!("{} reacted {} to {}", reaction.words("name").as_deref().map_or("Someone", first_name), reaction.text("emoji"),
+                if own { "your message" } else { "a message" })
+        } else if row.flag("unsent") {
+            if own { "You unsent a message".into() } else { format!("{} unsent a message", first.unwrap_or("Someone")) }
+        } else if let Some(text) = row.words("excerpt") {
+            let text = text.replace('\n', " ");
+            match first {
+                _ if own => format!("You: {text}"),
+                Some(first) if group => format!("{first}: {text}"),
+                _ => text,
+            }
+        } else if row.flag("card") || kind != Kind::Text {
+            let what = if row.flag("card") { "sent a link." } else { kind.sent() };
+            if own { format!("You {what}") } else { format!("{} {what}", first.unwrap_or("Someone")) }
+        } else {
+            String::new()
+        };
+        let reached = row.row("reached");
+        Self {
+            id: row.text("id").into(),
+            name: row.words("name").unwrap_or_else(|| NOBODY.into()),
+            line,
+            at: row.number("at"),
+            encrypted: row.flag("encrypted"),
+            group,
+            unread: row.number("unread") > 0 || row.flag("marked"),
+            pinned: row.flag("pinned"),
+            muted: row.flag("muted"),
+            own,
+            delivered: reached.is_some_and(|r| r.flag("delivered")),
+            seen: reached.is_some_and(|r| r.flag("seen")),
+            readers: reached.map(|r| r.rows("readers").iter().map(|p| (p.text("id").into(), p.text("name").into())).collect()).unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Quote {
+    pub id: String,
+    pub text: String,
+    pub name: Option<String>,
+    pub own: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    pub title: String,
+    pub subtitle: String,
+    pub url: String,
+    pub host: String,
+    pub picture: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub id: i64,
+    pub text: String,
+    pub votes: i64,
+    pub mine: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Poll {
+    pub id: i64,
+    pub question: String,
+    pub choices: Vec<Choice>,
+    /// Votes can be sent.
+    pub open: bool,
+}
+
+impl Poll {
+    fn read(row: &Value, open: bool) -> Self {
+        let choices = row.rows("options").iter().enumerate().map(|(at, option)| match option.as_str() {
+            Some(text) => Choice { id: at as i64, text: text.into(), votes: 0, mine: false },
+            None => Choice { id: option.number("id"), text: option.text("text").into(), votes: option.number("votes"), mine: option.flag("mine") },
+        }).collect();
+        Self { id: row.number("id"), question: row.text("question").into(), choices, open }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Message {
+    pub id: String,
+    pub thread: String,
+    pub sender: String,
+    pub sender_name: Option<String>,
+    pub body: String,
+    pub kind: Kind,
+    pub at: i64,
+    pub own: bool,
+    /// Something that happened, not something said.
+    pub event: bool,
+    pub edited: bool,
+    pub unsent: bool,
+    pub delivered: bool,
+    pub seen: bool,
+    pub pinned: bool,
+    /// Each emoji once, then how many in all when there are more.
+    pub reactions: Option<String>,
+    pub mine: Option<String>,
+    pub readers: Vec<(String, String)>,
+    pub more_readers: i64,
+    pub reply: Option<Quote>,
+    /// Bytes of the body that name someone.
+    pub mentions: Vec<std::ops::Range<usize>>,
+    pub card: Option<Card>,
+    pub place: Option<(f64, f64, String)>,
+    pub contact: Option<String>,
+    pub poll: Option<Poll>,
+}
+
+impl Message {
+    pub fn read(row: &Value, me: &str) -> Self {
+        let body = row.text("body").to_owned();
+        let mentions = row.rows("mentions").iter().filter_map(|span| {
+            let (at, length) = (span[0].as_u64()? as usize, span[1].as_u64()? as usize);
+            Some(from_utf16(&body, at)?..from_utf16(&body, at + length)?)
+        }).collect();
+        let poll = row.row("poll").map(|poll| Poll::read(poll, true))
+            .or_else(|| row.row("sealed_poll").or(row.row("poll_text")).map(|poll| Poll::read(poll, false)));
+        Self {
+            id: row.text("id").into(),
+            thread: row.text("thread").into(),
+            sender: row.text("sender").into(),
+            sender_name: row.words("sender_name"),
+            mentions,
+            kind: Kind::named(row.text("kind")),
+            at: row.number("at"),
+            own: row.text("sender") == me,
+            event: row.flag("event"),
+            edited: row.flag("edited"),
+            unsent: row.flag("unsent"),
+            delivered: row.flag("delivered"),
+            seen: row.flag("seen"),
+            pinned: row.flag("pinned"),
+            reactions: row.words("reactions"),
+            mine: row.words("mine"),
+            readers: row.rows("readers").iter().map(|r| (r.text("id").into(), r.text("name").into())).collect(),
+            more_readers: row.number("more_readers"),
+            reply: row.row("reply").map(|r| Quote {
+                id: r.text("id").into(),
+                text: r.words("excerpt").unwrap_or_else(|| "Original message".into()),
+                name: r.words("name"),
+                own: r.text("sender") == me,
+            }),
+            card: row.row("card").map(|c| Card {
+                title: c.text("title").into(), subtitle: c.text("subtitle").into(), url: c.text("url").into(), host: c.text("host").into(),
+                picture: c.flag("picture"),
+            }),
+            place: row.row("place").map(|p| (p["latitude"].as_f64().unwrap_or(0.), p["longitude"].as_f64().unwrap_or(0.),
+                p.words("name").or_else(|| p.words("address")).unwrap_or_default())),
+            contact: row.row("contact").map(|c| c.text("name").into()),
+            poll,
+            body,
+        }
+    }
+
+    /// One line that stands for the message in a quote or a notice.
+    pub fn short(&self) -> String {
+        if self.unsent { "Unsent a message".into() }
+        else if !self.body.is_empty() { self.body.replace('\n', " ") }
+        else { self.card.as_ref().map_or_else(|| self.kind.words().into(), |card| card.title.clone()) }
+    }
+
+    /// One to three emoji and nothing else are shown large.
+    pub fn jumbo(&self) -> bool { self.kind == Kind::Text && self.card.is_none() && !self.unsent && only_emoji(&self.body) }
+
+}
+
+/// The byte where this many UTF-16 units end, which is how Messenger counts.
+fn from_utf16(text: &str, units: usize) -> Option<usize> {
+    let mut seen = 0;
+    for (at, sign) in text.char_indices() {
+        if seen >= units { return Some(at); }
+        seen += sign.len_utf16();
+    }
+    (seen >= units).then_some(text.len())
+}
+
+pub fn only_emoji(text: &str) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+    let text = text.trim();
+    let mut count = 0;
+    for sign in text.graphemes(true) {
+        let first = sign.chars().next().unwrap_or(' ') as u32;
+        let pictured = matches!(first, 0x1F000..=0x1FAFF) || matches!(first, 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0x2300..=0x23FF)
+            || sign.contains('\u{20e3}') || sign.contains('\u{fe0f}');
+        if !pictured { return false; }
+        count += 1;
+    }
+    (1..=3).contains(&count)
+}
+
+/// The same emoji, however its presentation was saved.
+pub fn same_emoji(a: &str, b: &str) -> bool {
+    a.chars().filter(|c| *c != '\u{fe0f}').eq(b.chars().filter(|c| *c != '\u{fe0f}'))
+}
+
+/// From the saved "❤️ 2 😆 1" what a bubble shows, with the choice the server has not told of yet.
+pub fn reaction_line(saved: &str, mine: Option<&str>, chosen: Option<&str>) -> (String, i64) {
+    let mut kinds: Vec<(&str, i64)> = Vec::new();
+    for part in saved.split(' ').filter(|part| !part.is_empty()) {
+        match (part.parse::<i64>(), kinds.last_mut()) {
+            (Ok(count), Some(last)) => last.1 = count,
+            _ => kinds.push((part, 1)),
+        }
+    }
+    if let Some(chosen) = chosen.filter(|chosen| !same_emoji(chosen, mine.unwrap_or_default())) {
+        if let Some(old) = mine.and_then(|mine| kinds.iter_mut().find(|kind| same_emoji(kind.0, mine))) { old.1 -= 1; }
+        if !chosen.is_empty() {
+            match kinds.iter_mut().find(|kind| same_emoji(kind.0, chosen)) {
+                Some(kind) => kind.1 += 1,
+                None => kinds.push((chosen, 1)),
+            }
+        }
+    }
+    kinds.retain(|kind| kind.1 > 0);
+    (kinds.iter().map(|kind| kind.0).collect(), kinds.iter().map(|kind| kind.1).sum())
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Member {
+    pub id: String,
+    pub name: String,
+    pub nickname: String,
+    pub admin: bool,
+}
+
+impl Member {
+    pub fn shown(&self) -> &str {
+        if !self.nickname.is_empty() { &self.nickname } else if !self.name.is_empty() { &self.name } else { NOBODY }
+    }
+}
+
+/// Everything saved about one chat, and what may be changed in it. The rules are those of the Android
+/// app's `ChatManageFlow`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Info {
+    pub encrypted: bool,
+    pub group: bool,
+    pub name: String,
+    pub peer: String,
+    pub folder: String,
+    pub blocked: bool,
+    pub admin: bool,
+    pub send_kind: i64,
+    pub removal: i64,
+    pub muted_until: i64,
+    pub members: Vec<Member>,
+    pub emoji: Option<String>,
+    pub color: i64,
+    pub theme: i64,
+    kind: i64,
+    member: bool,
+    listed: bool,
+    restricted: bool,
+    sealed: Vec<i64>,
+}
+
+impl Info {
+    pub fn read(row: &Value) -> Self {
+        let look = &row["look"];
+        Self {
+            encrypted: row.flag("encrypted"),
+            group: row.flag("group"),
+            name: row.text("name").into(),
+            peer: row.text("peer").into(),
+            folder: row.text("folder").into(),
+            blocked: row.flag("blocked"),
+            admin: row.flag("admin"),
+            send_kind: row.number("send_kind"),
+            removal: row.number("removal"),
+            muted_until: row.number("mute_until_ms"),
+            members: row.rows("members").iter().map(|m| Member {
+                id: m.text("id").into(), name: m.text("name").into(), nickname: m.text("nickname").into(), admin: m.flag("admin"),
+            }).collect(),
+            emoji: look.words("emoji"),
+            color: look.number("color"),
+            theme: look.number("theme"),
+            kind: row.number("kind"),
+            member: row.flag("member"),
+            listed: row.flag("listed"),
+            restricted: row.flag("restricted"),
+            sealed: row.rows("sealed_settings").iter().filter_map(Value::as_i64).collect(),
+        }
+    }
+
+    fn single(&self) -> bool { matches!(self.kind, 1 | 15) }
+    fn known(&self) -> bool { matches!((self.encrypted, self.kind), (false, 1 | 2) | (true, 15 | 16)) }
+    pub fn request(&self) -> bool { matches!(self.folder.as_str(), "requests" | "spam") }
+    fn held(&self) -> bool { self.request() || self.folder == "hidden" }
+    fn inside(&self) -> bool { self.member || self.single() && !self.listed }
+    fn may(&self, setting: i64) -> bool { !self.encrypted || self.sealed.contains(&setting) }
+    fn open(&self) -> bool { self.known() && !self.held() && self.inside() && !self.blocked }
+
+    pub fn can_theme(&self) -> bool { self.open() && self.may(16) }
+    pub fn can_emoji(&self) -> bool { self.open() && self.may(14) }
+    pub fn can_nickname(&self) -> bool { self.open() && self.single() && !self.peer.is_empty() && self.may(13) }
+    /// The account can mute it. Otherwise only this device can.
+    pub fn can_mute(&self) -> bool { self.known() && !self.held() && !self.encrypted && self.inside() }
+    pub fn can_leave(&self) -> bool { !self.held() && self.member && matches!((self.encrypted, self.kind), (false, 2) | (true, 16)) }
+    pub fn can_block(&self) -> bool { self.known() && !self.peer.is_empty() }
+    pub fn can_accept(&self) -> bool { self.known() && self.request() }
+    pub fn can_archive(&self) -> bool { self.known() && self.folder == "inbox" && self.may(19) }
+    pub fn can_unarchive(&self) -> bool { self.known() && self.folder == "archived" && self.may(20) }
+    pub fn can_delete(&self) -> bool { self.known() && (!self.encrypted || self.kind == 16 || self.listed) }
+    pub fn can_rename(&self) -> bool { self.can_leave() }
+    pub fn can_poll(&self) -> bool { self.can_leave() && !self.encrypted }
+    /// The other device of an encrypted chat takes no pin from a request or a blocked chat.
+    pub fn can_pin(&self) -> bool { self.open() && !self.restricted }
+
+    /// Why nothing can be written here, or nothing when it can.
+    pub fn closed(&self) -> Option<&'static str> {
+        match self.send_kind {
+            1..=4 => None,
+            6 => Some("You blocked this person."),
+            _ => Some("You can’t reply in this chat."),
+        }
+    }
+
+    pub fn peer_name(&self) -> Option<&str> { self.members.iter().find(|m| m.id == self.peer && !self.peer.is_empty()).map(Member::shown) }
+}
+
+/// A link in a text, as its bytes.
+pub fn links(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = ["https://", "http://"].iter().filter_map(|start| text[from..].find(start)).min() {
+        let start = from + at;
+        let length = text[start..].find(|sign: char| sign.is_whitespace() || matches!(sign, '<' | '>' | '"')).unwrap_or(text.len() - start);
+        let whole = &text[start..start + length];
+        let mut end = whole.trim_end_matches(['.', ',', '!', '?', ':', ';', '\'']).len();
+        // A bracket closes the link only where the link opened one.
+        while whole[..end].ends_with(')') && whole[..end].matches(')').count() > whole[..end].matches('(').count() { end -= 1; }
+        if whole[..end].len() > "https://".len() { found.push(start..start + end); }
+        from = start + length.max(1);
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_chat_says_who_did_what() {
+        let row = |more: Value| {
+            let mut row = json!({ "id": "1", "name": "Ada", "sender": "7", "sender_name": "Ada Lin", "group": true, "at": 5 });
+            row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            Chat::read(&row, "1").line
+        };
+        assert_eq!(row(json!({ "excerpt": "Hi\nthere", "kind": "Text" })), "Ada: Hi there");
+        assert_eq!(row(json!({ "excerpt": "Hi", "sender": "1" })), "You: Hi");
+        assert_eq!(row(json!({ "excerpt": "Hi", "group": false })), "Hi");
+        assert_eq!(row(json!({ "excerpt": "", "kind": "Sticker" })), "Ada sent a sticker.");
+        assert_eq!(row(json!({ "excerpt": "", "kind": "Document", "sender": "1" })), "You sent an attachment.");
+        assert_eq!(row(json!({ "unsent": true })), "Ada unsent a message");
+        assert_eq!(row(json!({ "sender": "1", "reaction": { "emoji": "💛", "name": "Noah Kim" } })), "Noah reacted 💛 to your message");
+    }
+
+    #[test]
+    fn mentions_are_counted_as_messenger_counts() {
+        let message = Message::read(&json!({ "body": "🥐 @Ada Lin hi", "mentions": [[3, 8], [90, 2]] }), "1");
+        assert_eq!(message.mentions.iter().map(|m| &message.body[m.clone()]).collect::<Vec<_>>(), ["@Ada Lin"]);
+    }
+
+    #[test]
+    fn a_few_emoji_alone_are_large() {
+        for (text, large) in [("🐮", true), ("❤️👍🏽👨‍👩‍👧", true), ("1️⃣", true), ("🐮🐮🐮🐮", false), ("ok 👍", false), ("12", false), ("", false), ("đồ", false)] {
+            assert_eq!(only_emoji(text), large, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_reaction_shows_before_the_server_tells_of_it() {
+        assert_eq!(reaction_line("❤️ 2 😆 1", None, None), ("❤️😆".into(), 3));
+        assert_eq!(reaction_line("❤️ 1", Some("❤"), Some("😆")), ("😆".into(), 1));
+        assert_eq!(reaction_line("❤️ 1", Some("❤️"), Some("")), (String::new(), 0));
+        assert_eq!(reaction_line("", None, Some("👍")), ("👍".into(), 1));
+    }
+
+    #[test]
+    fn links_end_where_the_sentence_goes_on() {
+        let found = |text: &str| links(text).into_iter().map(|at| text[at].to_owned()).collect::<Vec<_>>();
+        assert_eq!(found("See https://a.example/b, and (http://c.example/d_(e))."), ["https://a.example/b", "http://c.example/d_(e)"]);
+        assert_eq!(found("https:// nothing"), Vec::<String>::new());
+    }
+}

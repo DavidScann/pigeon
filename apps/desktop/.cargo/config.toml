@@ -1,0 +1,3 @@
+# Beside the build of the phone apps, in the folder Git ignores already.
+[build]
+target-dir = "../../target/desktop"

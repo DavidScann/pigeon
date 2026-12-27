@@ -1,0 +1,244 @@
+//! The list of chats, with the search over it.
+
+use crate::{
+    brand,
+    core::{Core, List, read_list},
+    data::{Chat, Message, NOBODY},
+    engine::Read, icons::icon, input::{TextBox, Typed}, over::{self, Question, item}, parts::{chat_face, dots, heading, paint, person_face, round}, people::People,
+    room::Room, when::{ago, now_ms},
+};
+use gpui::{
+    Anchor, Animation, AnimationExt, AnyElement, App, Context, Entity, EventEmitter, Focusable, FontWeight, Point, Pixels, Subscription, Task, UniformListScrollHandle, Window, div, img, prelude::*, px,
+    uniform_list,
+};
+use serde_json::json;
+use std::{collections::HashMap, time::{Duration, Instant}};
+
+pub struct Chats {
+    core: Entity<Core>,
+    pub field: Entity<TextBox>,
+    query: String,
+    found: Vec<Chat>,
+    said: Vec<Message>,
+    names: HashMap<String, String>,
+    looked: bool,
+    scroll: UniformListScrollHandle,
+    work: Option<Task<()>>,
+    /// When the bird was last clicked. It flaps only for fun.
+    flapped: Option<(Instant, usize)>,
+    _subs: [Subscription; 2],
+}
+
+/// A message found by the search, to be shown in its chat.
+pub struct Jump(pub String, pub String);
+impl EventEmitter<Jump> for Chats {}
+
+impl Chats {
+    fn brand(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let dark = paint(cx).dark;
+        let bird = div().id("bird").size(px(40.)).flex_none().on_click(cx.listener(|this, _, _, cx| {
+            if this.flapped.is_some_and(|(at, _)| at.elapsed() < brand::FLAP) { return; }
+            this.flapped = Some((Instant::now(), this.flapped.map_or(0, |(_, times)| times + 1)));
+            cx.notify();
+        }));
+        let still = move |this: gpui::Stateful<gpui::Div>, beat| this.child(brand::bird(px(40.), dark, beat));
+        div().id("Pigeon").role(gpui::Role::Heading).aria_label("Pigeon").flex().items_center().gap(px(8.)).ml(px(-4.))
+            .child(match self.flapped {
+                Some((_, times)) => bird.with_animation(("flap", times), Animation::new(brand::FLAP), move |this, at| still(this, brand::beat(at))).into_any_element(),
+                None => still(bird, 0.).into_any_element(),
+            })
+            .child(img(brand::name(dark)).w(px(80.)).h(px(32.)))
+    }
+
+    pub fn new(core: &Entity<Core>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| TextBox::new("Search Messenger", 1, cx));
+        let typed = cx.subscribe_in(&field, window, |this, field, typed, window, cx| match typed {
+            Typed::Changed => this.look(cx),
+            Typed::Leave => { field.update(cx, |field, cx| field.set("", window, cx)); this.look(cx); window.blur(cx); }
+            Typed::Submit => if let Some(chat) = this.found.first() { let spot = chat.into(); this.core.update(cx, |core, cx| core.show(spot, cx)); }
+            Typed::Pasted(_) => {}
+        });
+        Self {
+            core: core.clone(), field, query: String::new(), found: Vec::new(), said: Vec::new(), names: HashMap::new(), looked: false,
+            scroll: UniformListScrollHandle::new(), work: None, flapped: None, _subs: [typed, cx.observe(core, |_, _, cx| cx.notify())],
+        }
+    }
+
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) { let focus = self.field.focus_handle(cx); window.focus(&focus, cx); }
+
+    fn look(&mut self, cx: &mut Context<Self>) {
+        self.query = self.field.read(cx).text().trim().to_owned();
+        cx.notify();
+        if self.query.is_empty() { (self.found, self.said, self.looked, self.work) = (Vec::new(), Vec::new(), false, None); return; }
+        let (core, query) = (self.core.clone(), self.query.clone());
+        self.work = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+            let read = core.update(cx, |core, cx| core.ask(cx, move |place| {
+                let chats = place.inbox("threads", json!({ "list": "chats", "limit": 20, "query": query })).ok()
+                    .map(|page| page.rows("rows").iter().map(|row| Chat::read(row, &place.account)).collect::<Vec<_>>()).unwrap_or_default();
+                let said = place.chat("", json!({ "search": { "query": query, "limit": 40 } })).ok()
+                    .map(|page| page.rows("rows").iter().map(|row| Message::read(row, &place.account)).collect::<Vec<_>>()).unwrap_or_default();
+                let names = read_list(&place, List::Chats, None, 200).map(|found| found.0.into_iter().map(|chat| (chat.id, chat.name)).collect()).unwrap_or_default();
+                (chats, said, names)
+            }));
+            let (found, said, names) = read.await;
+            let _ = this.update(cx, |this, cx| { (this.found, this.said, this.names, this.looked) = (found, said, names, true); cx.notify(); });
+        }));
+    }
+
+    fn row(&self, chat: &Chat, folded: bool, cx: &mut Context<Self>) -> AnyElement {
+        let colors = paint(cx);
+        let now = now_ms();
+        let core = self.core.read(cx);
+        let (open, muted) = (core.open.as_ref().is_some_and(|spot| spot.id == chat.id), core.is_muted(&chat.id));
+        let typing = core.typing.get(&chat.id).filter(|names| !names.is_empty()).is_some();
+        let draft = core.keep.saved.drafts.get(&chat.id).filter(|_| !open).cloned();
+        let unread = chat.unread && !open;
+        let ground = if open { colors.chosen } else { colors.panel };
+        let picture = chat_face(&self.core, &chat.id, None, &chat.name, 56., ground, cx);
+        let group = gpui::SharedString::from(format!("chat-{}", chat.id));
+        let (spot, id) = (chat.into(), chat.id.clone());
+        let body = div().id(gpui::ElementId::Name(chat.id.clone().into())).group(group.clone()).relative().h(px(70.)).w_full().px(px(8.)).flex().items_center().gap(px(12.))
+            .rounded(px(8.)).cursor_pointer().when(open, |this| this.bg(colors.chosen)).when(!open, |this| this.hover(|s| s.bg(colors.hover)))
+            .role(gpui::Role::Button).aria_label(chat.name.clone())
+            .on_click(cx.listener(move |this, _, _, cx| { let spot = crate::core::Spot::clone(&spot); this.core.update(cx, |core, cx| core.show(spot, cx)); }))
+            .on_mouse_down(gpui::MouseButton::Right, { let chat = chat.clone(); cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| this.menu(&chat, event.position, window, cx)) })
+            .child(picture);
+        if folded {
+            return div().py(px(1.)).child(body.justify_center().when(unread, |this| this.child(div().absolute().top(px(6.)).right(px(6.)).size(px(12.)).rounded_full().bg(colors.accent)))).into_any_element();
+        }
+        let (line, ink) = match draft {
+            _ if typing => ("Typing…".to_owned(), colors.accent),
+            Some(draft) => (format!("Draft: {}", draft.replace('\n', " ")), colors.quiet),
+            None => (chat.line.clone(), if unread { colors.ink } else { colors.quiet }),
+        };
+        let weight = if unread { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+        let readers: Vec<AnyElement> = if chat.group {
+            chat.readers.iter().take(3).map(|(id, name)| person_face(&self.core, id, name, 16., cx).into_any_element()).collect()
+        } else if chat.own && chat.seen { vec![chat_face(&self.core, &chat.id, None, &chat.name, 16., ground, cx).into_any_element()] } else { Vec::new() };
+        let mark = if unread { div().size(px(12.)).rounded_full().bg(colors.accent).into_any_element() }
+            else if muted { icon("bell-off", px(18.), colors.quiet).into_any_element() }
+            else if !readers.is_empty() { div().flex().children(readers).into_any_element() }
+            else if chat.own && !chat.line.is_empty() && !chat.group {
+                div().size(px(15.)).rounded_full().flex().items_center().justify_center()
+                    .map(|this| if chat.delivered { this.bg(colors.quiet).child(icon("check", px(10.), colors.panel)) } else { this.border_1().border_color(colors.quiet).child(icon("check", px(10.), colors.quiet)) }).into_any_element()
+            } else { div().into_any_element() };
+        let options = { let chat = chat.clone(); div().absolute().right(px(38.)).top(px(17.)).invisible().group_hover(group, |s| s.visible())
+            .child(round(gpui::ElementId::Name(format!("options-{id}").into()), "ellipsis", 36., colors.ink, Some(colors.button), "Menu")
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| { cx.stop_propagation(); this.menu(&chat, event.position(), window, cx) }))) };
+        div().py(px(1.)).child(body
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+                .child(div().flex().items_center().gap(px(4.)).child(div().truncate().text_size(px(15.)).font_weight(weight).child(chat.name.clone()))
+                    .when(chat.pinned, |this| this.child(icon("pin", px(12.), colors.quiet))))
+                .child(div().flex().text_size(px(13.)).text_color(ink).font_weight(weight)
+                    .child(div().truncate().child(line)).child(div().flex_none().child(format!(" · {}", ago(chat.at, now))))))
+            .child(div().w(px(if chat.readers.len() > 1 { 40. } else { 18. })).flex_none().flex().justify_end().child(mark))
+            .child(options)).into_any_element()
+    }
+
+    fn menu(&self, chat: &Chat, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let core = self.core.clone();
+        let (muted, online, list) = { let read = core.read(cx); (read.is_muted(&chat.id), read.online(), read.list) };
+        let does = |act: Box<dyn Fn(&mut Core, &str, &mut Context<Core>)>| { let (core, id) = (core.clone(), chat.id.clone()); move |_: &mut Window, cx: &mut App| core.update(cx, |core, cx| act(core, &id, cx)) };
+        let mut items = Vec::new();
+        if chat.unread { items.push(item("check", "Mark as read", does(Box::new(|core, id, cx| core.mark_read(id, cx))))); }
+        else { items.push(item("mail", "Mark as unread", does(Box::new(|core, id, cx| core.mark_unread(id, cx))))); }
+        if muted { items.push(item("bell", "Unmute", does(Box::new(|core, id, cx| core.mute(id, Some(0), cx))))); }
+        else { let (core, id) = (core.clone(), chat.id.clone()); items.push(item("bell-off", "Mute notifications", move |window, cx| mute_menu(&core, &id, at, window, cx))); }
+        let pinned = chat.pinned;
+        items.push(item("pin", if pinned { "Unpin" } else { "Pin" }, does(Box::new(move |core, id, cx| core.note(id, json!({ "pin_chat": { "pin": !pinned } }), "Couldn’t pin this chat.", cx)))));
+        if online && matches!(list, List::Chats | List::Archived) {
+            let away = list == List::Chats;
+            items.push(item(if away { "archive" } else { "chats" }, if away { "Archive chat" } else { "Unarchive chat" }, does(Box::new(move |core, id, cx| {
+                core.change(id, json!({ "archive": { "archive": away } }), if away { "Chat archived" } else { "Chat unarchived" }, cx).detach();
+            }))));
+        }
+        { let (core, chat) = (core.clone(), chat.clone()); items.push(item("trash", "Delete chat", move |window, cx| ask_delete(&core, &chat.id, &chat.name, chat.encrypted, window, cx)).danger()); }
+        over::menu(items, at, Anchor::TopLeft, window, cx);
+    }
+
+    fn results(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = paint(cx);
+        let title = |words: &'static str| div().px(px(8.)).pt(px(12.)).pb(px(6.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(colors.quiet).child(words);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for chat in &self.found { rows.push(self.row(chat, false, cx)); }
+        if !self.said.is_empty() { rows.push(title("Messages").into_any_element()); }
+        for message in &self.said {
+            let name = self.names.get(&message.thread).cloned().or(message.sender_name.clone()).unwrap_or_else(|| NOBODY.into());
+            let (thread, id) = (message.thread.clone(), message.id.clone());
+            let line = if message.own { format!("You: {}", message.short()) } else { message.short() };
+            rows.push(div().id(gpui::ElementId::Name(format!("said-{id}").into())).h(px(64.)).px(px(8.)).flex().items_center().gap(px(12.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover))
+                .child(chat_face(&self.core, &thread, None, &name, 44., colors.panel, cx))
+                .child(div().flex_1().min_w_0().child(div().truncate().child(name))
+                    .child(div().flex().text_size(px(13.)).text_color(colors.quiet).child(div().truncate().child(line)).child(div().flex_none().child(format!(" · {}", ago(message.at, now_ms()))))))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Jump(thread.clone(), id.clone())))).into_any_element());
+        }
+        let query = self.query.clone();
+        rows.push(div().id("people").h(px(56.)).px(px(8.)).flex().items_center().gap(px(12.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover))
+            .child(div().size(px(44.)).rounded_full().bg(colors.button).flex().items_center().justify_center().child(icon("search", px(20.), colors.ink)))
+            .child(div().flex_1().min_w_0().truncate().child(format!("Find people named “{query}”")))
+            .on_click(cx.listener(move |this, _, window, cx| People::open(&this.core, crate::people::Aim::Chat, &query, window, cx))).into_any_element());
+        if self.looked && self.found.is_empty() && self.said.is_empty() {
+            rows.push(div().p(px(8.)).text_color(colors.quiet).child("Nothing found on this computer").into_any_element());
+        }
+        div().id("results").flex_1().min_h_0().overflow_y_scroll().px(px(8.)).pb(px(8.)).children(rows).into_any_element()
+    }
+}
+
+pub fn mute_menu(core: &Entity<Core>, chat: &str, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let items = [(Some(15), "For 15 minutes"), (Some(60), "For 1 hour"), (Some(480), "For 8 hours"), (Some(1_440), "For 24 hours"), (None, "Until I turn it back on")].map(|(minutes, words)| {
+        let (core, chat) = (core.clone(), chat.to_owned());
+        item("bell-off", words, move |_, cx| core.update(cx, |core, cx| core.mute(&chat, minutes, cx)))
+    });
+    over::menu(items.into(), at, Anchor::TopLeft, window, cx);
+}
+
+pub fn ask_delete(core: &Entity<Core>, chat: &str, name: &str, encrypted: bool, window: &mut Window, cx: &mut App) {
+    let (core, chat) = (core.clone(), chat.to_owned());
+    over::ask(Question {
+        title: "Delete chat?".into(),
+        text: if encrypted { format!("“{name}” and its messages will be removed from this computer and your other devices. Other people keep their copy. You can’t undo this.") }
+            else { "This removes the chat and its history from your account on all your devices. It cannot be undone. Other people keep their copy.".into() },
+        button: "Delete", danger: true, field: None, act: Box::new(move |_, _, cx| core.update(cx, |core, cx| core.delete_chat(&chat, encrypted, cx))),
+    }, window, cx);
+}
+
+impl Render for Chats {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = paint(cx);
+        self.field.update(cx, |field, _| field.colors(colors.ink, colors.quiet, colors.accent));
+        let (list, count, loaded, folded, notice) = { let core = self.core.read(cx); (core.list, core.chats.len(), core.loaded, core.keep.saved.folded, core.notice()) };
+        let this = cx.entity();
+        let rows = uniform_list("chats", count, move |range, _, cx| {
+            let this = this.clone();
+            this.update(cx, |this, cx| {
+                let chats: Vec<Chat> = this.core.read(cx).chats.get(range.clone()).unwrap_or_default().to_vec();
+                if range.end + 5 >= count && count >= 20 { this.core.update(cx, |core, cx| core.more_chats(cx)); }
+                chats.iter().map(|chat| this.row(chat, folded, cx)).collect()
+            })
+        }).track_scroll(&self.scroll).flex_1().px(px(8.));
+        let title = if list == List::Chats { self.brand(cx).into_any_element() } else { heading(list.title(), px(24.)).truncate().into_any_element() };
+        let write = |size| round("write", "square-pen", size, colors.ink, Some(colors.button), "New message")
+            .on_click(cx.listener(|this, _, window, cx| People::open(&this.core, crate::people::Aim::Chat, "", window, cx)));
+        div().size_full().flex().flex_col().text_color(colors.ink).rounded(px(12.)).bg(colors.panel).overflow_hidden()
+            .map(|this| if folded { this.child(div().flex_none().py(px(12.)).flex().justify_center().child(write(40.))) } else {
+                this.child(div().flex_none().h(px(60.)).px(px(16.)).pt(px(4.)).flex().items_center().justify_between()
+                        .child(title)
+                        .child(write(36.)))
+                    .child(div().flex_none().mx(px(16.)).mb(px(10.)).h(px(36.)).px(px(12.)).gap(px(8.)).flex().items_center().rounded_full().bg(colors.field)
+                        .child(icon("search", px(18.), colors.quiet)).child(self.field.clone()))
+            })
+            .when_some(notice.filter(|_| !folded), |this, notice| this.child(div().flex_none().mx(px(16.)).mb(px(8.)).px(px(12.)).py(px(8.)).rounded(px(8.)).bg(colors.field)
+                .text_size(px(13.)).text_color(colors.quiet).id("notice").cursor_pointer().child(notice).on_click(cx.listener(|this, _, _, cx| this.core.update(cx, |core, cx| core.hurry(cx))))))
+            .map(|this| if !self.query.is_empty() && !folded { this.child(self.results(cx)) }
+                else if count == 0 {
+                    this.child(div().flex_1().flex().items_center().justify_center().p(px(24.)).text_center().text_color(colors.quiet).map(|this| {
+                        if !loaded || list == List::Chats && notice.is_some() { this.child(dots("chats-wait", colors.quiet, 7.)) }
+                        else { this.child(match list { List::Requests => "No message requests", List::Spam => "No spam", List::Archived => "No archived chats", List::Chats => "No chats yet" }) }
+                    }))
+                } else { this.child(rows) })
+    }
+}
+
+/// So that the room knows where to go once it is open.
+pub fn go(room: &Entity<Room>, message: String, cx: &mut App) { room.update(cx, |room, cx| room.jump(message, cx)); }

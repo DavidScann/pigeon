@@ -1,0 +1,810 @@
+//! One open chat: what it holds, its header and its message box. The messages themselves are drawn in
+//! `row`.
+
+use crate::{
+    core::{Core, Item, News, Outcome, Spot, Way, What},
+    data::{Info, Kind, Member, Message, Quote},
+    engine::Read,
+    files, icons::icon, input::{TextBox, Typed}, look::{Look, along, better, faded, solid},
+    over::{self, Question, item},
+    parts::{chat_face, dots, paint, person_face, round, wide},
+    pick::{EmojiPicker, Tray},
+    viewer::Viewer, when,
+};
+use gpui::{
+    Anchor, AnyElement, App, ClipboardEntry, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, ListAlignment, ListOffset, ListState, MouseButton,
+    ObjectFit, Point, Pixels, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, list, prelude::*, px,
+};
+use serde_json::{Value, json};
+use std::{path::PathBuf, rc::Rc, time::Duration};
+
+/// A message, or photos sent together.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub message: Message,
+    /// Oldest first; empty for a single message.
+    pub photos: Vec<Message>,
+    pub time: Option<String>,
+    /// Whether it starts or ends what one person wrote in one go.
+    pub first: bool,
+    pub last: bool,
+    /// Under the newest of the account's own.
+    pub status: Option<&'static str>,
+    /// The other person of the chat read up to here.
+    pub seen: bool,
+}
+
+impl Line {
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        let single = self.photos.is_empty().then_some(self.message.id.as_str());
+        single.into_iter().chain(self.photos.iter().map(|photo| photo.id.as_str()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entry { Top, Line(Rc<Line>), Item(Rc<Item>), Typing }
+
+const HOUR: i64 = 3_600_000;
+
+fn tiled(message: &Message) -> bool {
+    matches!(message.kind, Kind::Image | Kind::Video) && message.body.is_empty() && message.reply.is_none() && !message.unsent && !message.event && message.reactions.is_none()
+}
+
+/// The rows of a chat, oldest first, from its messages, newest first.
+pub fn lines(rows: &[Message], group: bool, now: i64) -> Vec<Line> {
+    let old: Vec<&Message> = rows.iter().rev().collect();
+    let mut out: Vec<Line> = Vec::new();
+    let mut at = 0;
+    while at < old.len() {
+        let mut end = at + 1;
+        if tiled(old[at]) { while end < old.len() && tiled(old[end]) && old[end].sender == old[at].sender && old[end].at - old[end - 1].at < 120_000 { end += 1; } }
+        let run = &old[at..end];
+        let message = run[run.len() - 1].clone();
+        let time = out.last().is_none_or(|before| run[0].at - before.message.at > HOUR || !when::same_day(run[0].at, before.message.at)).then(|| when::divider(run[0].at, now));
+        let mut line = Line { photos: if run.len() > 1 { run.iter().map(|one| (*one).clone()).collect() } else { Vec::new() }, message, time, first: true, last: true, status: None, seen: false };
+        if let Some(before) = out.last_mut() && line.time.is_none() && before.message.sender == line.message.sender && !before.message.event && !line.message.event
+            && run[0].at - before.message.at < 600_000 {
+            (line.first, before.last) = (false, false);
+        }
+        out.push(line);
+        at = end;
+    }
+    if !group && let Some(line) = out.iter_mut().rev().find(|line| line.message.own && !line.message.event && line.message.seen) { line.seen = true; }
+    if let Some(line) = out.last_mut() && line.message.own && !line.message.event && !line.seen && line.message.readers.is_empty() {
+        line.status = Some(if line.message.delivered { "Delivered" } else { "Sent" });
+    }
+    out
+}
+
+pub struct Room {
+    pub core: Entity<Core>,
+    pub spot: Spot,
+    pub info: Option<Info>,
+    pub rows: Vec<Message>,
+    pub entries: Vec<Entry>,
+    pub list: ListState,
+    /// How wide the window made this chat.
+    pub pane: f32,
+    pub look: Look,
+    /// Id, who and what of the pinned messages, newest first.
+    pub pins: Vec<(String, String, String)>,
+    pins_open: bool,
+    pub loaded: bool,
+    more: bool,
+    pub complete: bool,
+    pub fetching: bool,
+    count: usize,
+    asked_at: String,
+    reading: Option<bool>,
+    seek: Option<String>,
+    pub marked: Option<String>,
+    marking: Option<Task<()>>,
+    away: bool,
+    pub field: Entity<TextBox>,
+    replying: Option<Message>,
+    editing: Option<Message>,
+    /// The text that waits while another message is edited.
+    before: String,
+    picked: Vec<PathBuf>,
+    mentions: Vec<(String, String)>,
+    composed: bool,
+    /// How far the quick emoji grew while it is held.
+    grown: u8,
+    growing: Option<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+impl Focusable for Room {
+    fn focus_handle(&self, cx: &App) -> FocusHandle { self.field.focus_handle(cx) }
+}
+
+impl Room {
+    pub fn new(core: &Entity<Core>, spot: Spot, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| TextBox::new("Message", 7, cx));
+        let draft = core.read(cx).keep.saved.drafts.get(&spot.id).cloned().unwrap_or_default();
+        field.update(cx, |field, cx| field.set(&draft, window, cx));
+        let list = ListState::new(1, ListAlignment::Bottom, px(600.));
+        list.set_scroll_handler({ let this = cx.weak_entity(); move |event, _, cx| {
+            let (start, away) = (event.visible_range.start, !event.is_scrolled || event.visible_range.end + 1 < event.count);
+            let this = this.clone();
+            cx.defer(move |cx| { let _ = this.update(cx, |room: &mut Self, cx| {
+                if room.away != (away && event_scrolled(room)) { room.away = !room.away; cx.notify(); }
+                if start < 4 { room.reached_top(cx); }
+            }); });
+        } });
+        let subs = vec![
+            cx.subscribe_in(&field, window, Self::typed),
+            cx.subscribe(core, |room, _, news, cx| match news {
+                News::Saved => room.read(cx),
+                News::Outbox => room.arrange(cx),
+                News::Media(id) => room.measure(id),
+                News::Look | News::Open => {}
+            }),
+            cx.observe(core, |room, _, cx| { room.arrange(cx); cx.notify(); }),
+        ];
+        let mut room = Self {
+            core: core.clone(), spot, info: None, rows: Vec::new(), entries: vec![Entry::Top], list, pane: 700., look: Look::plain(None, paint(cx).dark), pins: Vec::new(), pins_open: false,
+            loaded: false, more: false, complete: false, fetching: false, count: 60, asked_at: String::new(), reading: None, seek: None, marked: None, marking: None, away: false,
+            field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, grown: 0, growing: None, _subs: subs,
+        };
+        room.read(cx);
+        room
+    }
+
+    fn sealed(&self) -> bool { self.info.as_ref().is_some_and(|info| info.send_kind == 2) }
+
+    pub fn can_send(&self) -> bool { self.info.as_ref().is_some_and(|info| info.closed().is_none() && !info.request()) }
+
+    pub fn member(&self, id: &str) -> Option<&Member> { self.info.as_ref()?.members.iter().find(|member| member.id == id) }
+
+    pub fn emoji(&self) -> String { self.info.as_ref().and_then(|info| info.emoji.clone()).unwrap_or_else(|| "👍".into()) }
+
+    // What it holds
+
+    pub fn read(&mut self, cx: &mut Context<Self>) {
+        if let Some(again) = &mut self.reading { *again = true; return; }
+        self.reading = Some(false);
+        let (thread, count) = (self.spot.id.clone(), self.count);
+        let read = self.core.read(cx).ask(cx, move |place| {
+            let info = place.chat(&thread, json!({ "info": {} })).ok().map(|row| Info::read(&row));
+            let pins = place.chat(&thread, json!({ "pins": {} })).ok().map(|found| found.rows("rows").iter().map(|row| {
+                let message = Message::read(&row["message"], &place.account);
+                let words = message.short();
+                (row.text("id").to_owned(), message.sender_name.clone().unwrap_or_else(|| if message.own { "You".into() } else { crate::data::NOBODY.into() }),
+                    if words.is_empty() { "Attachment".into() } else { words })
+            }).collect::<Vec<_>>());
+            let (mut rows, mut cursor) = (Vec::new(), None::<String>);
+            loop {
+                let Ok(page) = place.inbox("messages", json!({ "thread": thread, "cursor": cursor, "limit": (count - rows.len()).clamp(1, 100) })) else { break };
+                rows.extend(page.rows("rows").iter().map(|row| Message::read(row, &place.account)));
+                cursor = page.words("cursor");
+                if cursor.is_none() || rows.len() >= count { break; }
+            }
+            (info, pins, rows, cursor.is_some())
+        });
+        cx.spawn(async move |this, cx| {
+            let (info, pins, rows, more) = read.await;
+            let _ = this.update(cx, |room, cx| {
+                if let Some(info) = info { room.info = Some(info); }
+                if let Some(pins) = pins { room.pins = pins; }
+                (room.rows, room.more, room.loaded) = (rows, more, true);
+                room.core.update(cx, |core, cx| {
+                    core.read_rows(&room.rows);
+                    if core.in_front && let Some(newest) = room.rows.first() { core.viewed(&room.spot.id, &newest.id, cx); }
+                });
+                room.arrange(cx);
+                let again = room.reading.take() == Some(true);
+                room.seek_on(cx);
+                if again { room.read(cx); }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    /// The window is looked at again.
+    pub fn noticed(&mut self, cx: &mut Context<Self>) {
+        if let Some(newest) = self.rows.first() { self.core.update(cx, |core, cx| core.viewed(&self.spot.id, &newest.id, cx)); }
+    }
+
+    /// Makes the entries of the list from what is here, and tells the list only of what changed.
+    fn arrange(&mut self, cx: &mut Context<Self>) {
+        let core = self.core.read(cx);
+        let mut next = vec![Entry::Top];
+        next.extend(lines(&self.rows, self.spot.group, when::now_ms()).into_iter().map(|line| Entry::Line(Rc::new(line))));
+        let items: Vec<_> = core.items.iter().filter(|item| item.thread == self.spot.id && !item.saved.as_ref().is_some_and(|id| self.rows.iter().any(|row| row.id == *id)))
+            .map(|item| Entry::Item(Rc::new(item.clone()))).collect();
+        if !items.is_empty() && let Some(Entry::Line(line)) = next.last_mut() && line.status.is_some() { Rc::make_mut(line).status = None; }
+        next.extend(items);
+        if core.typing.get(&self.spot.id).is_some_and(|names| !names.is_empty()) { next.push(Entry::Typing); }
+        if next == self.entries { return; }
+        let same = next.iter().zip(&self.entries).take_while(|(a, b)| a == b).count();
+        let room = next.len().min(self.entries.len()) - same;
+        let tail = next.iter().rev().zip(self.entries.iter().rev()).take(room).take_while(|(a, b)| a == b).count();
+        let (out, came) = (same..self.entries.len() - tail, next.len() - tail - same);
+        let top = self.list.logical_scroll_top();
+        // Rows put in above must not move those one looks at.
+        let hold = self.list.is_scrolled_to_end() == Some(false) && top.item_ix < out.end && same <= 1 && tail > 0;
+        let kept = self.entries.len() - top.item_ix.max(out.end);
+        self.list.splice(out, came);
+        self.entries = next;
+        if hold { self.list.scroll_to(ListOffset { item_ix: self.entries.len() - kept, offset_in_item: px(0.) }); }
+        cx.notify();
+    }
+
+    fn measure(&self, id: &str) {
+        if let Some(at) = self.place_of(id) { self.list.remeasure_items(at..at + 1); }
+    }
+
+    fn place_of(&self, id: &str) -> Option<usize> {
+        self.entries.iter().position(|entry| matches!(entry, Entry::Line(line) if line.ids().any(|one| one == id)))
+    }
+
+    /// The oldest row is near: more of the saved ones, else the server's.
+    fn reached_top(&mut self, cx: &mut Context<Self>) {
+        if !self.loaded || self.reading.is_some() || self.fetching { return; }
+        if self.more { self.count += 80; return self.read(cx); }
+        let Some((id, at)) = self.rows.last().map(|oldest| (oldest.id.clone(), oldest.at)) else { return };
+        if self.complete || self.asked_at == id || !self.core.read(cx).online() { return; }
+        self.asked_at = id;
+        self.fetching = true;
+        cx.notify();
+        let (core, thread) = (self.core.clone(), self.spot.id.clone());
+        cx.spawn(async move |this, cx| {
+            let ask = |what: Value, cx: &mut gpui::AsyncApp| core.update(cx, |core, _| core.ask_far(&thread, what));
+            let mut state = ask(json!({ "older": { "shown_ms": at } }), cx).await.map_or(4, |answer| answer.number("state"));
+            for _ in 0..60 {
+                if state != 1 { break; }
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                state = ask(json!({ "older_state": {} }), cx).await.map_or(4, |answer| answer.number("state"));
+            }
+            let _ = this.update(cx, |room, cx| {
+                (room.fetching, room.complete) = (false, state == 3);
+                if state == 4 { room.asked_at.clear(); }
+                if matches!(state, 2 | 5) { room.count += 60; }
+                room.read(cx);
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    /// Goes to a message, reading back until it is there.
+    pub fn jump(&mut self, id: String, cx: &mut Context<Self>) {
+        self.core.update(cx, |core, cx| { core.covered = false; cx.notify(); });
+        self.seek = Some(id);
+        if self.loaded { self.seek_on(cx); }
+    }
+
+    fn seek_on(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.seek.take() else { return };
+        if let Some(at) = self.place_of(&id) {
+            self.list.scroll_to(ListOffset { item_ix: at.saturating_sub(2), offset_in_item: px(0.) });
+            (self.marked, self.away) = (Some(id), true);
+            self.marking = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(1_600)).await;
+                let _ = this.update(cx, |room, cx| { room.marked = None; cx.notify(); });
+            }));
+            cx.notify();
+        } else if self.more && self.count < 6_000 { self.seek = Some(id); self.count += 400; self.read(cx); }
+        else { self.core.update(cx, |core, cx| core.say("This message isn’t on this computer yet.", cx)); }
+    }
+
+    pub fn to_end(&mut self, cx: &mut Context<Self>) { self.list.scroll_to_end(); self.away = false; cx.notify(); }
+
+    // Writing
+
+    fn typed(&mut self, field: &Entity<TextBox>, typed: &Typed, window: &mut Window, cx: &mut Context<Self>) {
+        match typed {
+            Typed::Changed => {
+                let text = field.read(cx).text().to_owned();
+                if self.editing.is_none() {
+                    self.core.update(cx, |core, _| core.keep.draft(&self.spot.id, &text));
+                    self.composing(!text.trim().is_empty(), cx);
+                }
+                cx.notify();
+            }
+            Typed::Submit => {
+                if let Some(first) = self.offered(cx).first().cloned() { self.name(&first.0, &first.1, window, cx) } else { self.send(window, cx) }
+            }
+            Typed::Leave => if self.editing.is_some() { self.stop_editing(window, cx) } else { self.replying = None; self.pins_open = false; cx.notify(); },
+            Typed::Pasted(content) => {
+                let mut found = Vec::new();
+                for entry in content.entries() {
+                    match entry {
+                        ClipboardEntry::ExternalPaths(paths) => found.extend(paths.paths().iter().cloned()),
+                        ClipboardEntry::Image(image) => {
+                            let ending = files::known(&image.bytes).map_or("png", |known| known.0);
+                            let file = self.core.read(cx).outbox().join(format!("Pasted-{:08x}.{ending}", rand::random::<u32>()));
+                            if std::fs::write(&file, &image.bytes).is_ok() { found.push(file); }
+                        }
+                        _ => {}
+                    }
+                }
+                self.pick(found, cx);
+            }
+        }
+    }
+
+    fn composing(&mut self, on: bool, cx: &mut Context<Self>) {
+        if !on && !self.composed { return; }
+        self.composed = on;
+        let thread = self.spot.id.clone();
+        self.core.read(cx).ask(cx, move |place| { let _ = place.chat(&thread, json!({ "composing": { "active": on } })); }).detach();
+    }
+
+    fn pick(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if !self.can_send() || self.editing.is_some() { return; }
+        self.picked.extend(files.into_iter().filter(|file| file.is_file()));
+        cx.notify();
+    }
+
+    fn choose_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(files))) = asked.await { let _ = this.update_in(cx, |room, window, cx| { room.pick(files, cx); let focus = room.focus_handle(cx); window.focus(&focus, cx); }); }
+        }).detach();
+    }
+
+    /// Who can be named, while a name is typed after an "@".
+    fn offered(&self, cx: &App) -> Vec<(String, String)> {
+        let field = self.field.read(cx);
+        let (true, Some((_, word)), Some(info)) = (self.spot.group && self.editing.is_none(), field.word_after('@'), &self.info) else { return Vec::new() };
+        let word = word.to_lowercase();
+        let me = self.core.read(cx).place.account.clone();
+        let fits = |name: &str| name.to_lowercase().split_whitespace().any(|part| part.starts_with(&word));
+        let mut found: Vec<_> = info.members.iter().filter(|member| *member.id != *me && (fits(member.shown()) || fits(&member.name)))
+            .map(|member| (member.id.clone(), member.shown().to_owned())).take(6).collect();
+        if "everyone".starts_with(&word) { found.push((String::new(), "everyone".into())); }
+        found
+    }
+
+    fn name(&mut self, person: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| {
+            let Some((at, word)) = field.word_after('@') else { return };
+            let end = at + 1 + word.len();
+            field.replace(at..end, &format!("@{name} "), window, cx);
+        });
+        self.mentions.push((person.into(), format!("@{name}")));
+    }
+
+    pub fn reply(&mut self, message: &Message, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_editing(window, cx);
+        self.replying = Some(message.clone());
+        let focus = self.focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn edit(&mut self, message: &Message, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_none() { self.before = self.field.read(cx).text().to_owned(); }
+        (self.replying, self.editing) = (None, Some(message.clone()));
+        self.field.update(cx, |field, cx| field.set(&message.body, window, cx));
+        let focus = self.focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn stop_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.take().is_none() { return; }
+        let before = std::mem::take(&mut self.before);
+        self.field.update(cx, |field, cx| field.set(&before, window, cx));
+        cx.notify();
+    }
+
+    fn quote(&mut self) -> Option<Quote> {
+        self.replying.take().map(|message| Quote { text: message.short(), id: message.id, own: message.own, name: message.sender_name })
+    }
+
+    fn post(&mut self, mut item: Item, cx: &mut Context<Self>) {
+        item.reply = self.quote();
+        self.core.update(cx, |core, cx| core.send(item, cx));
+        self.to_end(cx);
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.field.read(cx).text().trim().to_owned();
+        if let Some(message) = self.editing.clone() {
+            if text.is_empty() { return; }
+            self.stop_editing(window, cx);
+            if text != message.body { self.core.update(cx, |core, cx| core.act(&message, json!({ "edit": { "message": message.id, "text": text } }), "Couldn’t edit this message.", cx)); }
+            return;
+        }
+        if text.is_empty() && self.picked.is_empty() || !self.can_send() { return; }
+        if text.len() > 20_000 { return self.core.update(cx, |core, cx| core.say("This message is too long.", cx)); }
+        for file in std::mem::take(&mut self.picked) { self.send_file(file, cx); }
+        if !text.is_empty() {
+            let mut item = Item::new(&self.spot.id, What::Text, text);
+            item.mentions = named(&item.text, &std::mem::take(&mut self.mentions));
+            self.post(item, cx);
+        }
+        self.field.update(cx, |field, cx| field.set("", window, cx));
+        self.core.update(cx, |core, _| core.keep.draft(&self.spot.id, ""));
+        self.composing(false, cx);
+    }
+
+    fn send_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
+        let (outbox, thread, reply) = (self.core.read(cx).outbox(), self.spot.id.clone(), self.quote());
+        let ready = cx.background_executor().spawn(async move { files::outgoing(&file, &outbox) });
+        cx.spawn(async move |this, cx| {
+            let ready = ready.await;
+            let _ = this.update(cx, |room, cx| match ready {
+                Some(file) => {
+                    let mut item = Item::new(&thread, What::File(file), String::new());
+                    item.reply = reply;
+                    room.core.update(cx, |core, cx| core.send(item, cx));
+                    room.to_end(cx);
+                }
+                None => room.core.update(cx, |core, cx| core.say("Couldn’t read this file.", cx)),
+            });
+        }).detach();
+    }
+
+    fn quick_down(&mut self, cx: &mut Context<Self>) {
+        self.grown = 0;
+        self.growing = Some(cx.spawn(async move |this, cx| {
+            for step in 1..=3 {
+                cx.background_executor().timer(Duration::from_millis(600)).await;
+                let _ = this.update(cx, |room, cx| { room.grown = step; cx.notify(); });
+            }
+        }));
+    }
+
+    fn quick_up(&mut self, sent: bool, cx: &mut Context<Self>) {
+        if self.growing.take().is_none() { return; }
+        let size = std::mem::take(&mut self.grown);
+        if sent && self.can_send() {
+            let what = if size == 0 || self.sealed() { What::Text } else { What::Large(size) };
+            self.post(Item::new(&self.spot.id, what, self.emoji()), cx);
+        }
+        cx.notify();
+    }
+
+    fn tray(&mut self, gifs: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let quote = self.replying.as_ref().map(|message| Quote { text: message.short(), id: message.id.clone(), own: message.own, name: message.sender_name.clone() });
+        let room = cx.weak_entity();
+        let tray = Tray::new(&self.core, &self.spot.id, self.spot.encrypted, gifs, quote, move |_, cx| { let _ = room.update(cx, |room, cx| { room.replying = None; room.to_end(cx); }); }, window, cx);
+        over::popup(tray, at - gpui::point(px(0.), px(24.)), Anchor::BottomLeft, window, cx);
+    }
+
+    fn emoji_panel(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.field.clone();
+        let picker = EmojiPicker::new(&self.core, true, move |sign, window, cx| field.update(cx, |field, cx| field.insert(sign, window, cx)), window, cx);
+        over::popup(picker, at - gpui::point(px(0.), px(24.)), Anchor::BottomRight, window, cx);
+    }
+
+    // What can be done with a message
+
+    pub fn message_menu(&mut self, message: &Message, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut items = Vec::new();
+        let (sendable, info) = (self.can_send(), self.info.clone().unwrap_or_default());
+        let text = !message.body.is_empty();
+        let room = cx.entity();
+        let does = |act: fn(&mut Self, &Message, &mut Window, &mut Context<Self>)| {
+            let (room, message) = (room.clone(), message.clone());
+            move |window: &mut Window, cx: &mut App| room.update(cx, |room, cx| act(room, &message, window, cx))
+        };
+        if sendable { items.push(item("reply", "Reply", does(|room, message, window, cx| room.reply(message, window, cx)))); }
+        if text { items.push(item("copy", "Copy", does(|_, message, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(message.body.clone()))))); }
+        if text || message.kind.filed() { items.push(item("external-link", "Forward", does(|room, message, window, cx| {
+            crate::people::People::open(&room.core, crate::people::Aim::Forward(Box::new(message.clone())), "", window, cx);
+        }))); }
+        if message.own && sendable && message.kind == Kind::Text && text { items.push(item("pencil", "Edit", does(|room, message, window, cx| room.edit(message, window, cx)))); }
+        if message.kind.filed() { items.push(item("download", "Save", does(|room, message, _, cx| room.save(message, 0, cx)))); }
+        if let Some(url) = message.card.as_ref().map(|card| card.url.clone()).filter(|url| !url.is_empty()) {
+            items.push(item("link", "Copy link", move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()))));
+        }
+        if info.can_pin() && (info.removal == 1 || message.id.bytes().all(|sign| sign.is_ascii_digit())) {
+            items.push(if message.pinned { item("pin", "Unpin", does(|room, message, _, cx| room.pin(message, false, cx))) } else { item("pin", "Pin", does(|room, message, _, cx| room.pin(message, true, cx))) });
+        }
+        if message.own && sendable {
+            items.push(item("x", "Unsend", does(|room, message, window, cx| {
+                let (core, message) = (room.core.clone(), message.clone());
+                over::ask(Question { title: "Unsend for everyone?".into(), text: "Others may have already seen or forwarded this message.".into(), button: "Unsend", danger: true, field: None,
+                    act: Box::new(move |_, _, cx| core.update(cx, |core, cx| core.act(&message, json!({ "unsend": { "message": message.id } }), "Couldn’t unsend this message.", cx))) }, window, cx);
+            })).danger());
+        }
+        if matches!(info.removal, 1 | 2) {
+            let account = info.removal == 1;
+            items.push(item("trash", if account { "Remove for you" } else { "Remove from this device" }, does(|room, message, window, cx| {
+                let account = room.info.as_ref().is_some_and(|info| info.removal == 1);
+                let (core, message) = (room.core.clone(), message.clone());
+                over::ask(Question { title: if account { "Remove for you?" } else { "Remove from this device?" }.into(),
+                    text: format!("{} Other people keep their copy. You can’t undo this.", if account { "This removes the message from your account on all your devices." } else { "This will remove the message from your devices." }),
+                    button: "Remove", danger: true, field: None,
+                    act: Box::new(move |_, _, cx| core.update(cx, |core, cx| core.note(&message.thread, json!({ "remove": { "message": message.id } }), "Couldn’t remove this message.", cx))) }, window, cx);
+            })).danger());
+        }
+        over::menu(items, at, if message.own { Anchor::TopRight } else { Anchor::TopLeft }, window, cx);
+    }
+
+    pub fn pin(&mut self, message: &Message, pin: bool, cx: &mut Context<Self>) {
+        self.core.update(cx, |core, cx| core.change(&message.thread, json!({ "pin": { "message": message.id, "pin": pin } }), if pin { "Pinned" } else { "Unpinned" }, cx).detach());
+    }
+
+    /// Photos large in the window; films and sounds with the system's player; other files to be saved.
+    pub fn open(&mut self, message: &Message, token: i64, window: &mut Window, cx: &mut Context<Self>) {
+        match message.kind {
+            Kind::Sticker => {}
+            Kind::Image | Kind::Gif => {
+                let all: Vec<Message> = self.rows.iter().rev().filter(|row| matches!(row.kind, Kind::Image | Kind::Gif) && !row.unsent).cloned().collect();
+                Viewer::open(&self.core, all, message, token, window, cx);
+            }
+            Kind::Document => self.save(message, token, cx),
+            _ => self.core.update(cx, |core, cx| core.with_file(message, token, cx, |core, file, cx| {
+                if files::plays(&file) { cx.open_with_system(&file); } else { core.say("This file can only be saved.", cx); }
+            })),
+        }
+    }
+
+    pub fn save(&mut self, message: &Message, token: i64, cx: &mut Context<Self>) { save(&self.core, message, token, cx); }
+
+    pub fn vote(&mut self, poll: &crate::data::Poll, option: i64, cx: &mut Context<Self>) {
+        let mut mine: Vec<i64> = poll.choices.iter().filter(|choice| choice.mine).map(|choice| choice.id).collect();
+        if let Some(at) = mine.iter().position(|id| *id == option) { mine.remove(at); } else { mine.push(option); }
+        self.core.update(cx, |core, cx| core.poll(&self.spot.id, json!({ "vote": { "poll": poll.id, "options": mine } }), "", cx));
+    }
+
+    // Drawing
+
+    /// The other person of the chat, for their picture and whether they are active.
+    pub fn peer(&self) -> Option<&str> { self.info.as_ref().map(|info| info.peer.as_str()).filter(|_| !self.spot.group) }
+
+    pub fn title(&self) -> String {
+        self.info.as_ref().and_then(|info| if info.group { Some(info.name.clone()) } else { info.peer_name().map(str::to_owned) }).filter(|name| !name.is_empty())
+            .unwrap_or_else(|| self.spot.name.clone())
+    }
+
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = paint(cx);
+        let ground = self.look.bar.map_or(colors.panel, solid);
+        let ink = self.look.bar.map_or(colors.ink, |bar| solid(better(&[bar])));
+        let keys = solid(self.look.keys);
+        let (muted, active) = {
+            let core = self.core.read(cx);
+            let last = core.active.get(&self.spot.id).or_else(|| self.peer().and_then(|peer| core.active.get(peer)));
+            (core.is_muted(&self.spot.id), last.and_then(|(until, last)| when::active(*until, *last, when::now_ms())))
+        };
+        let title = self.title();
+        let call = |id, icon, says| round(id, icon, 36., keys, None, says).on_click({ let core = self.core.clone(); let spot = self.spot.clone(); move |_, _, cx| {
+            cx.open_url(&format!("https://www.facebook.com/messages/{}t/{}", if spot.encrypted { "e2ee/" } else { "" }, spot.id));
+            core.update(cx, |core, cx| core.say("Calls open in your browser, on Messenger’s own page.", cx));
+        } });
+        let details = self.core.read(cx).keep.saved.details && !crate::shell::narrow(window);
+        div().flex_none().h(px(64.)).rounded_t(px(12.)).px(px(12.)).gap(px(10.)).flex().items_center().bg(ground).text_color(ink)
+            .child(div().id("who").flex_1().min_w_0().flex().items_center().gap(px(10.)).cursor_pointer().on_click(cx.listener(|room, _, window, cx| room.toggle_details(window, cx)))
+                .child(chat_face(&self.core, &self.spot.id, self.peer(), &title, 40., ground, cx))
+                .child(div().min_w_0().flex_1().child(div().truncate().text_size(px(16.)).font_weight(FontWeight::BOLD).child(title))
+                    .child(div().flex().items_center().gap(px(4.)).text_size(px(12.)).text_color(faded(ink, 0.75))
+                        .when(self.spot.encrypted, |this| this.child(icon("lock", px(12.), faded(ink, 0.75))))
+                        .when(muted, |this| this.child(icon("bell-off", px(13.), faded(ink, 0.75)))).when_some(active, |this, words| this.child(words)))))
+            .when(!self.spot.group || self.spot.encrypted || self.info.is_some(), |this| this.child(call("audio", "phone", "Start a voice call")).child(call("video", "video", "Start a video call")))
+            .child(round("info", "info", 36., keys, details.then(|| solid(self.look.keys)).map(|key| gpui::Rgba { a: 0.18, ..key }), "Chat information").on_click(cx.listener(|room, _, window, cx| room.toggle_details(window, cx))))
+    }
+
+    fn toggle_details(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let narrow = crate::shell::narrow(window);
+        self.core.update(cx, |core, cx| {
+            if narrow { core.covered = true; } else { core.keep.change(|saved| saved.details = !saved.details); }
+            cx.notify();
+        });
+    }
+
+    fn pinned(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let colors = paint(cx);
+        let ground = self.look.bar.map_or(colors.panel, solid);
+        let ink = self.look.bar.map_or(colors.ink, |bar| solid(better(&[bar])));
+        let row = |at: usize, pin: &(String, String, String)| { let id = pin.0.clone(); div().id(("pin", at)).flex_1().min_w_0().cursor_pointer().text_size(px(13.))
+            .child(div().truncate().text_color(faded(ink, 0.7)).child(pin.1.clone())).child(div().truncate().child(pin.2.clone()))
+            .on_click(cx.listener(move |room, _, _, cx| { room.pins_open = false; room.jump(id.clone(), cx); })) };
+        let first = self.pins.first()?;
+        Some(div().flex_none().bg(ground).text_color(ink).border_t_1().border_color(faded(ink, 0.1)).child(
+            div().h(px(52.)).px(px(14.)).gap(px(12.)).flex().items_center().child(icon("pin", px(18.), faded(ink, 0.7))).child(row(0, first))
+                .when(self.pins.len() > 1, |this| this.child(round("pins", if self.pins_open { "chevron-up" } else { "chevron-down" }, 30., ink, None, "All pinned messages")
+                    .on_click(cx.listener(|room, _, _, cx| { room.pins_open = !room.pins_open; cx.notify(); })))))
+            .when(self.pins_open, |this| this.child(div().id("all-pins").max_h(px(240.)).overflow_y_scroll().pl(px(44.)).pr(px(14.)).pb(px(8.)).flex().flex_col().gap(px(10.))
+                .children(self.pins.iter().enumerate().skip(1).map(|(at, pin)| div().flex().child(row(at, pin))))))
+            .into_any_element())
+    }
+
+    /// What lies behind the messages of a chat with a theme.
+    fn backdrop(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.look.themed() { return None; }
+        let stops = &self.look.back;
+        let shade = |from: u32, to: u32| div().flex_1().bg(linear_gradient(180., linear_color_stop(solid(from), 0.), linear_color_stop(solid(to), 1.)));
+        let picture = (!self.look.picture.is_empty()).then(|| { let address = self.look.picture.clone();
+            self.core.update(cx, |core, cx| core.side_picture(&address, "", |to| json!({ "theme_picture": { "address": address, "to": to } }), cx)) }).flatten();
+        Some(div().absolute().top_0().left_0().size_full().flex().flex_col().overflow_hidden()
+            .map(|this| match stops.len() { 0 => this, 1 => this.bg(solid(stops[0])), _ => this.children(stops.windows(2).map(|two| shade(two[0], two[1]))) })
+            .when_some(picture, |this, file| this.child(img(file).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover)))
+            .into_any_element())
+    }
+
+    fn composer(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = paint(cx);
+        let ground = self.look.foot.map_or(colors.panel, solid);
+        let ink = self.look.foot.map_or(colors.ink, |foot| solid(better(&[foot])));
+        let Some(info) = self.info.clone() else { return div().h(px(60.)).flex_none().bg(ground).into_any_element() };
+        if info.request() { return self.request(&info, cx).into_any_element(); }
+        if let Some(why) = info.closed() {
+            let core = self.core.clone();
+            let thread = self.spot.id.clone();
+            return div().flex_none().h(px(64.)).flex().items_center().justify_center().gap(px(12.)).rounded_b(px(12.)).bg(ground).text_color(faded(ink, 0.75)).child(why)
+                .when(info.blocked, |this| this.child(wide("unblock", "Unblock", colors.button, colors.ink)
+                    .on_click(move |_, _, cx| core.update(cx, |core, cx| core.change(&thread, json!({ "block": { "block": false } }), "Unblocked", cx).detach())))).into_any_element();
+        }
+        // The theme's own foot carries the box in a darker or lighter shade of itself.
+        let box_ground: gpui::Hsla = match self.look.foot { Some(_) if colors.dark => gpui::black().opacity(0.45), Some(_) => gpui::white().opacity(0.6), None => colors.field.into() };
+        self.field.update(cx, |field, _| field.colors(ink, faded(ink, 0.6), solid(self.look.keys)));
+        let keys = solid(self.look.keys);
+        let empty = self.field.read(cx).text().trim().is_empty() && self.picked.is_empty();
+        let (writing, editing) = (!self.field.read(cx).text().is_empty(), self.editing.is_some());
+        let head = |title: String, text: String| div().px(px(16.)).pt(px(10.)).flex().items_center().gap(px(8.))
+            .child(div().flex_1().min_w_0().text_size(px(13.)).child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(title)).child(div().truncate().text_color(faded(ink, 0.75)).child(text)))
+            .child(round("drop", "x", 28., ink, None, "Cancel").on_click(cx.listener(|room, _, window, cx| { room.replying = None; room.stop_editing(window, cx); cx.notify(); })));
+        let head = if let Some(message) = &self.editing { Some(head("Edit message".into(), message.short())) }
+            else { self.replying.as_ref().map(|message| head(format!("Replying to {}", if message.own { "yourself" } else { message.sender_name.as_deref().unwrap_or("this message") }), message.short())) };
+        let offered = self.offered(cx);
+        let names: Vec<AnyElement> = offered.into_iter().map(|(id, name)| {
+            let picture = if id.is_empty() { div().size(px(28.)).rounded_full().bg(colors.button).flex().items_center().justify_center().child("@") } else { person_face(&self.core, &id, &name, 28., cx) };
+            div().id(gpui::ElementId::Name(format!("name-{id}").into())).h(px(40.)).px(px(16.)).flex().items_center().gap(px(10.)).cursor_pointer().hover(|s| s.bg(colors.hover)).child(picture).child(name.clone())
+                .on_click(cx.listener(move |room, _, window, cx| room.name(&id, &name, window, cx))).into_any_element()
+        }).collect();
+        let polls = info.can_poll();
+        let quick = self.emoji();
+        let grown = self.grown;
+        div().flex_none().rounded_b(px(12.)).bg(ground).text_color(ink)
+            .when(!names.is_empty(), |this| this.child(div().py(px(6.)).border_t_1().border_color(faded(ink, 0.1)).children(names)))
+            .children(head)
+            .when(!self.picked.is_empty(), |this| this.child(div().id("picked").flex().gap(px(8.)).px(px(16.)).pt(px(12.)).overflow_x_scroll().children(self.picked.iter().enumerate().map(|(at, file)| {
+                let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                let picture = files::is_picture(file);
+                div().relative().flex_none().h(px(56.)).rounded(px(10.)).bg(box_ground).map(|this| if picture { this.w(px(56.)).child(img(file.clone()).size_full().rounded(px(10.)).object_fit(ObjectFit::Cover)) } else {
+                    this.max_w(px(200.)).px(px(12.)).flex().items_center().gap(px(8.)).child(icon("file", px(20.), ink)).child(div().truncate().text_size(px(13.)).child(name)) })
+                    .child(div().absolute().top(px(-4.)).right(px(-4.)).child(round(("unpick", at), "x", 20., colors.ink, Some(colors.button), "Remove").on_click(cx.listener(move |room, _, _, cx| { if at < room.picked.len() { room.picked.remove(at); } cx.notify(); }))))
+            }))))
+            .child(div().min_h(px(60.)).px(px(8.)).py(px(12.)).flex().items_end().gap(px(2.))
+                .when(!editing, |this| this
+                    .child(round("plus", "plus-circle", 34., keys, None, "Attach a file").on_click(cx.listener(move |room, event: &gpui::ClickEvent, window, cx| {
+                        if !polls { return room.choose_files(window, cx); }
+                        let (one, two) = (cx.entity(), cx.entity());
+                        over::menu(vec![
+                            item("file", "Attach files", move |window, cx| one.update(cx, |room, cx| room.choose_files(window, cx))),
+                            item("chart-column", "Create a poll", move |window, cx| { let room = two.read(cx); let (core, thread) = (room.core.clone(), room.spot.id.clone()); crate::people::NewPoll::open(&core, &thread, window, cx); }),
+                        ], event.position(), Anchor::BottomLeft, window, cx);
+                    })))
+                    .when(!writing, |this| this
+                        .child(round("photo", "image", 34., keys, None, "Attach a photo or video").on_click(cx.listener(|room, _, window, cx| room.choose_files(window, cx))))
+                        .child(round("stickers", "sticker", 34., keys, None, "Choose a sticker").on_click(cx.listener(|room, event: &gpui::ClickEvent, window, cx| room.tray(false, event.position(), window, cx))))
+                        .child(round("gifs", "gif", 34., keys, None, "Choose a GIF").on_click(cx.listener(|room, event: &gpui::ClickEvent, window, cx| room.tray(true, event.position(), window, cx))))))
+                .child(div().flex_1().min_w_0().ml(px(6.)).min_h(px(36.)).pl(px(12.)).pr(px(4.)).flex().items_end().rounded(px(18.)).bg(box_ground).text_size(px(15.)).line_height(px(20.))
+                    .child(div().flex_1().min_w_0().py(px(8.)).child(self.field.clone()))
+                    .child(div().py(px(3.)).child(round("smile", "smile", 30., keys, None, "Choose an emoji").on_click(cx.listener(|room, event: &gpui::ClickEvent, window, cx| room.emoji_panel(event.position(), window, cx))))))
+                .map(|this| if editing || !empty {
+                    this.child(round("send", if editing { "check" } else { "send" }, 36., keys, None, if editing { "Save" } else { "Send" }).on_click(cx.listener(|room, _, window, cx| room.send(window, cx))))
+                } else {
+                    this.child(div().id("quick").relative().size(px(36.)).flex_none().flex().items_center().justify_center().rounded_full().cursor_pointer().hover(|s| s.bg(colors.hover))
+                        .text_size(px(22.)).child(quick.clone()).tooltip(crate::parts::tip("Hold to make it larger"))
+                        .when(grown > 0, |this| this.child(div().absolute().bottom(px(30.)).right_0().text_size(px(22. + 16. * f32::from(grown))).line_height(px(30. + 18. * f32::from(grown))).child(quick)))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|room, _, _, cx| room.quick_down(cx)))
+                        .on_mouse_up(MouseButton::Left, cx.listener(|room, _, _, cx| room.quick_up(true, cx)))
+                        .on_mouse_up_out(MouseButton::Left, cx.listener(|room, _, _, cx| room.quick_up(false, cx))))
+                }))
+            .into_any_element()
+    }
+
+    /// In place of the message box in a request.
+    fn request(&self, info: &Info, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = paint(cx);
+        let who = info.peer_name().unwrap_or("they").to_owned();
+        let change = |what: Value, done: &'static str| { let (core, thread) = (self.core.clone(), self.spot.id.clone()); move |cx: &mut App| {
+            let (task, core) = (core.update(cx, |core, cx| core.change(&thread, what.clone(), done, cx)), core.clone());
+            let thread = thread.clone();
+            cx.spawn(async move |cx| if task.await == Outcome::Done && done == "Blocked" { core.update(cx, |core, cx| core.leave_chat(&thread, cx)); }).detach();
+        } };
+        let (accept, block) = (change(json!({ "accept": {} }), "Accepted"), Rc::new(change(json!({ "block": { "block": true } }), "Blocked")));
+        let (core, spot, name) = (self.core.clone(), self.spot.clone(), who.clone());
+        div().flex_none().p(px(16.)).flex().flex_col().gap(px(12.)).rounded_b(px(12.)).bg(colors.panel).border_t_1().border_color(colors.line)
+            .child(div().text_center().text_size(px(13.)).text_color(colors.quiet).child(format!("If you reply, {who} will also be able to see info like your Active Status and when you’ve read messages.")))
+            .child(div().flex().justify_center().gap(px(8.))
+                .when(info.can_block(), |this| this.child(wide("block", "Block", colors.button, colors.danger).on_click(move |_, window, cx| { let block = block.clone(); over::ask(Question {
+                    title: format!("Block {name}?"), text: "They are blocked on your account, on all your devices.".into(), button: "Block", danger: true, field: None, act: Box::new(move |_, _, cx| block(cx)) }, window, cx); })))
+                .when(info.can_delete(), |this| this.child(wide("delete", "Delete", colors.button, colors.danger).on_click(move |_, window, cx| crate::chats::ask_delete(&core, &spot.id, &spot.name, spot.encrypted, window, cx))))
+                .when(info.can_accept(), |this| this.child(wide("accept", "Accept", colors.fill, gpui::white()).on_click(move |_, _, cx| accept(cx)))))
+    }
+
+    pub fn top(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = paint(cx);
+        let ink = self.look.ground_ink(colors.quiet);
+        let base = div().w_full().flex().flex_col().items_center().text_color(ink);
+        if !self.loaded || self.fetching || self.more { return base.h(px(56.)).justify_center().child(dots("older", ink, 7.)).into_any_element(); }
+        let title = self.title();
+        base.pt(px(32.)).pb(px(20.)).gap(px(8.)).px(px(24.)).text_center().child(chat_face(&self.core, &self.spot.id, self.peer(), &title, 72., colors.panel, cx))
+            .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(if self.look.themed() { ink } else { colors.ink.into() }).child(title))
+            .when(self.spot.encrypted, |this| this.child(div().max_w(px(420.)).text_size(px(12.))
+                .child("Messages and calls are secured with end-to-end encryption. Only people in this chat can read, listen to, or share them.")))
+            .into_any_element()
+    }
+}
+
+fn event_scrolled(room: &Room) -> bool { room.list.is_scrolled_to_end() == Some(false) }
+
+/// Where to put a file of a message: asked with the system's own dialog.
+pub fn save(core: &Entity<Core>, message: &Message, token: i64, cx: &mut App) {
+    core.update(cx, |core, cx| core.with_file(message, token, cx, |_, file, cx| {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let downloads = Some(home.join("Downloads")).filter(|folder| folder.is_dir()).unwrap_or(home);
+        let name = file.file_name().map(|name| name.to_string_lossy().into_owned());
+        let asked = cx.prompt_for_new_path(&downloads, name.as_deref());
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(to))) = asked.await else { return };
+            let copied = cx.background_executor().spawn(async move { std::fs::copy(file, to).is_ok() }).await;
+            let _ = this.update(cx, |core, cx| core.say(if copied { "Saved" } else { "Couldn’t save this file." }, cx));
+        }).detach();
+    }));
+}
+
+/// Where the chosen names stand in what is sent, in UTF-16 units.
+fn named(text: &str, mentions: &[(String, String)]) -> Vec<(String, usize, usize)> {
+    let mut from = 0;
+    let mut sorted: Vec<_> = mentions.iter().filter_map(|mention| Some((text.find(&mention.1)?, mention))).collect();
+    sorted.sort_by_key(|found| found.0);
+    sorted.into_iter().filter_map(|(_, (person, name))| {
+        let at = from + text[from..].find(name.as_str())?;
+        from = at + name.len();
+        Some((person.clone(), text[..at].encode_utf16().count(), name.encode_utf16().count()))
+    }).collect()
+}
+
+impl Render for Room {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = paint(cx);
+        let info = self.info.clone().unwrap_or_default();
+        self.look = self.core.update(cx, |core, cx| core.look(&info, colors.dark, cx));
+        let this = cx.entity();
+        let rows = list(self.list.clone(), move |at, window, cx| this.update(cx, |room, cx| crate::row::draw(room, at, window, cx))).size_full();
+        let composer = self.composer(cx);
+        let ground = self.look.back.last().map_or(colors.panel, |last| solid(along(&[*last], 0.)));
+        div().size_full().flex().flex_col().rounded(px(12.)).overflow_hidden().bg(ground).text_color(colors.ink)
+            .on_drop(cx.listener(|room, paths: &ExternalPaths, _, cx| room.pick(paths.paths().to_vec(), cx)))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_2().border_color(colors.accent))
+            .child(self.header(window, cx)).children(self.pinned(cx))
+            .child(div().relative().flex_1().min_h_0().children(self.backdrop(cx)).child(rows)
+                .when(self.away, |this| this.child(div().absolute().bottom(px(14.)).left_0().w_full().flex().justify_center()
+                    .child(round("end", "arrow-down", 38., solid(self.look.keys), Some(colors.popup), "Go to the newest message").shadow_md().on_click(cx.listener(|room, _, _, cx| room.to_end(cx)))))))
+            .child(composer)
+    }
+}
+
+/// How something on its way stands, in words.
+pub fn way_words(way: Way) -> &'static str {
+    match way { Way::Waiting | Way::Sending => "Sending…", Way::Sent => "Sent", Way::Unsure => "Not confirmed. It may or may not have been sent.", Way::Failed => "Couldn’t send" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(id: &str, sender: &str, at: i64) -> Message {
+        Message { id: id.into(), sender: sender.into(), own: sender == "1", at: 1_800_000_000_000 + at * 1_000, body: "x".into(), ..Message::default() }
+    }
+
+    #[test]
+    fn what_one_person_wrote_in_one_go_stands_together() {
+        let rows = [message("d", "2", 8_000), message("c", "2", 60), message("b", "2", 30), message("a", "1", 0)];
+        let lines = lines(&rows, false, 1_800_000_000_000);
+        assert_eq!(lines.iter().map(|line| (line.first, line.last, line.time.is_some())).collect::<Vec<_>>(), [(true, true, true), (true, false, false), (false, true, false), (true, true, true)]);
+    }
+
+    #[test]
+    fn photos_sent_together_are_one_row() {
+        let photo = |id, sender, at| Message { kind: Kind::Image, body: String::new(), ..message(id, sender, at) };
+        let lines = lines(&[photo("c", "1", 20), photo("b", "1", 10), photo("a", "2", 0)], false, 0);
+        assert_eq!(lines.iter().map(|line| line.ids().map(str::to_owned).collect::<Vec<_>>()).collect::<Vec<_>>(), [vec!["a"], vec!["b", "c"]]);
+        assert_eq!(lines[1].status, Some("Sent"));
+    }
+
+    #[test]
+    fn names_are_counted_as_messenger_counts() {
+        let chosen = [("8".to_owned(), "@Noah".to_owned()), ("7".to_owned(), "@Maya Chen".to_owned()), ("9".to_owned(), "@Gone".to_owned())];
+        assert_eq!(named("🥐 @Maya Chen and @Noah", &chosen), [("7".into(), 3, 10), ("8".into(), 18, 5)]);
+    }
+}

@@ -1,0 +1,41 @@
+# A workspace of its own: the phone apps and their tests need neither GPUI nor a web view to build.
+[workspace]
+
+[package]
+name = "pigeon-desktop"
+version = "0.2.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+rust-version = "1.89"
+description = "Pigeon for the desktop: the same core behind a GPUI window"
+
+[[bin]]
+name = "pigeon"
+path = "src/main.rs"
+
+[features]
+# A made-up inbox for screenshots: `pigeon --demo`. Off in every app for people.
+demo = ["messenger-android/demo-inbox"]
+
+[dependencies]
+messenger-android = { path = "../../crates/messenger-android", features = ["app-bridge"] }
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+futures = "0.3"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+rand = "=0.8.8"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tao = "0.38"
+unicode-segmentation = "1.12"
+wry = "0.58"
+zeroize = "=1.9.2"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+strip = true

@@ -1,0 +1,187 @@
+//! The window: the rail, the list of chats, the open chat and its panel beside each other.
+
+use crate::{
+    chats::{Chats, Jump, go}, core::{Core, List, News, Stage}, details::Details, icons::{BIRD, icon}, look::palette, over::{self, Front, Over, item}, parts::{Paint, dots, heading, paint, person_face, tip, wide},
+    room::Room, settings::Settings,
+};
+use gpui::{
+    Anchor, AnyElement, ClickEvent, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, Image, ImageFormat, MouseButton, Subscription, Window, WindowAppearance, actions, div, img, prelude::*, px,
+};
+use std::sync::Arc;
+
+actions!(pigeon, [Find, Write, Close, Preferences, Quit]);
+
+pub struct Shell {
+    core: Entity<Core>,
+    chats: Entity<Chats>,
+    room: Option<Entity<Room>>,
+    details: Option<Entity<Details>>,
+    over: Entity<Over>,
+    focus: FocusHandle,
+    bird: Arc<Image>,
+    /// A message to go to once its chat is open.
+    aim: Option<(String, String)>,
+    title: String,
+    _subs: Vec<Subscription>,
+}
+
+/// Whether the chat's information has no room beside the chat, and takes its place instead.
+pub fn narrow(window: &Window) -> bool { window.viewport_size().width < px(820.) }
+
+impl Focusable for Shell { fn focus_handle(&self, _: &gpui::App) -> FocusHandle { self.focus.clone() } }
+
+impl Shell {
+    pub fn new(core: Entity<Core>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.set_global(Paint(palette(true)));
+        let over = cx.new(Over::new);
+        cx.set_global(Front(over.clone()));
+        let chats = cx.new(|cx| Chats::new(&core, window, cx));
+        let subs = vec![
+            cx.observe(&core, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&core, window, |this, _, news, window, cx| if matches!(news, News::Open) { this.opened(window, cx) }),
+            cx.subscribe(&chats, |this, _, jump: &Jump, cx| {
+                if let Some(room) = this.room.clone().filter(|room| room.read(cx).spot.id == jump.0) { return go(&room, jump.1.clone(), cx); }
+                this.aim = Some((jump.0.clone(), jump.1.clone()));
+                this.core.update(cx, |core, cx| core.show_thread(&jump.0, cx));
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                let front = window.is_window_active();
+                this.core.update(cx, |core, cx| { core.in_front = front; core.tell_presence(cx); if front && !core.online() { core.hurry(cx); } });
+                if front && let Some(room) = &this.room { room.update(cx, |room, cx| room.noticed(cx)); }
+            }),
+            cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+        ];
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self { core, chats, room: None, details: None, over, focus, bird: Arc::new(Image::from_bytes(ImageFormat::Svg, BIRD.to_vec())), aim: None, title: String::new(), _subs: subs }
+    }
+
+    fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let spot = self.core.read(cx).open.clone();
+        self.details = None;
+        self.core.update(cx, |core, _| core.covered = false);
+        self.room = spot.map(|spot| cx.new(|cx| Room::new(&self.core, spot, window, cx)));
+        match &self.room {
+            Some(room) => {
+                let focus = room.focus_handle(cx);
+                window.focus(&focus, cx);
+                if let Some((_, message)) = self.aim.take().filter(|aim| aim.0 == room.read(cx).spot.id) { go(room, message, cx); }
+            }
+            None => window.focus(&self.focus.clone(), cx),
+        }
+        cx.notify();
+    }
+
+    fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = paint(cx);
+        let (list, requests, me, account, folded) = { let core = self.core.read(cx); (core.list, core.requests, core.me.clone(), core.place.account.to_string(), core.keep.saved.folded) };
+        let place = |id: &'static str, name: &'static str, to: List, count: usize| {
+            let on = list == to || to == List::Requests && list == List::Spam;
+            div().id(id).relative().w(px(44.)).h(px(44.)).flex().items_center().justify_center().rounded(px(8.)).cursor_pointer().role(gpui::Role::Button).aria_label(id).when(on, |this| this.bg(colors.chosen)).when(!on, |this| this.hover(|s| s.bg(colors.hover)))
+                .child(icon(name, px(22.), if on { colors.ink } else { colors.quiet })).tooltip(tip(id))
+                .when(count > 0, |this| this.child(div().absolute().top(px(3.)).right(px(3.)).min_w(px(16.)).h(px(16.)).px(px(4.)).rounded_full().bg(gpui::rgb(0xe41e3f)).text_color(gpui::white()).text_size(px(10.)).line_height(px(16.)).text_center().font_weight(FontWeight::BOLD).child(count.to_string())))
+                .on_click(cx.listener(move |this, _, _, cx| this.core.update(cx, |core, cx| core.show_list(to, cx))))
+        };
+        div().flex_none().w(px(60.)).h_full().py(px(4.)).flex().flex_col().items_center().justify_between()
+            .child(div().flex().flex_col().gap(px(6.)).child(place("Chats", "chats", List::Chats, 0)).child(place("Message requests", "requests", List::Requests, requests)).child(place("Archived chats", "archive", List::Archived, 0))
+                .when(matches!(list, List::Requests | List::Spam), |this| this.child(place("Spam", "triangle-alert", List::Spam, 0))))
+            .child(div().flex().flex_col().items_center().gap(px(12.))
+                .child(div().id("me").cursor_pointer().rounded_full().hover(|s| s.opacity(0.85)).tooltip(tip("Settings and more")).child(person_face(&self.core, &account, &me, 32., cx))
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                        let (one, two) = (this.core.clone(), this.core.clone());
+                        over::menu(vec![
+                            item("settings", "Preferences", move |window, cx| Settings::open(&one, window, cx)),
+                            item("triangle-alert", "Spam", move |_, cx| two.update(cx, |core, cx| core.show_list(List::Spam, cx))),
+                            item("external-link", "Source code", |_, cx| cx.open_url("https://github.com/DavidScann/pigeon")),
+                        ], event.position(), Anchor::BottomLeft, window, cx);
+                    })))
+                .child(crate::parts::round("fold", "panel-left", 36., colors.ink, Some(colors.button), if folded { "Show the chat list" } else { "Fold the chat list" })
+                    .on_click(cx.listener(|this, _, _, cx| this.core.update(cx, |core, cx| { core.keep.change(|saved| saved.folded = !saved.folded); cx.notify(); })))))
+    }
+
+    fn inside(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = paint(cx);
+        let wide = f32::from(window.viewport_size().width);
+        let (folded, details) = { let saved = &self.core.read(cx).keep.saved; (saved.folded, saved.details) };
+        let small = narrow(window);
+        let beside = details && self.room.is_some() && !small;
+        let instead = small && self.room.is_some() && self.core.read(cx).covered;
+        if !beside && !instead { self.details = None; } else if self.details.is_none() && let Some(room) = &self.room { self.details = Some(cx.new(|cx| Details::new(room, window, cx))); }
+        let list = if folded { 78. } else if beside || wide < 1_100. { (wide * 0.28).clamp(240., 328.) } else { (wide * 0.31).clamp(328., 440.) };
+        let side = if !beside { 0. } else if wide < 1_100. { 270. } else { 328. };
+        if let Some(room) = &self.room { room.update(cx, |room, _| room.pane = wide - 92. - list - if beside { side + 12. } else { 0. }); }
+        let empty = || div().size_full().rounded(px(12.)).bg(colors.panel).flex().flex_col().items_center().justify_center().gap(px(10.)).text_color(colors.quiet)
+            .child(icon("chats", px(48.), colors.quiet)).child(heading("No chat selected", px(18.)).text_color(colors.ink)).child("Choose one from the list, or start a new one.");
+        div().size_full().p(px(12.)).pl(px(4.)).flex().gap(px(4.)).child(self.rail(cx))
+            .child(div().flex_1().min_w_0().flex().gap(px(12.))
+                .child(div().w(px(list)).flex_none().h_full().child(self.chats.clone()))
+                .child(div().flex_1().min_w_0().h_full().map(|this| match (&self.room, &self.details) {
+                    (Some(_), Some(details)) if instead => this.child(details.clone()),
+                    (Some(room), _) => this.child(room.clone()),
+                    (None, _) => this.child(empty()),
+                }))
+                .when_some(self.details.clone().filter(|_| beside), |this, details| this.child(div().w(px(side)).flex_none().h_full().child(details))))
+            .into_any_element()
+    }
+
+    fn welcome(&mut self, stage: Stage, cx: &mut Context<Self>) -> AnyElement {
+        let colors = paint(cx);
+        let center = div().size_full().flex().flex_col().items_center().justify_center().gap(px(14.)).text_color(colors.ink);
+        if stage == Stage::Opening { return center.child(dots("opening", colors.quiet, 9.)).into_any_element(); }
+        let quiet = |words: &'static str| div().max_w(px(430.)).text_center().text_size(px(13.)).text_color(colors.quiet).child(words);
+        center.child(img(self.bird.clone()).size(px(112.)).rounded(px(26.))).child(heading("Pigeon", px(34.)))
+            .child(div().text_color(colors.quiet).child("As light as an avian messenger. Get it?"))
+            .child(div().pt(px(12.)).map(|this| if stage == Stage::SigningIn {
+                this.flex().flex_col().items_center().gap(px(14.)).child(dots("signing-in", colors.quiet, 8.)).child(quiet("Log in on Facebook’s page, in the window that just opened. Close it to cancel."))
+            } else {
+                this.child(wide("log-in", "Log in with Facebook", colors.fill, gpui::white()).h(px(44.)).px(px(28.)).on_click(cx.listener(|this, _, _, cx| this.core.update(cx, |core, cx| core.sign_in(cx)))))
+            }))
+            .child(quiet("You log in on Facebook’s own page. Your password never reaches Pigeon, and nothing goes to anyone but Facebook."))
+            .child(quiet("Logging in adds this computer to your account’s end-to-end encrypted chats. Logging out here takes it off again."))
+            .into_any_element()
+    }
+
+    /// Where the system draws no title bar, as in GNOME.
+    fn bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !matches!(window.window_decorations(), Decorations::Client { .. }) || cfg!(target_os = "macos") { return None; }
+        let colors = paint(cx);
+        let key = |id: &'static str, name: &'static str, says: &'static str| crate::parts::round(id, name, 26., colors.quiet, None, says);
+        Some(div().id("bar").flex_none().h(px(34.)).px(px(12.)).flex().items_center().justify_between().text_color(colors.quiet).text_size(px(13.))
+            .on_mouse_down(MouseButton::Left, |event, window, _| if event.click_count == 2 { window.zoom_window() } else { window.start_window_move() })
+            .child("Pigeon").child(div().flex().gap(px(6.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(key("minimize", "chevron-down", "Minimise").on_click(|_, window, _| window.minimize_window())).child(key("shut", "x", "Close").on_click(|_, window, _| window.remove_window()))).into_any_element())
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (stage, dark, toast, title) = { let core = self.core.read(cx); (core.stage, core.keep.saved.dark, core.toast.clone(), {
+            let unread = core.chats.iter().filter(|chat| chat.unread && core.list == List::Chats && !core.is_muted(&chat.id)).count();
+            if unread > 0 { format!("({unread}) Pigeon") } else { "Pigeon".to_owned() } }) };
+        if title != self.title { window.set_window_title(&title); self.title = title; }
+        let dark = dark.unwrap_or(matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark));
+        let colors = palette(dark);
+        if paint(cx) != colors { cx.set_global(Paint(colors)); cx.refresh_windows(); }
+        let body = if stage == Stage::Inside { self.inside(window, cx) } else { self.welcome(stage, cx) };
+        div().relative().size_full().flex().flex_col().bg(colors.window).text_color(colors.ink).text_size(px(15.)).line_height(px(20.)).font(crate::letters::font()).track_focus(&self.focus).key_context("Pigeon")
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.chats.update(cx, |chats, cx| chats.search(window, cx))))
+            .on_action(cx.listener(|this, _: &Write, window, cx| if this.core.read(cx).stage == Stage::Inside { crate::people::People::open(&this.core, crate::people::Aim::Chat, "", window, cx) }))
+            .on_action(cx.listener(|this, _: &Preferences, window, cx| if this.core.read(cx).stage == Stage::Inside { Settings::open(&this.core, window, cx) }))
+            .on_action(|_: &Close, window, cx| { over::close(window, cx); })
+            // Typing goes to the message box, wherever one clicked last.
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let keys = &event.keystroke.modifiers;
+                let (Some(room), Some(typed)) = (&this.room, &event.keystroke.key_char) else { return };
+                if !this.focus.is_focused(window) || keys.control || keys.platform || keys.alt || typed.chars().any(char::is_control) { return; }
+                let field = room.read(cx).field.clone();
+                let focus = field.focus_handle(cx);
+                window.focus(&focus, cx);
+                field.update(cx, |field, cx| field.insert(typed, window, cx));
+                cx.stop_propagation();
+            }))
+            .children(self.bar(window, cx)).child(div().flex_1().min_h_0().child(body))
+            .child(self.over.clone())
+            .when_some(toast, |this, words| this.child(div().absolute().bottom(px(84.)).left_0().w_full().flex().justify_center()
+                .child(div().max_w(px(520.)).px(px(16.)).py(px(10.)).rounded(px(10.)).bg(colors.ink).text_color(colors.panel).shadow_lg().child(words))))
+    }
+}

@@ -1,0 +1,237 @@
+//! Files on their way in and out: what they are, smaller copies to show and to send, and the folder of
+//! those already fetched.
+
+use crate::data::Kind;
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, metadata::Orientation};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+/// No picture in a chat needs more than this many pixels on a side.
+const SHOWN: u32 = 1200;
+/// Fetched files kept, in bytes.
+const KEPT: u64 = 600_000_000;
+/// Messenger's limit for the small picture that goes along with a sealed photo.
+const SMALL: usize = 32_768;
+
+/// A name for a folder or file made from any key.
+pub fn hashed(key: &str) -> String {
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
+    format!("{hash:016x}")
+}
+
+/// What a file is, by its first bytes: its ending and its type.
+pub fn known(head: &[u8]) -> Option<(&'static str, &'static str)> {
+    let at = |from: usize, sign: &[u8]| head.get(from..from + sign.len()) == Some(sign);
+    Some(match () {
+        () if at(0, b"\xff\xd8\xff") => ("jpg", "image/jpeg"),
+        () if at(0, b"\x89PNG") => ("png", "image/png"),
+        () if at(0, b"GIF8") => ("gif", "image/gif"),
+        () if at(0, b"RIFF") && at(8, b"WEBP") => ("webp", "image/webp"),
+        () if at(4, b"ftypM4A") => ("m4a", "audio/mp4"),
+        () if at(4, b"ftyp") => ("mp4", "video/mp4"),
+        () if at(0, b"OggS") => ("ogg", "audio/ogg"),
+        () if at(0, b"ID3") || at(0, b"\xff\xfb") => ("mp3", "audio/mpeg"),
+        () if at(0, b"\xff\xf1") || at(0, b"\xff\xf9") => ("aac", "audio/aac"),
+        () if at(0, b"\x1a\x45\xdf\xa3") => ("webm", "video/webm"),
+        () if at(0, b"%PDF") => ("pdf", "application/pdf"),
+        () => return None,
+    })
+}
+
+fn head(file: &Path) -> Vec<u8> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let _ = std::fs::File::open(file).and_then(|file| file.take(16).read_to_end(&mut bytes));
+    bytes
+}
+
+pub fn is_picture(file: &Path) -> bool { known(&head(file)).is_some_and(|known| known.1.starts_with("image/")) }
+
+/// A picture, a sound or a film. Anything else is saved, never opened.
+pub fn plays(file: &Path) -> bool { known(&head(file)).is_some_and(|(_, mime)| ["image/", "audio/", "video/"].iter().any(|kind| mime.starts_with(kind))) }
+
+/// A type for a file that shows none in its first bytes.
+fn by_name(name: &str) -> &'static str {
+    match name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase().as_str() {
+        "txt" | "log" | "md" => "text/plain",
+        "zip" => "application/zip",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "wav" => "audio/wav",
+        _ => "application/octet-stream",
+    }
+}
+
+/// A name from a message as one plain file name, so that it can never lead out of its folder.
+pub fn safe_name(said: &str, kind: Kind, file: &Path) -> String {
+    let clean: String = said.rsplit(['/', '\\']).next().unwrap_or_default().chars()
+        .filter(|sign| !sign.is_control() && !matches!(sign, ':' | '*' | '?' | '"' | '<' | '>' | '|')).take(120).collect();
+    let clean = clean.trim_matches([' ', '.']).to_owned();
+    let ending = known(&head(file)).map(|known| known.0);
+    match (clean.is_empty(), ending) {
+        (true, ending) => format!("{}.{}", if kind.words().is_empty() { "File" } else { kind.words() }, ending.unwrap_or("bin")),
+        // What the picture or sound really is, so that the system opens it with the right app.
+        (false, Some(ending)) if kind != Kind::Document && !clean.to_ascii_lowercase().ends_with(ending) => format!("{clean}.{ending}"),
+        _ => clean,
+    }
+}
+
+/// A picture ready for a bubble.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Still {
+    pub file: PathBuf,
+    pub width: u32,
+    pub height: u32,
+}
+
+fn decode(file: &Path) -> Option<(DynamicImage, bool)> {
+    let mut reader = ImageReader::open(file).ok()?.with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(20_000);
+    limits.max_image_height = Some(20_000);
+    limits.max_alloc = Some(400_000_000);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().ok()?;
+    let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut picture = DynamicImage::from_decoder(decoder).ok()?;
+    picture.apply_orientation(turn);
+    Some((picture, turn != Orientation::NoTransforms))
+}
+
+/// The picture as it is when it moves or is small enough, else a smaller copy beside it.
+pub fn still(file: &Path) -> Option<Still> {
+    let (ending, _) = known(&head(file))?;
+    let (width, height) = ImageReader::open(file).ok()?.with_guessed_format().ok()?.into_dimensions().ok()?;
+    if width == 0 || height == 0 { return None; }
+    if ending == "gif" || ending == "webp" && moves(file) { return Some(Still { file: file.into(), width, height }); }
+    let small = file.with_extension("small");
+    if let Ok((width, height)) = ImageReader::open(&small).and_then(ImageReader::with_guessed_format).map_err(drop).and_then(|r| r.into_dimensions().map_err(drop)) {
+        return Some(Still { file: small, width, height });
+    }
+    let (picture, turned) = decode(file)?;
+    if !turned && width.max(height) <= SHOWN { return Some(Still { file: file.into(), width, height }); }
+    let picture = if picture.width().max(picture.height()) > SHOWN { picture.resize(SHOWN, SHOWN, image::imageops::FilterType::Triangle) } else { picture };
+    let format = if picture.color().has_alpha() { ImageFormat::Png } else { ImageFormat::Jpeg };
+    let picture = if format == ImageFormat::Jpeg { DynamicImage::ImageRgb8(picture.into_rgb8()) } else { picture };
+    let next = file.with_extension("small-next");
+    picture.save_with_format(&next, format).ok()?;
+    std::fs::rename(&next, &small).ok()?;
+    Some(Still { file: small, width: picture.width(), height: picture.height() })
+}
+
+/// Whether a WebP has more than one picture: its extended header says so.
+fn moves(file: &Path) -> bool {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let _ = std::fs::File::open(file).and_then(|file| file.take(21).read_to_end(&mut bytes));
+    bytes.get(12..16) == Some(b"VP8X") && bytes.get(20).is_some_and(|flags| flags & 2 != 0)
+}
+
+/// What the core is told of a file to be sent. A photo gets its size and a small copy; one from a phone
+/// that lies on its side is turned.
+pub fn outgoing(file: &Path, outbox: &Path) -> Option<Value> {
+    let name = file.file_name()?.to_string_lossy().into_owned();
+    let mime = known(&head(file)).map_or_else(|| by_name(&name), |known| known.1);
+    let mut out = json!({ "path": file, "name": name, "mime": mime });
+    if mime.starts_with("image/") && mime != "image/gif" {
+        let (picture, turned) = decode(file)?;
+        if turned {
+            let upright = outbox.join(format!("{:016x}.jpg", rand::random::<u64>()));
+            DynamicImage::ImageRgb8(picture.to_rgb8()).save_with_format(&upright, ImageFormat::Jpeg).ok()?;
+            out["path"] = json!(upright);
+            out["mime"] = "image/jpeg".into();
+        }
+        out["width"] = picture.width().into();
+        out["height"] = picture.height().into();
+        if let Some(small) = thumbnail(&picture, outbox) { out["thumbnail"] = json!(small); }
+    }
+    Some(out)
+}
+
+/// A picture for a group, no larger than one needs.
+pub fn group_photo(file: &Path, outbox: &Path) -> Option<PathBuf> {
+    let to = outbox.join(format!("{:016x}.jpg", rand::random::<u64>()));
+    decode(file)?.0.thumbnail(1024, 1024).into_rgb8().save(&to).ok().map(|()| to)
+}
+
+fn thumbnail(picture: &DynamicImage, outbox: &Path) -> Option<PathBuf> {
+    let to = outbox.join(format!("{:016x}.thumb.jpg", rand::random::<u64>()));
+    for edge in [320, 200, 100] {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(picture.thumbnail(edge, edge).into_rgb8()).write_to(&mut bytes, ImageFormat::Jpeg).ok()?;
+        if bytes.get_ref().len() <= SMALL { return std::fs::write(&to, bytes.get_ref()).ok().map(|()| to); }
+    }
+    None
+}
+
+/// Lets go of the files not used for longest, until the rest fits.
+pub fn tidy(folder: &Path) {
+    let mut found = Vec::new();
+    for home in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(home.path()).into_iter().flatten().flatten() {
+            if let Ok(data) = file.metadata() { found.push((data.accessed().or(data.modified()).ok(), data.len(), file.path())); }
+        }
+    }
+    let mut total: u64 = found.iter().map(|file| file.1).sum();
+    found.sort();
+    for (_, size, file) in found {
+        if total <= KEPT { break; }
+        if std::fs::remove_file(file).is_ok() { total -= size; }
+    }
+}
+
+pub fn size_words(bytes: i64) -> String {
+    match bytes {
+        ..1_000 => format!("{bytes} B"),
+        ..1_000_000 => format!("{} kB", bytes / 1_000),
+        ..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.1} GB", bytes as f64 / 1e9),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Folder(PathBuf);
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("pigeon-files-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Folder { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+    #[test]
+    fn a_name_never_leads_out_of_its_folder() {
+        let folder = Folder::new("name");
+        let photo = folder.0.join("x");
+        std::fs::write(&photo, b"\xff\xd8\xff\xe0 and more").unwrap();
+        for (said, kind, name) in [("../../etc/passwd", Kind::Document, "passwd"), ("..", Kind::Document, "File.jpg"), ("a\\b:c.txt", Kind::Document, "bc.txt"),
+            ("", Kind::Image, "Photo.jpg"), ("holiday", Kind::Image, "holiday.jpg"), ("holiday.jpg", Kind::Image, "holiday.jpg")] {
+            assert_eq!(safe_name(said, kind, &photo), name, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_large_photo_is_shown_smaller_and_sent_whole() {
+        let folder = Folder::new("photo");
+        let file = folder.0.join("photo.jpg");
+        DynamicImage::new_rgb8(3000, 1500).save(&file).unwrap();
+        let shown = still(&file).unwrap();
+        assert_eq!((shown.width, shown.height), (1200, 600));
+        assert_ne!(shown.file, file);
+        assert_eq!(still(&file).unwrap(), shown, "made once");
+        let out = outgoing(&file, &folder.0).unwrap();
+        assert_eq!((&out["path"], &out["mime"], &out["width"]), (&json!(file), &json!("image/jpeg"), &json!(3000)));
+        assert!(std::fs::metadata(out["thumbnail"].as_str().unwrap()).unwrap().len() <= SMALL as u64);
+        let small = folder.0.join("small.png");
+        DynamicImage::new_rgba8(30, 20).save(&small).unwrap();
+        assert_eq!(still(&small).unwrap(), Still { file: small, width: 30, height: 20 });
+        std::fs::write(&file, b"no picture").unwrap();
+        assert_eq!((still(&file), outgoing(&file, &folder.0).unwrap()["mime"].as_str()), (None, Some("application/octet-stream")));
+    }
+}

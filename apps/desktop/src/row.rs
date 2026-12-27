@@ -1,0 +1,386 @@
+//! One row of an open chat, drawn.
+
+use crate::{
+    core::{Item, Way, What},
+    data::{Kind, Message, Poll, links, reaction_line},
+    engine::Read, files::{Still, size_words}, icons::icon, look::{Fill, along, faded, solid}, over,
+    parts::{chat_face, dots, paint, person_face, round},
+    pick::Reactions, room::{Entry, Line, Room, way_words}, when,
+};
+use gpui::{
+    Anchor, AnyElement, BorderStyle, ClickEvent, Context, Corners, Div, FontWeight, HighlightStyle, InteractiveText, MouseButton, MouseDownEvent, ObjectFit, Pixels, SharedString,
+    StyledText, UnderlineStyle, Window, canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px, quad,
+};
+use serde_json::json;
+use std::path::PathBuf;
+
+const ROUND: f32 = 18.;
+/// The corner next to a bubble of the same person.
+const SHARP: f32 = 4.;
+
+pub fn draw(room: &mut Room, at: usize, window: &mut Window, cx: &mut Context<Room>) -> AnyElement {
+    let Some(entry) = room.entries.get(at).cloned() else { return div().into_any_element() };
+    let last = at + 1 == room.entries.len();
+    div().w_full().when(last, |this| this.pb(px(12.))).child(match entry {
+        Entry::Top => room.top(cx),
+        Entry::Line(line) => row(room, &line, window, cx),
+        Entry::Item(item) => waiting(room, &item, cx),
+        Entry::Typing => typing(room, cx),
+    }).into_any_element()
+}
+
+fn corners(own: bool, first: bool, last: bool) -> Corners<Pixels> {
+    let (near_top, near_bottom) = (px(if first { ROUND } else { SHARP }), px(if last { ROUND } else { SHARP }));
+    let far = px(ROUND);
+    if own { Corners { top_left: far, bottom_left: far, top_right: near_top, bottom_right: near_bottom } }
+    else { Corners { top_left: near_top, bottom_left: near_bottom, top_right: far, bottom_right: far } }
+}
+
+/// The ground of a bubble. One gradient goes over the whole window, and each bubble shows its part of it.
+fn ground(fill: &Fill, corners: Corners<Pixels>) -> impl IntoElement + use<> {
+    let stops = fill.stops.clone();
+    canvas(|_, _, _| {}, move |bounds, (), window, _| {
+        let tall = window.viewport_size().height;
+        let (top, bottom) = (along(&stops, bounds.top() / tall), along(&stops, bounds.bottom() / tall));
+        let shade = linear_gradient(180., linear_color_stop(solid(top), 0.), linear_color_stop(solid(bottom), 1.));
+        window.paint_quad(quad(bounds, corners, shade, px(0.), gpui::transparent_black(), BorderStyle::default()));
+    }).absolute().top_0().left_0().size_full()
+}
+
+fn fill_of(room: &Room, own: bool, cx: &gpui::App) -> Fill {
+    let colors = paint(cx);
+    if own { return room.look.own.clone(); }
+    room.look.other.clone().unwrap_or(Fill { stops: vec![u32::from(colors.incoming) >> 8], ink: u32::from(colors.ink) >> 8 })
+}
+
+fn bubble(room: &Room, own: bool, first: bool, last: bool, cx: &gpui::App) -> Div {
+    let fill = fill_of(room, own, cx);
+    let corners = corners(own, first, last);
+    div().relative().rounded_tl(corners.top_left).rounded_tr(corners.top_right).rounded_bl(corners.bottom_left).rounded_br(corners.bottom_right)
+        .overflow_hidden().text_color(solid(fill.ink)).child(ground(&fill, corners))
+}
+
+/// The text of a message with its links and names.
+fn words(message: &Message) -> impl IntoElement + use<> {
+    let text = message.body.clone();
+    let mut marks: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+    let links = links(&text);
+    for link in &links { marks.push((link.clone(), HighlightStyle { underline: Some(UnderlineStyle { thickness: px(1.), ..Default::default() }), ..Default::default() })); }
+    for name in &message.mentions {
+        if !links.iter().any(|link| link.start < name.end && name.start < link.end) { marks.push((name.clone(), HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() })); }
+    }
+    marks.sort_by_key(|mark| mark.0.start);
+    let addresses: Vec<String> = links.iter().map(|link| text[link.clone()].to_owned()).collect();
+    InteractiveText::new(SharedString::from(format!("text-{}", message.id)), StyledText::new(text).with_highlights(marks))
+        .on_click(links, move |at, _, cx| cx.open_url(&addresses[at]))
+}
+
+/// The size a picture gets inside this space.
+fn fit(still: &Still, wide: f32, tall: f32) -> (f32, f32) {
+    let (width, height) = (still.width as f32, still.height as f32);
+    let scale = (wide / width).min(tall / height).min(1.);
+    ((width * scale).max(60.), (height * scale).max(40.))
+}
+
+fn veil(name: &'static str, part: Option<f32>) -> Div {
+    div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(
+        div().size(px(48.)).rounded_full().bg(gpui::black().opacity(0.55)).text_color(gpui::white()).flex().items_center().justify_center().map(|this| match part {
+            Some(part) => this.text_size(px(13.)).child(format!("{:.0}%", part * 100.)),
+            None => this.child(icon(name, px(24.), gpui::white())),
+        }))
+}
+
+/// A photo, film, GIF or sticker of a message, `token` telling which of its files.
+fn picture(room: &Room, message: &Message, token: i64, name: &str, square: Option<f32>, cx: &mut Context<Room>) -> AnyElement {
+    let colors = paint(cx);
+    let (still, settled, part, seconds) = {
+        let core = room.core.read(cx);
+        let shown = core.media.of(&message.id);
+        (shown.and_then(|shown| shown.stills.get(&token).cloned()), shown.is_some_and(|shown| shown.settled), shown.and_then(|shown| shown.fetching.get(&token).copied()),
+            shown.map_or(0., |shown| shown.seconds))
+    };
+    let (wide, tall) = match message.kind { Kind::Sticker => (160., 160.), Kind::Gif => (280., 280.), _ => (340., 400.) };
+    let size = square.map(|side| (side, side)).or(still.as_ref().map(|still| fit(still, wide, tall))).unwrap_or(match message.kind { Kind::Sticker => (120., 120.), _ => (240., 180.) });
+    let sticker = message.kind == Kind::Sticker;
+    let (clicked, id) = (message.clone(), format!("picture-{}-{token}", message.id));
+    let corner = px(if square.is_some() { 6. } else { ROUND });
+    div().id(gpui::ElementId::Name(id.into())).relative().w(px(size.0)).h(px(size.1)).rounded(corner).overflow_hidden().aria_label(message.kind.words())
+        .when(!sticker, |this| this.cursor_pointer().on_click(cx.listener(move |room, _, window, cx| room.open(&clicked, token, window, cx))))
+        .map(|this| match still {
+            Some(still) => this.child(img(still.file).size_full().rounded(corner).object_fit(if sticker { ObjectFit::Contain } else { ObjectFit::Cover })),
+            None => this.bg(colors.field).flex().items_center().justify_center().text_color(colors.quiet).text_size(px(13.))
+                .map(|this| if settled { this.child(if name.is_empty() { message.kind.words().to_owned() } else { name.to_owned() }) } else { this.child(dots("picture", colors.quiet, 6.)) }),
+        })
+        .when(part.is_some(), |this| this.child(veil("play", part)))
+        .when(message.kind == Kind::Video && part.is_none(), |this| this.child(veil("play", None))
+            .when(seconds > 0., |this| this.child(div().absolute().left(px(8.)).bottom(px(8.)).px(px(6.)).rounded(px(6.)).bg(gpui::black().opacity(0.55)).text_color(gpui::white()).text_size(px(12.)).child(when::clock(seconds)))))
+        .into_any_element()
+}
+
+/// A voice message or a file, in a bubble.
+fn file(room: &Room, line: &Line, message: &Message, cx: &mut Context<Room>) -> AnyElement {
+    let shown = room.core.read(cx).media.of(&message.id).cloned().unwrap_or_default();
+    let ink = solid(fill_of(room, message.own, cx).ink);
+    let parts = if shown.parts.is_empty() { vec![(0, String::new())] } else { shown.parts.clone() };
+    let heard = matches!(message.kind, Kind::Voice | Kind::Audio);
+    div().flex().flex_col().gap(px(2.)).items_start().children(parts.into_iter().map(|(token, name)| {
+        let clicked = message.clone();
+        let part = shown.fetching.get(&token).copied();
+        bubble(room, message.own, line.first, line.last, cx).id(gpui::ElementId::Name(format!("file-{}-{token}", message.id).into())).cursor_pointer()
+            .on_click(cx.listener(move |room, _, window, cx| room.open(&clicked, token, window, cx)))
+            .child(div().relative().px(px(12.)).py(px(9.)).flex().items_center().gap(px(10.))
+                .child(div().size(px(34.)).flex_none().rounded_full().bg(faded(ink, 0.15)).flex().items_center().justify_center().map(|this| match part {
+                    Some(part) => this.text_size(px(11.)).child(format!("{:.0}%", part * 100.)), None => this.child(icon(if heard { "play" } else { "file" }, px(18.), ink)) }))
+                .map(|this| if heard && !shown.bars.is_empty() {
+                    let step = (shown.bars.len() / 32).max(1);
+                    this.child(div().h(px(28.)).flex().items_center().gap(px(2.)).children(shown.bars.iter().step_by(step).take(40).map(|bar| div().w(px(3.)).rounded_full().bg(ink).h(px(3. + 23. * f32::from(*bar).min(100.) / 100.)))))
+                } else {
+                    let name = if name.is_empty() { message.kind.words().to_owned() } else { name };
+                    this.child(div().min_w_0().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name)).when(shown.size > 0 && !heard, |this| this.child(div().text_size(px(12.)).text_color(faded(ink, 0.75)).child(size_words(shown.size)))))
+                })
+                .when(heard && shown.seconds > 0., |this| this.child(div().text_size(px(12.)).child(when::clock(shown.seconds))))).into_any_element()
+    })).into_any_element()
+}
+
+fn card(room: &Room, message: &Message, wide: f32, cx: &mut Context<Room>) -> Option<AnyElement> {
+    let card = message.card.clone()?;
+    let colors = paint(cx);
+    let id = message.id.clone();
+    let file: Option<PathBuf> = card.picture.then(|| { let id = id.clone();
+        room.core.update(cx, |core, cx| core.side_picture(&format!("card/{id}"), &message.thread, |to| json!({ "card_picture": { "message": id, "to": to } }), cx)) }).flatten();
+    let url = card.url.clone();
+    Some(div().id(gpui::ElementId::Name(format!("card-{id}").into())).w(px(wide.min(320.))).rounded(px(ROUND)).overflow_hidden().bg(colors.incoming).text_color(colors.ink).cursor_pointer()
+        .when(url.starts_with("https://") || url.starts_with("http://"), |this| this.on_click(move |_, _, cx| cx.open_url(&url)))
+        .when_some(file, |this, file| this.child(img(file).w_full().h(px(168.)).object_fit(ObjectFit::Cover)))
+        .child(div().px(px(12.)).py(px(10.)).flex().flex_col().gap(px(2.))
+            .child(div().font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(card.title))
+            .when(!card.subtitle.is_empty(), |this| this.child(div().text_size(px(13.)).text_color(colors.quiet).line_clamp(2).child(card.subtitle)))
+            .when(!card.host.is_empty(), |this| this.child(div().text_size(px(12.)).text_color(colors.quiet).child(card.host)))).into_any_element())
+}
+
+fn poll(poll: &Poll, cx: &mut Context<Room>) -> AnyElement {
+    let colors = paint(cx);
+    let most = poll.choices.iter().map(|choice| choice.votes).max().unwrap_or(0).max(1) as f32;
+    div().w(px(320.)).p(px(14.)).rounded(px(ROUND)).bg(colors.incoming).text_color(colors.ink).flex().flex_col().gap(px(10.))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(poll.question.clone()))
+        .children(poll.choices.iter().map(|choice| {
+            let (whole, id) = (poll.clone(), choice.id);
+            div().id(("choice", choice.id as u64)).flex().flex_col().gap(px(5.)).when(poll.open, |this| this.cursor_pointer().on_click(cx.listener(move |room, _, _, cx| room.vote(&whole, id, cx))))
+                .child(div().flex().items_center().gap(px(8.))
+                    .child(div().size(px(18.)).flex_none().rounded_full().border_2().border_color(if choice.mine { colors.accent } else { colors.quiet }).flex().items_center().justify_center()
+                        .when(choice.mine, |this| this.bg(colors.accent).child(icon("check", px(11.), gpui::white()))))
+                    .child(div().flex_1().min_w_0().child(choice.text.clone())).when(choice.votes > 0, |this| this.child(div().text_size(px(12.)).text_color(colors.quiet).child(choice.votes.to_string()))))
+                .child(div().h(px(4.)).ml(px(26.)).rounded_full().bg(colors.button).child(div().h_full().rounded_full().bg(colors.accent).w(gpui::relative(choice.votes as f32 / most))))
+        })).into_any_element()
+}
+
+fn quote(room: &Room, id: &str, to: Option<&str>, own: bool, by: &str, text: &str, cx: &mut Context<Room>) -> AnyElement {
+    let colors = paint(cx);
+    let ink = room.look.ground_ink(colors.quiet);
+    let target = to.unwrap_or_default().to_owned();
+    div().id(gpui::ElementId::Name(format!("quote-{id}").into())).flex().flex_col().gap(px(3.)).when(own, |this| this.items_end()).cursor_pointer().max_w_full()
+        .on_click(cx.listener(move |room, _, _, cx| if !target.is_empty() { room.jump(target.clone(), cx) }))
+        .child(div().px(px(12.)).flex().items_center().gap(px(5.)).text_size(px(12.)).text_color(ink).child(icon("reply", px(12.), ink)).child(by.to_owned()))
+        .child(div().max_w_full().px(px(12.)).pt(px(7.)).pb(px(20.)).mb(px(-16.)).rounded(px(ROUND)).bg(faded(colors.incoming, if room.look.themed() { 0.75 } else { 0.55 })).text_size(px(13.)).text_color(colors.quiet)
+            .child(div().line_clamp(2).child(text.to_owned()))).into_any_element()
+}
+
+fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> AnyElement {
+    let colors = paint(cx);
+    let message = &line.message;
+    let ink = room.look.ground_ink(colors.quiet);
+    for one in if line.photos.is_empty() { std::slice::from_ref(message) } else { &line.photos } { room.core.update(cx, |core, cx| core.want_media(one, cx)); }
+    let time = line.time.clone().map(|time| div().w_full().pt(px(20.)).pb(px(10.)).text_center().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(ink).child(time));
+    if message.event {
+        return div().children(time).child(div().w_full().px(px(48.)).py(px(8.)).flex().flex_col().items_center().gap(px(8.)).text_center().text_size(px(12.)).text_color(ink)
+            .child(message.body.clone()).when_some(message.poll.as_ref(), |this, one| this.child(div().text_left().text_size(px(15.)).child(poll(one, cx))))).into_any_element();
+    }
+    let own = message.own;
+    let wide = (room.pane * 0.68).min(564.);
+    let group = SharedString::from(format!("row-{}", message.id));
+
+    let mut stack: Vec<AnyElement> = Vec::new();
+    if room.spot.group && !own && line.first && message.reply.is_none() && let Some(name) = &message.sender_name {
+        let shown = room.member(&message.sender).map_or(name.as_str(), |member| member.shown());
+        stack.push(div().pl(px(12.)).pb(px(2.)).text_size(px(12.)).text_color(ink).child(shown.to_owned()).into_any_element());
+    }
+    if message.pinned { stack.push(div().px(px(12.)).flex().items_center().gap(px(4.)).text_size(px(12.)).text_color(ink).child(icon("pin", px(12.), ink)).child("Pinned").into_any_element()); }
+    if let Some(reply) = message.reply.as_ref().filter(|_| !message.unsent) {
+        let who = if own { "You" } else { message.sender_name.as_deref().and_then(|name| name.split_whitespace().next()).unwrap_or("They") };
+        let to = if reply.own { if own { "yourself" } else { "you" } } else { reply.name.as_deref().unwrap_or("a message") };
+        stack.push(quote(room, &message.id, Some(&reply.id), own, &format!("{who} replied to {to}"), &reply.text, cx));
+    }
+    let body = if message.unsent {
+        div().px(px(12.)).py(px(8.)).rounded(px(ROUND)).border_1().border_color(faded(ink, 0.35)).text_color(ink).italic().child(if own { "You unsent a message" } else { "This message was unsent" }).into_any_element()
+    } else if !line.photos.is_empty() {
+        let across = if line.photos.len() == 2 || line.photos.len() == 4 { 2 } else { 3 };
+        let side = ((wide.min(420.) - 4. * (across - 1) as f32) / across as f32).floor();
+        div().w(px(side * across as f32 + 4. * (across - 1) as f32)).flex().flex_wrap().gap(px(4.)).children(line.photos.iter().map(|one| picture(room, one, first_token(room, one, cx), "", Some(side), cx))).into_any_element()
+    } else {
+        let mut parts: Vec<AnyElement> = Vec::new();
+        match message.kind {
+            kind if kind.pictured() => {
+                let files = room.core.read(cx).media.of(&message.id).map(|shown| shown.parts.clone()).unwrap_or_default();
+                if files.len() > 1 {
+                    let across = if files.len() == 2 || files.len() == 4 { 2 } else { 3 };
+                    let side = ((wide.min(420.) - 4. * (across - 1) as f32) / across as f32).floor();
+                    parts.push(div().w(px(side * across as f32 + 4. * (across - 1) as f32)).flex().flex_wrap().gap(px(4.)).children(files.iter().map(|(token, name)| picture(room, message, *token, name, Some(side), cx))).into_any_element());
+                } else {
+                    let (token, name) = files.first().cloned().unwrap_or_default();
+                    parts.push(picture(room, message, token, &name, None, cx));
+                }
+            }
+            Kind::Voice | Kind::Audio | Kind::Document => parts.push(file(room, line, message, cx)),
+            _ => {}
+        }
+        if message.jumbo() { parts.push(div().text_size(px(38.)).line_height(px(48.)).child(message.body.clone()).into_any_element()); }
+        else if !message.body.is_empty() {
+            parts.push(bubble(room, own, line.first, line.last, cx).max_w(px(wide)).child(div().relative().px(px(12.)).py(px(8.)).text_size(px(15.)).line_height(px(20.)).child(words(message))).into_any_element());
+        }
+        parts.extend(card(room, message, wide, cx));
+        if let Some(one) = &message.poll { parts.push(poll(one, cx)); }
+        let plain = |icon_name: &'static str, text: String| bubble(room, own, line.first, line.last, cx).child(div().relative().px(px(12.)).py(px(8.)).flex().items_center().gap(px(8.))
+            .child(icon(icon_name, px(18.), solid(fill_of(room, own, cx).ink))).child(text));
+        match (&message.place, &message.contact) {
+            (Some((latitude, longitude, name)), _) => {
+                let url = format!("https://www.openstreetmap.org/?mlat={latitude}&mlon={longitude}#map=16/{latitude}/{longitude}");
+                parts.push(plain("map-pin", if name.is_empty() { "Location".into() } else { name.clone() }).id(gpui::ElementId::Name(format!("place-{}", message.id).into())).cursor_pointer().on_click(move |_, _, cx| cx.open_url(&url)).into_any_element());
+            }
+            (_, Some(name)) => parts.push(plain("users", name.clone()).into_any_element()),
+            _ if parts.is_empty() => {
+                let text = if message.kind == Kind::Once { "Open this in Messenger on your phone.".to_owned() } else { message.kind.words().to_owned() };
+                parts.push(plain(if message.kind == Kind::Once { "image" } else { "file" }, if text.is_empty() { "Unavailable message".into() } else { text }).into_any_element());
+            }
+            _ => {}
+        }
+        div().flex().flex_col().gap(px(2.)).when(own, |this| this.items_end()).when(!own, |this| this.items_start()).children(parts).into_any_element()
+    };
+
+    let (reactions, count) = { let core = room.core.read(cx); reaction_line(message.reactions.as_deref().unwrap_or_default(), message.mine.as_deref(), core.chosen.get(&message.id).map(String::as_str)) };
+    let reacted = !reactions.is_empty() && !message.unsent;
+    let marked = room.marked.as_deref().is_some_and(|id| line.ids().any(|one| one == id));
+    let pill = reacted.then(|| {
+        let shown = message.clone();
+        div().id(gpui::ElementId::Name(format!("reactions-{}", message.id).into())).absolute().bottom(px(-15.)).map(|this| if own { this.right(px(6.)) } else { this.left(px(6.)) })
+            .h(px(22.)).px(px(6.)).flex().items_center().gap(px(3.)).rounded_full().bg(colors.incoming).border_1().border_color(colors.panel).text_color(colors.ink).text_size(px(12.)).cursor_pointer()
+            .child(reactions).when(count > 1, |this| this.child(count.to_string()))
+            .on_click(cx.listener(move |room, event: &ClickEvent, window, cx| reacted_by(room, &shown, event.position(), window, cx)))
+    });
+    let acts = (!message.unsent).then(|| {
+        let (one, two, three) = (message.clone(), message.clone(), message.clone());
+        let id = |what: &str| gpui::ElementId::Name(format!("{what}-{}", message.id).into());
+        let can = room.can_send();
+        let keys = [
+            can.then(|| round(id("react"), "smile", 28., ink, None, "React").on_click(cx.listener(move |room, event: &ClickEvent, window, cx| {
+                let view = cx.new(|_| Reactions { core: room.core.clone(), message: one.clone() });
+                over::popup(view, event.position() - gpui::point(px(0.), px(18.)), Anchor::BottomCenter, window, cx);
+            }))),
+            can.then(|| round(id("reply"), "reply", 28., ink, None, "Reply").on_click(cx.listener(move |room, _, window, cx| room.reply(&two, window, cx)))),
+            Some(round(id("more"), "ellipsis", 28., ink, None, "More").on_click(cx.listener(move |room, event: &ClickEvent, window, cx| room.message_menu(&three, event.position(), window, cx)))),
+        ];
+        let keys: Vec<_> = keys.into_iter().flatten().collect();
+        div().flex_none().flex().items_center().invisible().group_hover(group.clone(), |s| s.visible())
+            // The one used most is next to the message.
+            .children(if own { keys.into_iter().rev().collect::<Vec<_>>() } else { keys })
+    });
+    let held = message.clone();
+    let body = div().relative().min_w_0().max_w(px(wide)).when(marked, |this| this.opacity(0.6)).child(body).children(pill)
+        .on_mouse_down(MouseButton::Right, cx.listener(move |room, event: &MouseDownEvent, window, cx| if !held.unsent { room.message_menu(&held, event.position, window, cx) }));
+    let at = div().id(gpui::ElementId::Name(format!("at-{}", message.id).into())).flex().items_center().gap(px(4.)).tooltip(crate::parts::tip(when::full(message.at)))
+        .map(|this| if own { this.children(acts).child(body) } else { this.child(body).children(acts) });
+    stack.push(at.into_any_element());
+    if reacted { stack.push(div().h(px(14.)).into_any_element()); }
+    let foot = [message.edited.then_some("Edited").filter(|_| !message.unsent), line.status].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    if !foot.is_empty() { stack.push(div().px(px(12.)).text_size(px(11.)).text_color(ink).child(foot).into_any_element()); }
+
+    let mut readers: Vec<AnyElement> = message.readers.iter().take(8).map(|(id, name)| person_face(&room.core, id, name, 15., cx).into_any_element()).collect();
+    if line.seen { let title = room.title(); readers = vec![chat_face(&room.core, &room.spot.id, None, &title, 15., colors.panel, cx).into_any_element()]; }
+    let names = if line.seen { "Seen".to_owned() } else { format!("Seen by {}", message.readers.iter().map(|reader| reader.1.as_str()).collect::<Vec<_>>().join(", ")) };
+    let picture = if own { None } else if line.last { Some(person_face(&room.core, &message.sender, message.sender_name.as_deref().unwrap_or_default(), 28., cx).into_any_element()) } else { Some(div().w(px(28.)).flex_none().into_any_element()) };
+    div().group(group).children(time).pt(px(if line.first && line.time.is_none() { 8. } else { 2. }))
+        .child(div().w_full().px(px(14.)).flex().items_end().gap(px(8.)).when(own, |this| this.justify_end()).children(picture)
+            .child(div().min_w_0().flex().flex_col().gap(px(2.)).when(own, |this| this.items_end()).when(!own, |this| this.items_start()).children(stack)))
+        .when(!readers.is_empty(), |this| this.child(div().px(px(14.)).pt(px(4.)).flex().justify_end().child(
+            div().id(gpui::ElementId::Name(format!("seen-{}", message.id).into())).flex().gap(px(2.)).children(readers)
+                .when(message.more_readers > 0, |this| this.child(div().text_size(px(11.)).text_color(ink).child(format!("+{}", message.more_readers)))).tooltip(crate::parts::tip(names)))))
+        .into_any_element()
+}
+
+fn first_token(room: &Room, message: &Message, cx: &gpui::App) -> i64 { room.core.read(cx).media.of(&message.id).and_then(|shown| shown.parts.first()).map_or(0, |part| part.0) }
+
+/// Who reacted with what.
+fn reacted_by(room: &mut Room, message: &Message, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Room>) {
+    let (thread, id) = (message.thread.clone(), message.id.clone());
+    let asked = room.core.read(cx).ask(cx, move |place| place.chat(&thread, json!({ "reaction_people": { "message": id, "after": null } })));
+    let (core, message) = (room.core.clone(), message.clone());
+    cx.spawn_in(window, async move |_, cx| {
+        let Ok(found) = asked.await else { return };
+        let people = found.rows("people").iter().map(|row| (row.text("id").to_owned(), row.words("name").unwrap_or_else(|| crate::data::NOBODY.into()), row.text("emoji").to_owned())).collect();
+        let _ = cx.update(|window, cx| { let view = cx.new(|_| People { core, message, people }); over::popup(view, at, Anchor::TopLeft, window, cx); });
+    }).detach();
+}
+
+struct People { core: gpui::Entity<crate::core::Core>, message: Message, people: Vec<(String, String, String)> }
+
+impl Render for People {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = paint(cx);
+        let me = self.core.read(cx).place.account.clone();
+        div().id("reacted").w(px(280.)).max_h(px(320.)).overflow_y_scroll().p(px(8.)).children(self.people.iter().enumerate().map(|(at, (id, name, emoji))| {
+            let mine = **id == *me;
+            div().id(at).h(px(46.)).px(px(8.)).flex().items_center().gap(px(10.)).rounded(px(8.)).child(person_face(&self.core, id, name, 32., cx))
+                .child(div().flex_1().min_w_0().child(div().truncate().child(name.clone())).when(mine, |this| this.child(div().text_size(px(12.)).text_color(colors.quiet).child("Click to remove"))))
+                .child(div().text_size(px(20.)).child(emoji.clone()))
+                .when(mine, |this| this.cursor_pointer().hover(|s| s.bg(colors.hover)).on_click(cx.listener({ let emoji = emoji.clone(); move |this, _, window, cx| {
+                    this.core.update(cx, |core, cx| core.react(&this.message, &emoji, cx));
+                    over::close(window, cx);
+                } })))
+        }))
+    }
+}
+
+/// Something of the account's own that is not a saved message yet.
+fn waiting(room: &Room, item: &Item, cx: &mut Context<Room>) -> AnyElement {
+    let colors = paint(cx);
+    let ink = room.look.ground_ink(colors.quiet);
+    let id = item.id;
+    let body = match &item.what {
+        What::Text if !crate::data::only_emoji(&item.text) => bubble(room, true, true, true, cx).child(div().relative().px(px(12.)).py(px(8.)).text_size(px(15.)).line_height(px(20.)).child(item.text.clone())).into_any_element(),
+        What::Text => div().text_size(px(38.)).line_height(px(48.)).child(item.text.clone()).into_any_element(),
+        What::Large(size) => { let size = 38. + 22. * f32::from(*size); div().text_size(px(size)).line_height(px(size * 1.25)).child(item.text.clone()).into_any_element() }
+        What::File(file) if file.text("mime").starts_with("image/") => {
+            let still = Still { file: file.text("path").into(), width: file.number("width").max(1) as u32, height: file.number("height").max(1) as u32 };
+            let size = if file.number("width") > 0 { fit(&still, 340., 400.) } else { (240., 180.) };
+            div().relative().w(px(size.0)).h(px(size.1)).rounded(px(ROUND)).overflow_hidden().child(img(still.file).size_full().rounded(px(ROUND)).object_fit(ObjectFit::Cover))
+                .when_some(item.part.filter(|part| *part < 1.), |this, part| this.child(veil("image", Some(part)))).into_any_element()
+        }
+        What::File(file) => bubble(room, true, true, true, cx).child(div().relative().px(px(12.)).py(px(10.)).flex().items_center().gap(px(10.)).child(icon(if item.kind() == Kind::Video { "video" } else { "file" }, px(20.), solid(room.look.own.ink)))
+            .child(file.text("name").to_owned()).when_some(item.part.filter(|part| *part < 1.), |this, part| this.child(format!("{:.0}%", part * 100.)))).into_any_element(),
+        What::Sticker(_) | What::Copied(..) => {
+            let key = match &item.what { What::Sticker(sticker) => format!("listed/{sticker}"), What::Copied(_, message) => format!("sticker/{message}"), _ => String::new() };
+            let file = room.core.update(cx, |core, cx| core.side_picture(&key, "", |_| json!({}), cx));
+            div().size(px(140.)).when_some(file, |this, file| this.child(img(file).size_full().object_fit(ObjectFit::Contain))).into_any_element()
+        }
+    };
+    let stuck = matches!(item.way, Way::Failed | Way::Unsure);
+    let act = |name: &'static str, words: &'static str| div().id((name, id)).text_color(solid(room.look.keys)).font_weight(FontWeight::SEMIBOLD).cursor_pointer().child(words);
+    div().w_full().pt(px(3.)).px(px(14.)).flex().flex_col().items_end().gap(px(3.))
+        .when_some(item.reply.as_ref(), |this, reply| this.child(quote(room, &id.to_string(), Some(&reply.id), true, &format!("You replied to {}", if reply.own { "yourself" } else { reply.name.as_deref().unwrap_or("a message") }), &reply.text, cx)))
+        .child(div().max_w(px(564.)).when(!stuck && item.way != Way::Sent, |this| this.opacity(0.75)).child(body))
+        .child(div().px(px(12.)).flex().gap(px(10.)).text_size(px(11.)).text_color(if item.way == Way::Failed && !room.look.themed() { colors.danger.into() } else { ink }).child(way_words(item.way))
+            .when(stuck, |this| this.child(act("again", if item.way == Way::Failed { "Try again" } else { "Send again" }).on_click(cx.listener(move |room, _, _, cx| room.core.update(cx, |core, cx| core.send_again(id, cx)))))
+                .child(act("drop", "Dismiss").on_click(cx.listener(move |room, _, _, cx| room.core.update(cx, |core, cx| core.forget(id, cx)))))))
+        .into_any_element()
+}
+
+fn typing(room: &Room, cx: &mut Context<Room>) -> AnyElement {
+    let names = room.core.read(cx).typing.get(&room.spot.id).cloned().unwrap_or_default();
+    let ink = room.look.ground_ink(paint(cx).quiet);
+    let fill = fill_of(room, false, cx);
+    let title = room.title();
+    let who = names.first().and_then(|name| room.info.as_ref()?.members.iter().find(|member| member.shown() == name || member.name == *name)).map(|member| (member.id.clone(), member.shown().to_owned()));
+    let picture = match who { Some((id, name)) => person_face(&room.core, &id, &name, 28., cx), None => chat_face(&room.core, &room.spot.id, room.peer(), &title, 28., paint(cx).panel, cx) };
+    div().px(px(14.)).pt(px(8.)).flex().items_end().gap(px(8.)).child(picture)
+        .child(div().child(bubble(room, false, true, true, cx).child(div().relative().px(px(14.)).py(px(14.)).child(dots("typing", solid(fill.ink), 7.)))))
+        .when(room.spot.group, |this| this.child(div().text_size(px(12.)).text_color(ink).child(names.join(", ")))).into_any_element()
+}

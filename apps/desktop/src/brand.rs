@@ -1,0 +1,79 @@
+//! The bird and the name over the chat list, as on the phone. The bird's shapes are read from the phone's own
+//! `PigeonView.java`, so that `tools/brand/pigeon.py` changes both.
+
+use gpui::{Bounds, IntoElement, PathBuilder, Pixels, Rgba, Styled, canvas, point, px, rgb};
+use std::{f32::consts::PI, sync::{Arc, LazyLock}, time::Duration};
+
+const VIEW: &str = include_str!("../../android-native/src/org/messengpui/nativeapp/PigeonView.java");
+/// The wing's facets are the last ones.
+const WING: usize = 7;
+const EYE: (f32, f32, f32) = (64.66, 50.16, 2.11);
+pub const FLAP: Duration = Duration::from_millis(780);
+
+/// One flat piece of the folded paper: its color on black and on white, and its corners.
+struct Facet { shades: [u32; 2], corners: Vec<(f32, f32)> }
+
+static FACETS: LazyLock<Vec<Facet>> = LazyLock::new(|| VIEW.lines().filter_map(|line| facet(line.trim())).collect());
+
+fn facet(line: &str) -> Option<Facet> {
+    let mut parts = line.strip_prefix("{0x")?.strip_suffix("},")?.split(", ");
+    let black = u32::from_str_radix(parts.next()?, 16).ok()?;
+    let white = u32::from_str_radix(parts.next()?.strip_prefix("0x")?, 16).ok()?;
+    let along: Vec<f32> = parts.map(|part| part.trim_end_matches('f').parse().ok()).collect::<Option<_>>()?;
+    Some(Facet { shades: [black, white], corners: along.chunks_exact(2).map(|pair| (pair[0], pair[1])).collect() })
+}
+
+/// How far the wing is folded down at this part of a flap: three beats, each smaller than the last.
+pub fn beat(at: f32) -> f32 { if at >= 1. { 0. } else { (1. - (at * 6. * PI).cos()) / 2. * (1. - 0.4 * at) } }
+
+/// The bird without a ground, with its wing folded down this far.
+pub fn bird(size: Pixels, dark: bool, beat: f32) -> impl IntoElement {
+    canvas(|_, _, _| (), move |bounds: Bounds<Pixels>, (), window, _| {
+        // The icon's units; the 46 around the pigeon itself.
+        let unit = f32::from(bounds.size.width.min(bounds.size.height)) / 46.;
+        let place = |x: f32, y: f32| point(bounds.origin.x + px((x - 32.5) * unit), bounds.origin.y + px((y - 30.5 - 2.5 * beat) * unit));
+        let mut draw = |corners: &[(f32, f32)], color: Rgba| {
+            let mut path = PathBuilder::fill();
+            let Some((first, rest)) = corners.split_first() else { return };
+            path.move_to(place(first.0, first.1));
+            for corner in rest { path.line_to(place(corner.0, corner.1)); }
+            path.close();
+            if let Ok(path) = path.build() { window.paint_path(path, color); }
+        };
+        let shade = |facet: &Facet| rgb(facet.shades[usize::from(!dark)]);
+        for facet in &FACETS[..WING] { draw(&facet.corners, shade(facet)); }
+        let eye: Vec<_> = (0..32).map(|step| (step as f32 * PI / 16.).sin_cos()).map(|(sin, cos)| (EYE.0 + EYE.2 * cos, EYE.1 + EYE.2 * sin)).collect();
+        draw(&eye, rgb(0x22314a));
+        // The wing folds down over its lower edge.
+        let (sin, cos) = (-8. * beat).to_radians().sin_cos();
+        for facet in &FACETS[WING..] {
+            let folded: Vec<_> = facet.corners.iter().map(|(x, y)| (x - 57., y - 62.)).map(|(x, y)| (57. + x * cos - y * sin, 62. + (x * sin + y * cos) * (1. - 0.7 * beat))).collect();
+            draw(&folded, shade(facet));
+        }
+    }).size(size)
+}
+
+/// The name in folded paper, for a dark or a light ground.
+pub fn name(dark: bool) -> Arc<gpui::Image> {
+    // Without a size of its own the drawing would be made 30 pixels wide and then stretched.
+    static NAMES: LazyLock<[Arc<gpui::Image>; 2]> = LazyLock::new(|| [include_str!("../../../assets/brand/pigeon-name-on-black.svg"), include_str!("../../../assets/brand/pigeon-name-on-white.svg")]
+        .map(|drawing| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, drawing.replacen("<svg ", "<svg width=\"182.1\" height=\"73.2\" ", 1).into_bytes()))));
+    NAMES[usize::from(!dark)].clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_phones_drawing_is_read_whole() {
+        assert_eq!(FACETS.len(), VIEW.lines().filter(|line| line.trim().starts_with("{0x")).count());
+        assert!(VIEW.contains(&format!("int WING = {WING};")) && VIEW.contains("circle(canvas, 0x22314A, 64.66f, 50.16f, 2.11f)"));
+        assert!(FACETS.len() > WING && FACETS.iter().all(|facet| facet.corners.len() >= 3));
+    }
+
+    #[test]
+    fn a_flap_starts_and_ends_with_the_wing_up() {
+        assert!(beat(0.) < 0.001 && beat(1.) == 0. && beat(0.999) < 0.01 && beat(1. / 6.) > 0.9);
+    }
+}

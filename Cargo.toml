@@ -1,5 +1,7 @@
 [workspace]
 members = ["crates/messenger-core", "crates/messenger-app", "crates/messenger-android", "crates/messenger-ios", "crates/messenger-protocol", "crates/messenger-signal", "crates/messenger-e2ee", "crates/messenger-history", "crates/messenger-call"]
+# Has a workspace of its own, because it needs GPUI and a web view.
+exclude = ["apps/desktop"]
 resolver = "2"
 
 [workspace.package]

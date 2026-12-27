@@ -1,0 +1,982 @@
+//! The signed-in account: its connection, its chats and what is on its way. The views draw what is here
+//! and ask it for changes; nothing in here draws.
+
+use crate::{
+    data::{Chat, Info, Kind, Message, NOBODY, same_emoji},
+    engine::{self, Answer, Place, Read},
+    files, keep::{self, Keep},
+    look::{Look, Theme},
+    shelf::{Faces, Media},
+    when::now_ms,
+};
+use futures::{StreamExt, channel::mpsc};
+use gpui::{App, AsyncApp, Context, EventEmitter, Global, SystemNotification, SystemNotificationAction, Task, WeakEntity};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use zeroize::{Zeroize, Zeroizing};
+
+/// The entry in the system's keyring.
+const VAULT: &str = "https://pigeon.saltcute.moe/session";
+const PAGE: usize = 40;
+/// How long a question for news waits. It is also how often the core is asked who types and who is active.
+const WAIT_MS: u64 = 1_500;
+/// After this long without being taken, a message is the person's turn again.
+const PATIENCE_MS: i64 = 90_000;
+
+/// What must stay secret: the Facebook session and the key of the encrypted chats.
+#[derive(Clone, Default, Deserialize, Serialize)]
+struct Secrets { cookies: String, key: String }
+
+impl Drop for Secrets {
+    fn drop(&mut self) { self.cookies.zeroize(); self.key.zeroize(); }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum List { #[default] Chats, Requests, Spam, Archived }
+
+impl List {
+    pub fn name(self) -> &'static str {
+        match self { Self::Chats => "chats", Self::Requests => "requests", Self::Spam => "spam", Self::Archived => "archived" }
+    }
+    pub fn title(self) -> &'static str {
+        match self { Self::Chats => "Chats", Self::Requests => "Message requests", Self::Spam => "Spam", Self::Archived => "Archived chats" }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stage { Opening, SignedOut, SigningIn, Inside }
+
+/// Which chat is open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spot { pub id: String, pub name: String, pub encrypted: bool, pub group: bool }
+
+impl From<&Chat> for Spot {
+    fn from(chat: &Chat) -> Self { Self { id: chat.id.clone(), name: chat.name.clone(), encrypted: chat.encrypted, group: chat.group } }
+}
+
+/// What a view may have to read again.
+pub enum News {
+    /// Something saved changed.
+    Saved,
+    /// Another chat is open.
+    Open,
+    /// The picture of this message is there, so its row has another height.
+    Media(String),
+    /// What is on its way changed.
+    Outbox,
+    /// The themes or the links of the pictures.
+    Look,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Way { Waiting, Sending, Sent, Unsure, Failed }
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum What {
+    Text,
+    /// A large emoji's step.
+    Large(u8),
+    File(Value),
+    Sticker(i64),
+    /// A sticker of another message: its chat and its id.
+    Copied(String, String),
+}
+
+/// Something sent that is not saved as a message yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub id: u64,
+    pub thread: String,
+    pub text: String,
+    /// Person, place and length in UTF-16 units.
+    pub mentions: Vec<(String, usize, usize)>,
+    pub reply: Option<crate::data::Quote>,
+    pub what: What,
+    pub way: Way,
+    pub at: i64,
+    /// How far an upload is.
+    pub part: Option<f32>,
+    request: Option<i64>,
+    pub saved: Option<String>,
+    settled: i64,
+}
+
+impl Item {
+    pub fn new(thread: &str, what: What, text: String) -> Self {
+        Self { id: rand::random(), thread: thread.into(), text, mentions: Vec::new(), reply: None, what, way: Way::Waiting, at: now_ms(), part: None,
+            request: None, saved: None, settled: 0 }
+    }
+
+    pub fn kind(&self) -> Kind {
+        match &self.what {
+            What::Text | What::Large(_) => Kind::Text,
+            What::Sticker(_) | What::Copied(..) => Kind::Sticker,
+            What::File(file) if file.flag("gif") => Kind::Gif,
+            What::File(file) => match file.text("mime").split('/').next() {
+                Some("image") => Kind::Image,
+                Some("video") => Kind::Video,
+                _ => Kind::Document,
+            },
+        }
+    }
+
+    fn hand(&self, place: &Place) -> Answer {
+        let reply = self.reply.as_ref().map(|quote| &quote.id);
+        place.chat(&self.thread, match &self.what {
+            What::Text => json!({ "text": { "text": self.text, "reply": reply, "mentions": self.mentions.iter()
+                .map(|(person, at, length)| json!({ "person": person, "at": at, "length": length })).collect::<Vec<_>>() } }),
+            What::Large(size) => json!({ "large_emoji": { "emoji": self.text, "size": size } }),
+            What::File(file) => { let mut file = file.clone(); file["reply"] = json!(reply); json!({ "file": { "file": file } }) }
+            What::Sticker(sticker) => json!({ "listed_sticker": { "sticker": sticker, "reply": reply } }),
+            What::Copied(source, message) => json!({ "copy_sticker": { "source": source, "message": message, "reply": reply } }),
+        })
+    }
+}
+
+/// How a change on the account ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Outcome { Done, Not }
+
+pub struct Core {
+    pub stage: Stage,
+    pub place: Place,
+    pub me: String,
+    pub list: List,
+    pub chats: Vec<Chat>,
+    pub loaded: bool,
+    pub requests: usize,
+    pub phase: String,
+    /// The connection of the encrypted chats.
+    pub sealed: String,
+    /// Facebook no longer takes the saved session.
+    pub expired: bool,
+    pub typing: HashMap<String, Vec<String>>,
+    pub active: HashMap<String, (i64, i64)>,
+    pub open: Option<Spot>,
+    pub items: Vec<Item>,
+    /// Reactions just chosen, by message, until the saved row says the same. Empty takes one back.
+    pub chosen: HashMap<String, String>,
+    pub keep: Keep,
+    pub faces: Faces,
+    pub media: Media,
+    pub themes: Vec<Theme>,
+    pub toast: Option<String>,
+    pub in_front: bool,
+    /// In a narrow window, the open chat's information has taken its place.
+    pub covered: bool,
+    pub demo: bool,
+    folder: PathBuf,
+    secrets: Option<Secrets>,
+    cursor: Option<String>,
+    signature: String,
+    appearance: i64,
+    failures: u32,
+    registered: bool,
+    /// Another look at the inbox is wanted after the one under way.
+    reading: Option<bool>,
+    pumping: bool,
+    changing: bool,
+    swept: i64,
+    toasts: u64,
+    /// What to say when one of these requests fails, and whose reaction it takes back.
+    acts: HashMap<i64, (String, &'static str)>,
+    themes_asked: bool,
+    watching: Option<Task<()>>,
+}
+
+impl EventEmitter<News> for Core {}
+
+/// The one core, for what the system tells the app.
+pub struct Shared(pub gpui::Entity<Core>);
+impl Global for Shared {}
+
+type Weak = WeakEntity<Core>;
+
+impl Core {
+    pub fn new(demo: bool, cx: &mut Context<Self>) -> Self {
+        let mut core = Self {
+            stage: Stage::Opening, place: Place::default(), me: String::new(), list: List::Chats, chats: Vec::new(), loaded: false, requests: 0,
+            phase: "starting".into(), sealed: "off".into(), expired: false, typing: HashMap::new(), active: HashMap::new(), open: None, items: Vec::new(),
+            chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), toast: None,
+            in_front: true, covered: false, demo, folder: PathBuf::new(), secrets: None, cursor: None, signature: String::new(), appearance: -1, failures: 0, registered: false,
+            reading: None, pumping: false, changing: false, swept: 0, toasts: 0, acts: HashMap::new(), themes_asked: false, watching: None,
+        };
+        if demo { core.start_demo(cx); } else { core.read_vault(cx); }
+        core
+    }
+
+    pub fn online(&self) -> bool { self.phase == "live" }
+
+    /// Nothing when connected and nothing needs saying.
+    pub fn notice(&self) -> Option<&'static str> {
+        if self.expired { return Some("Facebook signed you out. Log out in Settings, then log in again."); }
+        match self.phase.as_str() {
+            "live" => None,
+            "disconnected" | "failed" | "stopped" => Some("Waiting to connect…"),
+            _ => Some("Connecting…"),
+        }
+    }
+
+    // Asking
+
+    /// A quick question, answered away from the window's thread.
+    pub fn ask<T: Send + 'static>(&self, cx: &App, work: impl FnOnce(Place) -> T + Send + 'static) -> Task<T> {
+        let place = self.place.clone();
+        cx.background_executor().spawn(async move { work(place) })
+    }
+
+    /// One that waits for the network.
+    pub fn ask_far(&self, thread: &str, what: Value) -> impl Future<Output = Answer> + use<> {
+        let (place, thread) = (self.place.clone(), thread.to_owned());
+        let answer = engine::aside(move || place.chat(&thread, what));
+        async move { answer.await.unwrap_or(Err("internal".into())) }
+    }
+
+    /// A short line over the window that goes away by itself.
+    pub fn say(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.toasts += 1;
+        let (text, mine) = (text.into(), self.toasts);
+        let stay = Duration::from_millis(2_000 + 40 * text.len() as u64);
+        self.toast = Some(text);
+        cx.notify();
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            cx.background_executor().timer(stay).await;
+            let _ = this.update(cx, |core, cx| if core.toasts == mine { core.toast = None; cx.notify(); });
+        }).detach();
+    }
+
+    // Account
+
+    fn read_vault(&mut self, cx: &mut Context<Self>) {
+        // Nobody signed in yet, so the system need not ask for a keyring.
+        if !keep::any() { self.stage = Stage::SignedOut; return cx.notify(); }
+        let found = cx.read_credentials(VAULT);
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let found = found.await;
+            let _ = this.update(cx, |core, cx| {
+                match found {
+                    Ok(Some((_, bytes))) => {
+                        let bytes = Zeroizing::new(bytes);
+                        match serde_json::from_slice::<Secrets>(&bytes) {
+                            Ok(secrets) => return core.enter(secrets, cx),
+                            Err(_) => core.stage = Stage::SignedOut,
+                        }
+                    }
+                    Ok(None) => core.stage = Stage::SignedOut,
+                    Err(_) => { core.stage = Stage::SignedOut; core.say(NO_VAULT, cx); }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    /// Opens Facebook's own page and goes on once the person is signed in there.
+    pub fn sign_in(&mut self, cx: &mut Context<Self>) {
+        if self.stage != Stage::SignedOut { return; }
+        self.stage = Stage::SigningIn;
+        cx.notify();
+        let page = engine::aside(crate::login::show);
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let page = page.await.unwrap_or(Err("page"));
+            let secrets = match page {
+                Ok(Some(cookies)) => Secrets { cookies: cookies.to_string(), key: rand::random::<[u8; 32]>().iter().map(|byte| format!("{byte:02x}")).collect() },
+                other => {
+                    let _ = this.update(cx, |core, cx| {
+                        core.stage = Stage::SignedOut;
+                        if other.is_err() { core.say("Couldn’t open Facebook’s login page.", cx); }
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            // Kept before it is used: a device added to the account must not lose its key.
+            let bytes = Zeroizing::new(serde_json::to_vec(&secrets).unwrap_or_default());
+            let kept = cx.update(|cx| cx.write_credentials(VAULT, "session", &bytes)).await;
+            let _ = this.update(cx, |core, cx| match kept {
+                Ok(()) => core.enter(secrets, cx),
+                Err(_) => { core.stage = Stage::SignedOut; core.say(NO_VAULT, cx); }
+            });
+        }).detach();
+    }
+
+    fn enter(&mut self, secrets: Secrets, cx: &mut Context<Self>) {
+        let account = engine::ask(&json!({ "op": "account", "cookies": secrets.cookies })).ok().and_then(|answer| answer.words("account"));
+        let opened = account.and_then(|account| Some((keep::folder(&account).ok()?, account)));
+        let Some((folder, account)) = opened else {
+            self.stage = Stage::SignedOut;
+            self.say("Couldn’t open the saved login.", cx);
+            return;
+        };
+        self.secrets = Some(secrets);
+        self.move_in(folder, account, cx);
+        self.connect(cx);
+    }
+
+    fn move_in(&mut self, folder: PathBuf, account: String, cx: &mut Context<Self>) {
+        self.place = Place { session: 0, inbox: Arc::new(folder.join("inbox.sqlite")), account: account.into() };
+        self.keep = Keep::open(&folder);
+        self.faces.open(&folder);
+        self.media.open(&folder);
+        let old = folder.clone();
+        cx.background_executor().spawn(async move {
+            files::tidy(&old.join("media"));
+            // Nothing leaves by itself after a restart, so nothing here is needed any more.
+            for file in std::fs::read_dir(old.join("outbox")).into_iter().flatten().flatten() { let _ = std::fs::remove_file(file.path()); }
+        }).detach();
+        self.folder = folder;
+        self.stage = Stage::Inside;
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// Takes this computer off the account's encrypted chats and forgets everything about the account.
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.stage = Stage::Opening;
+        self.watching = None;
+        let (session, folder) = (self.place.session, std::mem::take(&mut self.folder));
+        let gone = engine::aside(move || {
+            if session != 0 { let _ = engine::ask(&json!({ "op": "sign_out", "session": session })); }
+            if folder.is_absolute() { let _ = std::fs::remove_dir_all(folder); }
+        });
+        let vault = cx.delete_credentials(VAULT);
+        cx.notify();
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let _ = gone.await;
+            let kept = vault.await.is_err();
+            let _ = this.update(cx, |core, cx| {
+                *core = Self::new(core.demo, cx);
+                if kept { core.say("Your system’s keyring didn’t remove the login.", cx); }
+                cx.emit(News::Open);
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    // Connection
+
+    pub fn connect(&mut self, cx: &mut Context<Self>) {
+        let Some(secrets) = self.secrets.clone().filter(|_| self.place.session == 0 && !self.expired && self.stage == Stage::Inside) else { return };
+        let inbox = self.place.inbox.clone();
+        let answer = engine::ask(&json!({ "op": "start", "cookies": secrets.cookies, "key": secrets.key, "inbox": *inbox, "send": true }));
+        let Ok(answer) = answer else { self.phase = "failed".into(); return cx.notify() };
+        self.place.session = answer["session"].as_u64().unwrap_or(0);
+        (self.registered, self.appearance, self.phase) = (false, -1, "starting".into());
+        let (place, receipts) = (self.place.clone(), self.keep.saved.receipts);
+        self.ask(cx, move |place| { let _ = place.chat("", json!({ "activity": { "share": receipts } })); }).detach();
+        let (tell, mut told) = mpsc::unbounded();
+        std::thread::spawn(move || {
+            let mut seen = 0;
+            while let Ok(news) = engine::ask(&json!({ "op": "news", "session": place.session, "seen": seen, "wait_ms": WAIT_MS })) {
+                seen = news["seen"].as_u64().unwrap_or(0);
+                let now = place.chat("", json!({ "now": {} })).unwrap_or_default();
+                if tell.unbounded_send((news["status"].clone(), now)).is_err() { break; }
+            }
+        });
+        let mine = self.place.session;
+        self.watching = Some(cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            while let Some((mut status, mut now)) = told.next().await {
+                // Only the newest counts when several came at once.
+                while let Ok(newer) = told.try_recv() { (status, now) = newer; }
+                if this.update(cx, |core, cx| core.heard(&status, &now, cx)).is_err() { return; }
+            }
+            let _ = this.update(cx, |core, cx| if core.place.session == mine { core.disconnect(cx); core.retry(cx); });
+        }));
+        cx.notify();
+    }
+
+    fn disconnect(&mut self, cx: &mut Context<Self>) {
+        let session = std::mem::take(&mut self.place.session);
+        if session != 0 { drop(engine::aside(move || engine::ask(&json!({ "op": "stop", "session": session })))); }
+        self.phase = "stopped".into();
+        self.sealed = "off".into();
+        self.typing.clear();
+        self.active.clear();
+        // The session ended, so nothing will hear of these any more.
+        for item in &mut self.items { if item.way == Way::Sending { (item.way, item.part) = (Way::Unsure, None); } }
+        self.acts.clear();
+        self.chosen.clear();
+        cx.emit(News::Outbox);
+        cx.notify();
+    }
+
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        self.failures += 1;
+        let wait = Duration::from_secs((2 << self.failures.min(5)).min(60));
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |core, cx| core.connect(cx));
+        }).detach();
+    }
+
+    /// Tries now instead of after the wait.
+    pub fn hurry(&mut self, cx: &mut Context<Self>) { self.failures = 0; self.connect(cx); }
+
+    fn heard(&mut self, status: &Value, now: &Value, cx: &mut Context<Self>) {
+        let sealed = &status["e2ee"];
+        let phase = status.words("phase").unwrap_or_else(|| "failed".into());
+        let was_live = self.online();
+        if self.phase != phase { self.phase = phase; cx.notify(); }
+        let sealed_phase = sealed.words("phase").unwrap_or_else(|| "off".into());
+        if self.sealed != sealed_phase { self.sealed = sealed_phase; cx.notify(); }
+        if self.online() {
+            self.failures = 0;
+            // Encrypted chats are on without asking, as in Messenger: this computer joins the account once.
+            if self.sealed == "not_registered" && !self.registered {
+                self.registered = true;
+                self.ask(cx, |place| { let _ = engine::ask(&json!({ "op": "register", "session": place.session })); }).detach();
+            }
+            if !was_live { self.faces.again(); self.media.again(); self.load_themes(false, cx); }
+        }
+        self.settle(status.rows("sends").iter().chain(sealed.rows("sends")), cx);
+        let counts: Vec<i64> = ["changes", "directory", "messages", "threads", "history"].iter().map(|key| status.number(key))
+            .chain(["saved", "edited", "unsent", "reacted", "sent"].iter().map(|key| sealed.number(key))).collect();
+        let signature = format!("{counts:?}");
+        if self.signature != signature { self.signature = signature; self.reload(cx); }
+        let appearance = status.number("appearance");
+        if self.appearance != appearance {
+            self.appearance = appearance;
+            self.faces.again();
+            self.media.again();
+            cx.emit(News::Look);
+            cx.notify();
+        }
+        self.around(now, cx);
+        self.pump(cx);
+        if matches!(self.phase.as_str(), "failed" | "disconnected" | "stopped") {
+            let permanent = status.flag("permanent");
+            self.watching = None;
+            self.disconnect(cx);
+            if permanent { self.expired = true; } else { self.retry(cx); }
+        }
+    }
+
+    /// Who types and who is active, and now and then what has run out.
+    fn around(&mut self, now: &Value, cx: &mut Context<Self>) {
+        let typing: HashMap<_, _> = now.rows("typing").iter()
+            .map(|row| (row.text("thread").to_owned(), row.rows("names").iter().filter_map(Value::as_str).map(str::to_owned).collect())).collect();
+        let active: HashMap<_, _> = now.rows("active").iter().map(|row| (row.text("id").to_owned(), (row.number("until_ms"), row.number("last_ms")))).collect();
+        if typing != self.typing || active != self.active { (self.typing, self.active) = (typing, active); cx.notify(); }
+        if now.flag("pin_refused") { self.say("Messenger didn’t take the pin.", cx); }
+        if !self.online() || now_ms() - self.swept < 20_000 { return; }
+        self.swept = now_ms();
+        self.tell_presence(cx);
+        let sweep = self.ask(cx, |place| place.chat("", json!({ "sweep": {} })).is_ok_and(|swept| swept.number("removed") > 0));
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            if sweep.await { let _ = this.update(cx, |core, cx| core.reload(cx)); }
+        }).detach();
+    }
+
+    pub fn tell_presence(&self, cx: &App) {
+        let on = self.keep.saved.active;
+        let threads: Vec<_> = self.open.iter().map(|spot| spot.id.clone()).chain(self.chats.iter().take(PAGE).map(|chat| chat.id.clone())).collect();
+        let may_ask = on && self.online() && self.in_front;
+        self.ask(cx, move |place| { let _ = place.chat("", json!({ "presence": { "enabled": on, "may_ask": may_ask, "threads": threads } })); }).detach();
+    }
+
+    pub fn is_active(&self, id: &str) -> bool { self.active.get(id).is_some_and(|active| active.0 > now_ms()) }
+
+    // Reading
+
+    /// Reads the chats again, once for all that changed meanwhile.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        if let Some(again) = &mut self.reading { *again = true; return; }
+        self.reading = Some(false);
+        let (list, count) = (self.list, self.chats.len().max(PAGE));
+        let read = self.ask(cx, move |place| {
+            let chats = read_list(&place, list, None, count);
+            let requests = read_list(&place, List::Requests, None, PAGE).map_or(0, |found| found.0.iter().filter(|chat| chat.unread).count());
+            (chats, requests, place.chat("", json!({ "me": {} })).ok().and_then(|me| me.words("name")))
+        });
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let (chats, requests, me) = read.await;
+            let _ = this.update(cx, |core, cx| {
+                // The list was changed meanwhile: what was read belongs to the other one.
+                if let Some((chats, cursor)) = chats.filter(|_| core.list == list) { (core.chats, core.cursor, core.loaded) = (chats, cursor, true); }
+                core.requests = requests;
+                if let Some(me) = me { core.me = me; }
+                let again = core.reading.take() == Some(true);
+                cx.emit(News::Saved);
+                cx.notify();
+                core.tell(cx);
+                if again { core.reload(cx); }
+            });
+        }).detach();
+    }
+
+    pub fn show_list(&mut self, list: List, cx: &mut Context<Self>) {
+        if self.list == list { return; }
+        (self.list, self.loaded, self.cursor) = (list, false, None);
+        self.chats.clear();
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// The end of the chat list is in sight.
+    pub fn more_chats(&mut self, cx: &mut Context<Self>) {
+        let Some(last) = self.chats.last() else { return };
+        let (list, last_at) = (self.list, last.at);
+        if let Some(cursor) = self.cursor.take() {
+            let more = self.ask(cx, move |place| read_list(&place, list, Some(cursor), PAGE));
+            cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+                let Some((more, cursor)) = more.await else { return };
+                let _ = this.update(cx, |core, cx| {
+                    if core.list != list { return; }
+                    let known: HashSet<String> = core.chats.iter().map(|chat| chat.id.clone()).collect();
+                    core.chats.extend(more.into_iter().filter(|chat| !known.contains(&chat.id)));
+                    core.cursor = cursor;
+                    cx.notify();
+                });
+            }).detach();
+        } else if self.online() && list == List::Chats {
+            self.ask(cx, move |place| { let _ = place.chat("", json!({ "older_chats": { "shown_ms": last_at } })); }).detach();
+        }
+    }
+
+    pub fn show(&mut self, spot: Spot, cx: &mut Context<Self>) {
+        if self.open.as_ref() == Some(&spot) { return; }
+        self.open = Some(spot);
+        self.tell_presence(cx);
+        cx.emit(News::Open);
+        cx.notify();
+    }
+
+    /// Shows a chat known only by its number.
+    pub fn show_thread(&mut self, thread: &str, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chats.iter().find(|chat| chat.id == thread) { return self.show(chat.into(), cx); }
+        let id = thread.to_owned();
+        let info = self.ask(cx, { let id = id.clone(); move |place| place.chat(&id, json!({ "info": {} })).map(|row| Info::read(&row)) });
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let info = info.await;
+            let _ = this.update(cx, |core, cx| match info {
+                Ok(info) => {
+                    let name = info.peer_name().map(str::to_owned).or(Some(info.name.clone()).filter(|name| !name.is_empty())).unwrap_or_else(|| NOBODY.into());
+                    core.show(Spot { id, name, encrypted: info.encrypted, group: info.group }, cx);
+                }
+                Err(_) => core.say("This chat isn’t on this computer yet.", cx),
+            });
+        }).detach();
+    }
+
+    pub fn leave_chat(&mut self, thread: &str, cx: &mut Context<Self>) {
+        if self.open.as_ref().is_some_and(|spot| spot.id == thread) { self.open = None; cx.emit(News::Open); cx.notify(); }
+    }
+
+    /// The newest message is on screen.
+    pub fn viewed(&mut self, thread: &str, message: &str, cx: &mut Context<Self>) {
+        let (thread, message) = (thread.to_owned(), message.to_owned());
+        let changed = self.ask(cx, move |place| {
+            let read = place.inbox("viewed", json!({ "session": place.session, "thread": thread, "message": message })).is_ok_and(|answer| answer.flag("changed"));
+            place.chat(&thread, json!({ "opened": {} })).is_ok_and(|answer| answer.flag("changed")) || read
+        });
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            if changed.await { let _ = this.update(cx, |core, cx| core.reload(cx)); }
+        }).detach();
+    }
+
+    // Looks
+
+    /// The list kept on this computer first; the server's when a chat wears one missing from it, or to choose from.
+    pub fn load_themes(&mut self, choosing: bool, cx: &mut Context<Self>) {
+        if self.demo || choosing && (self.themes_asked || !self.online()) { return; }
+        self.themes_asked |= choosing;
+        let found = self.ask_far("", json!({ "themes": { "refresh": choosing } }));
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let Ok(found) = found.await else { return };
+            let _ = this.update(cx, |core, cx| {
+                let themes: Vec<Theme> = found.rows("lines").iter().filter_map(Value::as_str).filter_map(Theme::read).collect();
+                if !themes.is_empty() { core.themes = themes; cx.emit(News::Look); cx.notify(); }
+            });
+        }).detach();
+    }
+
+    pub fn look(&mut self, info: &Info, dark: bool, cx: &mut Context<Self>) -> Look {
+        #[cfg(feature = "demo")]
+        if self.demo && info.peer == "9" { return Look::of(&self.themes[0], dark); }
+        if info.theme > 0 {
+            if let Some(theme) = self.themes.iter().find(|theme| theme.id == info.theme) { return Look::of(theme, dark); }
+            self.load_themes(true, cx);
+        }
+        Look::plain(Some(info.color as u32 & 0xffffff).filter(|color| *color != 0), dark)
+    }
+
+    // Sending
+
+    pub fn send(&mut self, mut item: Item, cx: &mut Context<Self>) {
+        if self.demo { item.way = Way::Sent; }
+        self.items.push(item);
+        cx.emit(News::Outbox);
+        cx.notify();
+        self.pump(cx);
+    }
+
+    pub fn send_again(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(at) = self.items.iter().position(|item| item.id == id && matches!(item.way, Way::Failed | Way::Unsure)) else { return };
+        let mut item = self.items.remove(at);
+        (item.way, item.request, item.saved, item.part, item.at) = (Way::Waiting, None, None, None, now_ms());
+        self.send(item, cx);
+    }
+
+    pub fn forget(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(request) = self.items.iter().find(|item| item.id == id && item.way == Way::Sending).and_then(|item| item.request) {
+            self.ask(cx, move |place| { let _ = place.chat("", json!({ "cancel_upload": { "request": request } })); }).detach();
+        }
+        self.drop_items(|item| item.id == id);
+        cx.emit(News::Outbox);
+        cx.notify();
+    }
+
+    fn drop_items(&mut self, gone: impl Fn(&Item) -> bool) {
+        let outbox = self.outbox();
+        let (out, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.items).into_iter().partition(gone);
+        self.items = rest;
+        for item in out {
+            let What::File(file) = &item.what else { continue };
+            for path in [file.text("path"), file.text("thumbnail")] {
+                // Only the app's own copies, never the person's file.
+                if Path::new(path).parent() == Some(&*outbox) { let _ = std::fs::remove_file(path); }
+            }
+        }
+    }
+
+    pub fn outbox(&self) -> PathBuf { self.folder.join("outbox") }
+
+    /// Hands over what waits, oldest first in each chat. A refusal means nothing was sent, so it is tried again.
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        let ready = self.place.session != 0 && self.phase != "starting";
+        let waiting: Vec<Item> = self.items.iter().filter(|item| item.way == Way::Waiting).cloned().collect();
+        if waiting.is_empty() || self.pumping || self.demo { return; }
+        if !ready { return self.give_up(cx); }
+        self.pumping = true;
+        let place = self.place.clone();
+        let handed = engine::aside(move || {
+            let mut held = HashSet::new();
+            let mut answers = Vec::new();
+            for item in waiting {
+                if held.contains(&item.thread) { continue; }
+                let answer = item.hand(&place);
+                if answer.is_err() { held.insert(item.thread); }
+                answers.push((item.id, answer));
+            }
+            answers
+        });
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let handed = handed.await.unwrap_or_default();
+            let _ = this.update(cx, |core, cx| {
+                core.pumping = false;
+                for (id, answer) in handed {
+                    let Some(item) = core.items.iter_mut().find(|item| item.id == id) else { continue };
+                    match answer {
+                        Ok(answer) => (item.request, item.way) = (Some(answer.number("request")), Way::Sending),
+                        Err(why) if ["refused", "no_session", "read_only", "read"].contains(&why.as_str()) => {}
+                        Err(_) => item.way = Way::Failed,
+                    }
+                }
+                core.give_up(cx);
+                cx.emit(News::Outbox);
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn give_up(&mut self, cx: &mut Context<Self>) {
+        // A long upload before it is no reason to give up.
+        if self.items.iter().any(|item| item.way == Way::Sending) { return; }
+        for item in &mut self.items {
+            if item.way == Way::Waiting && now_ms() - item.at > PATIENCE_MS { item.way = Way::Failed; cx.emit(News::Outbox); cx.notify(); }
+        }
+    }
+
+    fn settle<'a>(&mut self, sends: impl Iterator<Item = &'a Value>, cx: &mut Context<Self>) {
+        self.drop_items(|item| item.way == Way::Sent && now_ms() - item.settled > 8_000);
+        if self.items.is_empty() && self.acts.is_empty() { return; }
+        let mut news = Vec::new();
+        let mut changed = false;
+        for row in sends {
+            let request = row.number("request");
+            let mut item = self.items.iter_mut().find(|item| item.request == Some(request) && item.way == Way::Sending);
+            let way = match row.text("state") {
+                "confirmed" => { self.acts.remove(&request); Way::Sent }
+                "unconfirmed" => {
+                    if self.acts.remove(&request).is_some() { news.push("Messenger has not confirmed this. It may or may not have happened."); }
+                    Way::Unsure
+                }
+                "failed" | "rejected" | "not_sent" => {
+                    if let Some((message, failed)) = self.acts.remove(&request) { self.chosen.remove(&message); news.push(failed); }
+                    Way::Failed
+                }
+                _ => continue,
+            };
+            if let Some(item) = &mut item { (item.way, item.part, item.settled) = (way, None, now_ms()); changed = true; }
+        }
+        for words in news { self.say(words, cx); }
+        if changed { cx.emit(News::Outbox); cx.notify(); }
+        let asked: Vec<i64> = self.items.iter().filter(|item| item.saved.is_none() && matches!(item.way, Way::Sending | Way::Sent)).filter_map(|item| item.request).collect();
+        let uploads: Vec<i64> = self.items.iter().filter(|item| item.way == Way::Sending && matches!(item.what, What::File(_))).filter_map(|item| item.request).collect();
+        if asked.is_empty() { return; }
+        let found = self.ask(cx, move |place| {
+            let saved = place.chat("", json!({ "saved_as": { "requests": asked } })).unwrap_or_default()["saved"].clone();
+            let parts: Vec<_> = uploads.into_iter().filter_map(|request| {
+                let progress = place.chat("", json!({ "upload_progress": { "request": request } })).ok()?;
+                Some((request, progress["done"].as_f64()? as f32 / progress["total"].as_f64().filter(|total| *total > 0.)? as f32))
+            }).collect();
+            (saved, parts)
+        });
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let (saved, parts) = found.await;
+            let _ = this.update(cx, |core, cx| {
+                for item in &mut core.items {
+                    let Some(request) = item.request else { continue };
+                    if let Some(id) = saved.words(&request.to_string()) { item.saved = Some(id); }
+                    if let Some(part) = parts.iter().find(|part| part.0 == request && item.way == Way::Sending) { item.part = Some(part.1); }
+                }
+                cx.emit(News::Outbox);
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    /// The rows of a chat were read again: what they show need not be pretended any more.
+    pub fn read_rows(&mut self, rows: &[Message]) {
+        let saved: HashSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        self.drop_items(|item| item.way == Way::Sent && item.saved.as_deref().is_some_and(|id| saved.contains(id)));
+        for row in rows {
+            if self.chosen.get(&row.id).is_some_and(|chosen| same_emoji(chosen, row.mine.as_deref().unwrap_or_default())) { self.chosen.remove(&row.id); }
+        }
+    }
+
+    /// Asks for a change of one message, and says `failed` when it did not happen.
+    pub fn act(&mut self, message: &Message, what: Value, failed: &'static str, cx: &mut Context<Self>) {
+        let (id, thread) = (message.id.clone(), message.thread.clone());
+        let asked = self.ask(cx, move |place| place.chat(&thread, what));
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let asked = asked.await;
+            let _ = this.update(cx, |core, cx| match asked {
+                Ok(answer) => { core.acts.insert(answer.number("request"), (id, failed)); }
+                Err(_) => { core.chosen.remove(&id); core.say(failed, cx); cx.emit(News::Outbox); }
+            });
+        }).detach();
+    }
+
+    /// Chooses a reaction, or takes the same one back.
+    pub fn react(&mut self, message: &Message, emoji: &str, cx: &mut Context<Self>) {
+        let mine = self.chosen.get(&message.id).map(String::as_str).or(message.mine.as_deref()).unwrap_or_default();
+        let next = if same_emoji(mine, emoji) { "" } else { emoji }.to_owned();
+        self.chosen.insert(message.id.clone(), next.clone());
+        cx.emit(News::Media(message.id.clone()));
+        cx.notify();
+        if !self.demo { self.act(message, json!({ "react": { "message": message.id, "emoji": next } }), "Couldn’t react", cx); }
+    }
+
+    // Changing
+
+    /// Asks for a change on the account and waits until Messenger settles it. Never repeated by itself.
+    pub fn change(&mut self, thread: &str, what: Value, done: &'static str, cx: &mut Context<Self>) -> Task<Outcome> {
+        self.change_as(thread, what, "manage_state", done, cx).0
+    }
+
+    /// The same for a vote or a new poll.
+    pub fn poll(&mut self, thread: &str, what: Value, done: &'static str, cx: &mut Context<Self>) {
+        self.change_as(thread, what, "poll_state", done, cx).0.detach();
+    }
+
+    /// The new group's chat, once Messenger made it.
+    pub fn new_group(&mut self, people: Vec<i64>, cx: &mut Context<Self>) {
+        let (changed, request) = self.change_as("", json!({ "new_group": { "people": people } }), "manage_state", "Group created", cx);
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            if changed.await != Outcome::Done { return; }
+            let Ok(request) = request.await else { return };
+            let Ok(made) = this.update(cx, |core, _| core.ask_far("", json!({ "created_group": { "request": request } }))) else { return };
+            let Some(thread) = made.await.ok().and_then(|made| made.words("thread")) else { return };
+            cx.background_executor().timer(Duration::from_millis(600)).await;
+            let _ = this.update(cx, |core, cx| core.show_thread(&thread, cx));
+        }).detach();
+    }
+
+    fn change_as(&mut self, thread: &str, what: Value, state: &'static str, done: &'static str, cx: &mut Context<Self>) -> (Task<Outcome>, futures::channel::oneshot::Receiver<i64>) {
+        let (tell, request) = futures::channel::oneshot::channel();
+        (self.begin(thread, what, state, done, tell, cx), request)
+    }
+
+    fn begin(&mut self, thread: &str, what: Value, state_of: &'static str, done: &'static str, tell: futures::channel::oneshot::Sender<i64>, cx: &mut Context<Self>) -> Task<Outcome> {
+        if self.changing { self.say("Still waiting for the last change.", cx); return Task::ready(Outcome::Not); }
+        if !self.online() { self.say("Nothing was sent. You are offline.", cx); return Task::ready(Outcome::Not); }
+        self.changing = true;
+        let (place, thread) = (self.place.clone(), thread.to_owned());
+        let state = engine::aside(move || {
+            let Ok(asked) = place.chat(&thread, what) else { return "refused".to_owned() };
+            let _ = tell.send(asked.number("request"));
+            for _ in 0..80 {
+                std::thread::sleep(Duration::from_millis(400));
+                match place.chat(&thread, json!({ (state_of): { "request": asked.number("request") } })) {
+                    Ok(answer) if ["queued", "sent"].contains(&answer.text("state")) => {}
+                    Ok(answer) => return answer.text("state").to_owned(),
+                    Err(_) => break,
+                }
+            }
+            "unknown".into()
+        });
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let state = state.await.unwrap_or_default();
+            this.update(cx, |core, cx| {
+                core.changing = false;
+                core.reload(cx);
+                let (words, outcome) = match state.as_str() {
+                    "done" | "partial" => (done, Outcome::Done),
+                    "refused" => ("Nothing was sent. This change cannot be made right now.", Outcome::Not),
+                    "failed" => ("Failed. The change was not made.", Outcome::Not),
+                    "gone" => ("Messenger said this chat was removed, not moved.", Outcome::Done),
+                    _ => ("Messenger has not confirmed this change. It may or may not have happened.", Outcome::Not),
+                };
+                if !words.is_empty() { core.say(words, cx); }
+                outcome
+            }).unwrap_or(Outcome::Not)
+        })
+    }
+
+    /// Something only this account sees of a chat, saved here first.
+    pub fn note(&mut self, thread: &str, what: Value, failed: &'static str, cx: &mut Context<Self>) {
+        let thread = thread.to_owned();
+        let noted = self.ask(cx, move |place| place.chat(&thread, what).is_ok());
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let noted = noted.await;
+            let _ = this.update(cx, |core, cx| { if !noted { core.say(failed, cx); } core.reload(cx); });
+        }).detach();
+    }
+
+    pub fn mark_unread(&mut self, thread: &str, cx: &mut Context<Self>) {
+        self.note(thread, json!({ "unread": { "unread": true } }), "Couldn’t mark this chat as unread.", cx);
+        let thread = thread.to_owned();
+        if self.online() { self.ask(cx, move |place| { let _ = place.chat(&thread, json!({ "mark_unread": {} })); }).detach(); }
+    }
+
+    pub fn mark_read(&mut self, thread: &str, cx: &mut Context<Self>) {
+        let thread = thread.to_owned();
+        let newest = self.ask(cx, { let thread = thread.clone(); move |place|
+            place.inbox("messages", json!({ "thread": thread, "limit": 1 })).ok().and_then(|page| page.rows("rows").first().map(|row| row.text("id").to_owned())) });
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            if let Some(newest) = newest.await { let _ = this.update(cx, |core, cx| core.viewed(&thread, &newest, cx)); }
+        }).detach();
+    }
+
+    pub fn is_muted(&self, chat: &str) -> bool {
+        self.keep.muted(chat, now_ms()) || self.chats.iter().any(|one| one.id == chat && one.muted)
+    }
+
+    /// On the account where it can, else on this computer. `minutes` is nothing until turned off, 0 for not at all.
+    pub fn mute(&mut self, thread: &str, minutes: Option<i64>, cx: &mut Context<Self>) {
+        let thread = thread.to_owned();
+        let until = match minutes { None => -1, Some(0) => 0, Some(minutes) => now_ms() + minutes * 60_000 };
+        let info = self.ask(cx, { let thread = thread.clone(); move |place| place.chat(&thread, json!({ "info": {} })).map(|row| Info::read(&row)) });
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let far = info.await.is_ok_and(|info| info.can_mute());
+            let _ = this.update(cx, |core, cx| {
+                if until == 0 { core.keep.change(|saved| { saved.muted.remove(&thread); }); }
+                let done = if until == 0 { "Unmuted" } else { "Muted" };
+                if far && core.online() {
+                    core.change(&thread, json!({ "mute": { "until_ms": until } }), done, cx).detach();
+                } else {
+                    if until != 0 { core.keep.change(|saved| { saved.muted.insert(thread, until); }); }
+                    core.say(if until == 0 { "Unmuted" } else { "Muted on this computer" }, cx);
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
+    /// Deletes a chat after the person agreed.
+    pub fn delete_chat(&mut self, thread: &str, encrypted: bool, cx: &mut Context<Self>) {
+        let thread = thread.to_owned();
+        if encrypted {
+            self.note(&thread, json!({ "delete_sealed": {} }), "Couldn’t delete this chat.", cx);
+            self.leave_chat(&thread, cx);
+            return;
+        }
+        let changed = self.change(&thread, json!({ "delete_chat": {} }), "Chat deleted", cx);
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            if changed.await == Outcome::Done { let _ = this.update(cx, |core, cx| core.leave_chat(&thread, cx)); }
+        }).detach();
+    }
+
+    // Notices
+
+    /// Tells of what came since the last look.
+    fn tell(&mut self, cx: &mut Context<Self>) {
+        if self.demo { return; }
+        let Some((after, after_id)) = self.keep.saved.told.clone() else {
+            // Nothing was told of yet, so everything saved up to now is old.
+            if self.online() { self.keep.change(|saved| saved.told = Some((now_ms(), String::new()))); }
+            return;
+        };
+        let found = self.ask(cx, move |place| place.chat("", json!({ "incoming": { "after_ms": after, "after_id": after_id, "limit": 50 } })));
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let Ok(found) = found.await else { return };
+            let _ = this.update(cx, |core, cx| core.tell_of(found.rows("rows"), cx));
+        }).detach();
+    }
+
+    fn tell_of(&mut self, rows: &[Value], cx: &mut Context<Self>) {
+        let place = |row: &Value| (row.number("at"), row.text("id").to_owned());
+        let Some(last) = rows.iter().map(place).max() else { return };
+        // Another look can have told of these while this one was reading.
+        let told = self.keep.saved.told.clone().unwrap_or_default();
+        if last <= told { return; }
+        self.keep.change(|saved| saved.told = Some(last));
+        if !self.keep.saved.notices { return; }
+        for row in rows.iter().filter(|row| place(row) > told && row.text("sender") != &*self.place.account) {
+            let thread = row.text("thread");
+            if self.in_front && self.open.as_ref().is_some_and(|spot| spot.id == thread) { continue; }
+            // A muted chat is quiet unless someone is named in it. One in no list is a request.
+            let known = self.list != List::Chats || self.chats.iter().any(|chat| chat.id == thread);
+            if (!known || self.is_muted(thread)) && !row.flag("for_viewer") { continue; }
+            let sender = row.words("sender_name").unwrap_or_else(|| "New message".into());
+            let title = row.words("title").filter(|title| *title != sender);
+            let words = row.words("body").unwrap_or_else(|| Kind::named(row.text("kind")).words().to_owned());
+            let (title, body) = if !self.keep.saved.previews { ("Pigeon".into(), "New message".into()) } else {
+                match title { Some(title) => (title, format!("{sender}: {words}")), None => (sender, words) }
+            };
+            cx.show_system_notification(SystemNotification {
+                tag: thread.to_owned().into(), title: title.into(), body: body.into(),
+                actions: vec![SystemNotificationAction { id: "read".into(), label: "Mark as read".into() }],
+            });
+        }
+    }
+
+    // The made-up inbox
+
+    #[cfg(not(feature = "demo"))]
+    fn start_demo(&mut self, _: &mut Context<Self>) { self.stage = Stage::SignedOut; }
+
+    #[cfg(feature = "demo")]
+    fn start_demo(&mut self, cx: &mut Context<Self>) {
+        const ME: &str = "100000000000001";
+        let folder = std::env::temp_dir().join(format!("pigeon-demo-{}", std::process::id()));
+        for part in ["faces", "media", "outbox"] { let _ = std::fs::create_dir_all(folder.join(part)); }
+        let _ = engine::ask(&json!({ "op": "demo", "inbox": folder.join("inbox.sqlite"), "account": ME }));
+        self.media.demo = true;
+        self.themes = vec![crate::demo::theme()];
+        self.move_in(folder, ME.into(), cx);
+        self.phase = "live".into();
+        self.sealed = "online".into();
+        self.typing = [("105".to_owned(), vec!["Sofia".to_owned()])].into();
+        self.active = [("101".to_owned(), (i64::MAX, 0)), ("7".to_owned(), (i64::MAX, 0)), ("103".to_owned(), (0, now_ms() - 900_000))].into();
+    }
+}
+
+const NO_VAULT: &str = "Pigeon keeps your login in the system’s keyring, and there is none open. Unlock or set up KWallet or GNOME Keyring, then try again.";
+
+/// Chats of one list, or those a search finds, from a place on.
+pub fn read_list(place: &Place, list: List, cursor: Option<String>, count: usize) -> Option<(Vec<Chat>, Option<String>)> {
+    let (mut rows, mut next, mut seen) = (Vec::new(), cursor, HashSet::new());
+    loop {
+        let page = place.inbox("threads", json!({ "list": list.name(), "limit": PAGE, "cursor": next })).ok()?;
+        rows.extend(page.rows("rows").iter().map(|row| Chat::read(row, &place.account)).filter(|chat| seen.insert(chat.id.clone())));
+        next = page.words("cursor");
+        if next.is_none() || rows.len() >= count { return Some((rows, next)); }
+    }
+}
