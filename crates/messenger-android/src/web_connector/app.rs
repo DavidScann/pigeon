@@ -171,7 +171,8 @@ pub(crate) enum Ask {
     StickerTray { more: bool },
     StickerPack { pack: i64, more: bool },
     StickerSearch { query: String },
-    StickerPicture { sticker: i64, to: PathBuf },
+    /// Its still, or the picture that `moving` ones have besides.
+    StickerPicture { sticker: i64, #[serde(default)] moving: bool, to: PathBuf },
     StickerRecents { catalog_only: bool },
     GifSearch { query: String },
     GifPreview { gif: i64, to: PathBuf },
@@ -806,8 +807,9 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
         Ask::StickerTray { more } => lines(place.shared()?.sticker_tray(more)),
         Ask::StickerPack { pack, more } => lines(place.shared()?.sticker_pack(pack, more)),
         Ask::StickerSearch { query } => lines(place.shared()?.search_stickers(&query)),
-        Ask::StickerPicture { sticker, to } => {
-            let address = place.shared()?.sticker_address(sticker).ok_or("none")?;
+        Ask::StickerPicture { sticker, moving, to } => {
+            let shared = place.shared()?;
+            let address = if moving { shared.moving_sticker_address(sticker) } else { shared.sticker_address(sticker) }.ok_or("none")?;
             write(&to, &messenger_e2ee::media::avatar(&address).ok_or("fetch")?)
         }
         Ask::StickerRecents { catalog_only } => {
