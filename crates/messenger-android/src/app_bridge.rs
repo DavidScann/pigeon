@@ -198,6 +198,27 @@ mod tests {
 
     fn ask(question: Value) -> Value { serde_json::from_str(&answer(question.to_string().as_bytes())).unwrap() }
 
+    /// Asks Facebook with a login nobody has. `cargo test -p messenger-android --features app-bridge --lib stranger -- --ignored --nocapture`
+    #[test]
+    #[ignore = "asks Facebook"]
+    fn a_stranger_is_turned_away() {
+        let inbox = std::env::temp_dir().join(format!("pigeon-stranger-{}", std::process::id()));
+        let session = ask(json!({"op":"start","cookies":"c_user=1; xs=0; datr=0","inbox":inbox,"send":false}))["session"].clone();
+        assert!(session.is_u64(), "not started");
+        let since = std::time::Instant::now();
+        loop {
+            let status = ask(json!({"op":"status","session":session}))["status"].clone();
+            if !status["error"].is_null() || since.elapsed().as_secs() > 60 {
+                println!("{:?}: {} {} {}", since.elapsed(), status["phase"], status["error"], status["permanent"]);
+                assert!(!status["error"].is_null());
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        ask(json!({"op":"stop","session":session}));
+        let _ = std::fs::remove_file(inbox);
+    }
+
     #[test]
     fn a_finished_sign_in_names_its_account_and_nothing_else_does() {
         assert_eq!(ask(json!({"op":"account","cookies":"c_user=100000000000001; xs=a%3Ab; datr=c"})),
