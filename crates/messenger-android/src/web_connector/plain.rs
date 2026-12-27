@@ -10,6 +10,7 @@ use messenger_core::sqlite::{
 };
 use messenger_protocol::{
     connector::{ChatOutcome, ReactionOutcome},
+    e2ee_message::PhotoSet,
     lightspeed::{DeletedMessage, ReactionAction, ThreadType},
     mention,
     web_session::upload::{PlainUploads, valid_file, valid_large_file},
@@ -19,6 +20,11 @@ use messenger_e2ee::media::{Counted, Progress};
 const MAX_WAIT: Duration = Duration::from_secs(45);
 /// How long the deletion row may trail an answer that does not say either way.
 const ANSWERED_WAIT: Duration = Duration::from_secs(10);
+
+/// Uploads that may wait for the one under way. What they hold is in memory meanwhile.
+const MAX_UPLOADS: usize = 3;
+/// Sets whose uploads are remembered, so that one tried again uploads only what is missing.
+const MAX_SETS: usize = 8;
 
 pub(super) struct File {
     pub name: String,
@@ -65,6 +71,8 @@ enum Action {
         target: String,
     },
     Upload(File),
+    /// The uploads of a set go as one message, or none of them does.
+    Settle { set: String, send: bool },
     Sticker {
         source: String,
         id: String,
@@ -84,6 +92,8 @@ pub(super) struct Outgoing {
     reply: Option<String>,
     /// The ID it goes out with, when it is one that may be tried again.
     id: Option<i64>,
+    /// The pictures an upload goes together with, as one message.
+    set: Option<PhotoSet>,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -296,6 +306,18 @@ impl Shared {
     }
 
     pub(super) fn queue_plain_file(&self, thread: &str, file: File, reply: Option<String>) -> Option<u64> {
+        self.queue_plain_part(thread, file, reply, None)
+    }
+
+    /// [`Self::queue_plain_file`] for one of several pictures. It is uploaded and then held until
+    /// [`Self::settle_set`].
+    pub(super) fn queue_plain_part(
+        &self,
+        thread: &str,
+        file: File,
+        reply: Option<String>,
+        set: Option<PhotoSet>,
+    ) -> Option<u64> {
         let usable = match &file.large {
             Some(large) => valid_large_file(&file.name, &file.mime, file.voice_note, large.length),
             None => valid_file(&file.name, &file.mime, file.voice_note, file.bytes.len()),
@@ -306,7 +328,21 @@ impl Shared {
         {
             return None;
         }
-        self.queue_reply(key(thread)?, Action::Upload(file), reply)
+        self.queue_part(key(thread)?, Action::Upload(file), reply, set)
+    }
+
+    /// No picture of this set is on its way any more. What is held goes as one message, or nothing of it
+    /// does. Harmless when nothing is held.
+    pub(super) fn settle_set(&self, set: String, send: bool) {
+        lock(&self.outgoing).push_back(Outgoing {
+            request: 0,
+            thread_key: 0,
+            action: Action::Settle { set, send },
+            reply: None,
+            id: None,
+            set: None,
+        });
+        self.waker.wake();
     }
 
     pub(super) fn queue_plain_reaction(
@@ -332,6 +368,16 @@ impl Shared {
     }
 
     fn queue_reply(&self, thread_key: i64, action: Action, reply: Option<String>) -> Option<u64> {
+        self.queue_part(thread_key, action, reply, None)
+    }
+
+    fn queue_part(
+        &self,
+        thread_key: i64,
+        action: Action,
+        reply: Option<String>,
+        set: Option<PhotoSet>,
+    ) -> Option<u64> {
         if reply.as_deref().is_some_and(|id| !valid_id(id)) {
             return None;
         }
@@ -347,9 +393,9 @@ impl Shared {
         {
             return None;
         }
-        // Include an in-flight transfer in the memory bound, even after the queue drains.
         let state = if matches!(action, Action::Upload(_)) {
-            if status.sends.values().any(|s| *s == SendState::Uploading) {
+            // The one under way counts too, even after the queue drains.
+            if status.sends.values().filter(|s| **s == SendState::Uploading).count() >= MAX_UPLOADS {
                 return None;
             }
             SendState::Uploading
@@ -369,6 +415,7 @@ impl Shared {
             action,
             reply,
             id: super::take_send_id(),
+            set,
         });
         self.waker.wake();
         Some(request)
@@ -390,7 +437,7 @@ impl Shared {
         for state in status.sends.values_mut() {
             if state.pending() {
                 // One still waiting was never written, so its text can go back.
-                *state = SendState::Failed(if *state == SendState::Queued { "never_left" } else { "session_ended" });
+                *state = SendState::Failed(if matches!(state, SendState::Queued | SendState::Held) { "never_left" } else { "session_ended" });
             }
         }
     }
@@ -403,7 +450,7 @@ trait Gateway {
     fn modify(&mut self, key: i64, target: &str, replacement: Option<&str>) -> Option<i64>;
     fn remove(&mut self, key: i64, target: &str) -> Option<i64>;
     fn message(&mut self, key: i64, text: &str, reply: Option<&str>, mentions: &[Mention]) -> Option<i64>;
-    fn attachment(&mut self, key: i64, id: i64, caption: &str, reply: Option<&str>) -> Option<i64>;
+    fn attachments(&mut self, key: i64, ids: &[i64], caption: &str, reply: Option<&str>) -> Option<i64>;
     fn sticker(&mut self, key: i64, id: i64, reply: Option<&str>) -> Option<i64>;
     fn large(&mut self, key: i64, emoji: &str, size: u8) -> Option<i64>;
     fn forward(&mut self, key: i64, source: &str) -> Option<i64>;
@@ -442,8 +489,8 @@ impl Gateway for Connector {
     fn forward(&mut self, key: i64, source: &str) -> Option<i64> {
         self.forward_message(key, source).ok()
     }
-    fn attachment(&mut self, key: i64, id: i64, caption: &str, reply: Option<&str>) -> Option<i64> {
-        self.send_captioned_attachment(key, id, caption, reply).ok()
+    fn attachments(&mut self, key: i64, ids: &[i64], caption: &str, reply: Option<&str>) -> Option<i64> {
+        self.send_attachments(key, ids, caption, reply).ok()
     }
     fn reaction(&mut self, key: i64, id: &str, emoji: &str) -> Option<(i64, i64)> {
         self.send_reaction(key, id, emoji).ok()
@@ -481,6 +528,7 @@ struct Transfer {
     thread_key: i64,
     caption: String,
     reply: Option<String>,
+    set: Option<PhotoSet>,
     result: Receiver<Option<i64>>,
     /// Set for a file sent from disk, which can be cancelled.
     progress: Option<Arc<Progress>>,
@@ -488,11 +536,30 @@ struct Transfer {
 
 pub(super) type Upload = dyn Fn(i64, File) -> Option<i64> + Send + Sync;
 
+/// One uploaded picture of a set.
+struct Part {
+    fbid: i64,
+    caption: String,
+    reply: Option<String>,
+    id: Option<i64>,
+    /// The send that waits for the rest. None once that ended: the upload can still be used.
+    request: Option<u64>,
+}
+
+/// The uploads of pictures that go as one message, by their place among them.
+struct Together {
+    thread_key: i64,
+    parts: BTreeMap<u32, Part>,
+}
+
 #[derive(Default)]
 pub(super) struct Outbox {
     upload: Option<Arc<Upload>>,
     transfer: Option<Transfer>,
-    messages: HashMap<i64, (u64, Instant)>,
+    /// Uploads whose turn has not come.
+    waiting: VecDeque<Outgoing>,
+    sets: HashMap<String, Together>,
+    messages: HashMap<i64, (Vec<u64>, Instant)>,
     reactions: HashMap<i64, Reaction>,
     modifications: HashMap<i64, Modification>,
     removals: HashMap<i64, Removal>,
@@ -560,7 +627,10 @@ impl Outbox {
             shared.plain_state(id, SendState::Failed("unconfirmed"));
             false
         };
-        self.messages.retain(|_, (id, until)| expire(*id, *until));
+        self.messages.retain(|_, (ids, until)| {
+            // Each is told; all of one message share the time.
+            ids.iter().fold(true, |_, id| expire(*id, *until))
+        });
         self.reactions.retain(|_, r| expire(r.request, r.expires));
         self.modifications
             .retain(|_, m| expire(m.request, m.expires));
@@ -581,6 +651,7 @@ impl Outbox {
                 request,
                 id: id_for,
                 thread_key,
+                set: ref together,
                 ..
             } = transfer;
             match transfer.result.try_recv() {
@@ -591,11 +662,18 @@ impl Outbox {
                 Ok(Some(_)) if transfer.reply.as_deref()
                     .is_some_and(|target| !valid_target(store, &thread_key.to_string(), target)) =>
                     shared.plain_state(request, SendState::Failed("unknown_message")),
-                Ok(Some(id)) if id > 0 && allowed(gateway, thread_key) => {
-                    gateway.name_next(id_for);
-                    let sent = gateway.attachment(thread_key, id, &transfer.caption, transfer.reply.as_deref());
-                    self.track_message(shared, request, sent, now);
-                }
+                Ok(Some(fbid)) if fbid > 0 && allowed(gateway, thread_key) => match together {
+                    Some(set) => {
+                        let part = Part { fbid, caption: transfer.caption, reply: transfer.reply, id: id_for,
+                            request: Some(request) };
+                        self.hold(shared, thread_key, set, part);
+                    }
+                    None => {
+                        gateway.name_next(id_for);
+                        let sent = gateway.attachments(thread_key, &[fbid], &transfer.caption, transfer.reply.as_deref());
+                        self.track_message(shared, &[request], sent, now);
+                    }
+                },
                 Ok(Some(_)) => shared.plain_state(request, SendState::Failed("thread_changed")),
                 _ => shared.plain_state(request, SendState::Failed("upload_failed")),
             }
@@ -607,8 +685,13 @@ impl Outbox {
             action,
             reply: quoted,
             id,
+            set: together,
         } in outgoing
         {
+            if let Action::Settle { set, send } = &action {
+                self.settle(gateway, store, shared, set, *send, &allowed, now);
+                continue;
+            }
             gateway.name_next(id);
             if !allowed(gateway, thread_key) {
                 shared.plain_state(request, SendState::Failed("thread_changed"));
@@ -636,7 +719,7 @@ impl Outbox {
                     }
                     self.track_message(
                         shared,
-                        request,
+                        &[request],
                         gateway.message(thread_key, &text, reply.as_deref(), &mentions),
                         now,
                     );
@@ -724,7 +807,7 @@ impl Outbox {
                     }
                 }
                 Action::Large { emoji, size } => {
-                    self.track_message(shared, request, gateway.large(thread_key, &emoji, size), now);
+                    self.track_message(shared, &[request], gateway.large(thread_key, &emoji, size), now);
                 }
                 Action::Forward { source } => {
                     let from = store.message(&source).ok().flatten().map(|m| m.thread_id);
@@ -734,7 +817,7 @@ impl Outbox {
                         shared.plain_state(request, SendState::Failed("unknown_message"));
                         continue;
                     }
-                    self.track_message(shared, request, gateway.forward(thread_key, &source), now);
+                    self.track_message(shared, &[request], gateway.forward(thread_key, &source), now);
                 }
                 Action::Sticker {
                     source,
@@ -747,61 +830,144 @@ impl Outbox {
                         shared.plain_state(request, SendState::Failed("unknown_message"));
                         continue;
                     }
-                    self.track_message(shared, request, gateway.sticker(thread_key, sticker, quoted.as_deref()), now);
+                    self.track_message(shared, &[request], gateway.sticker(thread_key, sticker, quoted.as_deref()), now);
                 }
                 Action::ListedSticker { sticker } => {
                     if !shared.listed_sticker(sticker) {
                         shared.plain_state(request, SendState::Failed("unknown_message"));
                         continue;
                     }
-                    self.track_message(shared, request, gateway.sticker(thread_key, sticker, quoted.as_deref()), now);
+                    self.track_message(shared, &[request], gateway.sticker(thread_key, sticker, quoted.as_deref()), now);
                 }
-                Action::Upload(mut file) => {
-                    let progress = file.large.as_ref().map(|large| large.progress.clone());
-                    if progress.as_ref().is_some_and(|p| p.cancelled()) {
-                        continue;
-                    }
-                    let Some(upload) = self.upload.clone().filter(|_| self.transfer.is_none())
-                    else {
-                        shared.plain_state(request, SendState::Failed("upload_failed"));
-                        continue;
-                    };
-                    let (tx, result) = mpsc::sync_channel(1);
-                    // Only the send task needs the caption. Keep it out of the upload request.
-                    let caption = std::mem::take(&mut file.caption);
-                    let session = Arc::clone(shared);
-                    let worker = std::thread::Builder::new()
-                        .name("plain-upload".into())
-                        .spawn(move || {
-                            if !session.stop.load(Ordering::Acquire) && session.sending_allowed() {
-                                let _ = tx.send(upload(thread_key, file));
-                                session.waker.wake();
-                            }
-                        });
-                    if worker.is_err() {
-                        shared.plain_state(request, SendState::Failed("upload_failed"));
-                    } else {
-                        self.transfer = Some(Transfer {
-                            request,
-                            id,
-                            thread_key,
-                            caption,
-                            reply: quoted,
-                            result,
-                            progress,
-                        });
-                    }
-                }
+                Action::Upload(file) => self.waiting.push_back(Outgoing {
+                    request, thread_key, action: Action::Upload(file), reply: quoted, id, set: together,
+                }),
+                Action::Settle { .. } => {}
+            }
+        }
+        while self.transfer.is_none() {
+            let Some(next) = self.waiting.pop_front() else { break };
+            if allowed(gateway, next.thread_key) {
+                self.upload(shared, next);
+            } else {
+                shared.plain_state(next.request, SendState::Failed("thread_changed"));
             }
         }
     }
 
-    fn track_message(&mut self, shared: &Shared, request: u64, otid: Option<i64>, now: Instant) {
-        if let Some(id) = otid {
-            self.messages.insert(id, (request, now + MAX_WAIT));
-            shared.plain_state(request, SendState::Sent);
+    /// Starts one upload, unless it was given up while it waited or is known already.
+    fn upload(&mut self, shared: &Arc<Shared>, next: Outgoing) {
+        let Outgoing { request, thread_key, action: Action::Upload(mut file), reply, id, set } = next else { return };
+        let progress = file.large.as_ref().map(|large| large.progress.clone());
+        if progress.as_ref().is_some_and(|p| p.cancelled()) {
+            return;
+        }
+        // Only the send task needs the caption. Keep it out of the upload request.
+        let caption = std::mem::take(&mut file.caption);
+        let known = set.as_ref().and_then(|set| {
+            let known = self.sets.get(&set.id).filter(|known| known.thread_key == thread_key)?;
+            known.parts.get(&set.index).filter(|part| part.request.is_none()).map(|part| part.fbid)
+        });
+        if let (Some(set), Some(fbid)) = (&set, known) {
+            // Whoever takes the entry settles it, as after an upload.
+            if progress.is_none() || lock(&shared.uploads).remove(&request).is_some() {
+                self.hold(shared, thread_key, set, Part { fbid, caption, reply, id, request: Some(request) });
+            }
+            return;
+        }
+        let Some(upload) = self.upload.clone() else {
+            shared.plain_state(request, SendState::Failed("upload_failed"));
+            return;
+        };
+        let (tx, result) = mpsc::sync_channel(1);
+        let session = Arc::clone(shared);
+        let worker = std::thread::Builder::new()
+            .name("plain-upload".into())
+            .spawn(move || {
+                if !session.stop.load(Ordering::Acquire) && session.sending_allowed() {
+                    let _ = tx.send(upload(thread_key, file));
+                    session.waker.wake();
+                }
+            });
+        if worker.is_err() {
+            shared.plain_state(request, SendState::Failed("upload_failed"));
         } else {
-            shared.plain_state(request, SendState::Failed("not_sent"));
+            self.transfer = Some(Transfer { request, id, thread_key, caption, reply, set, result, progress });
+        }
+    }
+
+    /// Keeps an uploaded picture until the rest of its set is there.
+    fn hold(&mut self, shared: &Shared, thread_key: i64, set: &PhotoSet, part: Part) {
+        if self.sets.len() >= MAX_SETS && !self.sets.contains_key(&set.id) {
+            self.sets.retain(|_, kept| kept.parts.values().any(|part| part.request.is_some()));
+        }
+        let kept = self.sets.entry(set.id.clone())
+            .or_insert_with(|| Together { thread_key, parts: BTreeMap::new() });
+        let request = part.request;
+        if kept.thread_key != thread_key {
+            if let Some(request) = request {
+                shared.plain_state(request, SendState::Failed("thread_changed"));
+            }
+            return;
+        }
+        kept.parts.insert(set.index, part);
+        if let Some(request) = request {
+            shared.plain_state(request, SendState::Held);
+        }
+    }
+
+    /// Sends what is held of a set as one message, or gives it back for another try.
+    #[allow(clippy::too_many_arguments)]
+    fn settle<G: Gateway>(
+        &mut self,
+        gateway: &mut G,
+        store: &InboxStore,
+        shared: &Shared,
+        set: &str,
+        send: bool,
+        allowed: &impl Fn(&G, i64) -> bool,
+        now: Instant,
+    ) {
+        let Some(kept) = self.sets.get_mut(set) else { return };
+        if !send {
+            for part in kept.parts.values_mut() {
+                if let Some(request) = part.request.take() {
+                    shared.plain_state(request, SendState::Failed("set_incomplete"));
+                }
+            }
+            return;
+        }
+        let Some(Together { thread_key, parts }) = self.sets.remove(set) else { return };
+        let parts: Vec<Part> = parts.into_values().filter(|part| part.request.is_some()).collect();
+        let Some(first) = parts.first() else { return };
+        let requests: Vec<u64> = parts.iter().filter_map(|part| part.request).collect();
+        let caption = parts.iter().map(|part| part.caption.as_str()).find(|words| !words.is_empty()).unwrap_or("");
+        let reply = parts.iter().find_map(|part| part.reply.as_deref());
+        let refused = if !allowed(gateway, thread_key) {
+            Some("thread_changed")
+        } else if reply.is_some_and(|target| !valid_target(store, &thread_key.to_string(), target)) {
+            Some("unknown_message")
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            for request in requests {
+                shared.plain_state(request, SendState::Failed(why));
+            }
+            return;
+        }
+        let ids: Vec<i64> = parts.iter().map(|part| part.fbid).collect();
+        gateway.name_next(first.id);
+        let sent = gateway.attachments(thread_key, &ids, caption, reply);
+        self.track_message(shared, &requests, sent, now);
+    }
+
+    fn track_message(&mut self, shared: &Shared, requests: &[u64], otid: Option<i64>, now: Instant) {
+        if let Some(id) = otid {
+            self.messages.insert(id, (requests.to_vec(), now + MAX_WAIT));
+        }
+        for request in requests {
+            shared.plain_state(*request, if otid.is_some() { SendState::Sent } else { SendState::Failed("not_sent") });
         }
     }
 
@@ -815,15 +981,15 @@ impl Outbox {
                 _ => continue,
             };
             let sent = otid.and_then(|otid| otid.parse::<i64>().ok()).and_then(|otid| self.messages.get(&otid));
-            if let Some((request, _)) = sent {
+            for request in sent.iter().flat_map(|(requests, _)| requests) {
                 lock(&shared.status).name_send(*request, message_id);
             }
         }
     }
 
     pub(super) fn message_result(&mut self, shared: &Shared, otid: i64, state: SendState) {
-        if let Some((request, _)) = self.messages.remove(&otid) {
-            shared.plain_state(request, state);
+        for request in self.messages.remove(&otid).into_iter().flat_map(|(requests, _)| requests) {
+            shared.plain_state(request, state.clone());
         }
     }
 
@@ -1297,6 +1463,7 @@ mod tests {
         messages: Vec<(i64, Option<String>)>,
         mentioned: Vec<Vec<Mention>>,
         attachments: Vec<(i64, i64, String)>,
+        albums: Vec<Vec<i64>>,
         stickers: Vec<(i64, i64)>,
         quoted: Vec<Option<String>>,
         large: Vec<(i64, String, u8)>,
@@ -1338,9 +1505,10 @@ mod tests {
             self.forwards.push((key, source.into()));
             Some(92)
         }
-        fn attachment(&mut self, key: i64, id: i64, caption: &str, reply: Option<&str>) -> Option<i64> {
+        fn attachments(&mut self, key: i64, ids: &[i64], caption: &str, reply: Option<&str>) -> Option<i64> {
             self.quoted.push(reply.map(str::to_owned));
-            self.attachments.push((key, id, caption.into()));
+            self.albums.push(ids.to_vec());
+            self.attachments.push((key, ids[0], caption.into()));
             Some(73)
         }
         fn reaction(&mut self, key: i64, id: &str, emoji: &str) -> Option<(i64, i64)> {
@@ -2008,6 +2176,78 @@ mod tests {
     }
 
     #[test]
+    fn files_wait_for_the_upload_under_way_and_pictures_of_a_set_go_as_one_message() {
+        fixture(|store, shared| {
+            let mut gateway = Mock::default();
+            let uploads = Arc::new(AtomicU64::new(0));
+            let broken = Arc::new(AtomicU64::new(2));
+            let mut outbox = Outbox {
+                upload: Some(Arc::new({
+                    let (uploads, broken) = (uploads.clone(), broken.clone());
+                    move |_, _| {
+                        let turn = uploads.fetch_add(1, Ordering::Relaxed) + 1;
+                        (turn != broken.load(Ordering::Relaxed)).then_some(100 + turn as i64)
+                    }
+                })),
+                ..Outbox::default()
+            };
+            let now = Instant::now();
+            let settle = |outbox: &mut Outbox, gateway: &mut Mock| {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                loop {
+                    outbox.dispatch(gateway, store, OWNER, shared, now);
+                    if outbox.transfer.is_none() || Instant::now() > deadline { break; }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                assert!(outbox.transfer.is_none() && outbox.waiting.is_empty());
+            };
+            let part = |index, words: &str| {
+                let file = File { caption: words.into(), ..sample() };
+                shared.queue_plain_part("11", file, None, PhotoSet::new("SET", 3, index)).unwrap()
+            };
+            let first = [part(0, "synthetic words"), part(1, ""), part(2, "")];
+            assert!(shared.queue_plain_file("11", sample(), None).is_none(), "only so many are held in memory");
+            settle(&mut outbox, &mut gateway);
+            assert_eq!(first.map(|request| state(shared, request)),
+                [SendState::Held, SendState::Failed("upload_failed"), SendState::Held]);
+            assert!(gateway.attachments.is_empty(), "none goes without the rest");
+            // It is given back whole, and only what is missing is uploaded again.
+            shared.settle_set("SET".into(), false);
+            settle(&mut outbox, &mut gateway);
+            assert_eq!(state(shared, first[0]), SendState::Failed("set_incomplete"));
+            assert_eq!(state(shared, first[2]), SendState::Failed("set_incomplete"));
+            let again = [part(1, ""), part(2, ""), part(0, "synthetic words")];
+            settle(&mut outbox, &mut gateway);
+            assert!(again.iter().all(|request| state(shared, *request) == SendState::Held));
+            assert_eq!(uploads.load(Ordering::Relaxed), 4);
+            for _ in 0..2 { shared.settle_set("SET".into(), true); }
+            settle(&mut outbox, &mut gateway);
+            assert_eq!(gateway.albums, [[101, 104, 103]], "once, in the order they were picked");
+            assert_eq!(gateway.attachments, [(11, 101, "synthetic words".into())]);
+            assert!(again.iter().all(|request| state(shared, *request) == SendState::Sent));
+            outbox.message_result(shared, 73, SendState::Confirmed);
+            assert!(again.iter().all(|request| state(shared, *request) == SendState::Confirmed));
+            // Without a set each is a message of its own, one uploaded after the other.
+            for _ in 0..3 { shared.queue_plain_file("11", sample(), None).unwrap(); }
+            settle(&mut outbox, &mut gateway);
+            assert_eq!(gateway.albums[1..], [[105], [106], [107]]);
+            // The chat is looked at again before the message goes, and an ended session gives it back.
+            let moved = part(0, "");
+            settle(&mut outbox, &mut gateway);
+            gateway.cutover = true;
+            shared.settle_set("SET".into(), true);
+            settle(&mut outbox, &mut gateway);
+            assert_eq!(state(shared, moved), SendState::Failed("thread_changed"));
+            gateway.cutover = false;
+            let ended = part(0, "");
+            settle(&mut outbox, &mut gateway);
+            shared.finish_plain();
+            assert_eq!(state(shared, ended), SendState::Failed("never_left"));
+            assert_eq!(gateway.albums.len(), 4);
+        });
+    }
+
+    #[test]
     fn a_large_plain_file_is_sent_once_or_not_at_all() {
         use messenger_protocol::web_session::upload::MAX_UPLOAD_FILE;
         fixture(|store, shared| {
@@ -2029,7 +2269,6 @@ mod tests {
                 shared.set_sending_allowed(true);
                 let request = shared.queue_plain_file("11", large_sample(MAX_UPLOAD_FILE), None).expect(mode);
                 assert_eq!(shared.upload_progress(request), Some((0, MAX_UPLOAD_FILE)));
-                assert!(shared.queue_plain_file("12", large_sample(9), None).is_none(), "one at a time");
                 if mode == "moved" {
                     gateway.cutover = true;
                     outbox.dispatch(&mut gateway, store, OWNER, shared, now);
@@ -2110,10 +2349,8 @@ mod tests {
                 file.caption = "synthetic caption".into();
                 let request = shared.queue_plain_file("11", file, None).unwrap();
                 assert!(!shared.status_json().contains("synthetic caption"));
-                assert!(shared.queue_plain_file("12", sample(), None).is_none());
                 outbox.dispatch(&mut gateway, store, OWNER, shared, now);
                 assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), (11, 2));
-                assert!(shared.queue_plain_file("12", sample(), None).is_none());
                 let text = shared.queue_text(12, "sample").unwrap();
                 outbox.dispatch(&mut gateway, store, OWNER, shared, now);
                 assert_eq!(state(shared, text), SendState::Sent);

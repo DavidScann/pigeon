@@ -87,10 +87,11 @@ impl Phase {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum SendState { Queued, Uploading, Sent, Confirmed, Failed(&'static str) }
+/// `Held` is uploaded, and waits for the pictures it goes together with.
+pub(crate) enum SendState { Queued, Uploading, Held, Sent, Confirmed, Failed(&'static str) }
 
 impl SendState {
-    fn pending(&self) -> bool { matches!(self, Self::Queued | Self::Uploading | Self::Sent) }
+    fn pending(&self) -> bool { matches!(self, Self::Queued | Self::Uploading | Self::Held | Self::Sent) }
 }
 
 #[derive(Debug)]
@@ -134,7 +135,7 @@ impl Status {
     pub(crate) fn to_json(&self) -> String {
         let sends: Vec<_> = self.sends.iter().map(|(request, state)| {
             let (name, reason) = match state {
-                SendState::Queued => ("queued", None), SendState::Uploading | SendState::Sent => ("sent", None),
+                SendState::Queued => ("queued", None), SendState::Held => ("held", None), SendState::Uploading | SendState::Sent => ("sent", None),
                 SendState::Confirmed => ("confirmed", None), SendState::Failed(reason) => ("failed", Some(*reason)),
             };
             serde_json::json!({ "request": request, "state": name, "reason": reason })
@@ -1557,7 +1558,8 @@ mod jni_boundary {
                 if gif!=JNI_FALSE || (sticker!=JNI_FALSE && mime!="image/webp") { return None; }
                 let file = super::plain::File {name, mime, caption, voice_note:voice_note!=JNI_FALSE,
                     bytes: Zeroizing::new(env.convert_byte_array(&bytes).ok()?), large: None};
-                return shared.queue_plain_file(&thread,file,reply).map(|v| v as jlong);
+                let set = crate::inbox_jni::photo_set(&mut env, &set)?;
+                return shared.queue_plain_part(&thread,file,reply,set).map(|v| v as jlong);
             }
             if route != super::SEND_ENCRYPTED { return None; }
             let set = crate::inbox_jni::photo_set(&mut env, &set)?;

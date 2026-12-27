@@ -160,6 +160,19 @@ mod jni_boundary {
         Some(array.into_raw())
     }
 
+    /// Nothing more of a set of a plain chat is on its way: what is uploaded goes as one message, or not at all.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeMedia_settleSetNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, set: JString<'_>, send: jboolean,
+    ) {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let shared = crate::web_connector::session(handle as u64)?;
+            let set = crate::inbox_jni::photo_set(&mut env, &set)??;
+            shared.settle_set(set.id, send != JNI_FALSE);
+            Some(())
+        }));
+    }
+
     /// One large file from an open descriptor, which is taken over and closed here whatever happens.
     /// The request number, or 0 when refused.
     #[unsafe(no_mangle)]
@@ -209,7 +222,7 @@ mod jni_boundary {
                 let file = plain::File {
                     name, mime, caption, voice_note, bytes: Zeroizing::new(Vec::new()), large: Some(large),
                 };
-                return shared.queue_plain_file(&thread, file, reply);
+                return shared.queue_plain_part(&thread, file, reply, set);
             }
             if route != super::super::SEND_ENCRYPTED {
                 return None;

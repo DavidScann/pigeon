@@ -584,7 +584,7 @@ impl Connector {
     /// Queue a text message. The returned `otid` identifies it in
     /// [`ConnectorEvent::SendConfirmed`] and [`ConnectorEvent::SendFailed`].
     pub fn send_text(&mut self, thread_key: i64, text: &str) -> Result<i64, ConnectorError> {
-        self.send_message(thread_key, text, None, None, &[])
+        self.send_message(thread_key, text, &[], None, &[])
     }
 
     /// Text or a reply with "@Name" spans that must fit `text` exactly.
@@ -595,7 +595,7 @@ impl Connector {
         reply: Option<&str>,
         mentions: &[Mention],
     ) -> Result<i64, ConnectorError> {
-        self.send_message(thread_key, text, None, reply, mentions)
+        self.send_message(thread_key, text, &[], reply, mentions)
     }
 
     pub fn send_attachment(&mut self, thread_key: i64, fbid: i64) -> Result<i64, ConnectorError> {
@@ -605,7 +605,13 @@ impl Connector {
     /// Keep the optional caption, the message replied to and the uploaded file in the same send task.
     pub fn send_captioned_attachment(&mut self, thread_key: i64, fbid: i64, caption: &str, reply: Option<&str>)
         -> Result<i64, ConnectorError> {
-        self.send_message(thread_key, caption, Some(fbid), reply, &[])
+        self.send_attachments(thread_key, &[fbid], caption, reply)
+    }
+
+    /// Several uploads as one message, in this order.
+    pub fn send_attachments(&mut self, thread_key: i64, fbids: &[i64], caption: &str, reply: Option<&str>)
+        -> Result<i64, ConnectorError> {
+        self.send_message(thread_key, caption, fbids, reply, &[])
     }
 
     /// One emoji sent `size` (1 to 3) times larger. Unverified live.
@@ -643,7 +649,7 @@ impl Connector {
         message_id: &str,
         text: &str,
     ) -> Result<i64, ConnectorError> {
-        self.send_message(thread_key, text, None, Some(message_id), &[])
+        self.send_message(thread_key, text, &[], Some(message_id), &[])
     }
 
     /// This check also covers a cutover arriving while an upload was in flight.
@@ -688,15 +694,15 @@ impl Connector {
         &mut self,
         thread_key: i64,
         text: &str,
-        fbid: Option<i64>,
+        fbids: &[i64],
         reply: Option<&str>,
         mentions: &[Mention],
     ) -> Result<i64, ConnectorError> {
         self.check_plain(thread_key)?;
         let otid = self.next_otid()?;
         let mut task = SendTextMessage::new(thread_key, otid, text).mentioning(mentions);
-        if let Some(fbid) = fbid {
-            task = task.with_attachments(vec![fbid]);
+        if !fbids.is_empty() {
+            task = task.with_attachments(fbids.to_vec());
         }
         if let Some(target) = reply {
             task = task.replying_to(target);
