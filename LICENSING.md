@@ -15,9 +15,12 @@ General Public License as published by the Free Software Foundation, either vers
 | `crates/messenger-e2ee/src/tokens.rs` | Tables from [whatsmeow](https://github.com/tulir/whatsmeow), copyright Tulir Asokan and contributors | [MPL-2.0](crates/messenger-e2ee/LICENSE-MPL-2.0) |
 | `crates/messenger-history/src/pin.rs` | Written by following [bytemare/opaque](https://github.com/bytemare/opaque) and its `voprf` and `cryptotools`, copyright (c) 2020 Bytemare | [MIT](crates/messenger-history/LICENSE-MIT-opaque) |
 | The emoji and their names in `EmojiCatalog.java` | Unicode's emoji-test.txt and CLDR annotations, copyright © 1991-2025 Unicode, Inc. | [Unicode License v3](THIRD-PARTY-NOTICES.txt) |
+| `apps/desktop/src/input.rs` | Started from GPUI's example `input.rs`, copyright Zed Industries, Inc. | [Apache-2.0](apps/desktop/THIRD-PARTY-NOTICES.txt) |
+| The line icons in `apps/desktop/assets/icons` | [Lucide](https://lucide.dev), copyright (c) Lucide Icons and Contributors, some from Feather, copyright (c) Cole Bemis | [ISC and MIT](apps/desktop/assets/icons/LICENSE-ISC-lucide) |
 
 The libraries built into the app, with their notices and licenses, are in
-[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). Pass that file on together with the app.
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), and for the desktop app in
+[its own](apps/desktop/THIRD-PARTY-NOTICES.txt). Pass that file on together with the app.
 
 ## Using my code under other terms
 

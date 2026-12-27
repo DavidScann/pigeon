@@ -5,8 +5,8 @@
   </picture>
 </h1>
 
-<p align="center">A light, native Messenger client for mobile devices*.<br>As light as an avian messenger. Get it?</p>
-<p align="center"><i>*iOS support experimental.</i></p>
+<p align="center">A light, native Messenger client for mobile devices*, and now for the desktop†.<br>As light as an avian messenger. Get it?</p>
+<p align="center"><i>*iOS support experimental. †Linux only for now, and experimental too.</i></p>
 
 <p align="center">
   <picture>
@@ -25,6 +25,7 @@ Pigeon seeks to be a lighter, more performant chat client; on a Pixel 9 Pro XL:
 <sub>December 2026, Messenger 590.0.0.61.199. Ten cold starts each, median shown. The first frame is not the fully loaded chat list.</sub>
 
 The interface is plain native views, with a Rust core. The iOS application is much the same, only with a Swift frontend.
+The desktop application has the same core behind a [GPUI](https://github.com/zed-industries/gpui) window, laid out like Messenger on the web.
 A lot of inspiration was taken from [mautrix/meta](https://github.com/mautrix/meta) and [whatsmeow](https://github.com/tulir/whatsmeow), and Pigeon owes a lot of the protocol work to it, with some snippets referenced from both repositories. Thank you to the very nice maintainers of this project. 
 
 > **Pigeon is unofficial.** It is not made, endorsed or supported by Meta. Meta does not document the interfaces it
@@ -54,7 +55,7 @@ TL;DR: Your own phone stores and uses the session token from logging onto Facebo
 
 Pigeon never phones home to anywhere but Meta's own servers and other third parties Meta works with (e.g. GIPHY), as well as other third parties that interact with the app (e.g. when you send a link that can embed).
 
-Your tokens are encrypted with the chosen platform's encrypted vault. (i.e. Android's Keystore, iOS' Keychain)
+Your tokens are encrypted with the chosen platform's encrypted vault. (i.e. Android's Keystore, iOS' Keychain, or KWallet or GNOME Keyring on Linux)
 
 ## Development & Build
 
@@ -70,10 +71,26 @@ python3 tools/native-android-build/build.py --abi arm64-v8a --output artifacts/p
 The signed APK is `artifacts/pigeon/messenger-native.apk`. The first build makes a signing key in
 `.cache/native-android/`. Keep it, because Android installs an update only when it has the same key.
 
+### Desktop
+
+You need Linux with Wayland or X11, a stable Rust toolchain, the headers of WebKitGTK 4.1, GTK 3, fontconfig and
+xkbcommon (`webkit2gtk-4.1 gtk3 fontconfig libxkbcommon-x11` on Arch; `libwebkit2gtk-4.1-dev libgtk-3-dev
+libfontconfig-dev libxkbcommon-x11-dev` on Debian and Ubuntu), and an open KWallet or GNOME Keyring to keep the login in.
+
+```sh
+apps/desktop/linux/install.sh                               # builds it and puts it in ~/.local
+cd apps/desktop && cargo run --features demo -- --demo      # a made-up inbox, without an account
+```
+
+Logging in happens on Facebook's own page in a small window. It adds the computer to your account's end-to-end encrypted
+chats, as the phone app does. Calls open in the browser; videos and voice messages open in the system's player. View-once
+media can't be opened and voice messages can't be recorded there yet. Windows doesn't build, and macOS is untested.
+
 ## Test
 
 ```sh
 cargo test --locked --workspace --features messenger-android/host-jni
+(cd apps/desktop && cargo test --locked --features demo)
 bash apps/android-native/tests/run_regressions.sh
 bash tests/run_web_session_regressions.sh
 python3 apps/android-native/tests/run_inbox_view_regressions.py
@@ -88,6 +105,7 @@ test needs an account. Some need the `org.json` library; point `JSON_JAR` at its
 | --- | --- |
 | `apps/android-native` | The Android app |
 | `apps/ios` | The WIP iPhone app |
+| `apps/desktop` | The WIP desktop app, a workspace of its own |
 | `crates/messenger-core` | The local database, and what it does to chats |
 | `crates/messenger-protocol` | Facebook's web session and the connection for ordinary chats |
 | `crates/messenger-e2ee`, `messenger-signal`, `messenger-history` | Encrypted chats and their history |
