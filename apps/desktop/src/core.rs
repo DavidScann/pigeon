@@ -13,7 +13,7 @@ use crate::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AsyncApp, Context, EventEmitter, Global, SystemNotification, SystemNotificationAction, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
-use messenger_app::rights::Offer;
+use messenger_app::{photos::{Part, settled}, rights::Offer};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -107,6 +107,10 @@ pub struct Item {
     /// How far an upload is.
     pub part: Option<f32>,
     request: Option<i64>,
+    /// It goes with others as one message, once all of them are uploaded.
+    pub joined: bool,
+    /// It is uploaded and waits for them.
+    held: bool,
     pub saved: Option<String>,
     settled: i64,
 }
@@ -114,8 +118,14 @@ pub struct Item {
 impl Item {
     pub fn new(thread: &str, what: What, text: String) -> Self {
         Self { id: rand::random(), thread: thread.into(), text, mentions: Vec::new(), reply: None, what, way: Way::Waiting, at: now_ms(), part: None,
-            request: None, saved: None, settled: 0 }
+            request: None, joined: false, held: false, saved: None, settled: 0 }
     }
+
+    /// The name of what it goes with as one message.
+    fn set(&self) -> Option<&str> { match &self.what { What::File(file) if self.joined => file["set"]["id"].as_str(), _ => None } }
+
+    /// To be handed over anew.
+    fn renew(&mut self) { (self.way, self.request, self.held, self.saved, self.part, self.at) = (Way::Waiting, None, false, None, None, now_ms()); }
 
     pub fn kind(&self) -> Kind {
         match &self.what {
@@ -812,20 +822,43 @@ impl Core {
         self.pump(cx);
     }
 
+    /// With what goes with it as one message, where that failed too.
     pub fn send_again(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(at) = self.items.iter().position(|item| item.id == id && matches!(item.way, Way::Failed | Way::Unsure)) else { return };
-        let mut item = self.items.remove(at);
-        (item.way, item.request, item.saved, item.part, item.at) = (Way::Waiting, None, None, None, now_ms());
-        self.send(item, cx);
+        let failed = |item: &Item| matches!(item.way, Way::Failed | Way::Unsure);
+        let Some(chosen) = self.items.iter().find(|item| item.id == id && failed(item)) else { return };
+        let set = chosen.set().map(str::to_owned);
+        let (again, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.items).into_iter().partition(|item| failed(item) && (item.id == id || set.is_some() && item.set() == set.as_deref()));
+        self.items = rest;
+        for mut item in again { item.renew(); self.send(item, cx); }
     }
 
     pub fn forget(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(request) = self.items.iter().find(|item| item.id == id && item.way == Way::Sending).and_then(|item| item.request) {
-            self.ask(cx, move |place| { let _ = place.chat("", json!({ "cancel_upload": { "request": request } })); }).detach();
+        if let Some(item) = self.items.iter().find(|item| item.id == id && item.way == Way::Sending).cloned() {
+            if item.held && let Some(set) = item.set() {
+                // The core gives the others back, too. They go again without this one, and nothing is uploaded twice.
+                let _ = self.place.chat("", json!({ "settle_set": { "set": set, "send": false } }));
+                for other in self.items.iter_mut().filter(|other| other.held && other.set() == Some(set)) { other.renew(); }
+            } else if let Some(request) = item.request {
+                self.ask(cx, move |place| { let _ = place.chat("", json!({ "cancel_upload": { "request": request } })); }).detach();
+            }
         }
         self.drop_items(|item| item.id == id);
+        self.settle_sets(cx);
+        self.pump(cx);
         cx.emit(News::Outbox);
         cx.notify();
+    }
+
+    /// Photos of one message leave once all are uploaded, or none of them does.
+    fn settle_sets(&mut self, cx: &mut Context<Self>) {
+        let parts = self.items.iter().filter_map(|item| Some((item.set()?, match item.way {
+            Way::Sending if item.held => Part::Held,
+            Way::Waiting | Way::Sending => Part::Moving,
+            Way::Failed | Way::Unsure => Part::Failed,
+            Way::Sent => return None,
+        })));
+        let ended: Vec<Value> = settled(parts).into_iter().map(|(set, send)| json!({ "settle_set": { "set": set, "send": send } })).collect();
+        if !ended.is_empty() { self.ask(cx, move |place| for set in ended { let _ = place.chat("", set); }).detach(); }
     }
 
     fn drop_items(&mut self, gone: impl Fn(&Item) -> bool) {
@@ -875,6 +908,7 @@ impl Core {
                     }
                 }
                 core.give_up(cx);
+                core.settle_sets(cx);
                 cx.emit(News::Outbox);
                 cx.notify();
             });
@@ -897,6 +931,10 @@ impl Core {
         for row in sends {
             let request = row.number("request");
             let mut item = self.items.iter_mut().find(|item| item.request == Some(request) && item.way == Way::Sending);
+            if let Some(item) = &mut item {
+                let held = row.text("state") == "held";
+                if item.held != held { (item.held, item.part) = (held, None); changed = true; }
+            }
             let way = match row.text("state") {
                 "confirmed" => { self.acts.remove(&request); Way::Sent }
                 "unconfirmed" => {
@@ -912,6 +950,7 @@ impl Core {
             if let Some(item) = &mut item { (item.way, item.part, item.settled) = (way, None, now_ms()); changed = true; }
         }
         for words in news { self.say(words, cx); }
+        self.settle_sets(cx);
         if changed { cx.emit(News::Outbox); cx.notify(); }
         let asked: Vec<i64> = self.items.iter().filter(|item| item.saved.is_none() && matches!(item.way, Way::Sending | Way::Sent)).filter_map(|item| item.request).collect();
         let uploads: Vec<i64> = self.items.iter().filter(|item| item.way == Way::Sending && matches!(item.what, What::File(_))).filter_map(|item| item.request).collect();

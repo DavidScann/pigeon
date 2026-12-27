@@ -422,14 +422,16 @@ impl Room {
         let ready = cx.background_executor().spawn(async move {
             let count = picked.len();
             let mut ready: Vec<Value> = picked.iter().filter_map(|file| files::outgoing(file, &outbox)).collect();
-            if sealed { join(&mut ready, &format!("{:032X}", rand::random::<u128>()), answers); }
+            join(&mut ready, &format!("{:032X}", rand::random::<u128>()), sealed && answers);
             (count > ready.len(), ready)
         });
         cx.spawn(async move |this, cx| {
             let (missing, ready) = ready.await;
             let _ = this.update(cx, |room, cx| {
                 for file in ready {
+                    let joined = !sealed && file.row("set").is_some();
                     let mut item = Item::new(&thread, What::File(file), String::new());
+                    item.joined = joined;
                     item.reply = reply.take();
                     room.core.update(cx, |core, cx| core.send(item, cx));
                     room.to_end(cx);
