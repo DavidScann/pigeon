@@ -4,7 +4,7 @@ use crate::{
     motion::{CALM, Comes},
     core::{Item, Way, What},
     data::{Kind, Message, Poll, links, reaction_line},
-    engine::Read, files::{Still, size_words}, icons::icon, look::{Fill, along, faded, solid}, over,
+    engine::Read, files::{Still, size_words}, icons::icon, look::{Fill, along, faded, ground_ink, solid}, over,
     parts::{chat_face, dots, paint, person_face, round},
     pick::Reactions, room::{Entry, Line, Room, way_words}, when,
 };
@@ -189,7 +189,7 @@ fn poll(poll: &Poll, cx: &mut Context<Room>) -> AnyElement {
 
 fn quote(room: &Room, id: &str, to: Option<&str>, own: bool, by: &str, text: &str, cx: &mut Context<Room>) -> AnyElement {
     let colors = paint(cx);
-    let ink = room.look.ground_ink(colors.quiet);
+    let ink = ground_ink(&room.look, colors.quiet);
     let target = to.unwrap_or_default().to_owned();
     div().id(gpui::ElementId::Name(format!("quote-{id}").into())).flex().flex_col().gap(px(3.)).when(own, |this| this.items_end()).cursor_pointer().max_w_full().rounded(px(8.)).reach(gpui::Role::Button, format!("{by}: {text}"), ink)
         .on_click(cx.listener(move |room, _, _, cx| if !target.is_empty() { room.jump(target.clone(), cx) }))
@@ -201,7 +201,7 @@ fn quote(room: &Room, id: &str, to: Option<&str>, own: bool, by: &str, text: &st
 fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> AnyElement {
     let colors = paint(cx);
     let message = &line.message;
-    let ink = room.look.ground_ink(colors.quiet);
+    let ink = ground_ink(&room.look, colors.quiet);
     for one in if line.photos.is_empty() { std::slice::from_ref(message) } else { &line.photos } { room.core.update(cx, |core, cx| core.want_media(one, cx)); }
     let time = line.time.clone().map(|time| div().w_full().pt(px(20.)).pb(px(10.)).text_center().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(ink).child(time));
     if message.event {
@@ -261,8 +261,9 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
             }
             (_, Some(name)) => parts.push(plain("users", name.clone()).into_any_element()),
             _ if parts.is_empty() => {
-                let text = if message.kind == Kind::Once { "Open Messenger on your phone to see this.".to_owned() } else { message.kind.words().to_owned() };
-                parts.push(plain(if message.kind == Kind::Once { "image" } else { "file" }, if text.is_empty() { "Unavailable message".into() } else { text }).into_any_element());
+                let once = message.kind.once();
+                let text = if once { "Open Messenger on your phone to see this." } else { message.kind.label().unwrap_or("Unavailable message") };
+                parts.push(plain(if once { "image" } else { "file" }, text.into()).into_any_element());
             }
             _ => {}
         }
@@ -355,10 +356,10 @@ impl Render for People {
 /// Something of the account's own that is not a saved message yet.
 fn waiting(room: &Room, item: &Item, cx: &mut Context<Room>) -> AnyElement {
     let colors = paint(cx);
-    let ink = room.look.ground_ink(colors.quiet);
+    let ink = ground_ink(&room.look, colors.quiet);
     let id = item.id;
     let body = match &item.what {
-        What::Text if !crate::data::only_emoji(&item.text) => bubble(room, true, true, true, cx).child(div().relative().px(px(12.)).py(px(8.)).text_size(px(15.)).line_height(px(20.)).child(item.text.clone())).into_any_element(),
+        What::Text if !messenger_app::emoji::large(&item.text) => bubble(room, true, true, true, cx).child(div().relative().px(px(12.)).py(px(8.)).text_size(px(15.)).line_height(px(20.)).child(item.text.clone())).into_any_element(),
         What::Text => div().text_size(px(38.)).line_height(px(48.)).child(item.text.clone()).into_any_element(),
         What::Large(size) => { let size = 38. + 22. * f32::from(*size); div().text_size(px(size)).line_height(px(size * 1.25)).child(item.text.clone()).into_any_element() }
         What::File(file) if file.text("mime").starts_with("image/") => {
@@ -388,7 +389,7 @@ fn waiting(room: &Room, item: &Item, cx: &mut Context<Room>) -> AnyElement {
 
 fn typing(room: &Room, cx: &mut Context<Room>) -> AnyElement {
     let names = room.core.read(cx).typing.get(&room.spot.id).cloned().unwrap_or_default();
-    let ink = room.look.ground_ink(paint(cx).quiet);
+    let ink = ground_ink(&room.look, paint(cx).quiet);
     let fill = fill_of(room, false, cx);
     let title = room.title();
     let who = names.first().and_then(|name| room.info.as_ref()?.members.iter().find(|member| member.shown() == name || member.name == *name)).map(|member| (member.id.clone(), member.shown().to_owned()));

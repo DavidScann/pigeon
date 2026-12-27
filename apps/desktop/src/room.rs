@@ -5,7 +5,7 @@ use crate::{
     core::{Core, Item, News, Outcome, Spot, Way, What},
     data::{Info, Kind, Member, Message, Quote},
     engine::Read,
-    files, icons::icon, input::{TextBox, Typed}, look::{Look, along, better, faded, solid},
+    files, icons::icon, input::{TextBox, Typed}, look::{Look, along, better, faded, ground_ink, solid},
     over::{self, Question, item},
     parts::{chat_face, dots, paint, person_face, round, wide},
     pick::{EmojiPicker, Tray},
@@ -16,31 +16,10 @@ use crate::scale::px;
 use gpui::{
     Anchor, AnyElement, App, ClipboardEntry, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, ListAlignment, ListOffset, ListState, MouseButton,
     ObjectFit, Point, Pixels, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, list, prelude::*, };
+use messenger_app::{data::named, lines::lines, names::meant, photos::join, rights::Offer};
+pub use messenger_app::lines::Line;
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf, rc::Rc, time::{Duration, Instant}};
-
-/// A message, or photos sent together.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Line {
-    pub message: Message,
-    /// In the order they were picked; empty for a single message.
-    pub photos: Vec<Message>,
-    pub time: Option<String>,
-    /// Whether it starts or ends what one person wrote in one go.
-    pub first: bool,
-    pub last: bool,
-    /// Under the newest of the account's own.
-    pub status: Option<&'static str>,
-    /// The other person of the chat read up to here.
-    pub seen: bool,
-}
-
-impl Line {
-    pub fn ids(&self) -> impl Iterator<Item = &str> {
-        let single = self.photos.is_empty().then_some(self.message.id.as_str());
-        single.into_iter().chain(self.photos.iter().map(|photo| photo.id.as_str()))
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry { Top, Line(Rc<Line>), Item(Rc<Item>), Typing }
@@ -56,57 +35,8 @@ impl Entry {
     }
 }
 
-const HOUR: i64 = 3_600_000;
 /// A little longer than a row takes to move in, so that it is never cut short.
 const MOVES: Duration = Duration::from_millis(300);
-
-fn tiled(message: &Message) -> bool {
-    matches!(message.kind, Kind::Image | Kind::Video) && message.body.is_empty() && message.reply.is_none() && !message.unsent && !message.event && message.reactions.is_none()
-}
-
-/// Photos saved before their set was kept say nothing of it. Messenger stamps those of one set all but alike.
-const ALIKE_MS: i64 = 100;
-
-/// Whether both were sent together, so that Messenger shows them together too.
-fn together(one: &Message, next: &Message) -> bool {
-    tiled(one) && tiled(next) && one.sender == next.sender && match (&one.set, &next.set) { (None, None) => (next.at - one.at).abs() < ALIKE_MS, (Some(one), Some(next)) => one.0 == next.0, _ => false }
-}
-
-/// Makes the photos and videos among these files one set. The one that carries an answer stands alone.
-fn join(files: &mut [Value], answers: bool) {
-    let seen: Vec<usize> = (usize::from(answers)..files.len()).filter(|at| { let mime = files[*at].text("mime"); mime == "video/mp4" || matches!(mime, "image/jpeg" | "image/png" | "image/webp") }).collect();
-    if seen.len() < 2 { return; }
-    let id = format!("{:032X}", rand::random::<u128>());
-    for (index, at) in seen.iter().enumerate() { files[*at]["set"] = json!({ "id": id, "size": seen.len(), "index": index }); }
-}
-
-/// The rows of a chat, oldest first, from its messages, newest first.
-pub fn lines(rows: &[Message], group: bool, now: i64) -> Vec<Line> {
-    let old: Vec<&Message> = rows.iter().rev().collect();
-    let mut out: Vec<Line> = Vec::new();
-    let mut at = 0;
-    while at < old.len() {
-        let mut end = at + 1;
-        while end < old.len() && together(old[end - 1], old[end]) { end += 1; }
-        let run = &old[at..end];
-        let message = run[run.len() - 1].clone();
-        let time = out.last().is_none_or(|before| run[0].at - before.message.at > HOUR || !when::same_day(run[0].at, before.message.at)).then(|| when::divider(run[0].at, now));
-        let mut photos: Vec<Message> = if run.len() > 1 { run.iter().map(|one| (*one).clone()).collect() } else { Vec::new() };
-        photos.sort_by_key(|photo| photo.set.as_ref().map(|set| set.1));
-        let mut line = Line { photos, message, time, first: true, last: true, status: None, seen: false };
-        if let Some(before) = out.last_mut() && line.time.is_none() && before.message.sender == line.message.sender && !before.message.event && !line.message.event
-            && run[0].at - before.message.at < 600_000 {
-            (line.first, before.last) = (false, false);
-        }
-        out.push(line);
-        at = end;
-    }
-    if !group && let Some(line) = out.iter_mut().rev().find(|line| line.message.own && !line.message.event && line.message.seen) { line.seen = true; }
-    if let Some(line) = out.last_mut() && line.message.own && !line.message.event && !line.seen && line.message.readers.is_empty() {
-        line.status = Some(if line.message.delivered { "Delivered" } else { "Sent" });
-    }
-    out
-}
 
 pub struct Room {
     pub core: Entity<Core>,
@@ -414,13 +344,10 @@ impl Room {
     fn offered(&self, cx: &App) -> Vec<(String, String)> {
         let field = self.field.read(cx);
         let (true, Some((_, word)), Some(info)) = (self.spot.group && self.editing.is_none(), field.word_after('@'), &self.info) else { return Vec::new() };
-        let word = word.to_lowercase();
-        let me = self.core.read(cx).place.account.clone();
-        let fits = |name: &str| name.to_lowercase().split_whitespace().any(|part| part.starts_with(&word));
-        let mut found: Vec<_> = info.members.iter().filter(|member| *member.id != *me && (fits(member.shown()) || fits(&member.name)))
-            .map(|member| (member.id.clone(), member.shown().to_owned())).take(6).collect();
-        if "everyone".starts_with(&word) { found.push((String::new(), "everyone".into())); }
-        found
+        let me = &self.core.read(cx).place.account;
+        let mut people: Vec<_> = info.members.iter().filter(|member| member.id != **me).map(|member| (member.id.clone(), member.shown().to_owned(), member.name.as_str())).collect();
+        if !info.encrypted && !people.is_empty() { people.push((String::new(), "everyone".into(), "")); }
+        meant(people.iter().map(|person| [person.1.as_str(), person.2]), &word).into_iter().map(|at| (people[at].0.clone(), people[at].1.clone())).collect()
     }
 
     fn name(&mut self, person: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -495,7 +422,7 @@ impl Room {
         let ready = cx.background_executor().spawn(async move {
             let count = picked.len();
             let mut ready: Vec<Value> = picked.iter().filter_map(|file| files::outgoing(file, &outbox)).collect();
-            if sealed { join(&mut ready, answers); }
+            if sealed { join(&mut ready, &format!("{:032X}", rand::random::<u128>()), answers); }
             (count > ready.len(), ready)
         });
         cx.spawn(async move |this, cx| {
@@ -797,13 +724,13 @@ impl Room {
             .child(div().flex().justify_center().gap(px(8.))
                 .when(info.can_block(), |this| this.child(wide("block", "Block", colors.button, colors.danger).on_click(move |_, window, cx| { let block = block.clone(); over::ask(Question {
                     title: format!("Block {name}?"), text: "You won’t get messages or calls from them.".into(), button: "Block", danger: true, field: None, act: Box::new(move |_, _, cx| block(cx)) }, window, cx); })))
-                .when(info.can_delete(), |this| this.child(wide("delete", "Delete", colors.button, colors.danger).on_click(move |_, window, cx| crate::chats::ask_delete(&core, &spot.id, &spot.name, spot.encrypted, window, cx))))
-                .when(info.can_accept(), |this| this.child(wide("accept", "Accept", colors.fill, gpui::white()).on_click(move |_, _, cx| accept(cx)))))
+                .when(info.can(Offer::Delete), |this| this.child(wide("delete", "Delete", colors.button, colors.danger).on_click(move |_, window, cx| crate::chats::ask_delete(&core, &spot.id, &spot.name, spot.encrypted, window, cx))))
+                .when(info.can(Offer::Accept), |this| this.child(wide("accept", "Accept", colors.fill, gpui::white()).on_click(move |_, _, cx| accept(cx)))))
     }
 
     pub fn top(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = paint(cx);
-        let ink = self.look.ground_ink(colors.quiet);
+        let ink = ground_ink(&self.look, colors.quiet);
         let base = div().w_full().flex().flex_col().items_center().text_color(ink);
         if !self.loaded || self.fetching || self.more { return base.h(px(56.)).justify_center().child(dots("older", ink, 7.)).into_any_element(); }
         let title = self.title();
@@ -849,18 +776,6 @@ pub fn copy(core: &Entity<Core>, message: &Message, token: i64, window: &Window,
     }));
 }
 
-/// Where the chosen names stand in what is sent, in UTF-16 units.
-fn named(text: &str, mentions: &[(String, String)]) -> Vec<(String, usize, usize)> {
-    let mut from = 0;
-    let mut sorted: Vec<_> = mentions.iter().filter_map(|mention| Some((text.find(&mention.1)?, mention))).collect();
-    sorted.sort_by_key(|found| found.0);
-    sorted.into_iter().filter_map(|(_, (person, name))| {
-        let at = from + text[from..].find(name.as_str())?;
-        from = at + name.len();
-        Some((person.clone(), text[..at].encode_utf16().count(), name.encode_utf16().count()))
-    }).collect()
-}
-
 impl Render for Room {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = paint(cx);
@@ -885,50 +800,4 @@ impl Render for Room {
 /// How something on its way stands, in words.
 pub fn way_words(way: Way) -> &'static str {
     match way { Way::Waiting | Way::Sending => "Sending…", Way::Sent => "Sent", Way::Unsure => "Not confirmed. It may or may not have been sent.", Way::Failed => "Couldn’t send" }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn message(id: &str, sender: &str, at: i64) -> Message {
-        Message { id: id.into(), sender: sender.into(), own: sender == "1", at: 1_800_000_000_000 + at * 1_000, body: "x".into(), ..Message::default() }
-    }
-
-    #[test]
-    fn what_one_person_wrote_in_one_go_stands_together() {
-        let rows = [message("d", "2", 8_000), message("c", "2", 60), message("b", "2", 30), message("a", "1", 0)];
-        let lines = lines(&rows, false, 1_800_000_000_000);
-        assert_eq!(lines.iter().map(|line| (line.first, line.last, line.time.is_some())).collect::<Vec<_>>(), [(true, true, true), (true, false, false), (false, true, false), (true, true, true)]);
-    }
-
-    #[test]
-    fn photos_sent_together_are_one_row() {
-        let photo = |id, sender, at| Message { kind: Kind::Image, body: String::new(), ..message(id, sender, at) };
-        let of = |set: &str, index, photo| Message { set: Some((set.to_owned(), index)), ..photo };
-        let lines = |rows: &[Message]| lines(rows, false, 0);
-        // One soon after the other is a photo of its own, as in Messenger.
-        assert_eq!(lines(&[photo("b", "1", 10), photo("a", "1", 9)]).len(), 2);
-        assert_eq!(lines(&[of("T", 0, photo("b", "1", 9)), of("S", 0, photo("a", "1", 9))]).len(), 2);
-        assert_eq!(lines(&[photo("b", "1", 9), photo("a", "1", 9)]).len(), 1, "from before sets were kept");
-        let lines = lines(&[of("S", 0, photo("b", "1", 10)), of("S", 1, photo("c", "1", 10)), photo("a", "2", 0)]);
-        assert_eq!(lines.iter().map(|line| line.ids().map(str::to_owned).collect::<Vec<_>>()).collect::<Vec<_>>(), [vec!["a"], vec!["b", "c"]]);
-        assert_eq!(lines[1].status, Some("Sent"));
-    }
-
-    #[test]
-    fn photos_picked_together_say_so() {
-        let file = |mime: &str| json!({ "mime": mime });
-        let sets = |answers, mimes: &[&str]| { let mut files: Vec<_> = mimes.iter().map(|mime| file(mime)).collect(); join(&mut files, answers); files.iter().map(|file| file["set"]["index"].as_i64()).collect::<Vec<_>>() };
-        assert_eq!(sets(false, &["image/jpeg", "application/pdf", "video/mp4"]), [Some(0), None, Some(1)]);
-        assert_eq!(sets(true, &["image/jpeg", "image/png"]), [None, None]);
-        assert_eq!(sets(true, &["image/jpeg", "image/png", "image/webp"]), [None, Some(0), Some(1)]);
-        assert_eq!(sets(false, &["image/png"]), [None]);
-    }
-
-    #[test]
-    fn names_are_counted_as_messenger_counts() {
-        let chosen = [("8".to_owned(), "@Noah".to_owned()), ("7".to_owned(), "@Maya Chen".to_owned()), ("9".to_owned(), "@Gone".to_owned())];
-        assert_eq!(named("🥐 @Maya Chen and @Noah", &chosen), [("7".into(), 3, 10), ("8".into(), 18, 5)]);
-    }
 }

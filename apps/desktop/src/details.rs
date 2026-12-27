@@ -8,6 +8,7 @@ use crate::{
 use crate::reach::{Follow, Reach};
 use crate::scale::px;
 use gpui::{Anchor, AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, ObjectFit, ScrollHandle, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, prelude::*};
+use messenger_app::rights::Offer;
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 
@@ -127,7 +128,7 @@ impl Details {
         let me = self.core.read(cx).place.account.clone();
         let mine = *member.id == *me;
         let under = match (member.admin, member.nickname.is_empty() || member.name.is_empty()) { (true, true) => "Admin".to_owned(), (true, false) => format!("Admin · {}", member.name), (false, false) => member.name.clone(), _ => String::new() };
-        let (who, admin, manage) = (member.clone(), info.admin, info.can_leave());
+        let (who, admin, manage) = (member.clone(), info.admin, info.can(Offer::Leave));
         let encrypted = info.encrypted;
         div().min_h(px(56.)).px(px(10.)).gap(px(12.)).flex().flex_none().items_center().child(person_face(&self.core, &member.id, member.shown(), 36., cx))
             .child(div().flex_1().min_w_0().child(div().truncate().child(if mine { format!("{} (you)", member.shown()) } else { member.shown().to_owned() })).when(!under.is_empty(), |this| this.child(div().truncate().text_size(px(13.)).text_color(colors.quiet).child(under))))
@@ -183,25 +184,25 @@ impl Details {
         }
         rows.push(self.section(Part::Look, "Customise chat", cx));
         if self.open.contains(&Part::Look) {
-            if info.can_rename() {
+            if info.can(Offer::Rename) {
                 let now = info.name.clone();
                 rows.push(self.row("pencil", "Change chat name", false, move |this, _, window, cx| { let view = cx.entity();
                     this.ask_line("Change chat name", "Changing the name of a group chat changes it for everyone.", &now, "Save", move |name, cx| if !name.is_empty() { view.update(cx, |this, cx| this.change(json!({ "rename": { "name": name } }), "Group renamed", false, cx)) }, window, cx); }, cx));
                 rows.push(self.row("image", "Change photo", false, |this, _, window, cx| this.photo(window, cx), cx));
             }
             rows.push(self.row("palette", "Change theme", false, |this, _, _, cx| { this.page = Page::Themes; this.core.update(cx, |core, cx| core.load_themes(true, cx)); cx.notify(); }, cx));
-            if info.can_emoji() { rows.push(self.row("smile", "Change emoji", false, |this, event, window, cx| {
+            if info.can(Offer::Emoji) { rows.push(self.row("smile", "Change emoji", false, |this, event, window, cx| {
                 let view = cx.entity();
                 let picker = EmojiPicker::new(&this.core, false, move |sign, _, cx| view.update(cx, |this, cx| this.change(json!({ "quick_emoji": { "emoji": sign } }), "Emoji changed", false, cx)), window, cx);
                 over::popup(picker, event.position(), Anchor::TopRight, window, cx);
             }, cx)); }
-            if info.can_nickname() || info.can_rename() { rows.push(self.row("pencil", "Edit nicknames", false, |this, _, _, cx| { this.page = Page::Names; cx.notify(); }, cx)); }
+            if info.can(Offer::Nicknames) || info.can(Offer::Rename) { rows.push(self.row("pencil", "Edit nicknames", false, |this, _, _, cx| { this.page = Page::Names; cx.notify(); }, cx)); }
         }
         if info.group {
             rows.push(self.section(Part::Members, "Chat members", cx));
             if self.open.contains(&Part::Members) {
                 for member in &info.members { rows.push(self.member(member, info, cx)); }
-                if info.can_leave() { let members: Vec<String> = info.members.iter().map(|member| member.id.clone()).collect();
+                if info.can(Offer::Leave) { let members: Vec<String> = info.members.iter().map(|member| member.id.clone()).collect();
                     rows.push(self.row("user-plus", "Add people", false, move |this, _, window, cx| { let thread = this.thread(cx); People::open(&this.core, Aim::Add(thread, members.clone()), "", window, cx); }, cx)); }
             }
         }
@@ -214,8 +215,8 @@ impl Details {
         rows.push(self.section(Part::Privacy, "Privacy & support", cx));
         if self.open.contains(&Part::Privacy) {
             let who = info.peer_name().unwrap_or("this person").to_owned();
-            if info.can_archive() { rows.push(self.row("archive", "Archive chat", false, |this, _, _, cx| this.change(json!({ "archive": { "archive": true } }), "Chat archived", true, cx), cx)); }
-            if info.can_unarchive() { rows.push(self.row("archive", "Unarchive chat", false, |this, _, _, cx| this.change(json!({ "archive": { "archive": false } }), "Chat unarchived", false, cx), cx)); }
+            if info.can(Offer::Archive) { rows.push(self.row("archive", "Archive chat", false, |this, _, _, cx| this.change(json!({ "archive": { "archive": true } }), "Chat archived", true, cx), cx)); }
+            if info.can(Offer::Unarchive) { rows.push(self.row("archive", "Unarchive chat", false, |this, _, _, cx| this.change(json!({ "archive": { "archive": false } }), "Chat unarchived", false, cx), cx)); }
             if info.can_block() {
                 if info.blocked { rows.push(self.row("ban", "Unblock", false, |this, _, _, cx| this.change(json!({ "block": { "block": false } }), "Unblocked", false, cx), cx)); }
                 else { rows.push(self.row("ban", "Block", false, move |this, _, window, cx| {
@@ -223,11 +224,11 @@ impl Details {
                     over::ask(Question { title: format!("Block {who}?"), text: "You won’t get messages or calls from them.".into(), button: "Block", danger: true, field: None, act }, window, cx);
                 }, cx)); }
             }
-            if info.can_leave() { rows.push(self.row("log-out", "Leave group", true, |this, _, window, cx| {
+            if info.can(Offer::Leave) { rows.push(self.row("log-out", "Leave group", true, |this, _, window, cx| {
                 let act = this.asked(json!({ "leave": {} }), "You left the group", true, cx);
                 over::ask(Question { title: "Leave this group?".into(), text: "You’ll stop getting messages from this group. Someone in it will have to add you back.".into(), button: "Leave", danger: true, field: None, act }, window, cx);
             }, cx)); }
-            if info.can_delete() { rows.push(self.row("trash", "Delete chat", true, move |this, _, window, cx| ask_delete(&this.core, &spot.id, &spot.name, spot.encrypted, window, cx), cx)); }
+            if info.can(Offer::Delete) { rows.push(self.row("trash", "Delete chat", true, move |this, _, window, cx| ask_delete(&this.core, &spot.id, &spot.name, spot.encrypted, window, cx), cx)); }
         }
         div().id("details").size_full().overflow_y_scroll().track_scroll(&self.scroll("details")).follow(&self.scroll("details")).p(px(6.)).pb(px(20.)).flex().flex_col().children(rows).into_any_element()
     }
@@ -250,7 +251,7 @@ impl Details {
     /// Where a theme is chosen: for everyone in the chat, or for this computer only.
     fn themes(&mut self, info: &Info, cx: &mut Context<Self>) -> AnyElement {
         let colors = paint(cx);
-        let here = self.here || !info.can_theme();
+        let here = self.here || !info.can(Offer::Theme);
         let thread = self.thread(cx);
         let (listed, worn, own, now) = { let core = self.core.read(cx); (core.themes.clone(), core.worn.clone(), core.keep.saved.looks.get(&thread).cloned().unwrap_or_default(), core.worn_by(info)) };
         // What someone made for a chat comes first. For everyone, Messenger takes only what it lists, so only this chat's own is shown there.
@@ -261,7 +262,7 @@ impl Details {
         let part = |words: &'static str| div().w_full().pt(px(6.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(colors.quiet).child(words);
         let tab = |id: &'static str, to: bool, cx: &mut Context<Self>| div().id(id).flex_1().py(px(7.)).rounded(px(8.)).cursor_pointer().text_center().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD)
             .when(here == to, |this| this.bg(colors.panel).shadow_sm()).child(id).reach(gpui::Role::Button, id, colors.ink).aria_selected(here == to).on_click(cx.listener(move |this, _, _, cx| { this.here = to; cx.notify(); }));
-        let tabs = info.can_theme().then(|| div().w_full().p(px(3.)).flex().rounded(px(10.)).bg(colors.field).child(tab("For everyone", false, cx)).child(tab("On this device only", true, cx)));
+        let tabs = info.can(Offer::Theme).then(|| div().w_full().p(px(3.)).flex().rounded(px(10.)).bg(colors.field).child(tab("For everyone", false, cx)).child(tab("On this device only", true, cx)));
         let mut all: Vec<AnyElement> = Vec::new();
         if here {
             let change = |this: &mut Self, edit: Box<dyn FnOnce(&mut Own)>, cx: &mut Context<Self>| { let thread = this.thread(cx); this.core.update(cx, |core, cx| core.restyle(&thread, edit, cx)); };

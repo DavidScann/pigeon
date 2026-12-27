@@ -4193,6 +4193,7 @@ dependencies = [
 name = "messenger-app"
 version = "0.2.0"
 dependencies = [
+ "chrono",
  "icu_normalizer",
  "icu_properties",
  "serde",
@@ -5385,6 +5386,7 @@ dependencies = [
  "gstreamer-app",
  "image",
  "messenger-android",
+ "messenger-app",
  "rand 0.8.8",
  "raw-window-handle",
  "serde",

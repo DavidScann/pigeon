@@ -58,14 +58,18 @@ fn sunset(seed: u32, size: Option<(u32, u32)>) -> RgbImage {
 
 /// Who has a note or a story up.
 pub fn people(me: &str) -> Vec<Person> {
+    let card = |id: &str, minutes: i64, sort: Sort, text: &str, song: &str, seen: bool| {
+        let (title, artist) = song.split_once(" · ").unwrap_or((song, ""));
+        Card { id: id.into(), at: crate::when::now_ms() / 1000 - minutes * 60, seen, answerable: true, sort, title: title.into(), artist: artist.into(), from: (!song.is_empty()).then_some(5_000), text: text.into() }
+    };
     let one = |id: &str, name: &str, thread: Option<&str>, cards: Vec<Card>| Person { id: id.into(), name: name.into(), up: true, seen: false, own: id == me, thread: thread.map(str::to_owned), cards: Some(cards) };
     vec![
         one(me, "Robin Hale", None, Vec::new()),
-        one("7", "Maya Chen", Some("101"), vec![Card::made_up("m1", 34, Sort::Note, "Fresh croissants!", "", false), Card::made_up("m2", 90, Sort::Photo, "", "", false), Card::made_up("m3", 80, Sort::Photo, "", "", false)]),
-        one("8", "Noah Kim", None, vec![Card::made_up("n1", 200, Sort::Note, "", "Ridgeline · The Lanterns", false)]),
-        one("11", "Jordan Lee", Some("104"), vec![Card::made_up("j1", 300, Sort::Photo, "", "", false), Card::made_up("j2", 280, Sort::Video, "", "", false)]),
-        one("12", "Priya Shah", None, vec![Card::made_up("p1", 700, Sort::Note, "Who has a tent I could borrow this weekend?", "", false)]),
-        one("13", "Liam Ortiz", None, vec![Card::made_up("l1", 900, Sort::Photo, "", "", true)]),
+        one("7", "Maya Chen", Some("101"), vec![card("m1", 34, Sort::Note, "Fresh croissants!", "", false), card("m2", 90, Sort::Photo, "", "", false), card("m3", 80, Sort::Photo, "", "", false)]),
+        one("8", "Noah Kim", None, vec![card("n1", 200, Sort::Note, "", "Ridgeline · The Lanterns", false)]),
+        one("11", "Jordan Lee", Some("104"), vec![card("j1", 300, Sort::Photo, "", "", false), card("j2", 280, Sort::Video, "", "", false)]),
+        one("12", "Priya Shah", None, vec![card("p1", 700, Sort::Note, "Who has a tent I could borrow this weekend?", "", false)]),
+        one("13", "Liam Ortiz", None, vec![card("l1", 900, Sort::Photo, "", "", true)]),
     ]
 }
 

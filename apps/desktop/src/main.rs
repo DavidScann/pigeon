@@ -10,7 +10,6 @@ mod chats;
 mod clip;
 mod columns;
 mod core;
-mod data;
 #[cfg(feature = "demo")]
 mod demo;
 mod details;
@@ -45,8 +44,8 @@ mod song;
 mod stories;
 mod story;
 mod viewer;
-mod when;
 
+use messenger_app::{data, when};
 use crate::{core::{Core, Shared}, shell::{Find, Larger, NextChat, NextKey, Preferences, PreviousChat, PreviousKey, Quit, Smaller, Usual, Write}};
 use gpui::{App, AppContext, KeyBinding, QuitMode};
 

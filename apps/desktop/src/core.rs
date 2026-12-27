@@ -7,12 +7,13 @@ use crate::{
     files, keep::{self, Keep},
     look::{Look, Own, Theme},
     shelf::{Faces, Media},
-    stories::Stories,
+    stories::{Pace, Stories},
     when::now_ms,
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AsyncApp, Context, EventEmitter, Global, SystemNotification, SystemNotificationAction, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
+use messenger_app::rights::Offer;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -186,6 +187,7 @@ pub struct Core {
     pub worn: HashMap<i64, Theme>,
     theme_asked: HashMap<i64, i64>,
     pub stories: Stories,
+    pub pace: Pace,
     pub restore: Restore,
     pub asking: Option<Asking>,
     /// A PIN is being tried, not only looked whether one can be.
@@ -232,7 +234,7 @@ impl Core {
         let mut core = Self {
             stage: Stage::Opening, place: Place::default(), me: String::new(), list: List::Chats, chats: Vec::new(), loaded: false, requests: 0,
             phase: "starting".into(), sealed: "off".into(), expired: false, typing: HashMap::new(), active: HashMap::new(), open: None, items: Vec::new(),
-            chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), worn: HashMap::new(), theme_asked: HashMap::new(), stories: Stories::default(), restore: Restore::default(), asking: None, trying: false, toast: None,
+            chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), worn: HashMap::new(), theme_asked: HashMap::new(), stories: Stories::default(), pace: Pace::default(), restore: Restore::default(), asking: None, trying: false, toast: None,
             in_front: true, covered: false, demo, folder: PathBuf::new(), secrets: None, cursor: None, signature: String::new(), appearance: -1, failures: 0, registered: false,
             reading: None, pumping: false, changing: false, swept: 0, toasts: 0, acts: HashMap::new(), themes_asked: false, syncing: false, synced: false, restore_looked: false, watching: None,
         };
@@ -1069,7 +1071,7 @@ impl Core {
         let until = match minutes { None => -1, Some(0) => 0, Some(minutes) => now_ms() + minutes * 60_000 };
         let info = self.ask(cx, { let thread = thread.clone(); move |place| place.chat(&thread, json!({ "info": {} })).map(|row| Info::read(&row)) });
         cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
-            let far = info.await.is_ok_and(|info| info.can_mute());
+            let far = info.await.is_ok_and(|info| info.can(Offer::Mute));
             let _ = this.update(cx, |core, cx| {
                 if until == 0 { core.keep.change(|saved| { saved.muted.remove(&thread); }); }
                 let done = if until == 0 { "Unmuted" } else { "Muted" };
@@ -1131,7 +1133,7 @@ impl Core {
             if (!known || self.is_muted(thread)) && !row.flag("for_viewer") { continue; }
             let sender = row.words("sender_name").unwrap_or_else(|| "New message".into());
             let title = row.words("title").filter(|title| *title != sender);
-            let words = row.words("body").unwrap_or_else(|| Kind::named(row.text("kind")).words().to_owned());
+            let words = messenger_app::words::notice(Kind::named(row.text("kind")), row.text("body"));
             let (title, body) = if !self.keep.saved.previews { ("Pigeon".into(), "New message".into()) } else {
                 match title { Some(title) => (title, format!("{sender}: {words}")), None => (sender, words) }
             };

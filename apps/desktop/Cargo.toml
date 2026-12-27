@@ -18,6 +18,7 @@ path = "src/main.rs"
 demo = ["messenger-android/demo-inbox"]
 
 [dependencies]
+messenger-app = { path = "../../crates/messenger-app" }
 messenger-android = { path = "../../crates/messenger-android", features = ["app-bridge"] }
 gpui = { version = "=0.3.0", default-features = false }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
