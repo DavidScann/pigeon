@@ -16,9 +16,9 @@ icons![
     "archive", "archived", "arrow-down", "ban", "bell", "bell-off", "chart-column", "chats",
     "check", "chevron-down", "chevron-left", "chevron-right", "chevron-up", "copy", "download", "ellipsis", "external-link",
     "file", "gif", "image", "info", "link", "lock", "log-out", "mail",
-    "map-pin", "mic", "palette", "panel-left", "pencil", "phone", "pin",
+    "map-pin", "mic", "palette", "panel-left", "pause", "pencil", "phone", "pin",
     "minus", "play", "plus", "plus-circle", "reply", "requests", "search", "send", "settings", "smile",
-    "square-pen", "sticker", "trash", "triangle-alert", "user-plus", "users", "video", "x",
+    "square-pen", "sticker", "trash", "triangle-alert", "user-plus", "users", "video", "volume", "volume-off", "x",
 ];
 
 impl AssetSource for Icons {

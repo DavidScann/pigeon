@@ -6,7 +6,7 @@ name = "pigeon-desktop"
 version = "0.2.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
-rust-version = "1.89"
+rust-version = "1.92"
 description = "Pigeon for the desktop: the same core behind a GPUI window"
 
 [[bin]]
@@ -33,9 +33,13 @@ unicode-segmentation = "1.12"
 wry = "0.58"
 zeroize = "=1.9.2"
 
-# The system's setting for less motion, in the version that GPUI's own keyring brings. The rest puts photos on Wayland's clipboard.
+# The system's setting for less motion, in the version that GPUI's own keyring brings. GStreamer plays the videos; the
+# login window's WebKitGTK needs it anyway. The rest puts photos on Wayland's
+# clipboard.
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "settings"] }
+gstreamer = "0.25"
+gstreamer-app = "0.25"
 raw-window-handle = "0.6"
 wayland-client = { version = "0.31", features = ["system"] }
 

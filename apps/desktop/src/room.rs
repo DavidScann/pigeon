@@ -568,12 +568,12 @@ impl Room {
         self.core.update(cx, |core, cx| core.change(&message.thread, json!({ "pin": { "message": message.id, "pin": pin } }), if pin { "Pinned" } else { "Unpinned" }, cx).detach());
     }
 
-    /// Photos large in the window; films and sounds with the system's player; other files to be saved.
+    /// Photos and videos in the window; sounds with the system's player; other files to be saved.
     pub fn open(&mut self, message: &Message, token: i64, window: &mut Window, cx: &mut Context<Self>) {
         match message.kind {
             Kind::Sticker => {}
-            Kind::Image | Kind::Gif => {
-                let all: Vec<Message> = self.rows.iter().rev().filter(|row| matches!(row.kind, Kind::Image | Kind::Gif) && !row.unsent).cloned().collect();
+            Kind::Image | Kind::Gif | Kind::Video => {
+                let all: Vec<Message> = self.rows.iter().rev().filter(|row| matches!(row.kind, Kind::Image | Kind::Gif | Kind::Video) && !row.unsent).cloned().collect();
                 Viewer::open(&self.core, all, message, token, window, cx);
             }
             Kind::Document => self.save(message, token, cx),

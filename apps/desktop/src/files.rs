@@ -47,6 +47,8 @@ fn head(file: &Path) -> Vec<u8> {
 
 pub fn is_picture(file: &Path) -> bool { known(&head(file)).is_some_and(|known| known.1.starts_with("image/")) }
 
+pub fn is_film(file: &Path) -> bool { known(&head(file)).is_some_and(|known| known.1.starts_with("video/")) }
+
 /// A picture, a sound or a film. Anything else is saved, never opened.
 pub fn plays(file: &Path) -> bool { known(&head(file)).is_some_and(|(_, mime)| ["image/", "audio/", "video/"].iter().any(|kind| mime.starts_with(kind))) }
 

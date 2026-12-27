@@ -1,6 +1,6 @@
-//! The photos of a chat, one at a time. A photo has room around it until it is clicked.
+//! The photos and videos of a chat, one at a time. A photo has room around it until it is clicked.
 
-use crate::{core::Core, data::Message, files::{self, Still}, motion::firm, over::{self, item}, parts::{dots, round}, room::{copy, save}};
+use crate::{core::Core, data::{Kind, Message}, files::{self, Still}, film::Film, motion::firm, over::{self, item}, parts::{dots, round, wide}, room::{copy, save}};
 use crate::reach::Reach;
 use crate::scale::px;
 use gpui::{
@@ -53,6 +53,7 @@ pub struct Viewer {
     at: usize,
     asked: HashSet<usize>,
     photos: HashMap<usize, Option<Still>>,
+    film: Option<(Entity<Film>, PathBuf, Subscription)>,
     lie: Lie,
     /// Where the photo comes from, and how often it was moved this way.
     from: (Lie, usize),
@@ -74,7 +75,7 @@ impl Viewer {
         let viewer = cx.new(|cx| {
             // Its file may be on the way already, asked for by something else. Then it is asked for once that is done.
             let changes = cx.observe(core, |viewer: &mut Self, _, cx| { viewer.load(cx); cx.notify(); });
-            let mut viewer = Self { core: core.clone(), all, at, asked: HashSet::new(), photos: HashMap::new(), lie: Lie::USUAL, from: (Lie::USUAL, 0), held: None, focus: focus.clone(), _core: changes };
+            let mut viewer = Self { core: core.clone(), all, at, asked: HashSet::new(), photos: HashMap::new(), film: None, lie: Lie::USUAL, from: (Lie::USUAL, 0), held: None, focus: focus.clone(), _core: changes };
             viewer.load(cx);
             viewer
         });
@@ -99,6 +100,14 @@ impl Viewer {
     }
 
     fn take(&mut self, at: usize, file: PathBuf, cx: &mut Context<Self>) {
+        if self.all[at].0.kind == Kind::Video {
+            // One turned past before it came is asked for again on the way back.
+            if at != self.at { self.asked.remove(&at); return; }
+            let film = Film::open(&file, cx);
+            let changes = cx.observe(&film, |_, _, cx| cx.notify());
+            self.film = Some((film, file, changes));
+            return cx.notify();
+        }
         let whole = cx.background_executor().spawn(async move { files::whole(&file) });
         cx.spawn(async move |this, cx| {
             let whole = whole.await;
@@ -109,6 +118,7 @@ impl Viewer {
     fn turn(&mut self, forward: bool, cx: &mut Context<Self>) {
         let next = if forward { (self.at + 1).min(self.all.len() - 1) } else { self.at.saturating_sub(1) };
         if next == self.at { return; }
+        if self.film.take().is_some() { self.asked.remove(&self.at); }
         (self.at, self.lie, self.from.0, self.held) = (next, Lie::USUAL, Lie::USUAL, None);
         self.load(cx);
         cx.notify();
@@ -121,14 +131,14 @@ impl Viewer {
         self.core.read(cx).media.of(&message.id).and_then(|shown| shown.stills.get(token).cloned()).map(|still| (still, false))
     }
 
-    /// The room for a photo that was not clicked, clear of the buttons.
-    fn room(window: &Window) -> Size<Pixels> {
+    /// The room for a picture that was not clicked, clear of the buttons.
+    fn room(window: &Window, below: f32) -> Size<Pixels> {
         let all = window.viewport_size();
-        size((all.width * PART).min(all.width - px(136.)).max(px(120.)), (all.height * PART).min(all.height - px(128.)).max(px(120.)))
+        size((all.width * PART).min(all.width - px(136.)).max(px(120.)), (all.height * PART).min(all.height - px(128. + below)).max(px(120.)))
     }
 
     fn sized(&self, window: &Window, cx: &gpui::App) -> Option<Size<Pixels>> {
-        self.picture(cx).map(|(still, _)| usual(still.width as f32, still.height as f32, Self::room(window), 1.))
+        self.picture(cx).map(|(still, _)| usual(still.width as f32, still.height as f32, Self::room(window, 0.), 1.))
     }
 
     fn lay(&mut self, lie: Lie, glide: bool, window: &Window, cx: &mut Context<Self>) {
@@ -162,8 +172,10 @@ impl Viewer {
     fn menu(&self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((message, token)) = self.all.get(self.at).cloned() else { return };
         let mut items = Vec::new();
-        let (core, copied) = (self.core.clone(), message.clone());
-        items.push(item("copy", "Copy", move |window, cx| copy(&core, &copied, token, window, cx)));
+        if message.kind != Kind::Video {
+            let (core, message) = (self.core.clone(), message.clone());
+            items.push(item("copy", "Copy", move |window, cx| copy(&core, &message, token, window, cx)));
+        }
         let core = self.core.clone();
         items.push(item("download", "Save", move |_, cx| save(&core, &message, token, cx)));
         over::menu(items, at, Anchor::TopLeft, window, cx);
@@ -191,6 +203,39 @@ impl Viewer {
                 this.w(width).h(height).left((all.width - width) / 2. + now.off.x).top((all.height - height) / 2. + now.off.y)
             }).into_any_element())
     }
+
+    fn video(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let white = gpui::white();
+        let room = Self::room(window, 32.);
+        let film = self.film.as_ref();
+        let shown = film.and_then(|film| film.0.read(cx).picture());
+        // A film that has no picture yet shows its still, and one of only sound a dark ground.
+        let still = self.picture(cx).map(|found| found.0);
+        let (width, height) = shown.as_ref().map(|shown| { let size = shown.size(0); (size.width.0 as f32, size.height.0 as f32) }).or(still.as_ref().map(|still| (still.width as f32, still.height as f32))).unwrap_or((640., 360.));
+        let frame = usual(width, height, room, 2.);
+        let (playing, broken) = film.map_or((true, false), |film| { let film = film.0.read(cx); (film.playing, film.broken) });
+        let loading = film.is_none().then(|| self.fetching(cx));
+        Some(div().flex().flex_col().items_center().gap(px(12.))
+            .child(div().id("film").relative().w(frame.width).h(frame.height).rounded(px(8.)).overflow_hidden().bg(gpui::black()).cursor_pointer().flex().items_center().justify_center().text_color(white)
+                .on_click(cx.listener(|this, _, _, cx| { cx.stop_propagation(); if let Some((film, ..)) = &this.film { film.update(cx, |film, cx| film.toggle(cx)); } }))
+                .map(|this| match (shown, still) {
+                    (Some(shown), _) => this.child(img(shown).size_full().object_fit(ObjectFit::Fill)),
+                    (None, Some(still)) => this.child(img(still.file).size_full().object_fit(ObjectFit::Contain)),
+                    (None, None) => this,
+                })
+                .when_some(loading, |this, part| this.child(div().absolute().px(px(14.)).py(px(8.)).rounded_full().bg(gpui::rgba(0x00000099)).map(|this| match part {
+                    Some(part) if part > 0. => this.text_size(px(14.)).child(format!("{:.0}%", part * 100.)),
+                    _ => this.child(dots("film", white, 7.)),
+                })))
+                .when(!playing && !broken, |this| this.child(div().absolute().size(px(64.)).rounded_full().bg(gpui::rgba(0x00000099)).flex().items_center().justify_center().child(crate::icons::icon("play", px(32.), white))))
+                .when_some(film.filter(|_| broken), |this, film| {
+                    let file = film.1.clone();
+                    this.child(div().absolute().top_0().left_0().size_full().bg(gpui::rgba(0x000000b0)).flex().flex_col().items_center().justify_center().gap(px(12.)).child("Can’t play this video here")
+                        .child(wide("film-outside", "Open in another app", white.opacity(0.2), white).on_click(move |_, _, cx| { cx.stop_propagation(); cx.open_with_system(&file); })))
+                }))
+            .child(div().id("film-keys").w(frame.width.max(px(320.)).min(window.viewport_size().width - px(48.))).h(px(48.)).on_click(|_, _, cx| cx.stop_propagation())
+                .when_some(film.filter(|_| !broken), |this, film| this.child(film.0.clone()))).into_any_element())
+    }
 }
 
 impl Render for Viewer {
@@ -198,15 +243,17 @@ impl Render for Viewer {
         let all = window.viewport_size();
         let white = gpui::white();
         let ground = Some(gpui::rgba(0x00000099));
-        let shown = self.photo(window, cx);
-        let waits = !self.photos.contains_key(&self.at);
+        let film = self.all.get(self.at).is_some_and(|one| one.0.kind == Kind::Video);
+        let shown = if film { self.video(window, cx) } else { self.photo(window, cx) };
+        let waits = !film && !self.photos.contains_key(&self.at);
         div().track_focus(&self.focus).relative().w(all.width - px(32.)).h(all.height - px(32.)).flex().items_center().justify_center()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let film = this.film.as_ref().map(|film| film.0.clone());
                 match event.keystroke.key.as_str() {
                     "left" => this.turn(false, cx), "right" => this.turn(true, cx), "escape" => { over::close(window, cx); }
                     // On a button the space bar presses that button.
-                    "space" if this.focus.is_focused(window) => this.click(None, window, cx),
-                    "+" | "=" => this.zoom(this.lie.times * 1.5, None, true, window, cx), "-" => this.zoom(this.lie.times / 1.5, None, true, window, cx),
+                    "space" if this.focus.is_focused(window) => if let Some(film) = film { film.update(cx, |film, cx| film.toggle(cx)); } else { this.click(None, window, cx); },
+                    "+" | "=" if film.is_none() => this.zoom(this.lie.times * 1.5, None, true, window, cx), "-" if film.is_none() => this.zoom(this.lie.times / 1.5, None, true, window, cx),
                     _ => return,
                 }
                 cx.stop_propagation();
