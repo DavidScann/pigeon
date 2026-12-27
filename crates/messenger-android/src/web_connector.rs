@@ -296,11 +296,12 @@ impl Pictures {
 
     /// Stable cache generation across reconnects. No URL leaves the native
     /// layer. A zero stamp means that this conversation or person has no picture.
+    /// Links are signed anew all the time, so only what names the photo counts.
     #[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
     fn version(&self, key: &str) -> i64 {
         use sha2::{Digest, Sha256};
         let Some(url) = self.named(key) else { return 0 };
-        let hash = Sha256::digest(url.as_bytes());
+        let hash = Sha256::digest(photo_of(url).as_bytes());
         (i64::from_be_bytes(hash[..8].try_into().unwrap()) & i64::MAX).max(1)
     }
 
@@ -317,6 +318,17 @@ impl Pictures {
     fn take_pending(&mut self) -> (Vec<PictureUpdate>,Vec<String>) {
         (std::mem::take(&mut self.learned).into_values().collect(),std::mem::take(&mut self.forgotten))
     }
+}
+
+/// The part of a picture link that stays while the photo does: its file, and the size and crop asked for.
+/// A link that names no file counts whole.
+#[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
+fn photo_of(url: &str) -> std::borrow::Cow<'_, str> {
+    let (link, query) = url.split_once('?').unwrap_or((url, ""));
+    let path = link.split_once("://").and_then(|(_, rest)| rest.split_once('/')).map_or("", |(_, path)| path);
+    if !path.rsplit('/').next().is_some_and(|file| file.contains('.')) { return url.into(); }
+    let cut = query.split('&').find(|part| part.starts_with("stp=")).unwrap_or("");
+    format!("{path}?{cut}").into()
 }
 
 /// Best effort: a failed picture write never ends the sync.
@@ -3061,6 +3073,21 @@ mod tests {
         // A link the CDN refused is gone for the person too.
         pictures.expire(&link("morgan"));
         assert_eq!(pictures.named("c:9").cloned(), Some(link("plain chat with morgan")));
+    }
+
+    #[test]
+    fn a_picture_keeps_its_version_when_its_link_is_signed_anew() {
+        let version = |url: &str| {
+            let mut pictures = Pictures::default();
+            pictures.threads.insert(5, url.into());
+            pictures.version("5")
+        };
+        let first = version("https://scontent-a.xx.fbcdn.net/v/t1/1_2_n.jpg?stp=c0_s100&_nc_gid=a&oh=1&oe=2");
+        assert_eq!(first, version("https://scontent-b.xx.fbcdn.net/v/t1/1_2_n.jpg?stp=c0_s100&_nc_gid=b&oh=3&oe=4"));
+        assert_ne!(first, version("https://scontent-a.xx.fbcdn.net/v/t1/1_3_n.jpg?stp=c0_s100&_nc_gid=a&oh=1&oe=2"));
+        assert_ne!(first, version("https://scontent-a.xx.fbcdn.net/v/t1/1_2_n.jpg?stp=c0_s200&_nc_gid=a&oh=1&oe=2"));
+        // Nothing but the query tells these apart.
+        assert_ne!(version("https://scontent-a.xx.fbcdn.net/picture?id=1"), version("https://scontent-a.xx.fbcdn.net/picture?id=2"));
     }
 
     #[test]
