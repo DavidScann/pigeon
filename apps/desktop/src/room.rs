@@ -23,7 +23,7 @@ use std::{collections::HashMap, path::PathBuf, rc::Rc, time::{Duration, Instant}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub message: Message,
-    /// Oldest first; empty for a single message.
+    /// In the order they were picked; empty for a single message.
     pub photos: Vec<Message>,
     pub time: Option<String>,
     /// Whether it starts or ends what one person wrote in one go.
@@ -64,6 +64,22 @@ fn tiled(message: &Message) -> bool {
     matches!(message.kind, Kind::Image | Kind::Video) && message.body.is_empty() && message.reply.is_none() && !message.unsent && !message.event && message.reactions.is_none()
 }
 
+/// Photos saved before their set was kept say nothing of it. Messenger stamps those of one set all but alike.
+const ALIKE_MS: i64 = 100;
+
+/// Whether both were sent together, so that Messenger shows them together too.
+fn together(one: &Message, next: &Message) -> bool {
+    tiled(one) && tiled(next) && one.sender == next.sender && match (&one.set, &next.set) { (None, None) => (next.at - one.at).abs() < ALIKE_MS, (Some(one), Some(next)) => one.0 == next.0, _ => false }
+}
+
+/// Makes the photos and videos among these files one set. The one that carries an answer stands alone.
+fn join(files: &mut [Value], answers: bool) {
+    let seen: Vec<usize> = (usize::from(answers)..files.len()).filter(|at| { let mime = files[*at].text("mime"); mime == "video/mp4" || matches!(mime, "image/jpeg" | "image/png" | "image/webp") }).collect();
+    if seen.len() < 2 { return; }
+    let id = format!("{:032X}", rand::random::<u128>());
+    for (index, at) in seen.iter().enumerate() { files[*at]["set"] = json!({ "id": id, "size": seen.len(), "index": index }); }
+}
+
 /// The rows of a chat, oldest first, from its messages, newest first.
 pub fn lines(rows: &[Message], group: bool, now: i64) -> Vec<Line> {
     let old: Vec<&Message> = rows.iter().rev().collect();
@@ -71,11 +87,13 @@ pub fn lines(rows: &[Message], group: bool, now: i64) -> Vec<Line> {
     let mut at = 0;
     while at < old.len() {
         let mut end = at + 1;
-        if tiled(old[at]) { while end < old.len() && tiled(old[end]) && old[end].sender == old[at].sender && old[end].at - old[end - 1].at < 120_000 { end += 1; } }
+        while end < old.len() && together(old[end - 1], old[end]) { end += 1; }
         let run = &old[at..end];
         let message = run[run.len() - 1].clone();
         let time = out.last().is_none_or(|before| run[0].at - before.message.at > HOUR || !when::same_day(run[0].at, before.message.at)).then(|| when::divider(run[0].at, now));
-        let mut line = Line { photos: if run.len() > 1 { run.iter().map(|one| (*one).clone()).collect() } else { Vec::new() }, message, time, first: true, last: true, status: None, seen: false };
+        let mut photos: Vec<Message> = if run.len() > 1 { run.iter().map(|one| (*one).clone()).collect() } else { Vec::new() };
+        photos.sort_by_key(|photo| photo.set.as_ref().map(|set| set.1));
+        let mut line = Line { photos, message, time, first: true, last: true, status: None, seen: false };
         if let Some(before) = out.last_mut() && line.time.is_none() && before.message.sender == line.message.sender && !before.message.event && !line.message.event
             && run[0].at - before.message.at < 600_000 {
             (line.first, before.last) = (false, false);
@@ -458,7 +476,7 @@ impl Room {
         }
         if text.is_empty() && self.picked.is_empty() || !self.can_send() { return; }
         if text.len() > 20_000 { return self.core.update(cx, |core, cx| core.say("This message is too long.", cx)); }
-        for file in std::mem::take(&mut self.picked) { self.send_file(file, cx); }
+        if !self.picked.is_empty() { self.send_files(cx); }
         if !text.is_empty() {
             let mut item = Item::new(&self.spot.id, What::Text, text);
             item.mentions = named(&item.text, &std::mem::take(&mut self.mentions));
@@ -469,19 +487,27 @@ impl Room {
         self.composing(false, cx);
     }
 
-    fn send_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
-        let (outbox, thread, reply) = (self.core.read(cx).outbox(), self.spot.id.clone(), self.quote());
-        let ready = cx.background_executor().spawn(async move { files::outgoing(&file, &outbox) });
+    /// Sends what was picked, in order. The first carries the answer.
+    fn send_files(&mut self, cx: &mut Context<Self>) {
+        let (picked, sealed) = (std::mem::take(&mut self.picked), self.sealed());
+        let (outbox, thread, mut reply) = (self.core.read(cx).outbox(), self.spot.id.clone(), self.quote());
+        let answers = reply.is_some();
+        let ready = cx.background_executor().spawn(async move {
+            let count = picked.len();
+            let mut ready: Vec<Value> = picked.iter().filter_map(|file| files::outgoing(file, &outbox)).collect();
+            if sealed { join(&mut ready, answers); }
+            (count > ready.len(), ready)
+        });
         cx.spawn(async move |this, cx| {
-            let ready = ready.await;
-            let _ = this.update(cx, |room, cx| match ready {
-                Some(file) => {
+            let (missing, ready) = ready.await;
+            let _ = this.update(cx, |room, cx| {
+                for file in ready {
                     let mut item = Item::new(&thread, What::File(file), String::new());
-                    item.reply = reply;
+                    item.reply = reply.take();
                     room.core.update(cx, |core, cx| core.send(item, cx));
                     room.to_end(cx);
                 }
-                None => room.core.update(cx, |core, cx| core.say("Couldn’t read this file.", cx)),
+                if missing { room.core.update(cx, |core, cx| core.say("Couldn’t read this file.", cx)); }
             });
         }).detach();
     }
@@ -879,9 +905,25 @@ mod tests {
     #[test]
     fn photos_sent_together_are_one_row() {
         let photo = |id, sender, at| Message { kind: Kind::Image, body: String::new(), ..message(id, sender, at) };
-        let lines = lines(&[photo("c", "1", 20), photo("b", "1", 10), photo("a", "2", 0)], false, 0);
+        let of = |set: &str, index, photo| Message { set: Some((set.to_owned(), index)), ..photo };
+        let lines = |rows: &[Message]| lines(rows, false, 0);
+        // One soon after the other is a photo of its own, as in Messenger.
+        assert_eq!(lines(&[photo("b", "1", 10), photo("a", "1", 9)]).len(), 2);
+        assert_eq!(lines(&[of("T", 0, photo("b", "1", 9)), of("S", 0, photo("a", "1", 9))]).len(), 2);
+        assert_eq!(lines(&[photo("b", "1", 9), photo("a", "1", 9)]).len(), 1, "from before sets were kept");
+        let lines = lines(&[of("S", 0, photo("b", "1", 10)), of("S", 1, photo("c", "1", 10)), photo("a", "2", 0)]);
         assert_eq!(lines.iter().map(|line| line.ids().map(str::to_owned).collect::<Vec<_>>()).collect::<Vec<_>>(), [vec!["a"], vec!["b", "c"]]);
         assert_eq!(lines[1].status, Some("Sent"));
+    }
+
+    #[test]
+    fn photos_picked_together_say_so() {
+        let file = |mime: &str| json!({ "mime": mime });
+        let sets = |answers, mimes: &[&str]| { let mut files: Vec<_> = mimes.iter().map(|mime| file(mime)).collect(); join(&mut files, answers); files.iter().map(|file| file["set"]["index"].as_i64()).collect::<Vec<_>>() };
+        assert_eq!(sets(false, &["image/jpeg", "application/pdf", "video/mp4"]), [Some(0), None, Some(1)]);
+        assert_eq!(sets(true, &["image/jpeg", "image/png"]), [None, None]);
+        assert_eq!(sets(true, &["image/jpeg", "image/png", "image/webp"]), [None, Some(0), Some(1)]);
+        assert_eq!(sets(false, &["image/png"]), [None]);
     }
 
     #[test]

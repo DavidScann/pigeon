@@ -213,6 +213,8 @@ pub struct Message {
     pub readers: Vec<(String, String)>,
     pub more_readers: i64,
     pub reply: Option<Quote>,
+    /// What the photos sent together with it have in common, and its place among them.
+    pub set: Option<(String, i64)>,
     /// Bytes of the body that name someone.
     pub mentions: Vec<std::ops::Range<usize>>,
     pub card: Option<Card>,
@@ -255,6 +257,7 @@ impl Message {
                 name: r.words("name"),
                 own: r.text("sender") == me,
             }),
+            set: row.row("set").map(|set| (set.text("id").into(), set.number("index"))),
             card: row.row("card").map(|c| Card {
                 title: c.text("title").into(), subtitle: c.text("subtitle").into(), url: c.text("url").into(), host: c.text("host").into(),
                 picture: c.flag("picture"),
