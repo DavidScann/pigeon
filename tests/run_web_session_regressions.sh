@@ -21,6 +21,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/NativeE2eeKey.java" "$web_src/NativeE2eeText.java" "$web_src/NativeWebSession.java" "$web_src/WebSessionStatusActivity.java" \
     "$web_src/NotificationPlanner.java" "$web_src/MessengerSyncService.java" "$web_src/Palette.java" "$web_src/WebChatTools.java" "$web_src/ChatMedia.java" \
     "$web_src/CallPlanner.java" "$web_src/CallHandoff.java" "$web_src/CallOpenActivity.java" "$web_src/NativeCalls.java" \
+    "$web_src/CallPage.java" "$web_src/CallProfile.java" \
     "$web_repo/tests/web-session-host/AttachmentExportTest.java" \
     "$web_src/AttachmentInput.java" "$web_repo/tests/web-session-host/AttachmentInputTest.java" \
     "$web_src/NativeSearch.java" "$web_src/ServerSearch.java" "$web_src/SearchWords.java" "$web_repo/tests/web-session-host/SearchWordsTest.java" "$web_repo/tests/web-session-host/ServerSearchTest.java" \
@@ -89,6 +90,8 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/VideoShare.java" "$web_repo/tests/web-session-host/VideoShareTest.java" \
     "$web_repo/tests/web-session-host/CallPlannerTest.java" \
     "$web_repo/tests/web-session-host/CallHandoffTest.java" \
+    "$web_repo/tests/web-session-host/CallPageTest.java" \
+    "$web_repo/tests/web-session-host/CallProfileTest.java" \
     "$web_repo/tests/web-session-host/NativeChatDraftsTest.java" \
     "$web_repo/tests/web-session-host/WatchedChatsTest.java" \
     "$web_repo/tests/web-session-host/ReminderTest.java" \
@@ -156,6 +159,8 @@ queue QrCodeTest
 queue ComposerRulesTest
 queue LocationShareTest
 queue CallHandoffTest
+queue CallPageTest
+queue CallProfileTest
 queue NativeSendFlowTest
 queue NativeSendSettingTest
 queue PaletteTest
