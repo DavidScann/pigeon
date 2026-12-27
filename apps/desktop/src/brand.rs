@@ -1,8 +1,9 @@
 //! The bird and the name over the chat list, as on the phone. The bird's shapes are read from the phone's own
 //! `PigeonView.java`, so that `tools/brand/pigeon.py` changes both.
 
-use gpui::{Bounds, IntoElement, PathBuilder, Pixels, Rgba, Styled, canvas, point, px, rgb};
-use std::{f32::consts::PI, sync::{Arc, LazyLock}, time::Duration};
+use crate::parts::paint;
+use gpui::{Animation, AnimationExt, Bounds, Context, IntoElement, PathBuilder, Pixels, Render, Rgba, Styled, Window, canvas, div, img, point, prelude::*, px, rgb};
+use std::{f32::consts::PI, sync::{Arc, LazyLock}, time::{Duration, Instant}};
 
 const VIEW: &str = include_str!("../../android-native/src/org/messengpui/nativeapp/PigeonView.java");
 /// The wing's facets are the last ones.
@@ -59,6 +60,35 @@ pub fn name(dark: bool) -> Arc<gpui::Image> {
     static NAMES: LazyLock<[Arc<gpui::Image>; 2]> = LazyLock::new(|| [include_str!("../../../assets/brand/pigeon-name-on-black.svg"), include_str!("../../../assets/brand/pigeon-name-on-white.svg")]
         .map(|drawing| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, drawing.replacen("<svg ", "<svg width=\"182.1\" height=\"73.2\" ", 1).into_bytes()))));
     NAMES[usize::from(!dark)].clone()
+}
+
+/// The bird with the name beside it. It flaps when it is clicked, only for fun.
+pub struct Mark {
+    tall: f32,
+    flapped: Option<(Instant, usize)>,
+}
+
+impl Mark {
+    /// `flies` lets it flap once by itself as it comes up.
+    pub fn new(tall: f32, flies: bool) -> Self { Self { tall, flapped: flies.then(|| (Instant::now(), 0)) } }
+}
+
+impl Render for Mark {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (dark, tall) = (paint(cx).dark, self.tall);
+        let held = div().id("bird").size(px(tall)).flex_none().on_click(cx.listener(|this, _, _, cx| {
+            if this.flapped.is_some_and(|(at, _)| at.elapsed() < FLAP) { return; }
+            this.flapped = Some((Instant::now(), this.flapped.map_or(0, |(_, times)| times + 1)));
+            cx.notify();
+        }));
+        let still = move |this: gpui::Stateful<gpui::Div>, beat| this.child(bird(px(tall), dark, beat));
+        div().id("Pigeon").role(gpui::Role::Heading).aria_label("Pigeon").flex().items_center().gap(px(tall * 0.2))
+            .child(match self.flapped {
+                Some((_, times)) => held.with_animation(("flap", times), Animation::new(FLAP), move |this, at| still(this, beat(at))).into_any_element(),
+                None => still(held, 0.).into_any_element(),
+            })
+            .child(img(name(dark)).w(px(tall * 2.)).h(px(tall * 0.8)))
+    }
 }
 
 #[cfg(test)]

@@ -1,13 +1,12 @@
 //! The window: the rail, the list of chats, the open chat and its panel beside each other.
 
 use crate::{
-    chats::{Chats, Jump, go}, core::{Core, List, News, Stage}, details::Details, icons::{BIRD, icon}, look::palette, over::{self, Front, Over, item}, parts::{Paint, dots, heading, paint, person_face, tip, wide},
+    chats::{Chats, Jump, go}, core::{Core, List, News, Stage}, details::Details, brand::Mark, icons::icon, look::palette, over::{self, Front, Over, item}, parts::{Paint, dots, heading, paint, person_face, tip, wide},
     room::Room, settings::Settings,
 };
 use gpui::{
-    Anchor, AnyElement, ClickEvent, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, Image, ImageFormat, MouseButton, Subscription, Window, WindowAppearance, actions, div, img, prelude::*, px,
+    Anchor, AnyElement, ClickEvent, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Subscription, Window, WindowAppearance, actions, div, prelude::*, px,
 };
-use std::sync::Arc;
 
 actions!(pigeon, [Find, Write, Close, Preferences, Quit]);
 
@@ -18,7 +17,7 @@ pub struct Shell {
     details: Option<Entity<Details>>,
     over: Entity<Over>,
     focus: FocusHandle,
-    bird: Arc<Image>,
+    mark: Entity<Mark>,
     /// A message to go to once its chat is open.
     aim: Option<(String, String)>,
     title: String,
@@ -53,7 +52,7 @@ impl Shell {
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { core, chats, room: None, details: None, over, focus, bird: Arc::new(Image::from_bytes(ImageFormat::Svg, BIRD.to_vec())), aim: None, title: String::new(), _subs: subs }
+        Self { core, chats, room: None, details: None, over, focus, mark: cx.new(|_| Mark::new(88., true)), aim: None, title: String::new(), _subs: subs }
     }
 
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -129,7 +128,7 @@ impl Shell {
         let center = div().size_full().flex().flex_col().items_center().justify_center().gap(px(14.)).text_color(colors.ink);
         if stage == Stage::Opening { return center.child(dots("opening", colors.quiet, 9.)).into_any_element(); }
         let quiet = |words: &'static str| div().max_w(px(430.)).text_center().text_size(px(13.)).text_color(colors.quiet).child(words);
-        center.child(img(self.bird.clone()).size(px(112.)).rounded(px(26.))).child(heading("Pigeon", px(34.)))
+        center.child(self.mark.clone())
             .child(div().text_color(colors.quiet).child("As light as an avian messenger. Get it?"))
             .child(div().pt(px(12.)).map(|this| if stage == Stage::SigningIn {
                 this.flex().flex_col().items_center().gap(px(14.)).child(dots("signing-in", colors.quiet, 8.)).child(quiet("Log in on Facebook’s page, in the window that just opened. Close it to cancel."))

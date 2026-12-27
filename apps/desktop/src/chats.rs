@@ -1,18 +1,18 @@
 //! The list of chats, with the search over it.
 
 use crate::{
-    brand,
+    brand::Mark,
     core::{Core, List, read_list},
     data::{Chat, Message, NOBODY},
     engine::Read, icons::icon, input::{TextBox, Typed}, over::{self, Question, item}, parts::{chat_face, dots, heading, paint, person_face, round}, people::People,
     room::Room, when::{ago, now_ms},
 };
 use gpui::{
-    Anchor, Animation, AnimationExt, AnyElement, App, Context, Entity, EventEmitter, Focusable, FontWeight, Point, Pixels, Subscription, Task, UniformListScrollHandle, Window, div, img, prelude::*, px,
+    Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable, FontWeight, Point, Pixels, Subscription, Task, UniformListScrollHandle, Window, div, prelude::*, px,
     uniform_list,
 };
 use serde_json::json;
-use std::{collections::HashMap, time::{Duration, Instant}};
+use std::{collections::HashMap, time::Duration};
 
 pub struct Chats {
     core: Entity<Core>,
@@ -24,8 +24,7 @@ pub struct Chats {
     looked: bool,
     scroll: UniformListScrollHandle,
     work: Option<Task<()>>,
-    /// When the bird was last clicked. It flaps only for fun.
-    flapped: Option<(Instant, usize)>,
+    brand: Entity<Mark>,
     _subs: [Subscription; 2],
 }
 
@@ -34,22 +33,6 @@ pub struct Jump(pub String, pub String);
 impl EventEmitter<Jump> for Chats {}
 
 impl Chats {
-    fn brand(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let dark = paint(cx).dark;
-        let bird = div().id("bird").size(px(40.)).flex_none().on_click(cx.listener(|this, _, _, cx| {
-            if this.flapped.is_some_and(|(at, _)| at.elapsed() < brand::FLAP) { return; }
-            this.flapped = Some((Instant::now(), this.flapped.map_or(0, |(_, times)| times + 1)));
-            cx.notify();
-        }));
-        let still = move |this: gpui::Stateful<gpui::Div>, beat| this.child(brand::bird(px(40.), dark, beat));
-        div().id("Pigeon").role(gpui::Role::Heading).aria_label("Pigeon").flex().items_center().gap(px(8.)).ml(px(-4.))
-            .child(match self.flapped {
-                Some((_, times)) => bird.with_animation(("flap", times), Animation::new(brand::FLAP), move |this, at| still(this, brand::beat(at))).into_any_element(),
-                None => still(bird, 0.).into_any_element(),
-            })
-            .child(img(brand::name(dark)).w(px(80.)).h(px(32.)))
-    }
-
     pub fn new(core: &Entity<Core>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| TextBox::new("Search Messenger", 1, cx));
         let typed = cx.subscribe_in(&field, window, |this, field, typed, window, cx| match typed {
@@ -60,7 +43,7 @@ impl Chats {
         });
         Self {
             core: core.clone(), field, query: String::new(), found: Vec::new(), said: Vec::new(), names: HashMap::new(), looked: false,
-            scroll: UniformListScrollHandle::new(), work: None, flapped: None, _subs: [typed, cx.observe(core, |_, _, cx| cx.notify())],
+            scroll: UniformListScrollHandle::new(), work: None, brand: cx.new(|_| Mark::new(40., false)), _subs: [typed, cx.observe(core, |_, _, cx| cx.notify())],
         }
     }
 
@@ -217,7 +200,7 @@ impl Render for Chats {
                 chats.iter().map(|chat| this.row(chat, folded, cx)).collect()
             })
         }).track_scroll(&self.scroll).flex_1().px(px(8.));
-        let title = if list == List::Chats { self.brand(cx).into_any_element() } else { heading(list.title(), px(24.)).truncate().into_any_element() };
+        let title = if list == List::Chats { div().ml(px(-4.)).child(self.brand.clone()).into_any_element() } else { heading(list.title(), px(24.)).truncate().into_any_element() };
         let write = |size| round("write", "square-pen", size, colors.ink, Some(colors.button), "New message")
             .on_click(cx.listener(|this, _, window, cx| People::open(&this.core, crate::people::Aim::Chat, "", window, cx)));
         div().size_full().flex().flex_col().text_color(colors.ink).rounded(px(12.)).bg(colors.panel).overflow_hidden()

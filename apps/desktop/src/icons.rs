@@ -1,4 +1,4 @@
-//! The icons and the app's own bird, inside the program. The plain lines are Lucide's (ISC licence, see
+//! The icons, inside the program. The plain lines are Lucide's (ISC licence, see
 //! THIRD-PARTY-NOTICES.txt); the filled ones are drawn here, some on Lucide's outlines.
 
 use gpui::{AssetSource, Pixels, SharedString, Styled, Svg, svg};
@@ -35,6 +35,3 @@ pub fn icon(name: &'static str, size: Pixels, color: impl Into<gpui::Hsla>) -> S
     debug_assert!(ALL.iter().any(|icon| icon.0[6..].strip_suffix(".svg") == Some(name)), "no icon {name}");
     svg().path(SharedString::from(format!("icons/{name}.svg"))).size(size).flex_none().text_color(color)
 }
-
-/// The bird of the brand in its two colors, for the first screen.
-pub const BIRD: &[u8] = include_bytes!("../../../assets/brand/pigeon.svg");
