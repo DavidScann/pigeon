@@ -458,7 +458,7 @@ impl Render for Page {
         let shown = div().id("story-card").relative().w(px(broad)).h(px(tall)).flex_none().rounded(px(16.)).overflow_hidden().bg(gpui::rgb(0x111111)).flex().items_center().justify_center()
             .on_click(|_, _, cx| cx.stop_propagation())
             .map(|this| match file {
-                Some(file) => this.child(div().size_full().child(img(file).size_full().rounded(px(16.)).object_fit(ObjectFit::Contain)).with_animation(gpui::ElementId::Name(format!("shown-{}", card.id).into()), eased(CALM), |this, part| this.opacity(part))),
+                Some(file) => this.child(div().size_full().child(crate::sharp::fitting(file, px(broad), px(tall), |_| {}).size_full().rounded(px(16.)).object_fit(ObjectFit::Contain)).with_animation(gpui::ElementId::Name(format!("shown-{}", card.id).into()), eased(CALM), |this, part| this.opacity(part))),
                 None => this.child(dots("story", white, 9.)),
             })
             .when_some(film, |this, film| this.child(div().absolute().top_0().left_0().size_full().bg(gpui::rgb(0x111111)).child(img(film).size_full().rounded(px(16.)).object_fit(ObjectFit::Contain))))

@@ -5,7 +5,7 @@ use crate::reach::Reach;
 use crate::scale::px;
 use gpui::{
     Animation, AnimationExt, AnyView, App, Div, ElementId, Entity, FontWeight, Global, Hsla, ObjectFit, Pixels, Rgba, SharedString, Stateful, Window,
-    div, img, prelude::*, };
+    div, prelude::*, };
 use std::{path::PathBuf, time::Duration};
 
 /// The colors the window has now.
@@ -37,7 +37,7 @@ pub fn face(file: Option<PathBuf>, name: &str, size: f32) -> Div {
     let ground = GROUNDS[name.bytes().map(usize::from).sum::<usize>() % GROUNDS.len()];
     let round = div().size(px(size)).flex_none().rounded_full().overflow_hidden();
     match file {
-        Some(file) => round.child(img(file).size_full().rounded_full().object_fit(ObjectFit::Cover)),
+        Some(file) => round.child(crate::sharp::filling(file, px(size), px(size)).size_full().rounded_full().object_fit(ObjectFit::Cover)),
         None => round.bg(solid(ground)).flex().items_center().justify_center().text_color(gpui::white()).font_weight(FontWeight::SEMIBOLD)
             .text_size(px(size * 0.38)).line_height(px(size * 0.45)).child(letters),
     }

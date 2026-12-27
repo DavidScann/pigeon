@@ -2,7 +2,7 @@
 //! those already fetched.
 
 use crate::data::Kind;
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, metadata::Orientation};
+use image::{DynamicImage, RgbaImage, ImageDecoder, ImageFormat, ImageReader, metadata::Orientation};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -143,6 +143,16 @@ pub fn whole(file: &Path) -> Option<Still> {
     Some(Still { file: upright, width: picture.width(), height: picture.height() })
 }
 
+/// The picture no larger than this, cut to fill it all or whole. Nothing for one that moves.
+pub fn shrunk(file: &Path, width: u32, height: u32, fills: bool) -> Option<RgbaImage> {
+    let (ending, _) = known(&head(file))?;
+    if ending == "gif" || ending == "webp" && moves(file) { return None; }
+    let picture = decode(file)?.0;
+    let filter = image::imageops::FilterType::Lanczos3;
+    let small = if fills { picture.width() <= width || picture.height() <= height } else { picture.width() <= width && picture.height() <= height };
+    Some(if small { picture } else if fills { picture.resize_to_fill(width, height, filter) } else { picture.resize(width, height, filter) }.into_rgba8())
+}
+
 /// The picture as a PNG, which every app can paste.
 pub fn png(file: &Path) -> Option<Vec<u8>> {
     let mut bytes = std::io::Cursor::new(Vec::new());
@@ -263,6 +273,20 @@ mod tests {
         assert_eq!(still(&small).unwrap(), Still { file: small, width: 30, height: 20 });
         std::fs::write(&file, b"no picture").unwrap();
         assert_eq!((still(&file), outgoing(&file, &folder.0).unwrap()["mime"].as_str()), (None, Some("application/octet-stream")));
+    }
+
+    #[test]
+    fn a_small_copy_counts_every_pixel() {
+        let folder = Folder::new("small-copy");
+        let file = folder.0.join("lines.png");
+        // Fine lines are gray from afar, never black or white.
+        RgbaImage::from_fn(100, 100, |x, _| image::Rgba([if x % 2 == 0 { 0 } else { 255 }, 0, 0, 255])).save(&file).unwrap();
+        let small = shrunk(&file, 28, 28, true).unwrap();
+        assert_eq!(small.dimensions(), (28, 28));
+        assert!(small.pixels().all(|pixel| (90..165).contains(&pixel.0[0])));
+        assert_eq!(shrunk(&file, 50, 20, true).unwrap().dimensions(), (50, 20));
+        assert_eq!(shrunk(&file, 50, 20, false).unwrap().dimensions(), (20, 20));
+        assert_eq!(shrunk(&file, 300, 300, true).unwrap().dimensions(), (100, 100), "never larger");
     }
 
     #[test]

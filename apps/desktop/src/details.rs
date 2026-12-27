@@ -359,7 +359,7 @@ impl Details {
                 let (still, token) = { let core = self.core.read(cx); let shown = core.media.of(&message.id); (shown.and_then(|shown| shown.stills.values().next().cloned()), shown.and_then(|shown| shown.parts.first()).map_or(0, |part| part.0)) };
                 let (one, video) = (message.clone(), message.kind == crate::data::Kind::Video);
                 div().id(gpui::ElementId::Name(format!("tile-{}", message.id).into())).relative().size(px(96.)).rounded(px(6.)).overflow_hidden().bg(colors.field).cursor_pointer().hover(|s| s.opacity(0.85)).reach_picture(message.kind.words(), colors.ink)
-                    .when_some(still, |this, still| this.child(img(still.file).size_full().rounded(px(6.)).object_fit(ObjectFit::Cover)))
+                    .when_some(still, |this, still| this.child(crate::sharp::filling(still.file, px(96.), px(96.)).size_full().rounded(px(6.)).object_fit(ObjectFit::Cover)))
                     .when(video, |this| this.child(div().absolute().left(px(6.)).bottom(px(6.)).child(icon("play", px(18.), gpui::white()))))
                     .on_click(cx.listener(move |this, _, window, cx| this.room.update(cx, |room, cx| room.open(&one, token, window, cx))))
             })),

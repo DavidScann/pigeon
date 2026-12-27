@@ -710,7 +710,7 @@ impl Room {
             .when(!self.picked.is_empty(), |this| this.child(div().id("picked").flex().gap(px(8.)).px(px(16.)).pt(px(12.)).overflow_x_scroll().children(self.picked.iter().enumerate().map(|(at, file)| {
                 let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
                 let picture = files::is_picture(file);
-                div().relative().flex_none().h(px(56.)).rounded(px(10.)).bg(box_ground).map(|this| if picture { this.w(px(56.)).child(img(file.clone()).size_full().rounded(px(10.)).object_fit(ObjectFit::Cover)) } else {
+                div().relative().flex_none().h(px(56.)).rounded(px(10.)).bg(box_ground).map(|this| if picture { this.w(px(56.)).child(crate::sharp::filling(file.clone(), px(56.), px(56.)).size_full().rounded(px(10.)).object_fit(ObjectFit::Cover)) } else {
                     this.max_w(px(200.)).px(px(12.)).flex().items_center().gap(px(8.)).child(icon("file", px(20.), ink)).child(div().truncate().text_size(px(13.)).child(name)) })
                     .child(div().absolute().top(px(-4.)).right(px(-4.)).child(round(("unpick", at), "x", 20., colors.ink, Some(colors.button), "Remove").on_click(cx.listener(move |room, _, _, cx| { if at < room.picked.len() { room.picked.remove(at); } cx.notify(); }))))
             }))))

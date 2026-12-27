@@ -10,6 +10,7 @@ use crate::{
 };
 use crate::reach::Reach;
 use crate::scale::px;
+use crate::sharp;
 use gpui::{
     Anchor, AnyElement, BorderStyle, ClickEvent, Context, Corners, Div, FontWeight, HighlightStyle, InteractiveText, MouseButton, MouseDownEvent, ObjectFit, Pixels, SharedString,
     StyledText, UnderlineStyle, Window, canvas, div, img, linear_color_stop, linear_gradient, prelude::*, quad,
@@ -114,7 +115,7 @@ fn picture(room: &Room, message: &Message, token: i64, name: &str, square: Optio
         // Of several in one row, the one under the pointer.
         .on_mouse_down(MouseButton::Right, cx.listener(move |room, event: &MouseDownEvent, window, cx| { cx.stop_propagation(); room.message_menu(&held, Some(token), event.position, window, cx); }))
         .map(|this| match still {
-            Some(still) => this.child(img(still.file).size_full().rounded(corner).object_fit(if sticker { ObjectFit::Contain } else { ObjectFit::Cover })),
+            Some(still) => this.child(if sticker { sharp::fitting(still.file, px(size.0), px(size.1), |_| {}).object_fit(ObjectFit::Contain) } else { sharp::filling(still.file, px(size.0), px(size.1)).object_fit(ObjectFit::Cover) }.size_full().rounded(corner)),
             None => this.bg(colors.field).flex().items_center().justify_center().text_color(colors.quiet).text_size(px(13.))
                 .map(|this| if settled { this.child(if name.is_empty() { message.kind.words().to_owned() } else { name.to_owned() }) } else { this.child(dots("picture", colors.quiet, 6.)) }),
         })
@@ -163,7 +164,7 @@ fn card(room: &Room, message: &Message, wide: f32, cx: &mut Context<Room>) -> Op
     Some(div().id(gpui::ElementId::Name(format!("card-{id}").into())).w(px(wide)).rounded(px(ROUND)).overflow_hidden().bg(colors.incoming).text_color(colors.ink).cursor_pointer()
         .when(url.starts_with("https://") || url.starts_with("http://"), |this| this.reach(gpui::Role::Link, card.title.clone(), colors.ink).on_click(move |_, _, cx| cx.open_url(&url)))
         .when_some(file, |this, file| this.child(div().w_full().h(px(tall)).flex_none().overflow_hidden()
-            .child(img(file).size_full().rounded_t(px(ROUND)).object_fit(ObjectFit::Cover))))
+            .child(sharp::filling(file, px(wide), px(tall)).size_full().rounded_t(px(ROUND)).object_fit(ObjectFit::Cover))))
         .child(div().px(px(12.)).py(px(10.)).flex().flex_col().gap(px(2.))
             .when(!card.title.is_empty(), |this| this.child(div().font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(card.title)))
             .when(!card.subtitle.is_empty(), |this| this.child(div().text_size(px(13.)).text_color(colors.quiet).line_clamp(2).child(card.subtitle)))
@@ -363,7 +364,7 @@ fn waiting(room: &Room, item: &Item, cx: &mut Context<Room>) -> AnyElement {
         What::File(file) if file.text("mime").starts_with("image/") => {
             let still = Still { file: file.text("path").into(), width: file.number("width").max(1) as u32, height: file.number("height").max(1) as u32 };
             let size = if file.number("width") > 0 { fit(&still, 340., 400.) } else { (240., 180.) };
-            div().relative().w(px(size.0)).h(px(size.1)).rounded(px(ROUND)).overflow_hidden().child(img(still.file).size_full().rounded(px(ROUND)).object_fit(ObjectFit::Cover))
+            div().relative().w(px(size.0)).h(px(size.1)).rounded(px(ROUND)).overflow_hidden().child(sharp::filling(still.file, px(size.0), px(size.1)).size_full().rounded(px(ROUND)).object_fit(ObjectFit::Cover))
                 .when_some(item.part.filter(|part| *part < 1.), |this, part| this.child(veil("image", Some(part)))).into_any_element()
         }
         What::File(file) => bubble(room, true, true, true, cx).child(div().relative().px(px(12.)).py(px(10.)).flex().items_center().gap(px(10.)).child(icon(if item.kind() == Kind::Video { "video" } else { "file" }, px(20.), solid(room.look.own.ink)))

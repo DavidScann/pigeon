@@ -37,6 +37,7 @@ mod row;
 mod scale;
 mod settings;
 mod shelf;
+mod sharp;
 mod shell;
 mod stories;
 mod story;

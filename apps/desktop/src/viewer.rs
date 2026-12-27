@@ -1,12 +1,12 @@
 //! The photos and videos of a chat, one at a time. A photo has room around it until it is clicked.
 
-use crate::{core::Core, data::{Kind, Message}, files::{self, Still}, film::Film, motion::firm, over::{self, item}, parts::{dots, round, wide}, room::{copy, save}};
+use crate::{core::Core, data::{Kind, Message}, files::{self, Still}, film::Film, motion::firm, over::{self, item}, parts::{dots, round, wide}, room::{copy, save}, sharp::{Shrunk, fitting}};
 use crate::reach::Reach;
 use crate::scale::px;
 use gpui::{
     Anchor, AnimationExt, AnyElement, ClickEvent, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PinchEvent, Pixels, Point, ScrollEvent,
     Size, Subscription, Window, canvas, div, img, point, prelude::*, size, };
-use std::{collections::{HashMap, HashSet}, path::PathBuf};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, path::PathBuf, rc::Rc};
 
 /// How much of the window a picture takes at most, until it is clicked.
 const PART: f32 = 0.8;
@@ -59,6 +59,8 @@ pub struct Viewer {
     from: (Lie, usize),
     /// Where the button went down, how the photo lay then, and whether it has moved since.
     held: Option<(Point<Pixels>, Lie, bool)>,
+    /// Copies of the size shown, let go of with the page.
+    copies: Rc<RefCell<HashSet<Shrunk>>>,
     focus: FocusHandle,
     _core: Subscription,
 }
@@ -75,7 +77,8 @@ impl Viewer {
         let viewer = cx.new(|cx| {
             // Its file may be on the way already, asked for by something else. Then it is asked for once that is done.
             let changes = cx.observe(core, |viewer: &mut Self, _, cx| { viewer.load(cx); cx.notify(); });
-            let mut viewer = Self { core: core.clone(), all, at, asked: HashSet::new(), photos: HashMap::new(), film: None, lie: Lie::USUAL, from: (Lie::USUAL, 0), held: None, focus: focus.clone(), _core: changes };
+            cx.on_release(|viewer: &mut Self, cx| for copy in viewer.copies.take() { copy.forget(cx); }).detach();
+            let mut viewer = Self { copies: Rc::default(), core: core.clone(), all, at, asked: HashSet::new(), photos: HashMap::new(), film: None, lie: Lie::USUAL, from: (Lie::USUAL, 0), held: None, focus: focus.clone(), _core: changes };
             viewer.load(cx);
             viewer
         });
@@ -194,9 +197,10 @@ impl Viewer {
                 if this.held.take().is_some_and(|held| held.2) { return cx.notify(); }
                 this.click(event.mouse_position(), window, cx);
             }))
-            // The small one is there until the whole one is read.
+            // The small one is there until the copy is made, and the copy until all of it is needed.
             .when_some(small, |this, small| this.child(img(small.file).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Fill)))
-            .child(img(still.file).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Fill))
+            .child(fitting(still.file.clone(), usual.width, usual.height, { let copies = self.copies.clone(); move |copy| { copies.borrow_mut().insert(copy); } }).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Fill))
+            .when(into, |this| this.child(img(still.file).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Fill)))
             .with_spring("zoom", firm(count as f32), move |this, part| {
                 let now = from.between(lie, (part - count as f32 + 1.).clamp(0., 1.));
                 let (width, height) = (usual.width * now.times, usual.height * now.times);
