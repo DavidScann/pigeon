@@ -26,6 +26,7 @@ mod compare_keys;
 mod e2ee_connector;
 #[cfg(any(feature = "app-bridge", test))]
 pub mod app_bridge;
+mod e2ee_call_lines;
 mod e2ee_group_lines;
 mod e2ee_poll_votes;
 

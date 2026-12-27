@@ -2242,6 +2242,19 @@ mod jni_boundary {
             .unwrap_or(false) as jboolean
     }
 
+    /// The call with this token was answered here: it rings no more, and was not missed.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_joinedCallNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, token: JString<'_>,
+    ) {
+        let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let token = env.get_string(&token).ok().and_then(|text| u64::from_str_radix(&String::from(text), 16).ok());
+            if let (Some(token), Some(shared)) = (token, super::session(handle as u64)) {
+                super::lock(&shared.status).e2ee.join_call(token, crate::e2ee_connector::now_ms());
+            }
+        }));
+    }
+
     /// Removes this device from the Messenger account when the encrypted client is registered and
     /// online, then stops it and erases its local state. Blocks, so call it off the main thread.
     /// Result: 0 nothing to remove, 1 removed, 2 not connected, 3 refused, 4 no answer; add 16 when

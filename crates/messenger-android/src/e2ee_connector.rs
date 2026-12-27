@@ -19,6 +19,7 @@ use messenger_core::sqlite::inbox::{ChangeOutcome, ChatTimer, Ephemeral, HeldVot
     MessageTimer, Readable, ReplyLink, StoredContact, StoredPlace, StoredPoll, ThreadPeer};
 use messenger_e2ee::{
     activity::ChatActivity,
+    call_notice::{CallNotice, CallState},
     client::{Client, ClientConfig, ClientError},
     device::{DeviceState, RegistrationStatus},
     diagnostics::Phase as ClientPhase,
@@ -180,6 +181,10 @@ pub(crate) struct E2eeStatus {
     /// The one-to-one conversation the call came from, when it maps to one. Shown in the live
     /// status only while the call rings; never written anywhere.
     call_thread: Option<String>,
+    /// Calls answered in this app, whether or not they connected.
+    joined_calls: VecDeque<u64>,
+    /// The last of those that is over, so that nobody stays in it alone.
+    call_over: Option<u64>,
     /// A short-lived completion can reach the service even if the entire call
     /// fit between two polls. Store no caller identity or name with it.
     last_call: Option<EndedCall>,
@@ -200,7 +205,8 @@ impl E2eeStatus {
     pub(crate) fn new() -> Self {
         Self { phase: E2eePhase::Off, registered: false, error: None, saved: 0, sent: 0, decrypt_failures: 0, reconnects: 0,
             unmapped: 0, edited: 0, unsent: 0, reacted: 0, missing_target: 0, other: 0, error_details: Vec::new(),
-            sends: BTreeMap::new(), call: None, call_caller: None, call_thread: None, last_call: None,
+            sends: BTreeMap::new(), call: None, call_caller: None, call_thread: None,
+            joined_calls: VecDeque::new(), call_over: None, last_call: None,
             closed_calls: VecDeque::new(), other_devices: None }
     }
 
@@ -220,6 +226,7 @@ impl E2eeStatus {
                 if let Some(thread) = &self.call_thread { status["call_thread"] = thread.clone().into(); }
             }
         }
+        if let Some(token) = self.call_over { status["call_over"] = format!("{token:x}").into(); }
         if let Some(ended) = self.last_call {
             status["last_call_token"] = format!("{:x}", ended.token).into();
             status["last_call_answered"] = ended.answered.into();
@@ -248,6 +255,40 @@ impl E2eeStatus {
         self.call_thread = None;
         self.last_call = Some(EndedCall { token, answered, video, at });
         self.remember_ended(token);
+    }
+
+    /// Whether a call can ring at `now` until `until`, in place of the one that rings.
+    fn rings(&mut self, token: u64, start: u64, until: u64, now: u64) -> bool {
+        if start > now.saturating_add(5_000) || until <= now || self.closed_calls.contains(&token) {
+            return false;
+        }
+        if let Some((current, deadline, video)) = self.call {
+            // Retransmissions and older offers cannot replace the current call or extend it.
+            if current == token || until < deadline { return false; }
+            self.finish_call(current, false, video, now);
+        }
+        true
+    }
+
+    fn end_call(&mut self, token: u64, answered: bool, now: u64) {
+        if let Some((current, _, video)) = self.call && current == token {
+            self.finish_call(token, answered, video, now);
+        } else {
+            // Do not ring a late copy of an offer whose terminal signal arrived first.
+            self.remember_ended(token);
+            if let Some(last) = &mut self.last_call && last.token == token { last.answered |= answered; }
+        }
+    }
+
+    /// The call was answered in this app, so it rings no more and was not missed.
+    pub(crate) fn join_call(&mut self, token: u64, now: u64) {
+        // Answered just as the other side gave up.
+        if self.closed_calls.contains(&token) { self.call_over = Some(token); }
+        if !self.joined_calls.contains(&token) {
+            self.joined_calls.push_back(token);
+            if self.joined_calls.len() > 16 { self.joined_calls.pop_front(); }
+        }
+        self.end_call(token, true, now);
     }
 
     /// Attaches a ringing call to the one-to-one conversation with its caller, once. The caller id
@@ -1961,6 +2002,8 @@ pub(crate) struct Incoming {
     groups: Vec<GroupNotice>,
     /// Screenshots whose lines are to be saved.
     captures: Vec<Capture>,
+    /// Calls that are over, whose lines are to be saved.
+    calls: Vec<CallNotice>,
     /// Notices that someone opened a view-once message of ours.
     played: Vec<Played>,
     pub(crate) changes: Vec<InboxChange>,
@@ -1997,17 +2040,24 @@ impl std::fmt::Debug for Incoming {
 
 impl Incoming {
     fn is_empty(&self) -> bool {
-        self.messages.is_empty() && self.changes.is_empty() && self.chat_timers.is_empty() && self.groups.is_empty()
+        self.messages.is_empty() && self.changes.is_empty() && self.chat_timers.is_empty() && self.groups.is_empty() && self.calls.is_empty()
             && self.deletions.is_empty() && self.votes.is_empty() && self.played.is_empty()
     }
 }
+
+/// How long a call rings when nothing says that it ended. Callers were seen to wait 51 seconds.
+const RINGING_MS: u64 = 60_000;
 
 /// Drops the offers of restricted people's calls, so they neither ring nor leave a missed-call
 /// note. The signal does not say whether a call is a group's, so theirs there is quiet as well.
 fn quiet_restricted_calls(store: &InboxStore, account: &str, events: &mut Vec<ClientEvent>) {
     events.retain(|event| {
-        !matches!(event, ClientEvent::Call { offer: true, caller, .. }
-            if *caller != 0 && store.is_restricted(account, &caller.to_string()).unwrap_or(false))
+        let caller = match event {
+            ClientEvent::Call { offer: true, caller, .. } if *caller != 0 => caller.to_string(),
+            ClientEvent::CallNotice(notice) if notice.state == CallState::Started => notice.actor.clone(),
+            _ => return true,
+        };
+        !store.is_restricted(account, &caller).unwrap_or(false)
     });
 }
 
@@ -2019,24 +2069,27 @@ pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, o
             status.expire_call(now_ms);
             let start = timestamp.saturating_mul(1000);
             let until = start.saturating_add(45_000);
-            if offer {
-                if start > now_ms.saturating_add(5_000) || until <= now_ms || status.closed_calls.contains(&token) {
-                    return;
-                }
-                if let Some((current, deadline, old_video)) = status.call {
-                    // Retransmissions and older offers cannot replace the current call or extend it.
-                    if current == token || until < deadline { return; }
-                    status.finish_call(current, false, old_video, now_ms);
-                }
+            if !offer {
+                status.end_call(token, answered, now_ms);
+            } else if status.rings(token, start, until, now_ms) {
                 status.call = Some((token,until,video));
                 status.call_caller = (caller != 0).then_some(caller);
                 status.call_thread = None;
-            } else if let Some((current, _, was_video)) = status.call && current == token {
-                status.finish_call(token, answered, was_video, now_ms);
-            } else {
-                // Do not ring a late copy of an offer whose terminal signal arrived first.
-                status.remember_ended(token);
-                if let Some(last) = &mut status.last_call && last.token == token { last.answered |= answered; }
+            }
+        }
+        ClientEvent::CallNotice(notice) => {
+            status.expire_call(now_ms);
+            let start = notice.timestamp.saturating_mul(1000);
+            let until = start.saturating_add(RINGING_MS);
+            if notice.state != CallState::Started {
+                let joined = status.joined_calls.contains(&notice.token);
+                if joined { status.call_over = Some(notice.token); }
+                status.end_call(notice.token, joined || notice.state == CallState::Ended, now_ms);
+                out.calls.push(*notice);
+            } else if !notice.from_me && status.rings(notice.token, start, until, now_ms) {
+                status.call = Some((notice.token, until, notice.video));
+                status.call_caller = notice.chat.parse().ok().filter(|_| !notice.group);
+                status.call_thread = notice.group.then_some(notice.chat);
             }
         }
         // Only another device of this account may delete anything here: its own message to us,
@@ -2293,6 +2346,13 @@ pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mu
             Err(_) => unlined = true,
         }
     }
+    if !incoming.calls.is_empty() {
+        let _writer = web_connector::inbox_write_lock();
+        match crate::e2ee_call_lines::save(store, account, &incoming.calls) {
+            Ok(changed) => lined |= changed > 0,
+            Err(_) => unlined = true,
+        }
+    }
     // After the changes, so a notice that came with its message finds it.
     for played in &incoming.played {
         let _writer = web_connector::inbox_write_lock();
@@ -2368,7 +2428,7 @@ fn open_inbox(shared: &Shared, inbox: &std::path::Path, account: &str) -> Option
     Some(store)
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
@@ -2784,7 +2844,7 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
             let more = !lock(&shared.e2ee.commands).is_empty();
             let mut events = client.pump(if more { Duration::ZERO } else { POLL });
             // Asked before the status is locked: it may open the inbox.
-            if events.iter().any(|event| matches!(event, ClientEvent::Call { offer: true, .. })) {
+            if events.iter().any(|event| matches!(event, ClientEvent::Call { offer: true, .. } | ClientEvent::CallNotice(_))) {
                 if sink.store.is_none() { sink.store = open_inbox(shared, inbox, account); }
                 if let Some(store) = sink.store.as_ref() { quiet_restricted_calls(store, account, &mut events); }
             }
@@ -3865,6 +3925,55 @@ mod tests {
         let ended = status.to_value();
         assert!(ended.get("call_until_ms").is_none() && ended.get("call_thread").is_none());
         assert_eq!((ended["last_call_token"].as_str(),ended["last_call_answered"].as_bool()),(Some("a"),Some(true)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_call_in_an_encrypted_chat_rings_until_it_is_over_and_leaves_a_line() {
+        let dir = scratch("call-notice");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let mut status = E2eeStatus::new();
+        status.phase = E2eePhase::Online;
+        let mut incoming = Incoming::default();
+        let notice = |token: u64, id: &str, from_me: bool, state, timestamp| ClientEvent::CallNotice(Box::new(CallNotice {
+            token, id: id.into(), chat: PEER.into(), group: false, actor: if from_me { ACCOUNT.to_string() } else { PEER.into() }, from_me,
+            video: false, state, seconds: 33, timestamp }));
+        // Our own call rings nowhere, nor does one that began too long ago.
+        absorb(&mut status, notice(8, "a", true, CallState::Started, 200), 200_000, &mut incoming);
+        absorb(&mut status, notice(8, "b", false, CallState::Started, 100), 200_000, &mut incoming);
+        assert!(status.call.is_none() && incoming.is_empty());
+        absorb(&mut status, notice(9, "c", false, CallState::Started, 200), 200_000, &mut incoming);
+        status.resolve_call_thread(&store, &account);
+        let value = status.to_value();
+        assert_eq!((value["call_thread"].as_str(), value["call_until_ms"].as_u64()),
+            (Some(THREAD), Some(260_000)));
+        // Nobody answered.
+        absorb(&mut status, notice(9, "d", false, CallState::Missed, 233), 233_000, &mut incoming);
+        let value = status.to_value();
+        assert!(value.get("call_until_ms").is_none());
+        assert_eq!((value["last_call_token"].as_str(), value["last_call_answered"].as_bool()), (Some("9"), Some(false)));
+        // One answered here is not missed, though it may not have connected.
+        absorb(&mut status, notice(10, "e", false, CallState::Started, 240), 240_000, &mut incoming);
+        status.join_call(10, 245_000);
+        let value = status.to_value();
+        assert!(value.get("call_until_ms").is_none() && value["last_call_answered"] == true);
+        absorb(&mut status, notice(10, "e", false, CallState::Started, 240), 246_000, &mut incoming);
+        assert!(status.call.is_none(), "an answered call never rings again");
+        assert!(status.to_value().get("call_over").is_none());
+        absorb(&mut status, notice(10, "f", false, CallState::Missed, 273), 273_000, &mut incoming);
+        let value = status.to_value();
+        assert_eq!((value["last_call_answered"].as_bool(), value["call_over"].as_str()), (Some(true), Some("a")));
+        // Answered too late: the other side had just given up.
+        status.join_call(9, 274_000);
+        assert_eq!(status.to_value()["call_over"], "9");
+        let calls = std::mem::take(&mut incoming.calls);
+        assert_eq!(crate::e2ee_call_lines::save(&mut store, &account, &calls).unwrap(), 2);
+        assert_eq!(crate::e2ee_call_lines::save(&mut store, &account, &calls).unwrap(), 0, "once");
+        let page = messenger_core::sqlite::inbox::InboxReader::default().conversation_page(&dir.join("inbox.sqlite"), &account,
+            messenger_core::sqlite::inbox::PageRequest::History(THREAD), None, 10).unwrap();
+        let lines: Vec<(&str, &str)> = page.page.received.messages.iter().filter(|m| m.id.starts_with("call:")).map(|m| (m.id.as_str(), m.body.as_str())).collect();
+        assert_eq!(lines, [("call:f", "Missed audio call"), ("call:d", "Missed audio call")]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
