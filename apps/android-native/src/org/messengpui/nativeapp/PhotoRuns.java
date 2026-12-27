@@ -5,19 +5,14 @@ import java.util.List;
 import java.util.function.Predicate;
 
 /**
- * Which messages of a history share a row: the pictures that were sent together, as in Messenger. Pure: it reads
- * only what the rows carry, and the messages, pages and storage know nothing of it. Positions here count in
+ * Which messages of a history share a row: the pictures that were sent together, as in Messenger. The rule is
+ * Rust's ({@link NativeRows}); the messages, pages and storage know nothing of it. Positions here count in
  * reading order, 0 being the oldest.
  *
  * <p>A set is one row of the list, whose place is named by any message in it. So the reader's place, paging and
  * jumping go on naming a row by a message.
  */
 final class PhotoRuns {
-    /**
-     * Messages saved before their set was kept say nothing of it. Their sender stamped them all but at once,
-     * which two sent one after the other never are.
-     */
-    static final long TOGETHER_MS = 100;
     /** Up to this many lie side by side. More are a pile. */
     static final int SPREAD = 3;
     /** The pictures of a pile that can be seen. */
@@ -45,13 +40,6 @@ final class PhotoRuns {
 
     private PhotoRuns() {}
 
-    /** Whether the next message was sent together with this one. */
-    static boolean joins(NativeInbox.Message earlier, NativeInbox.Message later) {
-        if (!earlier.senderId.equals(later.senderId) || !earlier.threadId.equals(later.threadId)) return false;
-        return earlier.set != null || later.set != null ? earlier.set != null && earlier.set.equals(later.set)
-                : Math.abs(later.timestampMs - earlier.timestampMs) < TOGETHER_MS;
-    }
-
     /**
      * The rows of this history.
      *
@@ -61,25 +49,26 @@ final class PhotoRuns {
      */
     static List<Line> arrange(List<NativeInbox.Message> newestFirst, Predicate<NativeInbox.Message> picture,
             String firstUnread) {
-        List<Line> lines = new ArrayList<>();
-        int count = newestFirst.size();
-        for (int from = 0, end; from < count; from = end) {
-            NativeInbox.Message last = newestFirst.get(count - 1 - from);
-            List<NativeInbox.Message> together = new ArrayList<>(1);
-            together.add(last);
-            end = from + 1;
-            if (picture.test(last)) {
-                for (; end < count; end++) {
-                    NativeInbox.Message next = newestFirst.get(count - 1 - end);
-                    if (next.id.equals(firstUnread) || !joins(last, next) || !picture.test(next)) break;
-                    together.add(last = next);
-                }
-            }
-            // They are stamped alike, so the time does not order them.
-            if (last.set != null) together.sort((a, b) -> Integer.compare(a.setIndex, b.setIndex));
-            String[] ids = new String[together.size()];
-            for (int i = 0; i < ids.length; i++) ids[i] = together.get(i).id;
+        int count = newestFirst.size(), starts = -1;
+        String[] senders = new String[count], sets = new String[count];
+        int[] places = new int[count];
+        long[] times = new long[count];
+        for (int at = 0; at < count; at++) {
+            NativeInbox.Message one = newestFirst.get(count - 1 - at);
+            if (one.id.equals(firstUnread)) starts = at;
+            if (!picture.test(one)) continue;
+            senders[at] = one.threadId + '\t' + one.senderId;
+            sets[at] = one.set;
+            places[at] = one.setIndex;
+            times[at] = one.timestampMs;
+        }
+        List<Line> lines = new ArrayList<>(count);
+        int[] rows = NativeRows.togetherNative(senders, sets, places, times, starts);
+        for (int next = 0, from = 0; next < rows.length; ) {
+            String[] ids = new String[rows[next++]];
+            for (int i = 0; i < ids.length; i++) ids[i] = newestFirst.get(count - 1 - rows[next++]).id;
             lines.add(new Line(ids, from));
+            from += ids.length;
         }
         return lines;
     }

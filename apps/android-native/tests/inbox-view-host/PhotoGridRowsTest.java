@@ -250,7 +250,7 @@ public final class PhotoGridRowsTest {
     private static void withoutASet() {
         NativeInbox.Message a = PhotoGridTest.photo("a", "peer", 1_000_000);
         alone(Arrays.asList(PhotoGridTest.photo("b", "peer", 1_001_014), a), "sent one after the other");
-        alone(Arrays.asList(PhotoGridTest.photo("b", "peer", a.timestampMs + PhotoRuns.TOGETHER_MS), a), "too far apart");
+        alone(Arrays.asList(PhotoGridTest.photo("b", "peer", a.timestampMs + 100), a), "too far apart");
         try (Chat chat = new Chat(PhotoGridTest.page(null, chat(Arrays.asList(
                 PhotoGridTest.photo("b", "peer", 1_000_002), a))))) {
             shape(chat, "stamped at once", "a b");

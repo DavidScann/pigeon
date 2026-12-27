@@ -3,10 +3,10 @@
 
 use jni::{
     JNIEnv,
-    objects::{JClass, JIntArray, JObject, JString, JValue},
+    objects::{JClass, JIntArray, JLongArray, JObject, JObjectArray, JString, JValue},
     sys::{jboolean, jint, jintArray, jobject},
 };
-use messenger_app::look::{self, Theme, Usual, WHITE};
+use messenger_app::{look::{self, Theme, Usual, WHITE}, photos::{Photo, together}};
 use std::{panic::{AssertUnwindSafe, catch_unwind}, ptr};
 
 /// Colors are opaque in Java, and have no such part here.
@@ -97,4 +97,37 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeLook_veilNative(env: 
         let (darkest, lightest) = look::extremes(&colors(&env, &pixels)?, usize::try_from(width).ok()?, usize::try_from(block).ok()?);
         Some((look::veil(ink as u32, darkest, lightest) << 24 | look::veil_of(ink as u32)) as jint)
     }).unwrap_or(0)
+}
+
+/// The strings of an array, each with nothing for null.
+fn strings(env: &mut JNIEnv<'_>, array: &JObjectArray<'_>) -> Option<Vec<Option<String>>> {
+    (0..env.get_array_length(array).ok()?).map(|at| {
+        let one = env.get_object_array_element(array, at).ok()?;
+        if one.is_null() { return Some(None); }
+        // Of a long chat there are many, and Java keeps only so many at once.
+        let one = env.auto_local(JString::from(one));
+        let said = String::from(env.get_string(&one).ok()?);
+        Some(Some(said))
+    }).collect()
+}
+
+/// Which messages share a row. All of them have one place in each array, the oldest first: who sent a photo, or null
+/// for a message that is none, the name of its set or null, its place in that, and its time. `starts` is the message
+/// that begins a row of its own, or -1. Gives of each row how many it has, then those.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeRows_togetherNative(
+    mut env: JNIEnv<'_>, _: JClass<'_>, senders: JObjectArray<'_>, sets: JObjectArray<'_>, places: JIntArray<'_>, times: JLongArray<'_>, starts: jint,
+) -> jintArray {
+    made(|| {
+        let (senders, sets, places) = (strings(&mut env, &senders)?, strings(&mut env, &sets)?, colors(&env, &places)?);
+        let mut at = vec![0; senders.len()];
+        env.get_long_array_region(&times, 0, &mut at).ok()?;
+        if sets.len() != at.len() || places.len() != at.len() { return None; }
+        let photos: Vec<Photo> = (0..at.len()).map(|n| Photo {
+            sender: senders[n].as_deref().unwrap_or_default(), set: sets[n].as_deref().map(|set| (set, i64::from(places[n] as jint))), at: at[n],
+            may: senders[n].is_some(), starts: usize::try_from(starts) == Ok(n),
+        }).collect();
+        let rows: Vec<jint> = together(&photos).into_iter().flat_map(|(_, row)| std::iter::once(row.len()).chain(row)).map(|n| n as jint).collect();
+        Some(ints(&env, &rows)?.into_raw())
+    }).unwrap_or(ptr::null_mut())
 }
