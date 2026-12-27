@@ -1,9 +1,12 @@
 //! Who has a note or a story up, what it is, and in which order the row over the chats shows it. The
 //! order and the pace of asking are those of the phone app's `Stories.java`.
 
-use crate::read::Answer;
+use crate::read::{Answer, Read};
+use serde_json::{Value, json};
 use std::collections::HashSet;
 
+/// People asked about in one request; the server refuses more.
+const TOGETHER: usize = 5;
 /// Most people in the row.
 const MOST: usize = 40;
 /// Longest note, in UTF-16 units.
@@ -91,6 +94,25 @@ pub struct Stories {
     pub answered: HashSet<String>,
 }
 
+/// A piece of the row that came.
+pub enum Heard { People(Vec<Person>), Cards(Vec<String>, Vec<String>), Failed }
+
+/// Everything the row shows, piece by piece. Waits for the network.
+pub fn read_all(ask: impl Fn(Value) -> Answer, tell: impl Fn(Heard)) {
+    let lines = |what: Value| -> Option<Vec<String>> { Some(ask(what).ok()?.rows("lines").iter().filter_map(Value::as_str).map(str::to_owned).collect()) };
+    let own = lines(json!({ "story_own": {} })).and_then(|lines| Person::read(lines.first()?)).map(|own| Person { own: true, ..own });
+    let Some(tray) = lines(json!({ "story_tray": {} })) else { return tell(Heard::Failed) };
+    let mut people: Vec<Person> = own.into_iter().chain(tray.iter().filter_map(|line| Person::read(line))).collect();
+    for person in people.iter_mut().filter(|person| !person.own) {
+        person.thread = ask(json!({ "chat_with": { "person": person.id } })).ok().and_then(|found| found.words("thread"));
+    }
+    let up: Vec<String> = people.iter().filter(|person| person.up).take(MOST).map(|person| person.id.clone()).collect();
+    tell(Heard::People(people));
+    for some in up.chunks(TOGETHER) {
+        if let Some(cards) = lines(json!({ "story_cards": { "people": some } })) { tell(Heard::Cards(some.to_vec(), cards)); }
+    }
+}
+
 impl Stories {
     /// The cards of those asked for. Who is not in the answer has none.
     pub fn fill(&mut self, asked: &[String], lines: &[String]) {
@@ -176,5 +198,23 @@ mod tests {
         assert_eq!(names(&stories, &[("9".into(), "Here".into()), ("4".into(), "Nothing".into())]), ["Me", "Near", "Nothing", "Far", "Here"]);
         stories.answered("a");
         assert_eq!(names(&stories, &[]), ["Me", "Far", "Near"]);
+    }
+
+    #[test]
+    fn the_row_comes_piece_by_piece() {
+        let ask = |what: Value| Ok(match what.as_object().unwrap().keys().next().unwrap().as_str() {
+            "story_own" => json!({ "lines": ["1\tMe\t0\t0"] }),
+            "story_tray" => json!({ "lines": (2..9).map(|id| format!("{id}\tP{id}\t1\t0")).collect::<Vec<_>>() }),
+            "chat_with" => json!({ "thread": "9" }),
+            _ => json!({ "lines": what["story_cards"]["people"] }),
+        });
+        let told = std::cell::RefCell::new(Vec::new());
+        read_all(ask, |heard| told.borrow_mut().push(match heard {
+            Heard::People(people) => { assert!(people[0].own && people[0].thread.is_none() && people[1].thread.as_deref() == Some("9")); people.len() }
+            Heard::Cards(asked, lines) => { assert_eq!(asked, lines); asked.len() }
+            Heard::Failed => 0,
+        }));
+        assert_eq!(*told.borrow(), [8, 5, 2], "no more than five are asked about at once");
+        read_all(|_| Err("no_session".into()), |heard| assert!(matches!(heard, Heard::Failed)));
     }
 }
