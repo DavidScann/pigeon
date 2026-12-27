@@ -443,6 +443,7 @@ final class NativeInboxView {
     private boolean serverPolling;
     private boolean optionSend, confirmingUnsend;
     private String attemptedHead;
+    private static final int NEWS_ROWS = 50;
     private String lastActionNotice = "";
     private Composer composer;
     private State displayed;
@@ -1949,7 +1950,17 @@ final class NativeInboxView {
     private boolean unmarkedHead(List<NativeInbox.Message> rows) {
         int at = NativeInboxRows.head(rows);
         return at >= 0 && (readOnly || rows.get(at).activity.read != NativeInbox.Activity.READ)
-                && !rows.get(at).id.equals(attemptedHead);
+                && !headMark(rows, at).equals(attemptedHead);
+    }
+
+    /** What seeing the newest message marks as read. A new reaction or event line is one more thing to be seen. */
+    private static String headMark(List<NativeInbox.Message> rows, int head) {
+        int news = 0;
+        for (int i = 0; i < Math.min(rows.size(), head + NEWS_ROWS); i++) {
+            NativeInbox.Message row = rows.get(i);
+            news = 31 * news + (row.event() ? row.id.hashCode() : row.reactions == null ? 0 : row.reactions.hashCode());
+        }
+        return head < 0 ? "" : rows.get(head).id + " " + news;
     }
 
     private void markVisibleHead() {
@@ -1959,11 +1970,12 @@ final class NativeInboxView {
         int headIndex = NativeInboxRows.head(displayed.history.rows);
         if (headIndex < 0) return;
         NativeInbox.Message head = displayed.history.rows.get(headIndex);
-        if (head.id.equals(attemptedHead) || !readOnly && head.activity.read == NativeInbox.Activity.READ) return;
+        String mark = headMark(displayed.history.rows, headIndex);
+        if (mark.equals(attemptedHead) || !readOnly && head.activity.read == NativeInbox.Activity.READ) return;
         // The newest received row can be offscreen behind a long pending queue.
         int position = adapter.receivedPosition(headIndex);
         if (!rows.visibleEndOf(position)) return;
-        attemptedHead = head.id;
+        attemptedHead = mark;
         rows.watchHead(null);
         if (readOnly) {
             if (features != null && head.threadId.equals(displayed.selectedThreadId)) features.viewed(head.threadId, head.id);

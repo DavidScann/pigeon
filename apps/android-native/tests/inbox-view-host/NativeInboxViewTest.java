@@ -3189,7 +3189,7 @@ public final class NativeInboxViewTest {
             check(SECOND.threadId.equals(shown[0]), "a view restored into a chat asks again");
             NativeInbox.Message seen = new NativeInbox.Message("own",SECOND.threadId,"local-owner","sample",
                     1,null,null,null,false,-1,null,false,NativeInbox.KIND_TEXT,false,false,null,null,true);
-            h.complete(SECOND.threadId,null,page(HISTORY,SECOND,seen));
+            h.complete(SECOND.threadId,null,page(null,SECOND,seen));
             sender.checks.remove(0).accept(Kind.READ_ONLY);
             check("Typing…".contentEquals(h.row(h.adapter.getCount() - 1, null).getContentDescription()),
                     "typing visible even on a read-only chat, as a bubble at its end");
@@ -3215,6 +3215,18 @@ public final class NativeInboxViewTest {
             h.rows.runPosted();
             check(reads.size()==1 && reads.getFirst().equals(SECOND.threadId+"|"+SECOND.id), "report one visible head only");
             check(looked.size()==1 && looked.getFirst().equals(reads.getFirst()), "seen once starts with the visible head");
+            for (int again = 0; again < 2; again++) {
+                NativeInbox.Message loved = new NativeInbox.Message("own",SECOND.threadId,"local-owner","sample",
+                        1,null,null,null,false,-1,null,false,NativeInbox.KIND_TEXT,false,false,"❤️ 1",null,true);
+                NativeInbox.Changes.publish("/fixture/inbox.sqlite", "local-owner");
+                h.drain();
+                h.complete(SECOND.threadId,null,page(null,SECOND,loved));
+                h.rows.setSelectionFromTop(1,0);
+                h.drain();
+                h.rows.onWindowFocusChanged(true);
+                h.rows.runPosted();
+                check(reads.size()==2, "a reaction to an open chat is read too, once: " + reads);
+            }
             LinearLayout row=h.row(0,null);
             TextView status=seenLine(row);
             check(status.getVisibility()==View.GONE,"seen is not written out before a tap");
