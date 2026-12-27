@@ -4,12 +4,13 @@ use crate::{
     core::Core, look::faded, over::{self, Question}, parts::{heading, paint, person_face, round, switch, wide},
 };
 use crate::reach::{Follow, Reach};
-use gpui::{App, Context, Entity, FontWeight, ScrollHandle, Subscription, Window, div, prelude::*, px};
+use crate::scale::px;
+use gpui::{App, Context, Entity, FontWeight, ScrollHandle, Subscription, Window, div, prelude::*};
 use serde_json::json;
 
-const KEYS: [(&str, &str); 7] = [
+const KEYS: [(&str, &str); 9] = [
     ("Ctrl+K", "Search"), ("Ctrl+N", "New message"), ("Alt+↓  Alt+↑", "Next or previous chat"), ("Ctrl+1 … Ctrl+9", "Go to a chat"),
-    ("↑", "Edit last message"), ("Ctrl+,", "Preferences"), ("Ctrl+Q", "Quit"),
+    ("↑", "Edit last message"), ("Ctrl++  Ctrl+−", "Zoom in or out"), ("Ctrl+0", "Reset zoom"), ("Ctrl+,", "Preferences"), ("Ctrl+Q", "Quit"),
 ];
 
 pub struct Settings { core: Entity<Core>, scroll: ScrollHandle, _seen: Subscription }
@@ -37,6 +38,10 @@ impl Render for Settings {
             .child(div().py(px(8.)).flex().items_center().gap(px(14.)).child(mine).child(heading(me.clone(), px(18.))))
             .child(part("Appearance"))
             .child(row("Dark mode", "").child(shades))
+            .child(row("Zoom", "").child(div().flex().items_center().gap(px(8.))
+                .child(round("smaller", "minus", 32., colors.ink, Some(colors.button), "Zoom out").on_click(cx.listener(|this, _, _, cx| this.core.update(cx, |core, cx| core.zoom(Some(false), cx)))))
+                .child(div().w(px(52.)).text_center().child(format!("{}%", crate::scale::percent())))
+                .child(round("larger", "plus", 32., colors.ink, Some(colors.button), "Zoom in").on_click(cx.listener(|this, _, _, cx| this.core.update(cx, |core, cx| core.zoom(Some(true), cx)))))))
             .child(row("Reduce motion", "Turn off most animations").child(switch("still", "Reduce motion", saved.still, cx).on_click(cx.listener(|this, _, _, cx| {
                 this.keep(|saved| saved.still = !saved.still, cx);
                 let still = this.core.read(cx).keep.saved.still;

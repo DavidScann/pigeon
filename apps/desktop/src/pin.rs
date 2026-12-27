@@ -5,7 +5,8 @@ use crate::{
     core::{Core, Restore}, icons::icon, look::faded, motion::{CALM, Comes, QUICK, eased, firm},
     parts::{dots, heading, paint, wide},
 };
-use gpui::{AnimationExt, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Subscription, Window, div, prelude::*, px};
+use crate::scale::px;
+use gpui::{AnimationExt, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Subscription, Window, div, prelude::*};
 use std::time::Duration;
 use zeroize::Zeroizing;
 

@@ -9,9 +9,10 @@ use crate::{
     pick::Reactions, room::{Entry, Line, Room, way_words}, when,
 };
 use crate::reach::Reach;
+use crate::scale::px;
 use gpui::{
     Anchor, AnyElement, BorderStyle, ClickEvent, Context, Corners, Div, FontWeight, HighlightStyle, InteractiveText, MouseButton, MouseDownEvent, ObjectFit, Pixels, SharedString,
-    StyledText, UnderlineStyle, Window, canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px, quad,
+    StyledText, UnderlineStyle, Window, canvas, div, img, linear_color_stop, linear_gradient, prelude::*, quad,
 };
 use serde_json::json;
 use std::path::PathBuf;

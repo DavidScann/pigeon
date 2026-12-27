@@ -6,7 +6,8 @@ use crate::{
     when::{ago, divider, now_ms},
 };
 use crate::reach::{Follow, Reach};
-use gpui::{Anchor, AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, ObjectFit, ScrollHandle, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px};
+use crate::scale::px;
+use gpui::{Anchor, AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, ObjectFit, ScrollHandle, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, prelude::*};
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 

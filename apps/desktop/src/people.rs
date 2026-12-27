@@ -5,7 +5,8 @@ use crate::{
     over::{self, Question}, parts::{chat_face, dots, heading, paint, person_face, round, wide},
 };
 use crate::reach::{Follow, Reach};
-use gpui::{AnyElement, App, Context, Entity, Focusable, FontWeight, Subscription, Task, Window, div, prelude::*, px};
+use crate::scale::px;
+use gpui::{AnyElement, App, Context, Entity, Focusable, FontWeight, Subscription, Task, Window, div, prelude::*};
 use serde_json::{Value, json};
 use std::{collections::HashSet, time::Duration};
 
@@ -241,7 +242,7 @@ impl People {
 }
 
 impl Render for People {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = paint(cx);
         let title = match self.aim { Aim::Chat => "New message", Aim::Group => "New group", Aim::Add(..) => "Add people", Aim::Forward(_) => "Forward" };
         let label = |words: &'static str| div().px(px(8.)).pt(px(8.)).pb(px(4.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(colors.quiet).child(words).into_any_element();
@@ -268,7 +269,7 @@ impl Render for People {
             if !self.note.is_empty() { rows.push(div().p(px(8.)).text_size(px(13.)).text_color(colors.quiet).child(self.note).into_any_element()); }
         }
         let picking = matches!(self.aim, Aim::Group | Aim::Add(..));
-        div().w(px(480.)).h(px(560.)).flex().flex_col().rounded(px(16.)).bg(colors.popup).text_color(colors.ink).overflow_hidden().shadow_lg()
+        div().w(px(480.)).h(px(560.).min(window.viewport_size().height - px(32.))).flex().flex_col().rounded(px(16.)).bg(colors.popup).text_color(colors.ink).overflow_hidden().shadow_lg()
             .child(div().flex_none().h(px(60.)).px(px(16.)).flex().items_center().justify_between().child(heading(title, px(20.)))
                 .child(round("close", "x", 34., colors.ink, Some(colors.button), "Close").on_click(|_, window, cx| { over::close(window, cx); })))
             .child(div().flex_none().mx(px(16.)).mb(px(8.)).h(px(38.)).px(px(12.)).gap(px(8.)).flex().items_center().rounded_full().bg(colors.field).child(icon("search", px(18.), colors.quiet)).child(self.field.clone()))

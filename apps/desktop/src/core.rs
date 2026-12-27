@@ -351,10 +351,19 @@ impl Core {
         self.connect(cx);
     }
 
+    /// Makes everything larger or smaller, or as it was with nothing said.
+    pub fn zoom(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
+        crate::scale::set(larger.map_or(100, |larger| crate::scale::beside(crate::scale::percent(), larger)));
+        self.keep.change(|saved| saved.zoom = crate::scale::percent());
+        cx.refresh_windows();
+        cx.notify();
+    }
+
     fn move_in(&mut self, folder: PathBuf, account: String, cx: &mut Context<Self>) {
         self.place = Place { session: 0, inbox: Arc::new(folder.join("inbox.sqlite")), account: account.into() };
         self.keep = Keep::open(&folder);
         crate::motion::person_asks(self.keep.saved.still, cx);
+        crate::scale::set(self.keep.saved.zoom);
         self.faces.open(&folder);
         self.media.open(&folder);
         let old = folder.clone();

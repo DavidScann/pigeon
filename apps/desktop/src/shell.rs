@@ -5,13 +5,13 @@ use crate::{
     pin::PinPage, room::Room, settings::Settings,
 };
 use crate::reach::Reach;
+use crate::scale::{self, px};
 use gpui::{
-    Anchor, AnimationExt, AnyElement, ClickEvent, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Subscription, Task, Window, WindowAppearance, actions, div, prelude::*, px,
-};
+    Anchor, AnimationExt, AnyElement, ClickEvent, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Subscription, Task, Window, WindowAppearance, actions, div, prelude::*, };
 
 use std::time::Duration;
 
-actions!(pigeon, [Find, Write, NextChat, PreviousChat, NextKey, PreviousKey, Close, Preferences, Quit]);
+actions!(pigeon, [Find, Write, NextChat, PreviousChat, NextKey, PreviousKey, Larger, Smaller, Usual, Close, Preferences, Quit]);
 
 pub struct Shell {
     core: Entity<Core>,
@@ -32,6 +32,9 @@ pub struct Shell {
 
 /// Whether the chat's information has no room beside the chat, and takes its place instead.
 pub fn narrow(window: &Window) -> bool { window.viewport_size().width < px(820.) }
+
+/// Whether the chat list shows only pictures: as chosen, or for want of room.
+pub fn folds(chosen: bool, window: &Window) -> bool { chosen || scale::room(window).0 < 600. }
 
 impl Focusable for Shell { fn focus_handle(&self, _: &gpui::App) -> FocusHandle { self.focus.clone() } }
 
@@ -92,6 +95,10 @@ impl Shell {
         cx.notify();
     }
 
+    fn zoom(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
+        self.core.update(cx, |core, cx| { core.zoom(larger, cx); core.say(format!("{}%", scale::percent()), cx); });
+    }
+
     fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = paint(cx);
         let (list, requests, me, account, folded) = { let core = self.core.read(cx); (core.list, core.requests, core.me.clone(), core.place.account.to_string(), core.keep.saved.folded) };
@@ -121,8 +128,8 @@ impl Shell {
 
     fn inside(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = paint(cx);
-        let wide = f32::from(window.viewport_size().width);
-        let (folded, details) = { let saved = &self.core.read(cx).keep.saved; (saved.folded, saved.details) };
+        let (wide, _) = scale::room(window);
+        let (folded, details) = { let saved = &self.core.read(cx).keep.saved; (folds(saved.folded, window), saved.details) };
         let small = narrow(window);
         let beside = details && self.room.is_some() && !small;
         let instead = small && self.room.is_some() && self.core.read(cx).covered;
@@ -199,6 +206,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Preferences, window, cx| if this.core.read(cx).stage == Stage::Inside { Settings::open(&this.core, window, cx) }))
             .on_action(cx.listener(|this, _: &NextChat, _, cx| this.core.update(cx, |core, cx| core.step(1, cx))))
             .on_action(cx.listener(|this, _: &PreviousChat, _, cx| this.core.update(cx, |core, cx| core.step(-1, cx))))
+            .on_action(cx.listener(|this, _: &Larger, _, cx| this.zoom(Some(true), cx)))
+            .on_action(cx.listener(|this, _: &Smaller, _, cx| this.zoom(Some(false), cx)))
+            .on_action(cx.listener(|this, _: &Usual, _, cx| this.zoom(None, cx)))
             .on_action(|_: &NextKey, window, cx| over::turn(false, window, cx))
             .on_action(|_: &PreviousKey, window, cx| over::turn(true, window, cx))
             .on_action(|_: &Close, window, cx| { over::close(window, cx); })

@@ -32,6 +32,7 @@ mod reach;
 mod recent;
 mod room;
 mod row;
+mod scale;
 mod settings;
 mod shelf;
 mod shell;
@@ -40,7 +41,7 @@ mod story;
 mod viewer;
 mod when;
 
-use crate::{core::{Core, Shared}, shell::{Find, NextChat, NextKey, Preferences, PreviousChat, PreviousKey, Quit, Write}};
+use crate::{core::{Core, Shared}, shell::{Find, Larger, NextChat, NextKey, Preferences, PreviousChat, PreviousKey, Quit, Smaller, Usual, Write}};
 use gpui::{App, AppContext, KeyBinding, QuitMode};
 
 const ID: &str = "moe.saltcute.pigeon";
@@ -69,6 +70,9 @@ fn open(demo: bool, cx: &mut App) {
         KeyBinding::new(main_key!("k"), Find, None), KeyBinding::new(main_key!("f"), Find, None), KeyBinding::new(main_key!("n"), Write, None), KeyBinding::new(main_key!(","), Preferences, None),
         KeyBinding::new(main_key!("q"), Quit, None), KeyBinding::new("escape", shell::Close, Some("Pigeon")),
         KeyBinding::new("alt-down", NextChat, None), KeyBinding::new("alt-up", PreviousChat, None), KeyBinding::new("ctrl-tab", NextChat, None), KeyBinding::new("ctrl-shift-tab", PreviousChat, None),
+        // Plus is on the key of the equals sign on many keyboards, and has one of its own on others.
+        KeyBinding::new(main_key!("="), Larger, None), KeyBinding::new(main_key!("+"), Larger, None), KeyBinding::new(main_key!("shift-="), Larger, None), KeyBinding::new(main_key!("shift-+"), Larger, None),
+        KeyBinding::new(main_key!("-"), Smaller, None), KeyBinding::new(main_key!("0"), Usual, None),
         KeyBinding::new("tab", NextKey, None), KeyBinding::new("shift-tab", PreviousKey, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());

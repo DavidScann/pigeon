@@ -1,7 +1,8 @@
 //! One photo of a chat, as large as the window allows.
 
 use crate::{core::Core, data::Message, over, parts::{dots, round}, room::save};
-use gpui::{Context, Entity, FocusHandle, KeyDownEvent, ObjectFit, Window, div, img, prelude::*, px};
+use crate::scale::px;
+use gpui::{Context, Entity, FocusHandle, KeyDownEvent, ObjectFit, Window, div, img, prelude::*};
 use std::{collections::HashMap, path::PathBuf};
 
 pub struct Viewer { core: Entity<Core>, all: Vec<(Message, i64)>, at: usize, files: HashMap<usize, PathBuf>, focus: FocusHandle }

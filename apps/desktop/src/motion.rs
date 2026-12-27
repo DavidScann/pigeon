@@ -1,7 +1,8 @@
 //! How things come up: short, eased out, and never in the way of the next click. All of it stands still
 //! when motion is turned off in the system or in the preferences.
 
-use gpui::{Animation, AnimationElement, AnimationExt, ElementId, SpringAnimation, SpringConfig, Styled, prelude::*, px};
+use crate::scale::px;
+use gpui::{Animation, AnimationElement, AnimationExt, ElementId, SpringAnimation, SpringConfig, Styled, prelude::*};
 use std::time::Duration;
 
 /// For a small thing beside what was clicked, or a row.

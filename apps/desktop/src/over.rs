@@ -3,9 +3,9 @@
 
 use crate::{icons::icon, input::TextBox, motion::{CALM, Comes, LEAVES, QUICK, eased}, parts::{heading, paint, wide}, look::faded};
 use crate::reach::Reach;
+use crate::scale::px;
 use gpui::{
-    Anchor, AnimationExt, AnyView, App, Context, Entity, FocusHandle, Focusable, Global, Pixels, Point, SharedString, Window, anchored, deferred, div, point, prelude::*, px,
-};
+    Anchor, AnimationExt, AnyView, App, Context, Entity, FocusHandle, Focusable, Global, Pixels, Point, SharedString, Window, anchored, deferred, div, point, prelude::*, };
 use std::{rc::Rc, sync::atomic::{AtomicUsize, Ordering}, time::Instant};
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -169,7 +169,7 @@ impl Render for Over {
                         .child(div().track_focus(&popup_keys)
                             .on_key_down(|event, window, cx| match event.keystroke.key.as_str() { "down" => turn(false, window, cx), "up" => turn(true, window, cx), _ => {} })
                             .when(fades, |this| this.opacity(left)).text_size(px(15.)).line_height(px(20.)).font(crate::letters::font())
-                            .child(div().occlude().rounded(px(12.)).bg(colors.popup).text_color(colors.ink).border_1().border_color(colors.line).shadow_lg().child(view).children(cover(fades))
+                            .child(div().occlude().flex().flex_col().max_h(size.height - px(16.)).overflow_hidden().rounded(px(12.)).bg(colors.popup).text_color(colors.ink).border_1().border_color(colors.line).shadow_lg().child(view).children(cover(fades))
                             .comes(("popup", count), QUICK, 0., if matches!(anchor, Anchor::BottomLeft | Anchor::BottomRight) { 8. } else { -8. })))).with_priority(3))
             })
     }

@@ -2,7 +2,8 @@
 //! `PigeonView.java`, so that `tools/brand/pigeon.py` changes both.
 
 use crate::parts::paint;
-use gpui::{Animation, AnimationExt, Bounds, Context, IntoElement, PathBuilder, Pixels, Render, Rgba, Styled, Window, canvas, div, img, point, prelude::*, px, rgb};
+use crate::scale::px;
+use gpui::{Animation, AnimationExt, Bounds, Context, IntoElement, PathBuilder, Pixels, Render, Rgba, Styled, Window, canvas, div, img, point, prelude::*, rgb};
 use std::{f32::consts::PI, sync::{Arc, LazyLock}, time::{Duration, Instant}};
 
 const VIEW: &str = include_str!("../../android-native/src/org/messengpui/nativeapp/PigeonView.java");
@@ -32,7 +33,7 @@ pub fn bird(size: Pixels, dark: bool, beat: f32) -> impl IntoElement {
     canvas(|_, _, _| (), move |bounds: Bounds<Pixels>, (), window, _| {
         // The icon's units; the 46 around the pigeon itself.
         let unit = f32::from(bounds.size.width.min(bounds.size.height)) / 46.;
-        let place = |x: f32, y: f32| point(bounds.origin.x + px((x - 32.5) * unit), bounds.origin.y + px((y - 30.5 - 2.5 * beat) * unit));
+        let place = |x: f32, y: f32| point(bounds.origin.x + gpui::px((x - 32.5) * unit), bounds.origin.y + gpui::px((y - 30.5 - 2.5 * beat) * unit));
         let mut draw = |corners: &[(f32, f32)], color: Rgba| {
             let mut path = PathBuilder::fill();
             let Some((first, rest)) = corners.split_first() else { return };

@@ -2,10 +2,10 @@
 
 use crate::{core::Core, icons::icon, look::{Palette, faded, solid}};
 use crate::reach::Reach;
+use crate::scale::px;
 use gpui::{
     Animation, AnimationExt, AnyView, App, Div, ElementId, Entity, FontWeight, Global, Hsla, ObjectFit, Pixels, Rgba, SharedString, Stateful, Window,
-    div, img, prelude::*, px,
-};
+    div, img, prelude::*, };
 use std::{path::PathBuf, time::Duration};
 
 /// The colors the window has now.

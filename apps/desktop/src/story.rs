@@ -6,10 +6,10 @@ use crate::{
     stories::{Card, NOTE_LIMIT, Person, REACTIONS, Sort, audience}, when::{ago, now_ms},
 };
 use crate::reach::{Follow, Reach};
+use crate::scale::px;
 use gpui::{
     Anchor, AnimationExt, AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, ObjectFit, ScrollHandle, Subscription, Task, Window, div, img, point,
-    prelude::*, px,
-};
+    prelude::*, };
 use serde_json::json;
 use std::{path::PathBuf, time::{Duration, Instant}};
 
@@ -411,8 +411,9 @@ impl Render for Page {
             .child(div().id("story-ground").on_click(|_, window, cx| { over::close(window, cx); }).absolute().top(px(-16.)).left(px(-16.)).w(size.width).h(size.height).bg(gpui::black().opacity(0.75)));
         let (Some(person), Some(card)) = (self.person(cx), self.cards.get(self.at).cloned()) else { return page };
         let file = self.file(&card, cx);
-        let tall = (f32::from(size.height) - if person.own { 110. } else { 170. }).max(200.);
-        let broad = (tall * 9. / 16.).max(300.).min(f32::from(size.width) - 160.);
+        let (across, high) = crate::scale::room(window);
+        let tall = (high - if person.own { 110. } else { 170. }).max(200.);
+        let broad = (tall * 9. / 16.).max(300.).min(across - 160.);
         let ground = Some(gpui::rgba(0xffffff2e));
         let (count, at, past) = (self.cards.len(), self.at, self.past / STAYS);
         let bars = div().flex().gap(px(4.)).children((0..count).map(|one| div().flex_1().h(px(3.)).rounded_full().bg(white.opacity(0.35)).child(

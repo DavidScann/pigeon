@@ -8,9 +8,9 @@ use crate::{
     room::Room, story, when::{ago, now_ms},
 };
 use crate::reach::{Follow, Reach};
+use crate::scale::px;
 use gpui::{
-    Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable, FontWeight, ListAlignment, ListState, Point, Pixels, ScrollHandle, Subscription, Task, Window, div, prelude::*, px,
-};
+    Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable, FontWeight, ListAlignment, ListState, Point, Pixels, ScrollHandle, Subscription, Task, Window, div, prelude::*, };
 use serde_json::json;
 use std::{collections::HashMap, time::Duration};
 
@@ -28,7 +28,7 @@ pub struct Chats {
     /// The notes and stories first, then the chats.
     rows: ListState,
     /// What the rows were made for: which list, and whether the first one shows anything.
-    shape: (List, bool),
+    shape: (List, bool, u32),
     stories: Entity<story::Row>,
     work: Option<Task<()>>,
     brand: Entity<Mark>,
@@ -55,7 +55,7 @@ impl Chats {
         });
         Self {
             core: core.clone(), field, query: String::new(), found: Vec::new(), said: Vec::new(), names: HashMap::new(), looked: false, pick: 0, hits: ScrollHandle::new(),
-            rows: ListState::new(1, ListAlignment::Top, px(400.)), shape: (List::Chats, false), stories: cx.new(|cx| story::Row::new(core, cx)), work: None, brand: cx.new(|_| Mark::new(40., false)), _subs: [typed, cx.observe(core, |_, _, cx| cx.notify())],
+            rows: ListState::new(1, ListAlignment::Top, px(400.)), shape: (List::Chats, false, 100), stories: cx.new(|cx| story::Row::new(core, cx)), work: None, brand: cx.new(|_| Mark::new(40., false)), _subs: [typed, cx.observe(core, |_, _, cx| cx.notify())],
         }
     }
 
@@ -208,14 +208,15 @@ pub fn ask_delete(core: &Entity<Core>, chat: &str, name: &str, encrypted: bool, 
 }
 
 impl Render for Chats {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = paint(cx);
         self.field.update(cx, |field, _| field.colors(colors.ink, colors.quiet, colors.accent));
-        let (list, count, loaded, folded, stories, notice) = { let core = self.core.read(cx); (core.list, core.chats.len(), core.loaded, core.keep.saved.folded, core.keep.saved.stories, core.notice()) };
+        let (list, count, loaded, folded, stories, notice) = { let core = self.core.read(cx); (core.list, core.chats.len(), core.loaded, crate::shell::folds(core.keep.saved.folded, window), core.keep.saved.stories, core.notice()) };
         let stories = stories && list == List::Chats && !folded;
         let this = cx.entity();
         // All chats are as tall as each other, so only their number matters to the list.
-        if self.shape != (list, stories) { self.shape = (list, stories); self.rows.reset(count + 1); }
+        let shape = (list, stories, crate::scale::percent());
+        if self.shape != shape { self.shape = shape; self.rows.reset(count + 1); }
         let held = self.rows.item_count();
         if held != count + 1 { let from = held.min(count + 1); self.rows.splice(from..held, count + 1 - from); }
         let rows = gpui::list(self.rows.clone(), move |at, _, cx| this.update(cx, |this, cx| {

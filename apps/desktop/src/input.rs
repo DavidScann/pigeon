@@ -3,11 +3,12 @@
 //!
 //! Started from GPUI's own example `input.rs`, copyright Zed Industries, Apache-2.0.
 
+use crate::scale::px;
 use gpui::{
     App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, GlobalElementId, Hsla, InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
-    actions, div, fill, point, prelude::*, px, relative, size,
+    actions, div, fill, point, prelude::*, relative, size,
 };
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;

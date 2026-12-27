@@ -1,7 +1,8 @@
 //! What the keyboard and a screen reader need of a control: a name, a place in the order of Tab, a ring
 //! while it has the keys, and a list that scrolls along.
 
-use gpui::{Bounds, BoxShadow, Div, Global, Hsla, KeyUpEvent, ListState, MouseButton, Pixels, Role, ScrollHandle, SharedString, Stateful, Window, App, canvas, point, prelude::*, px};
+use crate::scale::px;
+use gpui::{Bounds, BoxShadow, Div, Global, Hsla, KeyUpEvent, ListState, MouseButton, Pixels, Role, ScrollHandle, SharedString, Stateful, Window, App, canvas, point, prelude::*};
 use std::{cell::Cell, rc::Rc};
 
 /// Where the control is that Tab came to last.

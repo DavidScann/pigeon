@@ -6,9 +6,10 @@ use crate::{
     emoji, engine::{self, Read}, files, input::{TextBox, Typed}, over, parts::{dots, paint, round},
 };
 use crate::reach::Reach;
+use crate::scale::px;
 use gpui::{
     AnyElement, App, Context, Entity, Focusable, FontWeight, ObjectFit, ScrollStrategy, Subscription, Task, UniformListScrollHandle, Window, div, img, prelude::*,
-    px, uniform_list,
+    uniform_list,
 };
 use serde_json::{Value, json};
 use std::{rc::Rc, time::Duration};

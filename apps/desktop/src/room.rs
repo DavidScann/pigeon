@@ -12,10 +12,10 @@ use crate::{
     viewer::Viewer, when,
 };
 use crate::reach::{Follow, Reach};
+use crate::scale::px;
 use gpui::{
     Anchor, AnyElement, App, ClipboardEntry, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, ListAlignment, ListOffset, ListState, MouseButton,
-    ObjectFit, Point, Pixels, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, list, prelude::*, px,
-};
+    ObjectFit, Point, Pixels, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, list, prelude::*, };
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf, rc::Rc, time::{Duration, Instant}};
 
@@ -101,6 +101,8 @@ pub struct Room {
     came: HashMap<String, Instant>,
     /// How wide the window made this chat.
     pub pane: f32,
+    /// How large its rows were when they were measured.
+    scale: u32,
     pub look: Look,
     /// Id, who and what of the pinned messages, newest first.
     pub pins: Vec<(String, String, String)>,
@@ -160,7 +162,7 @@ impl Room {
             cx.observe(core, |room, _, cx| { room.arrange(cx); cx.notify(); }),
         ];
         let mut room = Self {
-            core: core.clone(), spot, info: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., look: Look::plain(None, paint(cx).dark), pins: Vec::new(), pins_open: false,
+            core: core.clone(), spot, info: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), pins: Vec::new(), pins_open: false,
             loaded: false, arranged: false, more: false, complete: false, fetching: false, count: 60, asked_at: String::new(), reading: None, seek: None, marked: None, marking: None, away: false,
             field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, grown: 0, growing: None, _subs: subs,
         };
@@ -708,19 +710,25 @@ impl Room {
                     .child(div().absolute().top(px(-4.)).right(px(-4.)).child(round(("unpick", at), "x", 20., colors.ink, Some(colors.button), "Remove").on_click(cx.listener(move |room, _, _, cx| { if at < room.picked.len() { room.picked.remove(at); } cx.notify(); }))))
             }))))
             .child(div().min_h(px(60.)).px(px(8.)).py(px(12.)).flex().items_end().gap(px(2.))
-                .when(!editing, |this| this
+                .when(!editing, |this| { let tight = self.pane < 400.; this
                     .child(round("plus", "plus-circle", 34., keys, None, "Attach a file").on_click(cx.listener(move |room, event: &gpui::ClickEvent, window, cx| {
-                        if !polls { return room.choose_files(window, cx); }
-                        let (one, two) = (cx.entity(), cx.entity());
-                        over::menu(vec![
+                        if !polls && !tight { return room.choose_files(window, cx); }
+                        let (one, two, three, four, at) = (cx.entity(), cx.entity(), cx.entity(), cx.entity(), event.position());
+                        let mut items = vec![
                             item("file", "Attach files", move |window, cx| one.update(cx, |room, cx| room.choose_files(window, cx))),
-                            item("chart-column", "Create a poll", move |window, cx| { let room = two.read(cx); let (core, thread) = (room.core.clone(), room.spot.id.clone()); crate::people::NewPoll::open(&core, &thread, window, cx); }),
-                        ], event.position(), Anchor::BottomLeft, window, cx);
+                        ];
+                        // Too small for buttons of their own.
+                        if tight {
+                            items.push(item("sticker", "Choose a sticker", move |window, cx| three.update(cx, |room, cx| room.tray(false, at, window, cx))));
+                            items.push(item("gif", "Choose a GIF", move |window, cx| four.update(cx, |room, cx| room.tray(true, at, window, cx))));
+                        }
+                        if polls { items.push(item("chart-column", "Create a poll", move |window, cx| { let room = two.read(cx); let (core, thread) = (room.core.clone(), room.spot.id.clone()); crate::people::NewPoll::open(&core, &thread, window, cx); })); }
+                        over::menu(items, at, Anchor::BottomLeft, window, cx);
                     })))
-                    .when(!writing, |this| this
+                    .when(!writing && !tight, |this| this
                         .child(round("photo", "image", 34., keys, None, "Attach a photo or video").on_click(cx.listener(|room, _, window, cx| room.choose_files(window, cx))))
                         .child(round("stickers", "sticker", 34., keys, None, "Choose a sticker").on_click(cx.listener(|room, event: &gpui::ClickEvent, window, cx| room.tray(false, event.position(), window, cx))))
-                        .child(round("gifs", "gif", 34., keys, None, "Choose a GIF").on_click(cx.listener(|room, event: &gpui::ClickEvent, window, cx| room.tray(true, event.position(), window, cx))))))
+                        .child(round("gifs", "gif", 34., keys, None, "Choose a GIF").on_click(cx.listener(|room, event: &gpui::ClickEvent, window, cx| room.tray(true, event.position(), window, cx)))))})
                 .child(div().flex_1().min_w_0().ml(px(6.)).min_h(px(36.)).pl(px(12.)).pr(px(4.)).flex().items_end().rounded(px(18.)).bg(box_ground).text_size(px(15.)).line_height(px(20.))
                     .child(div().flex_1().min_w_0().py(px(8.)).child(self.field.clone()))
                     .child(div().py(px(3.)).child(round("smile", "smile", 30., keys, None, "Choose an emoji").on_click(cx.listener(|room, event: &gpui::ClickEvent, window, cx| room.emoji_panel(event.position(), window, cx))))))
@@ -809,6 +817,7 @@ impl Render for Room {
         let colors = paint(cx);
         let info = self.info.clone().unwrap_or_default();
         self.look = self.core.update(cx, |core, cx| core.look(&self.spot.id, &info, colors.dark, cx));
+        if self.scale != crate::scale::percent() { self.scale = crate::scale::percent(); self.list.remeasure(); }
         let this = cx.entity();
         let rows = list(self.list.clone(), move |at, window, cx| this.update(cx, |room, cx| crate::row::draw(room, at, window, cx))).size_full();
         let composer = self.composer(cx);

@@ -40,13 +40,15 @@ pub struct Saved {
     pub asked: bool,
     /// Nothing moves by itself.
     pub still: bool,
+    /// How large everything is, in percent.
+    pub zoom: u32,
 }
 
 impl Default for Saved {
     fn default() -> Self {
         Self {
             drafts: BTreeMap::new(), muted: BTreeMap::new(), looks: BTreeMap::new(), whole: BTreeSet::new(), emoji: Vec::new(), told: None, dark: None, notices: true, previews: true,
-            receipts: true, active: true, folded: false, details: false, stays: false, stories: true, asked: false, still: false,
+            receipts: true, active: true, folded: false, details: false, stays: false, stories: true, asked: false, still: false, zoom: 100,
         }
     }
 }
