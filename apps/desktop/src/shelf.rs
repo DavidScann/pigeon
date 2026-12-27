@@ -109,7 +109,7 @@ enum Heard {
 /// The whole file, once it is here.
 fn here(home: &Path) -> Option<PathBuf> {
     std::fs::read_dir(home).ok()?.flatten().map(|file| file.path())
-        .find(|path| path.file_name().is_some_and(|name| name != "still" && !name.to_string_lossy().starts_with('.')) && path.extension().is_none_or(|e| e != "small" && e != "small-next" && e != "next"))
+        .find(|path| path.file_name().is_some_and(|name| name != "still" && !name.to_string_lossy().starts_with('.')) && path.extension().is_none_or(|e| ["small", "small-next", "upright", "upright-next", "next"].iter().all(|ours| e != *ours)))
 }
 
 /// Fetches one file to its own folder. Waits for the network.

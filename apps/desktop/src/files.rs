@@ -121,6 +121,20 @@ pub fn still(file: &Path) -> Option<Still> {
     Some(Still { file: small, width: picture.width(), height: picture.height() })
 }
 
+/// The whole picture, and a copy that stands upright where the camera lay on its side.
+pub fn whole(file: &Path) -> Option<Still> {
+    let mut decoder = ImageReader::open(file).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    let ((width, height), turn) = (decoder.dimensions(), decoder.orientation().unwrap_or(Orientation::NoTransforms));
+    drop(decoder);
+    if turn == Orientation::NoTransforms { return Some(Still { file: file.into(), width, height }).filter(|_| width > 0 && height > 0); }
+    let upright = file.with_extension("upright");
+    let picture = decode(file)?.0.into_rgb8();
+    let next = file.with_extension("upright-next");
+    picture.save_with_format(&next, ImageFormat::Jpeg).ok()?;
+    std::fs::rename(&next, &upright).ok()?;
+    Some(Still { file: upright, width: picture.width(), height: picture.height() })
+}
+
 /// The picture as a PNG, which every app can paste.
 pub fn png(file: &Path) -> Option<Vec<u8>> {
     let mut bytes = std::io::Cursor::new(Vec::new());
@@ -248,6 +262,7 @@ mod tests {
         let folder = Folder::new("copied");
         let file = folder.0.join("wide.jpg");
         DynamicImage::new_rgb8(3000, 1500).save(&file).unwrap();
+        assert_eq!(whole(&file), Some(Still { file: file.clone(), width: 3000, height: 1500 }));
         let bytes = png(&file).unwrap();
         assert_eq!(known(&bytes), Some(("png", "image/png")));
         let read = image::load_from_memory(&bytes).unwrap();
