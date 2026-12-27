@@ -5,8 +5,10 @@
 //!
 //! - `thrift`: Thrift's compact protocol, in which the messages are written.
 //! - `bundle`: the keys that go with a join.
+//! - `message`: what is said, from the ring to the end.
 //! - `proof`: the signature by which each side knows who the other is.
 
 pub mod bundle;
+pub mod message;
 pub mod proof;
 pub mod thrift;

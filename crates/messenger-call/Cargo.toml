@@ -10,3 +10,4 @@ description = "Messenger calls without a browser: what is said to set one up, an
 base64 = "=0.22.1"
 messenger-signal = { path = "../messenger-signal" }
 rand = "=0.8.8"
+serde_json = "1.0"
