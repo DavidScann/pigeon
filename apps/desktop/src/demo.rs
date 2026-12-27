@@ -36,7 +36,7 @@ pub fn shown(message: &Message, media: &Path) -> Shown {
         return shown;
     }
     if message.kind == Kind::Image && let Some(moving) = std::env::var_os("PIGEON_DEMO_MOVING") {
-        if let Some(still) = files::still(Path::new(&moving)) { shown.stills.insert(0, still); }
+        if let Some(still) = files::moving(Path::new(&moving)) { shown.stills.insert(0, still); }
         return shown;
     }
     let picture = sunset(message.id.bytes().map(u32::from).sum(), None);

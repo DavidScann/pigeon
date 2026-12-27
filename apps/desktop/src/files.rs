@@ -1,7 +1,7 @@
 //! Files on their way in and out: what they are, smaller copies to show and to send, and the folder of
 //! those already fetched.
 
-use crate::data::Kind;
+use crate::{data::Kind, loops};
 use image::{DynamicImage, RgbaImage, ImageDecoder, ImageFormat, ImageReader, metadata::Orientation};
 use serde_json::{Value, json};
 use std::{path::{Path, PathBuf}, time::Duration};
@@ -131,6 +131,14 @@ pub fn still(file: &Path) -> Option<Still> {
     Some(Still { file: small, width: picture.width(), height: picture.height() })
 }
 
+/// A GIF as it is, also one that is a film. Nothing for a film that cannot be read here.
+pub fn moving(file: &Path) -> Option<Still> {
+    if !is_film(file) { return still(file); }
+    if std::fs::metadata(file).ok()?.len() > loops::MOST { return None; }
+    let (width, height) = loops::Frames::read(file, false)?.next()?.0.dimensions();
+    Some(Still { file: file.into(), width, height })
+}
+
 /// The whole picture, and a copy that stands upright where the camera lay on its side.
 pub fn whole(file: &Path) -> Option<Still> {
     let mut decoder = ImageReader::open(file).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
@@ -161,8 +169,8 @@ fn shrink(picture: DynamicImage, width: u32, height: u32, fills: bool) -> RgbaIm
 /// The most room that one moving picture takes in memory. Of a longer one some pictures are left out.
 const REEL: usize = 48_000_000;
 
-/// The pictures of one that moves, no larger than this, and how long each stays. Nothing for any other.
-pub fn reel(file: &Path, width: u32, height: u32, fills: bool) -> Option<Vec<(RgbaImage, Duration)>> {
+/// The pictures of a GIF or a WebP that moves, and how long each stays. Nothing for any other.
+fn frames(file: &Path) -> Option<impl Iterator<Item = (RgbaImage, Duration)>> {
     use image::{AnimationDecoder, codecs::{gif::GifDecoder, webp::WebPDecoder}};
     let (ending, _) = known(&head(file))?;
     let open = || std::fs::File::open(file).ok().map(std::io::BufReader::new);
@@ -175,15 +183,22 @@ pub fn reel(file: &Path, width: u32, height: u32, fills: bool) -> Option<Vec<(Rg
         }
         _ => return None,
     };
-    // Of all pictures every `step`th is kept, and stays for the others too.
-    let (mut reel, mut step, mut count): (Vec<(RgbaImage, Duration)>, usize, usize) = (Vec::new(), 1, 0);
     // What is broken further on still moves up to there.
-    for frame in frames.map_while(Result::ok) {
+    Some(frames.map_while(Result::ok).map(|frame| {
         let time = Duration::from(frame.delay());
         // Browsers take a time this short for one that was never set.
-        let time = if time <= Duration::from_millis(10) { Duration::from_millis(100) } else { time };
+        (frame.into_buffer(), if time <= Duration::from_millis(10) { Duration::from_millis(100) } else { time })
+    }))
+}
+
+/// Those of one that moves, a film too, no larger than this. Some are left out where they are too many.
+pub fn reel(file: &Path, width: u32, height: u32, fills: bool) -> Option<Vec<(RgbaImage, Duration)>> {
+    let frames: Box<dyn Iterator<Item = _>> = if is_film(file) { Box::new(loops::Frames::read(file, false)?) } else { Box::new(frames(file)?) };
+    // Of all pictures every `step`th is kept, and stays for the others too.
+    let (mut reel, mut step, mut count): (Vec<(RgbaImage, Duration)>, usize, usize) = (Vec::new(), 1, 0);
+    for (picture, time) in frames {
         if count.is_multiple_of(step) {
-            reel.push((shrink(DynamicImage::ImageRgba8(frame.into_buffer()), width, height, fills), time));
+            reel.push((shrink(DynamicImage::ImageRgba8(picture), width, height, fills), time));
             if reel.len() > 1 && reel.iter().map(|one| one.0.as_raw().len()).sum::<usize>() > REEL {
                 step *= 2;
                 let mut at = 0;
@@ -200,7 +215,8 @@ pub fn reel(file: &Path, width: u32, height: u32, fills: bool) -> Option<Vec<(Rg
 /// The picture as a PNG, which every app can paste.
 pub fn png(file: &Path) -> Option<Vec<u8>> {
     let mut bytes = std::io::Cursor::new(Vec::new());
-    decode(file)?.0.write_to(&mut bytes, ImageFormat::Png).ok()?;
+    let picture = if is_film(file) { loops::Frames::read(file, true)?.next()?.0.into() } else { decode(file)?.0 };
+    picture.write_to(&mut bytes, ImageFormat::Png).ok()?;
     Some(bytes.into_inner())
 }
 

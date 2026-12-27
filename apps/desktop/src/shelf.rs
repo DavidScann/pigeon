@@ -224,21 +224,22 @@ impl Core {
             };
             if shown.encrypted { shown.parts = vec![(0, shown.parts.first().map(|part| part.1.clone()).unwrap_or_default())]; }
             let parts = shown.parts.clone();
-            // A sealed GIF is a film, so its still is all that a picture can show.
-            let whole = message.kind == Kind::Image || message.kind == Kind::Sticker || message.kind == Kind::Gif && !shown.encrypted;
+            // A sealed GIF is a film. A large one is not fetched unasked, and shows its still.
+            let whole = message.kind == Kind::Image || message.kind == Kind::Sticker || message.kind == Kind::Gif && (!shown.encrypted || shown.size as u64 <= crate::loops::MOST);
+            let show = if message.kind == Kind::Gif { files::moving } else { files::still };
             tell(Heard::Facts(shown));
             if !message.kind.pictured() { return tell(Heard::Done(!parts.is_empty())); }
             let mut fine = !parts.is_empty();
             for (token, name) in parts {
                 let home = homes(&message.id, token);
-                if let Some(still) = here(&home).and_then(|file| files::still(&file)) { tell(Heard::Still(token, still)); continue; }
+                if let Some(still) = here(&home).and_then(|file| show(&file)) { tell(Heard::Still(token, still)); continue; }
                 let small = home.join("still");
                 let _ = std::fs::create_dir_all(&home);
                 if small.exists() || place.chat(&message.thread, json!({ "preview": { "message": message.id, "token": token, "to": small } })).is_ok() {
                     if let Some(still) = files::still(&small) { tell(Heard::Still(token, still)); } else { let _ = std::fs::remove_file(&small); }
                 }
                 if !whole { fine &= small.exists(); continue; }
-                match fetch(&place, &folder, &home, &message, token, &name, |_| {}).ok().and_then(|file| files::still(&file)) {
+                match fetch(&place, &folder, &home, &message, token, &name, |_| {}).ok().and_then(|file| show(&file)) {
                     Some(still) => tell(Heard::Still(token, still)),
                     None => fine &= small.exists(),
                 }

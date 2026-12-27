@@ -114,7 +114,8 @@ impl Viewer {
             self.film = Some((film, file, changes));
             return cx.notify();
         }
-        let whole = cx.background_executor().spawn(async move { files::whole(&file) });
+        let read = if self.all[at].0.kind == Kind::Gif { files::moving } else { files::whole };
+        let whole = cx.background_executor().spawn(async move { read(&file) });
         cx.spawn(async move |this, cx| {
             let whole = whole.await;
             let _ = this.update(cx, |viewer, cx| { viewer.photos.insert(at, whole); cx.notify(); });
@@ -189,7 +190,9 @@ impl Viewer {
 
     fn photo(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ((still, whole), usual) = self.picture(cx).zip(self.sized(window, cx))?;
-        let small = whole.then(|| { let (message, token) = &self.all[self.at]; self.core.read(cx).media.of(&message.id).and_then(|shown| shown.stills.get(token).cloned()) }).flatten();
+        // One that moves has nothing sharper than its own pictures.
+        let moves = self.all[self.at].0.kind == Kind::Gif;
+        let small = (whole && !moves).then(|| { let (message, token) = &self.all[self.at]; self.core.read(cx).media.of(&message.id).and_then(|shown| shown.stills.get(token).cloned()) }).flatten();
         let ((from, count), lie, all) = (self.from, self.lie, window.viewport_size());
         let into = lie.times > 1.;
         Some(div().id("photo").absolute().cursor(if !into { CursorStyle::PointingHand } else if self.held.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
@@ -203,7 +206,7 @@ impl Viewer {
             // The small one is there until the copy is made, and the copy until all of it is needed.
             .when_some(small, |this, small| this.child(img(small.file).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Fill)))
             .child(fitting(still.file.clone(), usual.width, usual.height, { let copies = self.copies.clone(); move |copy| { copies.borrow_mut().insert(copy); } }).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Fill))
-            .when(into, |this| this.child(img(still.file).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Fill)))
+            .when(into && !moves, |this| this.child(img(still.file).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Fill)))
             .with_spring("zoom", firm(count as f32), move |this, part| {
                 let now = from.between(lie, (part - count as f32 + 1.).clamp(0., 1.));
                 let (width, height) = (usual.width * now.times, usual.height * now.times);
