@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Pigeon
+GenericName=Messenger client
+Comment=As light as an avian messenger. Get it?
+Exec=pigeon
+Icon=moe.saltcute.pigeon
+Terminal=false
+Categories=Network;InstantMessaging;
+Keywords=messenger;facebook;chat;
+StartupNotify=true
+StartupWMClass=moe.saltcute.pigeon
