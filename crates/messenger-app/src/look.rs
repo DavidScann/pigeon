@@ -147,7 +147,7 @@ pub struct Usual {
 }
 
 /// Text reaches this on every color of its ground.
-const READABLE: f64 = 4.5;
+pub const READABLE: f64 = 4.5;
 /// Buttons, and words straight on a picture.
 const VISIBLE: f64 = 3.;
 /// A color that the theme names itself is worn as it is from here on, as Messenger wears it. Many of its themes stay

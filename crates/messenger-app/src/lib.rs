@@ -8,6 +8,7 @@ pub mod emoji;
 pub mod lines;
 pub mod look;
 pub mod names;
+pub mod paper;
 pub mod photos;
 pub mod read;
 pub mod recent;

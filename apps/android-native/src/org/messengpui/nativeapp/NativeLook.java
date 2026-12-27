@@ -16,4 +16,10 @@ final class NativeLook {
     static native int inkNative(int ground);
     /** {@code top} over {@code under}, this strong of 255. */
     static native int overNative(int top, int under, int strength);
+    /**
+     * The folded paper behind a call, for a screen of this height with the round picture's middle and radius: its
+     * ground and how many flaps a layer has, then of each layer its reach and of each flap eight numbers, which are
+     * the shoulder, the tip, the place on the crease where its color begins, that color and the one it goes to.
+     */
+    static native float[] foldNative(int[] pixels, float height, float x, float y, float radius);
 }

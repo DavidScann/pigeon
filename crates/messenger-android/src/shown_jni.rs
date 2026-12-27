@@ -4,9 +4,9 @@
 use jni::{
     JNIEnv,
     objects::{JClass, JIntArray, JLongArray, JObject, JObjectArray, JString, JValue},
-    sys::{jboolean, jint, jintArray, jlong, jobject, jstring},
+    sys::{jboolean, jfloat, jfloatArray, jint, jintArray, jlong, jobject, jstring},
 };
-use messenger_app::{data::Kind, emoji, look::{self, Theme, Usual, WHITE}, names, photos::{Photo, together}, rights::{Folder, Standing}, stories::{self, Place, Spot}, words::{self, Newest}};
+use messenger_app::{data::Kind, emoji, look::{self, Theme, Usual, WHITE}, names, paper, photos::{Photo, together}, rights::{Folder, Standing}, stories::{self, Place, Spot}, words::{self, Newest}};
 use std::{panic::{AssertUnwindSafe, catch_unwind}, ptr};
 
 /// Colors are opaque in Java, and have no such part here.
@@ -82,6 +82,29 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeLook_inkNative(_: JNI
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_messengpui_nativeapp_NativeLook_overNative(_: JNIEnv<'_>, _: JClass<'_>, color: jint, under: jint, strength: jint) -> jint {
     solid(look::over(color as u32, under as u32, strength.clamp(0, 255) as u32))
+}
+
+/// The folded paper behind a call: its ground and how many flaps a layer has, then of each layer its reach and of each
+/// flap the shoulder, the tip, the crease and its two colors. A color is a whole number that a float holds exactly.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeLook_foldNative(
+    env: JNIEnv<'_>, _: JClass<'_>, pixels: JIntArray<'_>, height: jfloat, x: jfloat, y: jfloat, radius: jfloat,
+) -> jfloatArray {
+    made(|| {
+        let sheet = paper::fold(&numbers(&env, &pixels)?, height, [x, y], radius);
+        let mut all: Vec<jfloat> = vec![sheet.ground as f32, sheet.layers.first()?.flaps.len() as f32];
+        for layer in &sheet.layers {
+            all.push(layer.reach);
+            for flap in &layer.flaps {
+                let [_, shoulder, tip] = flap.corners;
+                all.extend([shoulder, tip, flap.crease].concat());
+                all.extend([flap.near as f32, flap.far as f32]);
+            }
+        }
+        let array = env.new_float_array(i32::try_from(all.len()).ok()?).ok()?;
+        env.set_float_array_region(&array, 0, &all).ok()?;
+        Some(array.into_raw())
+    }).unwrap_or(ptr::null_mut())
 }
 
 /// The strings of an array, each with nothing for null.
