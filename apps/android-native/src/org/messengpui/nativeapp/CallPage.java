@@ -68,6 +68,47 @@ final class CallPage {
             + "if(!Own)return;var Kept=function(a,b){var c=new Own(a,b);all.push(c);return c};"
             + "Kept.prototype=Own.prototype;Object.setPrototypeOf(Kept,Own);window.RTCPeerConnection=Kept})()";
 
+    /**
+     * A page of our own that hears the call ring, opened beside {@link #rings} and gone once it has. Meta says a ring
+     * at once, again after five seconds, and then not for long: its own page is often not up in time for either.
+     * What was heard waits in {@code heard}, asked for with {@link #HEARD} and handed on with {@link #ring}.
+     *
+     * <p>The gateway greets with one byte, is told that nothing special is wanted, and says yes. A ring is a data
+     * frame (13) with the caller's offer in it. It is not confirmed here, since it is Meta's page that takes it; so
+     * the frame is freed of the bit that asks for that.
+     */
+    static String listens(String account, String peer) {
+        if (CallHandoff.links(account).isEmpty() || CallHandoff.links(peer).isEmpty()) throw new IllegalArgumentException("Not an account");
+        return "<!DOCTYPE html><script>window.heard='';(function(){"
+                + "var s=new WebSocket('wss://gateway.facebook.com/ws/rpsignaling?x-dgw-appid=2220391788200892&x-dgw-appversion=0"
+                + "&x-dgw-authtype=1%3A0&x-dgw-version=5&x-dgw-uuid=" + account + "&x-dgw-tier=prod&x-dgw-loggingid='+crypto.randomUUID()+'"
+                + "&x-dgw-deviceid='+crypto.randomUUID()+'&x-dgw-app-stream-group=group1&x-dgw-app-useUnifiedStream=true'),met=false;"
+                + "s.binaryType='arraybuffer';s.onmessage=function(e){"
+                + "if(!met){met=true;s.send(new Uint8Array([15,0,0,2,0,0,123,125]));return}"
+                + "var b=new Uint8Array(e.data),t='';b.forEach(function(c){t+=String.fromCharCode(c)});"
+                + "if(b[0]!==13||t.indexOf('" + peer + "')<0||t.indexOf('a=group:BUNDLE')<0)return;"
+                + "window.heard=btoa(t.slice(0,7)+String.fromCharCode(b[7]&127)+t.slice(8));s.close()}})()</script>";
+    }
+
+    static final String HEARD = "window.heard||''";
+
+    /** Run in {@link #rings} before its own scripts: finds its connection, for {@link #ring}. */
+    static final String HEARS = "(function(){if(window.pigeonRing)return;var Own=window.WebSocket,at=null,ready=false,had=false,kept='';"
+            + "if(!Own)return;var give=function(){if(!kept||!ready||had)return;had=true;"
+            + "at.dispatchEvent(new MessageEvent('message',{data:Uint8Array.from(atob(kept),function(c){return c.charCodeAt(0)}).buffer}))};"
+            + "window.pigeonRing=function(ring){kept=ring;give()};"
+            + "window.WebSocket=new Proxy(Own,{construct:function(t,a){var s=new t(a[0],...a.slice(1));"
+            + "if(String(a[0]).indexOf('/ws/rpsignaling')>0){at=s;ready=false;var n=0;s.addEventListener('message',function(e){"
+            // The page got one itself: another would only ring twice.
+            + "if(e.data&&e.data.byteLength>1000)had=true;"
+            + "if(++n===2){ready=true;setTimeout(give,100)}})}return s}})})()";
+
+    /** Hands on what {@link #HEARD} gave, as evaluated, or null when that was nothing. */
+    static String ring(String heard) {
+        if (heard == null || !heard.matches("\"[A-Za-z0-9+/]{100,}={0,2}\"")) return null;
+        return "window.pigeonRing&&window.pigeonRing(" + heard + ")";
+    }
+
     private static final String BUTTONS = "var b=[].slice.call(document.querySelectorAll('[role=button],button')),"
             + "f=function(r){return b.find(function(e){return r.test((e.getAttribute('aria-label')||e.innerText||'').trim())})},"
             // Only those of a dialog: a chat of its own can have "Accept" too.

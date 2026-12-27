@@ -47,10 +47,12 @@ final class CallBrowser {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable look = this::look;
     private final Context context;
-    private final String peer;
+    private final String account, peer;
     private final boolean incoming;
     /** The page that carries the call, and Messenger's own one, where a call from someone rang. */
     private WebView call, rang;
+    /** Hears the ring before Messenger's page is up, until it has or that rang by itself. */
+    private WebView ear;
     private ViewGroup place;
     private Listener listener;
     private String failed;
@@ -81,6 +83,7 @@ final class CallBrowser {
 
     private CallBrowser(Context app, String account, String peer, boolean incoming) {
         context = app;
+        this.account = account;
         this.peer = peer;
         this.incoming = incoming;
         since = SystemClock.elapsedRealtime();
@@ -151,11 +154,11 @@ final class CallBrowser {
         closed = true;
         listener = null;
         main.removeCallbacksAndMessages(null);
-        for (WebView window : new WebView[]{call, rang}) if (window != null) {
+        for (WebView window : new WebView[]{call, rang, ear}) if (window != null) {
             if (window.getParent() != null) ((ViewGroup) window.getParent()).removeView(window);
             window.destroy();
         }
-        call = rang = null;
+        call = rang = ear = null;
         CookieManager jar = CookieManager.getInstance();
         jar.removeAllCookies(done -> {
             jar.flush();
@@ -173,7 +176,8 @@ final class CallBrowser {
 
     private void load(String cookies) {
         WebView first = window();
-        if (incoming) rang = first; else call = first;
+        if (incoming) { rang = first; ear = window(); } else call = first;
+        put(first);
         CookieManager jar = CookieManager.getInstance();
         jar.setAcceptCookie(true);
         String[] all = cookies.split("; ");
@@ -181,7 +185,10 @@ final class CallBrowser {
         for (String cookie : all) jar.setCookie(CallPage.HOME, cookie + "; Domain=.facebook.com; Path=/; Secure", stored -> {
             // The page opens signed in, or Meta asks for a password.
             if (--left[0] != 0 || closed) return;
-            if (incoming) first.loadUrl(CallPage.rings(peer));
+            if (incoming) {
+                ear.loadDataWithBaseURL(CallPage.HOME, CallPage.listens(account, peer), "text/html", "utf-8", null);
+                first.loadUrl(CallPage.rings(peer));
+            }
             else first.loadDataWithBaseURL(CallPage.HOME, new CallPage(peer).before(), "text/html", "utf-8", null);
         });
         main.postDelayed(look, LOOK_MS);
@@ -212,6 +219,7 @@ final class CallBrowser {
             @Override public boolean onCreateWindow(WebView from, boolean dialog, boolean tapped, Message result) {
                 if (from != rang || call != null || !accepted || declined != null || closed) return false;
                 call = window();
+                put(call);
                 since = SystemClock.elapsedRealtime();
                 ((WebView.WebViewTransport) result.obj).setWebView(call);
                 result.sendToTarget();
@@ -219,7 +227,6 @@ final class CallBrowser {
             }
             @Override public void onCloseWindow(WebView window) { if (window == call) fail("Call ended"); }
         });
-        put(window);
         return window;
     }
 
@@ -249,6 +256,7 @@ final class CallBrowser {
         }
         @Override public void onPageStarted(WebView view, String url, Bitmap icon) {
             if (view == call) view.evaluateJavascript(CallPage.WATCH, null);
+            if (view == rang) view.evaluateJavascript(CallPage.HEARS, null);
             if (url != null && url.startsWith("https:") && WebSessionLoginActivity.inSignInFlow(url)) fail("Couldn’t start the call");
         }
         @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
@@ -263,6 +271,12 @@ final class CallBrowser {
     /** Reads the page a few times a second for as long as the call lasts. */
     private void look() {
         if (closed || failed != null) return;
+        if (ear != null) ear.evaluateJavascript(CallPage.HEARD, json -> {
+            String ring = CallPage.ring(json);
+            if (closed || ear == null || ring == null) return;
+            rang.evaluateJavascript(ring, null);
+            deafen();
+        });
         WebView window = call == null ? rang : call;
         if (window == call) call.evaluateJavascript(CallPage.WATCH, null);
         if (window == call || (answered || declined != null) && !accepted) window.evaluateJavascript(CallPage.LOOK, json -> {
@@ -278,10 +292,16 @@ final class CallBrowser {
         main.postDelayed(look, LOOK_MS);
     }
 
+    private void deafen() {
+        if (ear != null) ear.destroy();
+        ear = null;
+    }
+
     private void seen(WebView window, CallPage.Reading now) {
         if (window != call) {
             if (now.rings && !accepted) {
                 accepted = true;
+                deafen();
                 rang.evaluateJavascript(CallPage.tap(declined == null ? CallPage.Tap.ACCEPT : CallPage.Tap.DECLINE), null);
                 if (declined != null) { main.removeCallbacks(declined); main.postDelayed(declined, SAYING_MS); }
             }

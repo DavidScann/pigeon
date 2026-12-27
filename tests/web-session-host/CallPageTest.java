@@ -28,6 +28,15 @@ public final class CallPageTest {
             check((page.url + "&").contains(part + "&"), "address has " + part);
         check(page.before().contains("'isE2eeMandated',JSON.stringify({'abc':'true'})")
                 && page.before().indexOf("setItem") < page.before().indexOf(page.url), "marked encrypted before it opens");
+        String listens = CallPage.listens("1", "2");
+        check(listens.contains("x-dgw-uuid=1&") && listens.contains("t.indexOf('2')<0"), "it listens for one person, on this account");
+        boolean stranger = false;
+        try { CallPage.listens("1", "2'"); } catch (IllegalArgumentException expected) { stranger = true; }
+        check(stranger, "nothing but digits gets into the listening page");
+        String frame = "\"" + "Dw+/".repeat(40) + "=\"";
+        check(("window.pigeonRing&&window.pigeonRing(" + frame + ")").equals(CallPage.ring(frame)), "a ring is handed on");
+        for (String none : new String[]{null, "null", "\"\"", "\"Dw==\"", "\"" + "Dw+/".repeat(40) + "\");alert(\"\""})
+            check(CallPage.ring(none) == null, "no ring: " + none);
         check(CallPage.rings("2").equals("https://www.facebook.com/messages/e2ee/t/2/?locale=en_US"), "where a call rings");
         CallPage.Reading ring = CallPage.read("{\"rings\":true}", CallPage.Phase.OPENING);
         check(ring.rings && ring.phase == CallPage.Phase.OPENING && !ring.start, "a ringing page waits for the answer");
