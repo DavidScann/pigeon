@@ -1,0 +1,836 @@
+//! What the app without Java asks about chats, people, files and settings, behind
+//! [`crate::app_bridge`]. Each question is a thin layer over what a Java entry point calls, with
+//! the same limits. Pictures and files are written to a path the app gives, never into an answer;
+//! only a view-once file is answered with its bytes, so that it never reaches the disk.
+
+use super::*;
+use super::manage::Action;
+use super::restore::Job;
+use messenger_core::sqlite::inbox::{GalleryTab, InboxReader, MessageKind, PageRequest, Poll, ThreadFolder};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::Path;
+use zeroize::Zeroizing;
+
+mod caf;
+
+pub(crate) type Answer = Result<Value, &'static str>;
+
+/// Whom and what a question is about. `session` is 0 without one, `thread` empty for no chat.
+pub(crate) struct Place<'a> {
+    pub(crate) session: u64,
+    pub(crate) inbox: &'a Path,
+    pub(crate) account: &'a str,
+    pub(crate) thread: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) struct Mention { person: String, at: i32, length: i32 }
+
+/// A file the app prepared. `shape` is a voice message's: its seconds, then its bars from 0 to 100.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) struct Outgoing {
+    path: PathBuf, name: String, mime: String,
+    #[serde(default)] caption: String,
+    #[serde(default)] width: u32,
+    #[serde(default)] height: u32,
+    thumbnail: Option<PathBuf>,
+    #[serde(default)] shape: Vec<u32>,
+    #[serde(default)] voice: bool,
+    #[serde(default)] gif: bool,
+    #[serde(default)] sticker: bool,
+    #[serde(default)] once: bool,
+    reply: Option<String>,
+}
+
+/// `{"react":{"message":"…","emoji":"…"}}`. One without fields still has its braces.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Ask {
+    // Reading a chat
+    Search { query: String, cursor: Option<String>, limit: usize },
+    From { message: String, limit: usize },
+    Newer { cursor: String, limit: usize },
+    Heading {},
+    Info {},
+    Pins {},
+    ReactionPeople { message: String, after: Option<String> },
+    Earlier { message: String },
+    Gallery { tab: i32, cursor: Option<String>, limit: usize },
+    Older { shown_ms: i64 },
+    OlderState {},
+    OlderChats { shown_ms: i64 },
+    Peer {},
+    Keys { key: String, members: Vec<String> },
+    Look {},
+    // Sending
+    Text { text: String, reply: Option<String>, #[serde(default)] mentions: Vec<Mention> },
+    LargeEmoji { emoji: String, size: u8 },
+    React { message: String, emoji: String },
+    Edit { message: String, text: String },
+    Unsend { message: String },
+    Bump { message: String },
+    Location { latitude: f64, longitude: f64, reply: Option<String> },
+    Timer { seconds: u32 },
+    File { file: Outgoing },
+    CopySticker { source: String, message: String, reply: Option<String> },
+    ListedSticker { sticker: i64, reply: Option<String> },
+    UploadProgress { request: u64 },
+    CancelUpload { request: u64 },
+    SavedAs { requests: Vec<u64> },
+    Composing { active: bool },
+    // This account's side of a chat
+    Remove { message: String },
+    DeleteSealed {},
+    Unread { unread: bool },
+    PinChat { pin: bool },
+    Opened {},
+    Receipts { off: Option<bool> },
+    // Changes everyone or the account sees; each gives a request for `manage_state`
+    Rename { name: String },
+    Nickname { person: i64, name: String },
+    QuickEmoji { emoji: String },
+    Theme { theme: i64 },
+    Photo { path: PathBuf },
+    AddPeople { people: Vec<i64> },
+    RemovePerson { person: i64 },
+    Admin { person: i64, admin: bool },
+    Approval { on: bool },
+    ResetInvite {},
+    Leave {},
+    DeleteChat {},
+    Archive { archive: bool },
+    MarkUnread {},
+    Mute { until_ms: i64 },
+    Accept {},
+    Block { block: bool },
+    Restrict { restrict: bool },
+    Pin { message: String, pin: bool },
+    ShareContact { person: i64 },
+    Unblock { person: i64 },
+    Unrestrict { person: i64 },
+    NewGroup { people: Vec<i64> },
+    ManageState { request: u64 },
+    CreatedGroup { request: u64 },
+    // Polls and invite links
+    Vote { poll: i64, options: Vec<i64> },
+    NewPoll { question: String, options: Vec<String> },
+    AddOption { poll: i64, option: String },
+    PollState { request: u64 },
+    Join { hash: String },
+    JoinState { request: u64 },
+    Joined { hash: String },
+    // Files and pictures
+    Parts { message: String },
+    Preview { message: String, token: i64, to: PathBuf },
+    Fetch { message: String, token: i64, transfer: u64, directory: PathBuf, room: u64, to: PathBuf },
+    BeginTransfer {},
+    TransferProgress { transfer: u64 },
+    CancelTransfer { transfer: u64 },
+    EndTransfer { transfer: u64 },
+    ViewOnce { message: String },
+    OpenViewOnce { message: String },
+    Picture { key: String, to: PathBuf },
+    PictureVersions { keys: Vec<String> },
+    CardPicture { message: String, to: PathBuf },
+    // People and searches on the server
+    Suggested { members: bool, limit: usize },
+    Person { person: String },
+    SavedPeople {},
+    Blocked {},
+    BlockedByServer {},
+    Restricted {},
+    Me {},
+    FindPeople { query: String },
+    FoundPeople { search: u64 },
+    NewChat { search: u64, person: String },
+    NewChatState { request: u64 },
+    ChatWith { person: String },
+    UsernameChat { username: String },
+    SearchServer { query: String },
+    SearchServerResult { search: u64 },
+    SearchServerMore { search: u64 },
+    SearchServerClose { search: u64 },
+    MediaServer {},
+    MediaServerMore { visit: u64, list: usize },
+    MediaServerResult { visit: u64, list: usize },
+    MediaServerClose { visit: u64 },
+    // Stickers, GIFs, themes
+    StickerTray { more: bool },
+    StickerPack { pack: i64, more: bool },
+    StickerSearch { query: String },
+    StickerPicture { sticker: i64, to: PathBuf },
+    StickerRecents { catalog_only: bool },
+    GifSearch { query: String },
+    GifPreview { gif: i64, to: PathBuf },
+    GifFile { gif: i64, video: bool, to: PathBuf },
+    Themes { refresh: bool },
+    ThemePicture { address: String, to: PathBuf },
+    // Settings, presence and what goes on
+    Activity { share: bool },
+    ActiveStatus {},
+    SetActiveStatus { on: bool },
+    Presence { enabled: bool, may_ask: bool, threads: Vec<String> },
+    Now {},
+    Sweep {},
+    Seen { message: String },
+    Incoming { after_ms: u64, after_id: String, limit: usize },
+    // Older messages of encrypted chats
+    RestoreState {},
+    /// Looks the secure storage up. Changes nothing.
+    RestoreLook {},
+    /// Spends one of the PIN tries. Only after the person entered it and agreed.
+    RestorePin { pin: String },
+    /// Sends the request that got no answer once more.
+    RestoreSettle {},
+}
+
+static READER: std::sync::LazyLock<Mutex<InboxReader>> = std::sync::LazyLock::new(Mutex::default);
+
+fn reader() -> MutexGuard<'static, InboxReader> { lock(&*READER) }
+
+fn write(to: &Path, bytes: &[u8]) -> Answer {
+    if !to.is_absolute() || bytes.is_empty() { return Err("path"); }
+    // Replaced whole, so that a reader never sees half of a picture.
+    let mut next = to.as_os_str().to_owned();
+    next.push(".next");
+    let next = PathBuf::from(next);
+    std::fs::write(&next, bytes).and_then(|()| std::fs::rename(&next, to)).map_err(|_| { let _ = std::fs::remove_file(&next); "store" })?;
+    Ok(json!({ "bytes": bytes.len() }))
+}
+
+fn base64(bytes: &[u8]) -> Zeroizing<String> {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Zeroizing::new(String::with_capacity(bytes.len().div_ceil(3) * 4));
+    for three in bytes.chunks(3) {
+        let n = three.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - three.len()));
+        for at in 0..4 {
+            out.push(if at > three.len() { '=' } else { SIGNS[(n >> (18 - 6 * at) & 63) as usize] as char });
+        }
+    }
+    out
+}
+
+fn folder(folder: ThreadFolder) -> &'static str {
+    match folder {
+        ThreadFolder::Inbox => "inbox", ThreadFolder::Requests => "requests", ThreadFolder::Spam => "spam",
+        ThreadFolder::Archived => "archived", ThreadFolder::Hidden => "hidden",
+    }
+}
+
+fn poll_value(poll: &Poll) -> Value {
+    json!({ "id": poll.id, "question": poll.question, "options": poll.options.iter().map(|option| json!({
+        "id": option.id, "text": option.text, "votes": option.votes, "mine": option.mine, "voters": option.voters,
+    })).collect::<Vec<_>>() })
+}
+
+/// The rows of one page of messages, in the order the inbox gives them.
+pub(crate) fn message_page(inbox: &Path, account: &str, request: PageRequest<'_>, cursor: Option<&str>, limit: usize) -> Answer {
+    let page = reader().conversation_page(inbox, account, request, cursor, limit).map_err(|_| "read")?;
+    let rows: Vec<Value> = page.page.received.messages.iter().map(|message| {
+        let mut row = json!({
+            "id": message.id, "thread": message.thread_id, "sender": message.sender_id, "body": message.body, "at": message.timestamp_ms,
+        });
+        let mut put = |key: &str, value: Value| { row[key] = value; };
+        if let Some(name) = page.names.get(&message.id) { put("sender_name", json!(name)); }
+        if let Some(poll) = page.polls.get(&message.id) { put("poll", poll_value(poll)); }
+        // An untouched text message has no detail.
+        let Some(d) = page.details.get(&message.id) else { return row };
+        put("kind", json!(format!("{:?}", d.kind)));
+        for (key, on) in [("event", d.event), ("edited", d.edited), ("unsent", d.unsent), ("delivered", d.delivered),
+            ("seen", d.seen), ("pinned", d.pinned)] {
+            if on { put(key, true.into()); }
+        }
+        if let Some(line) = &d.seen_by { put("seen_by", json!(line)); }
+        if !d.readers.is_empty() {
+            put("readers", json!(d.readers.iter().map(|r| json!({ "id": r.contact_id, "name": r.name })).collect::<Vec<_>>()));
+            put("more_readers", d.more_readers.into());
+        }
+        let reactions = d.reaction_summary();
+        if !reactions.is_empty() { put("reactions", json!(reactions)); }
+        if let Some(emoji) = &d.my_reaction { put("mine", json!(emoji)); }
+        if let Some(r) = &d.reply {
+            put("reply", json!({ "id": r.message_id, "name": r.sender_name, "sender": r.sender_id, "excerpt": r.excerpt }));
+        }
+        if !d.mentions.is_empty() { put("mentions", json!(d.mentions)); }
+        if let Some(card) = &d.card {
+            put("card", json!({ "shared": card.shared, "title": card.title, "subtitle": card.subtitle, "url": card.url,
+                "host": card.host, "count": card.count, "picture": card.sealed || !card.picture.is_empty() }));
+        }
+        if let Some(p) = &d.place {
+            put("place", json!({ "latitude": f64::from(p.latitude_e7) / 1e7, "longitude": f64::from(p.longitude_e7) / 1e7,
+                "name": p.name, "address": p.address, "live": p.live }));
+        }
+        if let Some(contact) = &d.contact {
+            put("contact", json!({ "name": contact.name, "details": contact.details.iter()
+                .map(|(mail, value)| json!({ "mail": mail, "value": value })).collect::<Vec<_>>() }));
+        }
+        if let Some(votes) = &d.poll_votes { put("sealed_poll", poll_value(votes)); }
+        if let Some(poll) = &d.poll_text { put("poll_text", json!({ "question": poll.question, "options": poll.options })); }
+        if d.earlier > 0 { put("earlier", d.earlier.into()); }
+        if let Some(size) = d.hot_emoji_size { put("large", size.into()); }
+        row
+    }).collect();
+    Ok(json!({ "rows": rows, "cursor": page.page.received.next_cursor, "newer": page.page.received.newer_cursor }))
+}
+
+fn older(progress: super::history::Progress) -> Answer {
+    let super::history::Progress(state, floor_ms) = progress;
+    Ok(json!({ "state": state as i32, "floor_ms": floor_ms }))
+}
+
+/// A list the connector answers as strings, some of them after a head and then in groups.
+fn groups(values: &[String], size: usize) -> Vec<&[String]> { values.chunks_exact(size).collect() }
+
+impl Place<'_> {
+    fn shared(&self) -> Result<Arc<Shared>, &'static str> { session(self.session).ok_or("no_session") }
+
+    fn kind(&self) -> i32 {
+        // A participant list may be cleared and repopulated in separate chunks.
+        let _writer = inbox_write_lock();
+        send_kind(self.inbox, self.account, self.thread)
+    }
+
+    fn key(&self) -> Result<i64, &'static str> { plain::key(self.thread).ok_or("thread") }
+
+    /// One request down the path this chat sends on.
+    fn route(&self, plain: impl FnOnce(&Arc<Shared>, i64) -> Option<u64>, sealed: impl FnOnce(&Arc<Shared>) -> Option<u64>) -> Answer {
+        let shared = self.shared()?;
+        let request = match self.kind() {
+            SEND_PLAIN => plain(&shared, self.key()?),
+            SEND_ENCRYPTED => sealed(&shared),
+            _ => return Err("read_only"),
+        };
+        requested(request)
+    }
+
+    fn manage(&self, action: Action) -> Answer { requested(self.shared()?.queue_manage(self.thread, action)) }
+
+    fn fetch(&self, message: &str, token: i64, transfer: u64, directory: &Path, room: u64, to: &Path) -> Answer {
+        use messenger_e2ee::media::Received;
+        if !directory.is_absolute() { return Err("path"); }
+        let shared = self.shared()?;
+        let progress = transfers::progress(transfer).ok_or("transfer")?;
+        match shared.open_attachment(self.thread, message, token, directory, room, &progress).ok_or("fetch")? {
+            // iOS plays no Ogg, which is what voice messages from Android are.
+            Received::Memory(bytes) if cfg!(target_os = "ios") && bytes.starts_with(b"OggS") => write(to, &caf::from_ogg(&bytes).unwrap_or_else(|| bytes.to_vec())),
+            Received::Memory(bytes) => write(to, &bytes),
+            Received::File(staged) => {
+                std::fs::rename(staged.path(), to).map_err(|_| "store")?;
+                staged.keep();
+                Ok(json!({}))
+            }
+        }
+    }
+
+    /// The still of a photo, video or sticker: what came with it, else what its message points at.
+    fn preview(&self, message: &str, token: i64, to: &Path) -> Answer {
+        let shared = self.shared()?;
+        let (kind, encrypted) = shared.attachment_kind(self.thread, message).ok_or("gone")?;
+        let bytes = if encrypted {
+            let video = matches!(kind, MessageKind::Video | MessageKind::Gif);
+            video.then(|| shared.poster(self.thread.to_owned(), message.to_owned())).flatten().or_else(|| shared.thumbnail(message))
+        } else {
+            shared.plain_preview(self.thread, message, token, messenger_e2ee::media::avatar)
+        };
+        write(to, &bytes.ok_or("none")?)
+    }
+
+    fn parts(&self, message: &str) -> Answer {
+        let shared = self.shared()?;
+        let (kind, encrypted) = shared.attachment_kind(self.thread, message).ok_or("gone")?;
+        let parts: Vec<Value> = shared.parts(self.thread, message).unwrap_or_default().iter()
+            .map(|part| json!({ "token": part.token, "kind": format!("{:?}", part.kind), "name": part.filename })).collect();
+        let mut out = json!({ "kind": format!("{kind:?}"), "encrypted": encrypted, "parts": parts });
+        if encrypted {
+            out["size"] = shared.media_size(message).unwrap_or(0).into();
+            match kind {
+                MessageKind::Video | MessageKind::Gif => {
+                    out["gif"] = shared.gif_playback(message).into();
+                    out["seconds"] = shared.video_seconds(message).unwrap_or(0).into();
+                }
+                MessageKind::Voice | MessageKind::Audio => {
+                    if let Some(shape) = shared.voice_shape(message)
+                        && let Some((seconds, bars)) = shape.split_first_chunk::<4>() {
+                        out["seconds"] = u32::from_be_bytes(*seconds).into();
+                        out["bars"] = json!(bars);
+                    }
+                }
+                _ => {}
+            }
+        } else if kind == MessageKind::Video {
+            out["seconds"] = lock(&shared.pictures).attachments.video_seconds(self.thread, message).unwrap_or(0).into();
+        }
+        Ok(out)
+    }
+
+    /// A person's or a chat's picture. A link the server no longer takes is forgotten.
+    fn picture(&self, key: &str, to: &Path) -> Answer {
+        use messenger_e2ee::media::{Fetched, avatar_fetch};
+        let shared = self.shared()?;
+        let url = lock(&shared.pictures).named(key).ok_or("none")?.clone();
+        match avatar_fetch(&url) {
+            Fetched::Image(bytes) => {
+                if lock(&shared.pictures).named(key) != Some(&url) { return Err("changed"); }
+                write(to, &bytes)
+            }
+            Fetched::Expired => {
+                lock(&shared.pictures).expire(&url);
+                lock(&shared.status).appearance += 1;
+                Err("expired")
+            }
+            Fetched::Failed => Err("fetch"),
+        }
+    }
+
+    fn info(&self) -> Answer {
+        let info = {
+            let _writer = inbox_write_lock();
+            reader().chat_info(self.inbox, self.account, self.thread).map_err(|_| "read")?.ok_or("gone")?
+        };
+        let mut out = json!({
+            "encrypted": info.encrypted, "group": matches!(info.kind, 2 | 16), "kind": info.kind, "member": info.member, "listed": info.listed, "name": info.name,
+            "mute_until_ms": info.mute_until_ms, "folder": folder(info.folder), "peer": info.peer, "blocked": info.blocked,
+            "restricted": info.restricted, "admin": info.admin, "invite": info.invite, "approval": info.approval,
+            "disappearing": info.disappearing, "timer": super::expiry::chat_setting(self.inbox, self.account, self.thread),
+            "sealed_settings": super::manage::SEALED_SETTINGS,
+            "members": info.members.iter().map(|m| json!({ "id": m.contact_id, "name": m.name, "nickname": m.nickname, "admin": m.admin })).collect::<Vec<_>>(),
+        });
+        out["send_kind"] = self.kind().into();
+        out["receipts_off"] = activity::receipts_off(self.inbox, self.account, self.thread).unwrap_or(false).into();
+        out["removal"] = {
+            let _writer = inbox_write_lock();
+            removals::removal_kind(self.inbox, self.account, self.thread)
+        }.into();
+        if let Some(look) = self.look() { out["look"] = look; }
+        Ok(out)
+    }
+
+    /// The quick reaction, colour and theme of the chat, for a session that knows them.
+    fn look(&self) -> Option<Value> {
+        let shared = session(self.session)?;
+        let key = plain::key(self.thread)?;
+        let themes = lock(&shared.themes);
+        Some(json!({ "emoji": themes.emoji.get(&key), "color": themes.bubble(key), "theme": themes.theme_id(key) }))
+    }
+
+    fn send_file(&self, file: Outgoing) -> Answer {
+        use messenger_e2ee::media::{MAX_BYTES, Upload, kind_for, mp4_seconds};
+        use messenger_protocol::e2ee_message::MediaKind;
+        use std::os::unix::fs::FileExt;
+        let shared = self.shared()?;
+        let Outgoing { path, name, mime, caption, width, height, thumbnail, shape, voice, gif, sticker, once, reply } = file;
+        let pictured = matches!(mime.as_str(), "image/jpeg" | "image/webp" | "image/png" | "image/gif" | "video/mp4");
+        if !shared.sending_allowed() || name.is_empty() || name.len() > 512 || name.chars().any(char::is_control)
+            || mime.len() > 128 || !mime.is_ascii() || width > 32_768 || height > 32_768 || shape.len() > 257
+            || !caption.is_empty() && (caption.len() > MAX_TEXT_BYTES || caption.trim().is_empty() || sticker || voice || !pictured) {
+            return Err("file");
+        }
+        let source = std::fs::File::open(&path).map_err(|_| "file")?;
+        let length = source.metadata().map_err(|_| "file")?.len();
+        let small = length <= MAX_BYTES as u64;
+        let bytes = if small { Zeroizing::new(std::fs::read(&path).map_err(|_| "file")?) } else { Zeroizing::default() };
+        if self.kind() == SEND_PLAIN {
+            // Never sent as an ordinary attachment in its place.
+            if once || gif || sticker && mime != "image/webp" { return Err("file"); }
+            let large = (!small).then(|| plain::Large { source: Box::new(source), length, progress: Arc::default() });
+            return requested(shared.queue_plain_file(self.thread, plain::File { name, mime, caption, voice_note: voice, bytes, large }, reply));
+        }
+        if self.kind() != SEND_ENCRYPTED { return Err("read_only"); }
+        let kind = kind_for(&mime, sticker, gif, voice).ok_or("file")?;
+        let seconds = if kind == MediaKind::Video {
+            mp4_seconds(length, |at, buffer| source.read_exact_at(buffer, at).is_ok())
+        } else { 0 };
+        // For audio: what it sounds like, in the place of a small picture.
+        let thumbnail = match (&shape[..], thumbnail) {
+            ([length, bars @ ..], _) if voice => {
+                let mut out = length.to_be_bytes().to_vec();
+                out.extend(bars.iter().map(|bar| (*bar).min(100) as u8));
+                out
+            }
+            (_, Some(path)) => std::fs::read(path).ok().filter(|small| small.len() <= 32_768).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let meta = Upload { kind, name, mime, width, height, thumbnail: Zeroizing::new(thumbnail), bytes, seconds, gif, voice_note: voice, view_once: once, set: None };
+        if small {
+            return requested(match reply {
+                Some(target) => shared.enqueue_reply(self.thread, &caption, meta, target),
+                None => shared.enqueue(self.thread, &caption, Some(meta), false),
+            });
+        }
+        if gif || sticker { return Err("too_large"); }
+        let directory = path.parent().ok_or("path")?.to_owned();
+        requested(shared.queue_e2ee_large(self.thread, &caption, crate::e2ee_connector::LargeFile { meta, source: Box::new(source), length, directory, reply, forwarded: false }))
+    }
+
+    fn text(&self, text: &str, reply: Option<&str>, mentions: &[Mention]) -> Answer {
+        if mentions.is_empty() {
+            return self.route(|shared, key| match reply {
+                Some(target) => shared.queue_message(key, text, Some(target)),
+                None => shared.queue_text(key, text),
+            }, |shared| match reply {
+                Some(target) => shared.queue_e2ee_reply(self.thread, target, text),
+                None => shared.queue_e2ee_text(self.thread, text),
+            });
+        }
+        if mentions.len() > MAX_MENTIONS { return Err("mentions"); }
+        let people: Vec<String> = mentions.iter().map(|m| m.person.clone()).collect();
+        let spans: Vec<i32> = mentions.iter().flat_map(|m| [m.at, m.length]).collect();
+        let found = || plain::java_mentions(self.key().ok()?, &people, &spans);
+        self.route(|shared, key| shared.queue_mention(key, text, reply, found()?),
+            |shared| shared.queue_e2ee_mention(self.thread, reply, text, found()?))
+    }
+
+    fn remove(&self, message: &str) -> Answer {
+        let session = session(self.session);
+        let kind = {
+            let _writer = inbox_write_lock();
+            removals::removal_kind(self.inbox, self.account, self.thread)
+        };
+        match kind {
+            removals::REMOVAL_ACCOUNT => requested(session.ok_or("no_session")?.queue_remove(self.thread, message)),
+            removals::REMOVAL_DEVICE => match removals::remove_sealed(session.as_deref(), self.inbox, self.account, self.thread, message, true) {
+                removals::SEALED_NOTHING => Err("refused"),
+                told => Ok(json!({ "told": told > 0 })),
+            },
+            _ => Err("refused"),
+        }
+    }
+
+    /// What someone types, who is active and how the chats look, for one look at the session.
+    fn now(&self) -> Answer {
+        let shared = self.shared()?;
+        let typing: Vec<Value> = shared.typing_threads().into_iter()
+            .map(|thread| { let names = shared.typing_now(&thread).unwrap_or_default(); json!({ "thread": thread, "names": names }) }).collect();
+        let active: Vec<Value> = groups(&shared.presence_snapshot(), 3).into_iter()
+            .map(|three| json!({ "id": three[0], "until_ms": three[1].parse::<i64>().unwrap_or(0), "last_ms": three[2].parse::<i64>().unwrap_or(0) })).collect();
+        Ok(json!({ "typing": typing, "active": active, "pin_refused": shared.take_chat_pin_refusal() }))
+    }
+}
+
+fn requested(request: Option<u64>) -> Answer { request.map(|request| json!({ "request": request })).ok_or("refused") }
+
+fn lines(found: Option<Vec<String>>) -> Answer { Ok(json!({ "lines": found.ok_or("fetch")? })) }
+
+fn pairs(found: Vec<(String, String)>) -> Answer {
+    Ok(json!({ "people": found.into_iter().map(|(id, name)| json!({ "id": id, "name": name })).collect::<Vec<_>>() }))
+}
+
+pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
+    let (inbox, account, thread) = (place.inbox, place.account, place.thread);
+    let session_now = || session(place.session);
+    match ask {
+        Ask::Search { query, cursor, limit } => {
+            let request = if thread.is_empty() { PageRequest::Search(&query) } else { PageRequest::ThreadSearch { thread, query: &query } };
+            message_page(inbox, account, request, cursor.as_deref(), limit)
+        }
+        Ask::From { message, limit } => message_page(inbox, account, PageRequest::FromMessage { thread, id: &message }, None, limit),
+        Ask::Newer { cursor, limit } => message_page(inbox, account, PageRequest::Newer(thread), Some(&cursor), limit),
+        Ask::Heading {} => Ok(json!({ "title": reader().chat_heading(inbox, account, thread).map_err(|_| "read")? })),
+        Ask::Info {} => place.info(),
+        Ask::Look {} => Ok(json!({ "look": place.look() })),
+        Ask::Pins {} => {
+            let pins = reader().pins(inbox, account, thread).map_err(|_| "read")?;
+            Ok(json!({ "rows": pins.iter().map(|pin| json!({ "id": pin.message_id, "message": pin.message.as_ref().map(|m| json!({
+                "sender": m.sender_id, "sender_name": m.sender_name, "body": m.body, "kind": format!("{:?}", m.kind), "at": m.timestamp_ms,
+            })) })).collect::<Vec<_>>() }))
+        }
+        Ask::ReactionPeople { message, after } => {
+            let people = reader().reaction_people(inbox, account, thread, &message, after.as_deref(), None).map_err(|_| "read")?;
+            Ok(json!({ "people": people.iter().map(|p| json!({ "id": p.id, "name": p.name, "emoji": p.emoji })).collect::<Vec<_>>() }))
+        }
+        Ask::Earlier { message } => {
+            let texts = reader().earlier_texts(inbox, account, thread, &message).map_err(|_| "read")?;
+            Ok(json!({ "texts": texts.iter().map(|t| json!({ "text": t.body, "replaced_ms": t.replaced_ms })).collect::<Vec<_>>() }))
+        }
+        Ask::Gallery { tab, cursor, limit } => {
+            let page = reader().gallery(inbox, account, thread, GalleryTab::from_code(tab).ok_or("question")?, cursor.as_deref(), limit).map_err(|_| "read")?;
+            Ok(json!({ "encrypted": page.encrypted, "cursor": page.next_cursor, "rows": page.items.iter().map(|item| json!({
+                "id": item.id, "thread": thread, "sender": item.sender_id, "body": item.body, "at": item.timestamp_ms, "kind": format!("{:?}", item.kind),
+            })).collect::<Vec<_>>() }))
+        }
+        Ask::Older { shown_ms } => {
+            let shared = place.shared()?;
+            older(if place.kind() == SEND_PLAIN { shared.ask_older(thread, shown_ms, Instant::now()) } else { shared.ask_sealed(thread, shown_ms, Instant::now()) })
+        }
+        Ask::OlderState {} => {
+            let shared = place.shared()?;
+            older(if place.kind() == SEND_PLAIN { shared.older_state(thread) } else { shared.sealed_state(thread) })
+        }
+        Ask::OlderChats { shown_ms } => Ok(json!({ "state": place.shared()?.ask_older_chats(shown_ms, Instant::now()) as i32 })),
+        Ask::Peer {} => serde_json::from_str(&crate::call_target::target_json(inbox, account, thread)).map_err(|_| "read"),
+        Ask::Keys { key, members } => {
+            let key = crate::app_bridge::unhex(&key).ok_or("key")?;
+            let values = crate::compare_keys::keys(inbox.parent().ok_or("path")?, account, &key, &members).ok_or("read")?;
+            let (own, others) = values.split_first().ok_or("read")?;
+            Ok(json!({ "own": own, "others": groups(others, 3).into_iter().map(|k| json!({ "person": k[0], "device": k[1], "key": k[2] })).collect::<Vec<_>>() }))
+        }
+
+        Ask::Text { text, reply, mentions } => place.text(&text, reply.as_deref(), &mentions),
+        Ask::LargeEmoji { emoji, size } => place.route(|shared, key| shared.queue_large(key, &emoji, size), |shared| shared.queue_e2ee_text(thread, &emoji)),
+        Ask::React { message, emoji } => place.route(|shared, _| shared.queue_plain_reaction(thread, &message, &emoji),
+            |shared| shared.queue_e2ee_reaction(thread, &message, &emoji)),
+        Ask::Edit { message, text } => place.route(|shared, _| shared.queue_modify(thread, &message, Some(&text)),
+            |shared| shared.queue_e2ee_edit(thread, &message, &text)),
+        Ask::Unsend { message } => place.route(|shared, _| shared.queue_modify(thread, &message, None),
+            |shared| shared.queue_e2ee_unsend(thread, &message)),
+        Ask::Bump { message } => place.route(|_, _| None, |shared| shared.queue_e2ee_bump(thread, &message)),
+        Ask::Location { latitude, longitude, reply } => place.route(|_, _| None, |shared| shared.queue_e2ee_location(thread, latitude, longitude, reply)),
+        Ask::Timer { seconds } => place.route(|_, _| None, |shared| shared.queue_e2ee_timer(thread, seconds)),
+        Ask::File { file } => place.send_file(file),
+        Ask::CopySticker { source, message, reply } => {
+            let shared = place.shared()?;
+            let sticker = shared.sticker(&source, &message).ok_or("none")?;
+            requested(shared.queue_sticker(thread, &source, &message, sticker, reply))
+        }
+        Ask::ListedSticker { sticker, reply } => requested(place.shared()?.queue_listed_sticker(thread, sticker, reply)),
+        Ask::UploadProgress { request } => {
+            let progress = place.shared()?.upload_progress(request);
+            Ok(json!({ "done": progress.map(|p| p.0), "total": progress.map(|p| p.1) }))
+        }
+        Ask::CancelUpload { request } => Ok(json!({ "cancelled": place.shared()?.cancel_upload(request) })),
+        Ask::SavedAs { requests } => {
+            let shared = place.shared()?;
+            let saved: serde_json::Map<String, Value> = requests.into_iter()
+                .filter_map(|request| Some((request.to_string(), shared.saved_as(request)?.into()))).collect();
+            Ok(json!({ "saved": saved }))
+        }
+        Ask::Composing { active } => { place.shared()?.composing(thread.to_owned(), place.kind(), active, Instant::now()); Ok(json!({})) }
+
+        Ask::Remove { message } => place.remove(&message),
+        Ask::DeleteSealed {} => match removals::delete_sealed(session_now().as_deref(), inbox, account, thread, true) {
+            removals::SEALED_NOTHING => Err("refused"),
+            told => Ok(json!({ "told": told > 0 })),
+        },
+        Ask::Unread { unread } => Ok(json!({ "newest": activity::mark_unread(inbox, account, thread, unread).ok_or("store")? })),
+        Ask::PinChat { pin } => {
+            pinned_chats::choose(session_now().as_deref(), inbox, account, thread, pin, pinned_chats::now_ms()).then(|| json!({})).ok_or("store")
+        }
+        Ask::Opened {} => Ok(json!({ "changed": activity::clear_mark_on_open(inbox, account, thread) })),
+        Ask::Receipts { off } => {
+            if let Some(off) = off && !activity::set_receipts_off(inbox, account, thread, off) { return Err("store"); }
+            Ok(json!({ "off": activity::receipts_off(inbox, account, thread).ok_or("read")? }))
+        }
+
+        Ask::Rename { name } => place.manage(Action::Rename(Zeroizing::new(name))),
+        Ask::Nickname { person, name } => place.manage(Action::Nickname { contact: person, name: Zeroizing::new(name) }),
+        Ask::QuickEmoji { emoji } => place.manage(Action::QuickEmoji(emoji)),
+        Ask::Theme { theme } => place.manage(Action::Theme(theme)),
+        Ask::Photo { path } => {
+            let limit = messenger_protocol::web_session::upload::MAX_UPLOAD_BYTES as u64;
+            if !std::fs::metadata(&path).is_ok_and(|data| (1..=limit).contains(&data.len())) { return Err("file"); }
+            requested(place.shared()?.queue_photo(thread, Zeroizing::new(std::fs::read(path).map_err(|_| "file")?)))
+        }
+        Ask::AddPeople { people } => place.manage(Action::Add(people)),
+        Ask::RemovePerson { person } => place.manage(Action::Remove(person)),
+        Ask::Admin { person, admin } => place.manage(Action::Admin { contact: person, admin }),
+        Ask::Approval { on } => place.manage(Action::Approval { on }),
+        Ask::ResetInvite {} => place.manage(Action::ResetInvite),
+        Ask::Leave {} => place.manage(Action::Leave),
+        Ask::DeleteChat {} => place.manage(Action::Delete),
+        Ask::Archive { archive } => place.manage(if archive { Action::Archive } else { Action::Unarchive }),
+        Ask::MarkUnread {} => place.manage(Action::MarkUnread),
+        Ask::Mute { until_ms } => place.manage(Action::Mute(until_ms)),
+        Ask::Accept {} => place.manage(Action::Accept),
+        // The person is filled in when queued.
+        Ask::Block { block } => place.manage(Action::Block { block, contact: 0 }),
+        Ask::Restrict { restrict } => place.manage(Action::Restrict { restrict, contact: 0 }),
+        Ask::Pin { message, pin } => place.manage(Action::Pin { message, pinned: pin }),
+        Ask::ShareContact { person } => place.manage(Action::ShareContact { contact: person }),
+        Ask::Unblock { person } => requested(place.shared()?.queue_unblock(person)),
+        Ask::Unrestrict { person } => requested(place.shared()?.queue_unrestrict(person)),
+        Ask::NewGroup { people } => requested(place.shared()?.queue_group(people)),
+        Ask::ManageState { request } => Ok(json!({ "state": place.shared()?.manage_state(request) })),
+        Ask::CreatedGroup { request } => Ok(json!({ "thread": place.shared()?.created_group(request) })),
+
+        Ask::Vote { poll, options } => requested(place.shared()?.queue_vote(thread, poll, options)),
+        Ask::NewPoll { question, options } => requested(place.shared()?.queue_poll(thread, &question, &options)),
+        Ask::AddOption { poll, option } => requested(place.shared()?.queue_poll_option(thread, poll, &option)),
+        Ask::PollState { request } => Ok(json!({ "state": place.shared()?.poll_state(request) })),
+        Ask::Join { hash } => requested(place.shared()?.queue_join(&hash)),
+        Ask::JoinState { request } => Ok(json!({ "state": place.shared()?.join_state(request) })),
+        Ask::Joined { hash } => Ok(json!({ "thread": join::saved_join(inbox, account, &hash) })),
+
+        Ask::Parts { message } => place.parts(&message),
+        Ask::Preview { message, token, to } => place.preview(&message, token, &to),
+        Ask::Fetch { message, token, transfer, directory, room, to } => place.fetch(&message, token, transfer, &directory, room, &to),
+        Ask::BeginTransfer {} => match transfers::begin() { 0 => Err("busy"), transfer => Ok(json!({ "transfer": transfer })) },
+        Ask::TransferProgress { transfer } => {
+            let (done, total) = transfers::progress(transfer).ok_or("transfer")?.read();
+            Ok(json!({ "done": done, "total": total }))
+        }
+        Ask::CancelTransfer { transfer } => { if let Some(progress) = transfers::progress(transfer) { progress.cancel(); } Ok(json!({})) }
+        Ask::EndTransfer { transfer } => Ok(json!({ "why": transfers::end(transfer) })),
+        Ask::ViewOnce { message } => {
+            let bytes = place.shared()?.fetch_view_once(thread.to_owned(), message, |host, kind, payload| {
+                host.download_up_to(kind, payload, messenger_e2ee::media::MAX_ONCE_BYTES).map(Zeroizing::new)
+            }).ok_or("fetch")?;
+            Ok(json!({ "bytes": base64(&bytes).as_str() }))
+        }
+        Ask::OpenViewOnce { message } => {
+            let shared = place.shared()?;
+            let mut store = {
+                let _writer = inbox_write_lock();
+                InboxStore::open_existing(inbox, account).map_err(|_| "store")?
+            };
+            Ok(json!({ "open": shared.open_view_once(&mut store, account, thread, &message) }))
+        }
+        Ask::Picture { key, to } => place.picture(&key, &to),
+        Ask::PictureVersions { keys } => {
+            let shared = place.shared()?;
+            let pictures = lock(&shared.pictures);
+            // As text: a JSON number would lose its low digits in some readers.
+            let versions: serde_json::Map<String, Value> = keys.into_iter()
+                .filter_map(|key| match pictures.version(&key) { 0 => None, version => Some((key, version.to_string().into())) }).collect();
+            Ok(json!({ "versions": versions }))
+        }
+        Ask::CardPicture { message, to } => {
+            let shared = place.shared()?;
+            let bytes = shared.card_picture(thread, &message, messenger_e2ee::media::avatar,
+                || shared.download(thread.to_owned(), message.clone()).or_else(|| shared.thumbnail(&message))).ok_or("fetch")?;
+            write(&to, &bytes)
+        }
+
+        Ask::Suggested { members, limit } => {
+            let people = reader().suggested_people(inbox, account, members, limit).map_err(|_| "read")?;
+            Ok(json!({ "people": people.iter().map(|p| json!({ "id": p.user_id, "name": p.name, "thread": p.thread })).collect::<Vec<_>>() }))
+        }
+        Ask::Person { person } => {
+            let found = reader().person(inbox, account, &person).map_err(|_| "read")?;
+            Ok(json!({ "name": found.name, "blocked": found.blocked,
+                "groups": found.groups.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect::<Vec<_>>() }))
+        }
+        Ask::SavedPeople {} => { let _writer = inbox_write_lock(); pairs(reader().saved_people(inbox, account).map_err(|_| "read")?) }
+        Ask::Blocked {} => { let _writer = inbox_write_lock(); pairs(reader().blocked_people(inbox, account).map_err(|_| "read")?) }
+        Ask::BlockedByServer {} => {
+            let found = place.shared()?.fetch_blocked().ok_or("fetch")?;
+            pairs(groups(&found, 2).into_iter().map(|two| (two[0].clone(), two[1].clone())).collect())
+        }
+        Ask::Restricted {} => {
+            let _writer = inbox_write_lock();
+            let found = reader().restricted_people(inbox, account).map_err(|_| "read")?;
+            Ok(json!({ "people": found.iter().map(|p| json!({ "id": p.contact_id, "name": p.name, "thread": p.thread_id })).collect::<Vec<_>>() }))
+        }
+        Ask::Me {} => {
+            let mut reader = self::reader();
+            Ok(json!({ "name": reader.account_name(inbox, account).map_err(|_| "read")?,
+                "username": reader.username_of(inbox, account, account).map_err(|_| "read")? }))
+        }
+        Ask::FindPeople { query } => Ok(json!({ "search": place.shared()?.queue_search(&query).ok_or("refused")? })),
+        Ask::FoundPeople { search } => {
+            let Some(found) = place.shared()?.search_result(search) else { return Ok(json!({ "state": "pending" })) };
+            let (state, rows) = found.split_first().ok_or("internal")?;
+            Ok(json!({ "state": state, "people": groups(rows, 4).into_iter().map(|p| json!({
+                "id": p[0], "name": p[1], "context": p[2], "thread": Some(&p[3]).filter(|chat| !chat.is_empty()),
+            })).collect::<Vec<_>>() }))
+        }
+        Ask::NewChat { search, person } => requested(place.shared()?.queue_create(search, plain::key(&person).ok_or("person")?)),
+        Ask::NewChatState { request } => Ok(json!({ "state": place.shared()?.create_state(request) })),
+        Ask::ChatWith { person } => {
+            let _writer = inbox_write_lock();
+            let store = InboxStore::open_existing(inbox, account).map_err(|_| "read")?;
+            Ok(json!({ "thread": people::existing_chat(&store, account, &person) }))
+        }
+        Ask::UsernameChat { username } => Ok(json!({ "thread": reader().chat_for_username(inbox, account, &username).map_err(|_| "read")? })),
+        Ask::SearchServer { query } => Ok(json!({ "search": place.shared()?.queue_message_search(thread, &query).ok_or("refused")? })),
+        Ask::SearchServerResult { search } => {
+            let Some(found) = place.shared()?.message_search_result(search) else { return Ok(json!({ "state": "pending" })) };
+            let rows = groups(found.get(2..).unwrap_or_default(), 5);
+            // One chat was searched: its messages. All were: the chats, each with a number of matches.
+            let rows: Vec<Value> = rows.into_iter().map(|r| if thread.is_empty() {
+                json!({ "thread": r[0], "at": r[1].parse::<i64>().unwrap_or(0), "name": r[2], "text": r[3], "count": r[4].parse::<i64>().unwrap_or(0) })
+            } else {
+                json!({ "id": r[0], "at": r[1].parse::<i64>().unwrap_or(0), "name": r[2], "text": r[3], "saved": r[4] == "1" })
+            }).collect();
+            Ok(json!({ "state": found.first(), "more": found.get(1).is_some_and(|more| more == "1"), "rows": rows }))
+        }
+        Ask::SearchServerMore { search } => Ok(json!({ "started": place.shared()?.queue_message_search_more(search) })),
+        Ask::SearchServerClose { search } => { if let Some(shared) = session_now() { shared.close_message_search(search); } Ok(json!({})) }
+        Ask::MediaServer {} => Ok(json!({ "visit": place.shared()?.open_shared_media(thread).ok_or("refused")? })),
+        Ask::MediaServerMore { visit, list } => Ok(json!({ "started": place.shared()?.queue_shared_media(visit, list) })),
+        Ask::MediaServerResult { visit, list } => {
+            let found = place.shared()?.shared_media_result(visit, list);
+            Ok(json!({ "state": found.first(), "more": found.get(1).is_some_and(|more| more == "1"),
+                "rows": groups(found.get(4..).unwrap_or_default(), 6).into_iter().map(|r| json!({
+                    "id": r[0], "thread": thread, "at": r[1].parse::<i64>().unwrap_or(0),
+                    "kind": r[2].parse().ok().and_then(MessageKind::from_code).map(|kind| format!("{kind:?}")), "saved": r[3] == "1", "name": r[4], "url": r[5],
+                })).collect::<Vec<_>>() }))
+        }
+        Ask::MediaServerClose { visit } => { if let Some(shared) = session_now() { shared.close_shared_media(visit); } Ok(json!({})) }
+
+        Ask::StickerTray { more } => lines(place.shared()?.sticker_tray(more)),
+        Ask::StickerPack { pack, more } => lines(place.shared()?.sticker_pack(pack, more)),
+        Ask::StickerSearch { query } => lines(place.shared()?.search_stickers(&query)),
+        Ask::StickerPicture { sticker, to } => {
+            let address = place.shared()?.sticker_address(sticker).ok_or("none")?;
+            write(&to, &messenger_e2ee::media::avatar(&address).ok_or("fetch")?)
+        }
+        Ask::StickerRecents { catalog_only } => {
+            let found = reader().sticker_refs(inbox, account, catalog_only, &[]).map_err(|_| "read")?;
+            Ok(json!({ "rows": found.iter().map(|s| json!({ "thread": s.thread, "id": s.id, "encrypted": s.encrypted, "at": s.time })).collect::<Vec<_>>() }))
+        }
+        Ask::GifSearch { query } => lines(place.shared()?.search_gifs(&query)),
+        Ask::GifPreview { gif, to } => write(&to, &place.shared()?.gif_preview(gif).ok_or("fetch")?),
+        Ask::GifFile { gif, video, to } => write(&to, &place.shared()?.gif_file(gif, video).ok_or("fetch")?),
+        Ask::Themes { refresh } => {
+            let found = if refresh { place.shared()?.fetch_themes() } else { Some(catalog::cached(inbox, account)) };
+            lines(found)
+        }
+        Ask::ThemePicture { address, to } => write(&to, &messenger_e2ee::media::plain_attachment(&address).ok_or("fetch")?),
+
+        Ask::Activity { share } => { place.shared()?.set_share_activity(share); Ok(json!({})) }
+        Ask::ActiveStatus {} => Ok(json!({ "on": place.shared()?.fetch_active_status().ok_or("fetch")? })),
+        Ask::SetActiveStatus { on } => lines(Some(place.shared()?.set_active_status(on))),
+        Ask::Presence { enabled, may_ask, mut threads } => {
+            threads.truncate(200);
+            Ok(json!({ "version": place.shared()?.tell_presence(enabled, may_ask, threads, Instant::now()) }))
+        }
+        Ask::Now {} => place.now(),
+        Ask::Sweep {} => {
+            let sweep = expiry::sweep(session_now().as_deref(), inbox, account).ok_or("store")?;
+            Ok(json!({ "removed": sweep.removed, "next_ms": sweep.next_ms }))
+        }
+        Ask::Seen { message } => Ok(json!({ "started": expiry::seen(inbox, account, thread, &message) })),
+        Ask::Incoming { after_ms, after_id, limit } => {
+            use messenger_core::sqlite::inbox::AfterMessage;
+            let found = reader().incoming_after(inbox, account, AfterMessage { timestamp_ms: after_ms, id: &after_id }, account, limit).map_err(|_| "read")?;
+            Ok(json!({ "rows": found.iter().map(|n| json!({
+                "id": n.id, "thread": n.thread_id, "sender": n.sender_id, "body": n.body, "at": n.timestamp_ms, "title": n.title,
+                "sender_name": n.sender_name, "kind": format!("{:?}", n.kind), "for_viewer": n.for_viewer,
+            })).collect::<Vec<_>>() }))
+        }
+
+        Ask::RestoreState {} => {
+            let [stage, tries, why] = place.shared()?.restore_state();
+            Ok(json!({ "stage": stage.parse::<i32>().unwrap_or(0), "tries": tries.parse::<u64>().ok(), "why": why }))
+        }
+        Ask::RestoreLook {} => Ok(json!({ "started": place.shared()?.start_restore(Job::Look) })),
+        Ask::RestorePin { pin } => Ok(json!({ "started": place.shared()?.start_restore(Job::Pin(Zeroizing::new(pin.into_bytes()))) })),
+        Ask::RestoreSettle {} => Ok(json!({ "started": place.shared()?.start_restore(Job::Settle) })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bytes_of_any_length_become_base64() {
+        for (bytes, text) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(base64(bytes.as_bytes()).as_str(), text);
+        }
+        assert_eq!(base64(&[0xfb, 0xff, 0xfe]).as_str(), "+//+");
+    }
+
+    #[test]
+    fn a_picture_is_replaced_whole_and_only_at_an_absolute_path() {
+        let to = std::env::temp_dir().join(format!("pigeon-picture-{}", std::process::id()));
+        assert!(write(Path::new("picture"), b"x").is_err() && write(&to, b"").is_err() && !to.exists());
+        write(&to, b"first").unwrap();
+        write(&to, b"second").unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"second");
+        std::fs::remove_file(to).unwrap();
+    }
+}

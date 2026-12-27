@@ -1,11 +1,11 @@
 //! One JSON question in, one JSON answer out: what an app without Java uses of the client.
 //!
-//! The iOS app reaches this through the C functions of `messenger-ios`. Everything here is a thin
+//! The iOS app reaches this through the C functions of `messenger-ios`, the desktop app calls it. Everything here is a thin
 //! layer over what the Java entry points call. Answers are `{"ok":true,…}` or
 //! `{"ok":false,"error":"code"}`; an error never carries an account, a path or message text.
 
-use crate::web_connector::{self, SEND_ENCRYPTED, SEND_PLAIN};
-use messenger_core::sqlite::inbox::{InboxReader, MessageDetail, PageRequest, ThreadList};
+use crate::web_connector::{self, SEND_ENCRYPTED, SEND_PLAIN, app};
+use messenger_core::sqlite::inbox::{InboxReader, PageRequest, ThreadList};
 use messenger_protocol::web_session::WebSessionCookies;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,8 +17,13 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+#[cfg(any(test, feature = "demo-inbox"))]
+mod demo;
+
 const MAX_PAGE: usize = 100;
 const KEY_BYTES: usize = 32;
+/// The longest that one question may keep its thread.
+const MAX_WAIT_MS: u64 = 30_000;
 
 /// Questions may come from any thread of the app, so the reader and its open file are shared.
 static READER: LazyLock<Mutex<InboxReader>> = LazyLock::new(Mutex::default);
@@ -40,6 +45,9 @@ enum Question {
     /// `key` is the hexadecimal data key of the encrypted chats; without it they stay off.
     Start { cookies: Secret, inbox: PathBuf, send: bool, key: Option<Secret> },
     Status { session: u64 },
+    /// Waits until the status was written since `seen`, or `wait_ms` passes, then answers it with the
+    /// count to ask with next. For an app that keeps a thread for it instead of asking over and over.
+    News { session: u64, seen: u64, wait_ms: u64 },
     Stop { session: u64 },
     /// Adds this device to the account for encrypted chats. Only after the person asked for it.
     Register { session: u64 },
@@ -51,6 +59,8 @@ enum Question {
     Viewed { session: u64, inbox: PathBuf, account: String, thread: String, message: String },
     SendKind { inbox: PathBuf, account: String, thread: String },
     SendText { session: u64, inbox: PathBuf, account: String, thread: String, text: String },
+    /// Everything about one chat, the people, files and settings. See [`app::Ask`].
+    Chat { #[serde(default)] session: u64, inbox: PathBuf, account: String, #[serde(default)] thread: String, ask: Box<app::Ask> },
     /// A made-up inbox for screenshots. Never in an app for people.
     #[cfg(any(test, feature = "demo-inbox"))]
     Demo { inbox: PathBuf, account: String },
@@ -95,6 +105,11 @@ fn run(question: Question) -> Answer {
             let status = web_connector::session(session).ok_or("no_session")?.status_json();
             Ok(json!({ "status": serde_json::from_str::<Value>(&status).map_err(|_| "internal")? }))
         }
+        Question::News { session, seen, wait_ms } => {
+            let shared = web_connector::session(session).ok_or("no_session")?;
+            let seen = shared.wait_for_news(seen, Duration::from_millis(wait_ms.min(MAX_WAIT_MS))).ok_or("no_session")?;
+            Ok(json!({ "seen": seen, "status": serde_json::from_str::<Value>(&shared.status_json()).map_err(|_| "internal")? }))
+        }
         Question::Stop { session } => { web_connector::stop(session); Ok(json!({})) }
         Question::Register { session } => {
             Ok(json!({ "started": web_connector::session(session).ok_or("no_session")?.request_e2ee_registration() }))
@@ -129,12 +144,15 @@ fn run(question: Question) -> Answer {
             };
             request.map(|request| json!({ "request": request })).ok_or("refused")
         }
+        Question::Chat { session, inbox, account, thread, ask } => {
+            app::run(&app::Place { session, inbox: &inbox, account: &account, thread: &thread }, *ask)
+        }
         #[cfg(any(test, feature = "demo-inbox"))]
-        Question::Demo { inbox, account } => demo(&inbox, &account).map(|()| json!({})),
+        Question::Demo { inbox, account } => demo::fill(&inbox, &account).map(|()| json!({})),
     }
 }
 
-fn unhex(text: &str) -> Option<Zeroizing<Vec<u8>>> {
+pub(crate) fn unhex(text: &str) -> Option<Zeroizing<Vec<u8>>> {
     if text.len() != KEY_BYTES * 2 || !text.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
     (0..KEY_BYTES).map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).ok()).collect::<Option<Vec<u8>>>().map(Zeroizing::new)
 }
@@ -159,6 +177,10 @@ fn threads(inbox: &Path, account: &str, list: List, query: Option<&str>, cursor:
             "pinned": row.pinned, "muted": row.muted, "sender": latest.map(|p| &p.sender_id),
             "sender_name": latest.and_then(|p| p.sender_name.as_ref()), "excerpt": latest.map(|p| &p.excerpt),
             "kind": latest.map(|p| format!("{:?}", p.kind)), "unsent": latest.is_some_and(|p| p.unsent),
+            "group": matches!(row.thread.kind, 2 | 16), "first_unread": row.first_unread, "card": latest.is_some_and(|p| p.card),
+            "reaction": latest.and_then(|p| p.reaction.as_ref()).map(|r| json!({ "emoji": r.emoji, "name": r.sender_name, "kind": format!("{:?}", r.kind) })),
+            "reached": latest.and_then(|p| p.reached.as_ref()).map(|d| json!({ "delivered": d.delivered, "seen": d.seen, "seen_by": d.seen_by,
+                "readers": d.readers.iter().map(|r| json!({ "id": r.contact_id, "name": r.name })).collect::<Vec<_>>() })),
         })
     }).collect();
     Ok(json!({ "rows": rows, "cursor": page.next_cursor }))
@@ -167,49 +189,7 @@ fn threads(inbox: &Path, account: &str, list: List, query: Option<&str>, cursor:
 /// Newest first, as stored; the cursor continues toward older ones.
 fn messages(inbox: &Path, account: &str, thread: &str, cursor: Option<&str>, limit: usize) -> Answer {
     if !(1..=MAX_PAGE).contains(&limit) { return Err("question"); }
-    let page = reader().conversation_page(inbox, account, PageRequest::History(thread), cursor, limit).map_err(|_| "read")?;
-    let rows: Vec<Value> = page.page.received.messages.iter().map(|message| {
-        let detail = page.details.get(&message.id);
-        let reply = detail.and_then(|d| d.reply.as_ref());
-        json!({
-            "id": message.id, "sender": message.sender_id, "sender_name": page.names.get(&message.id), "body": message.body,
-            "at": message.timestamp_ms, "event": detail.is_some_and(|d| d.event),
-            "kind": detail.map(|d| format!("{:?}", d.kind)), "edited": detail.is_some_and(|d| d.edited),
-            "unsent": detail.is_some_and(|d| d.unsent), "delivered": detail.is_some_and(|d| d.delivered),
-            "seen": detail.is_some_and(|d| d.seen), "seen_by": detail.and_then(|d| d.seen_by.as_ref()),
-            "reactions": detail.map(MessageDetail::reaction_summary).filter(|summary| !summary.is_empty()),
-            "reply": reply.map(|r| json!({ "name": r.sender_name, "sender": r.sender_id, "excerpt": r.excerpt })),
-        })
-    }).collect();
-    Ok(json!({ "rows": rows, "cursor": page.page.received.next_cursor }))
-}
-
-#[cfg(any(test, feature = "demo-inbox"))]
-fn demo(inbox: &Path, account: &str) -> Result<(), &'static str> {
-    use messenger_core::sqlite::inbox::{InboxMessage, InboxStore, ThreadMeta};
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "clock")?.as_millis() as u64;
-    let me = account;
-    let chats: [(&str, &str, u32, &[(&str, &str, u64)]); 6] = [
-        ("101", "Maya Chen", 1, &[("7", "Are we still on for coffee tomorrow?", 34), (me, "Yes! The place by the river?", 31),
-            ("7", "That one. They finally fixed the oven, so there are croissants again 🥐", 30), (me, "Then I'm coming early.", 12),
-            ("7", "Perfect. See you at 10 ☕", 3)]),
-        ("102", "Weekend plans", 0, &[("8", "This is going to be fun!", 58)]),
-        ("103", "Alex Rivera", 0, &[(me, "You were right about that album", 190), ("9", "Right? I knew you'd like it 🎶", 185)]),
-        ("104", "Jordan Lee", 2, &[("10", "Of course! That sunset was incredible.", 400)]),
-        ("105", "Sofia Martins", 0, &[(me, "👍", 1500)]),
-        ("106", "Oliver Park", 0, &[("11", "Anytime! Let's do it again soon.", 2900)]),
-    ];
-    let ago = |minutes: u64| now - minutes * 60_000;
-    let threads: Vec<ThreadMeta> = chats.iter().map(|(id, name, unread, lines)| ThreadMeta {
-        thread_id: (*id).into(), name: Some((*name).into()), kind: 1, encrypted: false,
-        last_activity_ms: ago(lines.last().unwrap().2), unread_count: Some(*unread), has_messages: false,
-    }).collect();
-    let messages: Vec<InboxMessage> = chats.iter().flat_map(|(id, _, _, lines)| lines.iter().enumerate().map(move |(at, (sender, body, minutes))| InboxMessage {
-        id: format!("demo.{id}.{at}"), thread_id: (*id).into(), sender_id: (*sender).into(), body: (*body).into(),
-        timestamp_ms: now - minutes * 60_000,
-    })).collect();
-    let mut store = InboxStore::open(inbox, account).map_err(|_| "store")?;
-    web_connector::persist(&mut store, account, &threads, &messages, &mut 0).map(|_| ()).map_err(|_| "store")
+    app::message_page(inbox, account, PageRequest::History(thread), cursor, limit)
 }
 
 #[cfg(test)]
@@ -233,6 +213,7 @@ mod tests {
             assert_eq!(answer(text.as_bytes()), "{\"error\":\"question\",\"ok\":false}", "{text}");
         }
         assert_eq!(ask(json!({"op":"status","session":99_999_999})), json!({"ok":false,"error":"no_session"}));
+        assert_eq!(ask(json!({"op":"news","session":99_999_999,"seen":0,"wait_ms":1})), json!({"ok":false,"error":"no_session"}));
         let start = |key: &str| ask(json!({"op":"start","cookies":"c_user=1; xs=a; datr=c","inbox":"/nonexistent/x","send":false,"key":key}));
         assert_eq!(start("abc"), json!({"ok":false,"error":"key"}));
         assert_eq!(start(&"é".repeat(32)), json!({"ok":false,"error":"key"}));
@@ -254,11 +235,55 @@ mod tests {
         assert_eq!(found["rows"][0]["id"], "104");
         let chat = ask(json!({"op":"messages","inbox":inbox,"account":me,"thread":"101","limit":3}));
         assert_eq!((&chat["rows"][0]["body"], &chat["rows"][1]["sender"]), (&json!("Perfect. See you at 10 ☕"), &json!(me)));
-        let older = ask(json!({"op":"messages","inbox":inbox,"account":me,"thread":"101","limit":3,"cursor":chat["cursor"]}));
-        assert_eq!(older["rows"].as_array().unwrap().len(), 2);
+        assert_eq!((&chat["rows"][0]["mine"], &chat["rows"][1]["reply"]["name"]), (&json!("❤️"), &json!("Maya Chen")));
+        let older = ask(json!({"op":"messages","inbox":inbox,"account":me,"thread":"101","limit":6,"cursor":chat["cursor"]}));
+        assert_eq!((older["rows"].as_array().unwrap().len(), &older["rows"][0]["kind"]), (6, &json!("Image")));
         assert_eq!(ask(json!({"op":"viewed","session":0,"inbox":inbox,"account":me,"thread":"101","message":chat["rows"][0]["id"]}))["changed"], true);
         assert_eq!(ask(json!({"op":"threads","inbox":inbox,"account":me,"limit":1}))["rows"][0]["unread"], 0);
         assert_eq!(ask(json!({"op":"send_text","session":0,"inbox":inbox,"account":me,"thread":"101","text":"x"}))["error"], "no_session");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_chat_answers_about_its_messages_people_and_settings() {
+        let dir = std::env::temp_dir().join(format!("pigeon-chat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (inbox, me) = (dir.join("inbox.sqlite"), "100000000000001");
+        assert_eq!(ask(json!({"op":"demo","inbox":inbox,"account":me})), json!({"ok":true}));
+        let chat = |thread: &str, what: Value| ask(json!({"op":"chat","inbox":inbox,"account":me,"thread":thread,"ask":what}));
+
+        let info = chat("102", json!({"info":{}}));
+        assert_eq!((&info["group"], &info["admin"], &info["folder"], info["members"].as_array().unwrap().len()), (&json!(true), &json!(true), &json!("inbox"), 4));
+        assert_eq!((&chat("101", json!({"info":{}}))["peer"], &chat("107", json!({"info":{}}))["folder"]), (&json!("7"), &json!("requests")));
+
+        let page = ask(json!({"op":"messages","inbox":inbox,"account":me,"thread":"102","limit":20}));
+        let row = |id: &str| page["rows"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap().clone();
+        assert_eq!((&row("g4")["poll"]["question"], &row("g4")["poll"]["options"][0]["mine"]), (&json!("Which trail?"), &json!(true)));
+        assert_eq!((&row("g2")["card"]["host"], &row("g1")["pinned"], &row("e1")["event"]), (&json!("example.com"), &json!(true), &json!(true)));
+        assert!(row("g6")["seen_by"].is_string() && row("g5")["reactions"].is_string());
+
+        assert_eq!(chat("102", json!({"reaction_people":{"message":"g5"}}))["people"].as_array().unwrap().len(), 3);
+        assert_eq!(chat("102", json!({"pins":{}}))["rows"][0]["message"]["body"], "Who's in for Saturday? I can drive.");
+        assert_eq!(chat("", json!({"search":{"query":"croissants","limit":10}}))["rows"][0]["id"], "m3");
+        assert_eq!(chat("101", json!({"from":{"message":"m3","limit":5}}))["rows"].as_array().unwrap().iter().filter(|m| m["id"] == "m3").count(), 1);
+        assert_eq!(chat("101", json!({"gallery":{"tab":0,"limit":10}}))["rows"].as_array().unwrap().len(), 3);
+        assert_eq!(chat("", json!({"me":{}}))["name"], "Robin Hale");
+        assert_eq!(chat("", json!({"chat_with":{"person":"9"}}))["thread"], "103");
+        assert_eq!(chat("101", json!({"pin_chat":{"pin":true}})), json!({"ok":true}));
+        assert_eq!(ask(json!({"op":"threads","inbox":inbox,"account":me,"limit":1}))["rows"][0]["pinned"], true);
+        assert_eq!(chat("103", json!({"unread":{"unread":true}}))["ok"], true);
+        assert_eq!(chat("103", json!({"receipts":{"off":true}}))["off"], true);
+        assert_eq!(ask(json!({"op":"threads","inbox":inbox,"account":me,"list":"archived","limit":9}))["rows"][0]["name"], "Priya Nair");
+
+        // Whatever sends or changes something for others needs a session, and says so.
+        for what in [json!({"text":{"text":"x"}}), json!({"react":{"message":"m1","emoji":"👍"}}), json!({"leave":{}}), json!({"restore_pin":{"pin":"000000"}}),
+            json!({"file":{"file":{"path":"/x","name":"x","mime":"image/jpeg"}}}), json!({"picture":{"key":"c:7","to":"/x"}}), json!({"now":{}})] {
+            assert_eq!(chat("101", what.clone()), json!({"ok":false,"error":"no_session"}), "{what}");
+        }
+        for what in [json!({"erase":{}}), json!({"react":{"message":"m1"}}), json!({"leave":{"now":true}}), json!("leave")] {
+            assert_eq!(chat("101", what.clone()), json!({"ok":false,"error":"question"}), "{what}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

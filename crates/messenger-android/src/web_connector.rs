@@ -33,6 +33,8 @@ mod polls;
 mod pinned_chats;
 mod full_contacts;
 mod presence;
+#[cfg(any(feature = "app-bridge", test))]
+pub(crate) mod app;
 #[cfg(feature = "shape-recorder")]
 mod shape_file;
 use plain::Outgoing;

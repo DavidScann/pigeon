@@ -19,7 +19,7 @@ mod web_connector;
 mod e2ee_store;
 #[cfg(any(target_os = "android", feature = "host-jni", test))]
 mod chat_drafts;
-#[cfg(any(target_os = "android", feature = "host-jni", test))]
+#[cfg(any(target_os = "android", feature = "host-jni", feature = "app-bridge", test))]
 mod compare_keys;
 mod e2ee_connector;
 #[cfg(any(feature = "app-bridge", test))]
