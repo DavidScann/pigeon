@@ -14,10 +14,13 @@ import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupWindow;
 import android.widget.TextView;
+import java.util.List;
 
 /** What {@link CallActivity} shows: the other person on paper in the colors of their picture, over a row of keys. */
 final class CallStage extends FrameLayout {
@@ -157,6 +160,71 @@ final class CallStage extends FrameLayout {
         button.setActivated(on);
         button.setSelected(on);
         dress(button, on ? INK : KEY, on ? inked() : INK);
+    }
+
+    /** One line of {@link #choose}. */
+    static final class Choice {
+        final ChatHeaderIcon.Icon icon;
+        final String label;
+        final boolean now;
+        final Runnable act;
+        Choice(ChatHeaderIcon.Icon icon, String label, boolean now, Runnable act) { this.icon = icon; this.label = label; this.now = now; this.act = act; }
+    }
+
+    /** A menu over a key, from which one is chosen. */
+    PopupWindow choose(View key, List<Choice> choices) {
+        LinearLayout list = new LinearLayout(getContext());
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(0, dp(8), 0, dp(8));
+        GradientDrawable card = new GradientDrawable();
+        card.setColor(paper.ground());
+        card.setCornerRadius(dp(20));
+        list.setBackground(card);
+        list.setClipToOutline(true);
+        int width = Math.min(getWidth() - dp(32), dp(264));
+        PopupWindow window = new PopupWindow(list, width, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        for (Choice choice : choices) {
+            TextView row = text(choice.label, 16, INK);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setSingleLine();
+            row.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.setPadding(dp(16), 0, dp(20), 0);
+            row.setCompoundDrawablePadding(dp(12));
+            Drawable icon = ChatHeaderIcon.drawable(choice.icon, INK), tick = choice.now ? ChatHeaderIcon.drawable(ChatHeaderIcon.Icon.TICK, INK) : null;
+            icon.setBounds(0, 0, dp(40), dp(40));
+            if (tick != null) tick.setBounds(0, 0, dp(40), dp(40));
+            row.setCompoundDrawablesRelative(icon, null, tick, null);
+            row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40ffffff), null, new android.graphics.drawable.ColorDrawable(INK)));
+            row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                    super.onInitializeAccessibilityNodeInfo(host, info);
+                    info.setClassName("android.widget.RadioButton");
+                    info.setCheckable(true);
+                    info.setChecked(choice.now);
+                }
+            });
+            row.setOnClickListener(view -> {
+                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                window.dismiss();
+                choice.act.run();
+            });
+            list.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
+        }
+        window.setElevation(dp(8));
+        window.setOutsideTouchable(true);
+        window.setAnimationStyle(0);
+        int[] at = new int[2];
+        key.getLocationInWindow(at);
+        int left = Math.max(dp(16), Math.min(getWidth() - dp(16) - width, at[0] + (key.getWidth() - width) / 2));
+        window.showAtLocation(this, Gravity.TOP | Gravity.LEFT, left, Math.max(dp(16), at[1] - dp(12) - dp(16 + 56 * choices.size())));
+        // It grows out of its key.
+        list.setPivotX(at[0] + key.getWidth() / 2f - left);
+        list.setPivotY(dp(16 + 56 * choices.size()));
+        list.setScaleX(.85f);
+        list.setScaleY(.85f);
+        list.setAlpha(0);
+        list.animate().scaleX(1).scaleY(1).alpha(1).setDuration(120).setInterpolator(new DecelerateInterpolator());
+        return window;
     }
 
     /** What is drawn on white has the paper's color. */

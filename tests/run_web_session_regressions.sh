@@ -92,6 +92,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/CallHandoffTest.java" \
     "$web_repo/tests/web-session-host/CallPageTest.java" \
     "$web_repo/tests/web-session-host/CallProfileTest.java" \
+    "$web_repo/tests/web-session-host/CallAudioTest.java" \
     "$web_repo/tests/web-session-host/NativeChatDraftsTest.java" \
     "$web_repo/tests/web-session-host/WatchedChatsTest.java" \
     "$web_repo/tests/web-session-host/ReminderTest.java" \
@@ -161,6 +162,7 @@ queue LocationShareTest
 queue CallHandoffTest
 queue CallPageTest
 queue CallProfileTest
+queue CallAudioTest
 queue NativeSendFlowTest
 queue NativeSendSettingTest
 queue PaletteTest

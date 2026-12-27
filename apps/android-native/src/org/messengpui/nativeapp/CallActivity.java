@@ -47,9 +47,10 @@ public final class CallActivity extends Activity {
     private CallBrowser browser;
     private FrameLayout root;
     private CallStage stage;
-    private TextView mute, speaker;
+    private TextView mute, sound;
+    private android.widget.PopupWindow choosing;
     private String token;
-    private boolean incoming, ringing, muted, loud, closing, left;
+    private boolean incoming, ringing, muted, closing, left;
     /** The other person's picture, or null. */
     Bitmap picture;
     private final BroadcastReceiver ringOver = new BroadcastReceiver() {
@@ -146,7 +147,7 @@ public final class CallActivity extends Activity {
         stage.say("Connecting…");
         stage.waiting(true);
         stage.clearKeys();
-        speaker = stage.key(ChatHeaderIcon.Icon.SPEAKER, "Speaker", CallStage.KEY, view -> loud(!loud));
+        sound = stage.key(ChatHeaderIcon.Icon.SPEAKER, "Speaker", CallStage.KEY, view -> place());
         mute = stage.key(ChatHeaderIcon.Icon.MIC_OFF, "Mute", CallStage.KEY, view -> {
             if (browser != null) browser.tap(muted ? CallPage.Tap.UNMUTE : CallPage.Tap.MUTE);
             stage.shown(mute, muted = !muted);
@@ -164,14 +165,13 @@ public final class CallActivity extends Activity {
 
     private void begin() {
         if (!CallService.start(this, name())) { over("Couldn’t start the call"); return; }
-        audio = new CallAudio(this);
-        audio.begin();
         PowerManager power = getSystemService(PowerManager.class);
         if (power.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
             nearEar = power.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "pigeon:call");
             nearEar.setReferenceCounted(false);
         }
-        loud(false);
+        audio = new CallAudio(this, false, this::placed);
+        audio.begin();
         if (browser == null && !browse()) return;
         browser.answer();
     }
@@ -210,18 +210,50 @@ public final class CallActivity extends Activity {
         if (closing) return;
         closing = true;
         ringing = false;
+        if (choosing != null) choosing.dismiss();
         if (browser != null) browser.stop();
         stage.farewell(why);
         if (nearEar != null && nearEar.isHeld()) nearEar.release();
         main.postDelayed(this::finish, why.equals("Call ended") ? FAREWELL_MS : 2 * FAREWELL_MS);
     }
 
-    private void loud(boolean on) {
-        loud = on;
-        stage.shown(speaker, on);
-        if (audio != null) audio.speaker(on);
+    /** The sound key: turns the speaker on and off, or offers all places once there is a headset too. */
+    private void place() {
+        if (audio == null || audio.now() == null) return;
+        java.util.List<CallAudio.Place> places = audio.places();
+        if (!CallAudio.headset(places.get(0))) {
+            for (CallAudio.Place place : places) if (place != audio.now()) { audio.choose(place); return; }
+            return;
+        }
+        java.util.List<CallStage.Choice> choices = new java.util.ArrayList<>();
+        for (CallAudio.Place place : places)
+            choices.add(new CallStage.Choice(icon(place), label(place), place.id == audio.now().id, () -> { if (audio != null && !closing) audio.choose(place); }));
+        choosing = stage.choose(sound, choices);
+    }
+
+    /** The key shows where the call is heard. */
+    private void placed() {
+        if (choosing != null) choosing.dismiss();
+        CallAudio.Place now = audio.now();
+        boolean ear = now == null || now.kind == CallAudio.Kind.PHONE, one = now == null || !CallAudio.headset(audio.places().get(0));
+        stage.name(sound, one ? ChatHeaderIcon.Icon.SPEAKER : icon(now), one ? "Speaker" : label(now));
+        stage.shown(sound, !ear);
         if (nearEar == null) return;
-        if (on) nearEar.release(); else if (!closing) nearEar.acquire();
+        if (!ear) nearEar.release(); else if (!closing) nearEar.acquire();
+    }
+
+    private static ChatHeaderIcon.Icon icon(CallAudio.Place place) {
+        switch (place.kind) {
+            case BLUETOOTH: return ChatHeaderIcon.Icon.BLUETOOTH;
+            case HEADSET: return ChatHeaderIcon.Icon.HEADSET;
+            case SPEAKER: return ChatHeaderIcon.Icon.SPEAKER;
+            default: return ChatHeaderIcon.Icon.PHONE;
+        }
+    }
+
+    private static String label(CallAudio.Place place) {
+        return place.kind == CallAudio.Kind.PHONE ? "Phone" : place.kind == CallAudio.Kind.SPEAKER ? "Speaker"
+                : place.kind == CallAudio.Kind.HEADSET ? "Headset" : place.name.isEmpty() ? "Bluetooth" : place.name;
     }
 
     @Override public void onBackPressed() {
