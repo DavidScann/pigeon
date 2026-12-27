@@ -46,11 +46,13 @@ public final class SendQueueTest {
     private static final class World implements SendQueue.World {
         final Map<Long, long[]> uploads = new HashMap<>();
         final List<Long> cancelled = new ArrayList<>();
+        final List<String> settled = new ArrayList<>();
         final List<String> said = new ArrayList<>();
         int wiped;
         boolean out;
         @Override public long[] uploaded(long request) { return uploads.get(request); }
         @Override public void cancel(long request) { cancelled.add(request); }
+        @Override public void settle(String set, boolean send) { settled.add(set + " " + send); }
         @Override public void wipe(NativeSendFlow.File file) { wiped++; }
         @Override public void say(String words) { said.add(words); }
         @Override public boolean signingOut() { return out; }
@@ -59,6 +61,7 @@ public final class SendQueueTest {
     private static final class Maker implements SendQueue.Maker {
         final String name;
         int started, closed;
+        String set;
         LargeAttachment.Watch watch;
         private BiConsumer<NativeSendFlow.File, String> done;
         Maker(String name) { this.name = name; }
@@ -69,6 +72,8 @@ public final class SendQueueTest {
         }
         @Override public void close() { closed++; }
         @Override public Object source() { return this; }
+        @Override public String set() { return set; }
+        @Override public boolean joined() { return set != null; }
         void made() { done.accept(new NativeSendFlow.File(name, "image/jpeg", new byte[] {1}, false, 4, 3, new byte[0]), null); }
         void fails(String why) { done.accept(null, why); }
     }
@@ -175,12 +180,68 @@ public final class SendQueueTest {
         check(all.get(4).watch.cancelled(), "signing out stops what is being made");
     }
 
+    /** Four pictures for a chat that takes them as one message. */
+    private static void joined() {
+        SendQueueTest t = new SendQueueTest();
+        List<Maker> all = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            Maker one = new Maker("p" + i);
+            one.set = "SET 4 " + i;
+            all.add(one);
+            check(t.queue.add(t.chat, "100", Thing.PHOTO, "", null, "picture", false, one) != null, "takes one of four");
+        }
+        t.queue.step();
+        for (int i = 0; i < 3; i++) {
+            all.get(i).made();
+            t.session.ends(i + 1, "held");
+            t.queue.step();
+        }
+        check(t.world.settled.isEmpty(), "nothing goes before all are there");
+        all.get(3).made();
+        check(t.session.files.size() == 4, "those that are held take no room");
+        t.queue.step();
+        check(t.world.settled.isEmpty(), "the last is still being uploaded");
+        t.session.ends(4, "not_sent");
+        t.queue.step();
+        check(t.world.settled.size() == 1 && t.world.settled.get(0).endsWith(" false"), "one failed, so none goes");
+        for (int i = 1; i < 4; i++) t.session.ends(i, "not_sent");
+        t.queue.step();
+        check(!t.queue.busy() && t.rows().size() == 4 && t.rows().get(0).unsent(), "all can be tried again");
+        t.world.settled.clear();
+        check(t.chat.retry(t.rows().get(2)), "one press");
+        for (Waiting row : t.rows()) check(row.making(), "tries all of them again");
+        check("p0".equals(((Maker) all.get(0)).name) && t.rows().get(0).setIndex == 0, "in their order");
+        for (int i = 0; i < 4; i++) {
+            all.get(i).made();
+            t.session.ends(5 + i, "held");
+        }
+        t.queue.step();
+        check(t.world.settled.size() == 1 && t.world.settled.get(0).endsWith(" true"), "all are there, so they go");
+        for (int i = 5; i < 9; i++) t.session.ends(i, "confirmed");
+        t.queue.step();
+        check(!t.queue.busy() && all.get(0).closed == 1, "over");
+        // One taken back no longer holds up the other.
+        SendQueueTest two = new SendQueueTest();
+        Maker a = new Maker("a"), b = new Maker("b");
+        a.set = "TWO 2 0"; b.set = "TWO 2 1";
+        two.queue.add(two.chat, "100", Thing.PHOTO, "", null, null, false, a);
+        two.queue.add(two.chat, "100", Thing.PHOTO, "", null, null, false, b);
+        two.queue.step();
+        a.made();
+        two.session.ends(1, "held");
+        two.rows().get(1).trip.stop();
+        b.fails(null);
+        two.queue.step();
+        check(two.world.settled.contains("TWO 2 0 true"), "the rest goes without it");
+    }
+
     public static void main(String[] args) {
         order();
         taken();
         failure();
         apart();
         bounds();
+        joined();
         System.out.println("PASS SendQueueTest (" + checks + " checks)");
     }
 }

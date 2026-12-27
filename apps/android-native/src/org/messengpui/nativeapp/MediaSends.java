@@ -183,16 +183,16 @@ final class MediaSends implements SendQueue.World {
     }
 
     /**
-     * The photos and videos that readers see as one, as from Messenger. The one that takes the words or the
-     * answer stands on its own, and a chat without end-to-end encryption has no such thing.
+     * The photos and videos that readers see as one, as from Messenger. In an encrypted chat the one that takes
+     * the words or the answer stands on its own; in any other they are one message, words and all.
      */
     private List<Item> together(List<Item> items, boolean encrypted, boolean worded) {
         List<Item> found = new java.util.ArrayList<>();
         for (Item item : items) {
             String type = item.look != null ? item.look.mime : type(item);
             boolean seen = !item.sticker && !item.once && (type.startsWith("image/") || type.startsWith("video/"));
-            if (!encrypted || !seen) continue;
-            if (worded) worded = false;
+            if (!seen) continue;
+            if (worded && encrypted) worded = false;
             else found.add(item);
         }
         return found.size() > 1 ? found : java.util.Collections.emptyList();
@@ -228,6 +228,8 @@ final class MediaSends implements SendQueue.World {
         @Override public Object source() { return item; }
 
         @Override public String set() { return set; }
+
+        @Override public boolean joined() { return !encrypted; }
 
         @Override public void make(LargeAttachment.Watch watch,
                 java.util.function.BiConsumer<NativeSendFlow.File, String> done) {
@@ -499,6 +501,10 @@ final class MediaSends implements SendQueue.World {
     }
 
     @Override public void cancel(long request) { NativeMedia.cancelUpload(MessengerSyncState.get().handle, request); }
+
+    @Override public void settle(String set, boolean send) {
+        NativeMedia.settleSetNative(MessengerSyncState.get().handle, set, send);
+    }
 
     @Override public void wipe(NativeSendFlow.File file) { WebChatTools.wipe(file); }
 

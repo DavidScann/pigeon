@@ -42,13 +42,14 @@ final class NativeSendStatus {
         if (entry == null) return null;
         String reason = entry.isNull("reason") ? null : entry.optString("reason");
         switch (entry.optString("state")) {
+            case "held": return new NativeSendFlow.Outcome("held", null, 0);
             case "queued": return new NativeSendFlow.Outcome("queued", null, 0);
             case "sent": return new NativeSendFlow.Outcome("sending", null, 0);
             case "confirmed": return new NativeSendFlow.Outcome("confirmed", null, 0);
             case "failed":
                 if ("thread_changed".equals(reason) || "not_your_message".equals(reason) || "unknown_message".equals(reason) || "upload_failed".equals(reason)
                         || "mention_changed".equals(reason) || "never_left".equals(reason)
-                        || "cancelled".equals(reason))
+                        || "cancelled".equals(reason) || "set_incomplete".equals(reason))
                     return new NativeSendFlow.Outcome("not_sent", reason, 0);
                 return "rejected".equals(reason) ? new NativeSendFlow.Outcome("rejected", null, 0)
                         : new NativeSendFlow.Outcome("unconfirmed", "transmit_failed", 0);

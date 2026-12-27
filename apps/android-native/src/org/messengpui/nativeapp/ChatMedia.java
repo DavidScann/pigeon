@@ -554,6 +554,8 @@ final class ChatMedia {
         whole |= cached != null;
         if (cached == null) cached = thumbnails.get(key);
         if (cached == null) cached = thumbnails.get(job);
+        // Ours, as it was on its way.
+        if (cached == null && row.whole != null) cached = thumbnails.get(asking(row) + "\n" + row.setIndex);
         view.setTag(job);
         shown.put(view, job);
         visible.add(job);

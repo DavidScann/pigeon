@@ -89,7 +89,7 @@ final class NativeE2eeText {
      */
     static String sendState(String state, String reason, long code) {
         switch (state == null ? "" : state) {
-            case "queued": case "sending": return "Sending…";
+            case "queued": case "sending": case "held": return "Sending…";
             case "confirmed": return "Sent";
             case "rejected": return "Not delivered (Messenger refused it" + (code > 0 ? ", code " + code : "") + ")";
             case "unconfirmed": return "Not confirmed — check your phone";
@@ -132,6 +132,7 @@ final class NativeE2eeText {
             case "identity_changed": return "a device's security key changed; nothing was sent";
             case "upload_failed": return "attachment upload failed";
             case "cancelled": return "you cancelled it";
+            case "set_incomplete": return "a photo sent with it couldn\u2019t be uploaded";
             case "encrypt_failed": return "the message could not be encrypted";
             case "storage": return "this phone could not save its encryption state";
             case "connection_closed": case "transmit_failed": return "the connection closed before it was sent";

@@ -52,6 +52,8 @@ final class NativeMedia implements MediaTransfer.Calls {
     static native byte[] viewOnceNative(long session, String thread, String message);
     /** Whether it may be shown now. True uses up one opening and tells the sender. */
     static native boolean openViewOnceNative(long session, String thread, String message);
+    /** Nothing more of these pictures is on its way: what is uploaded of them goes as one message, or none does. */
+    static native void settleSetNative(long session, String set, boolean send);
     private static native long[] uploadProgressNative(long session, long request);
     private static native boolean cancelUploadNative(long session, long request);
     private static native long beginNative();

@@ -337,6 +337,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         info.side = dp(16);
         info.end = dp(OWN_END_DP);
         info.said = "You";
+        for (NativeSendFlow.Waiting one : going.get(first)) if (!one.words.isEmpty()) info.words = one.words;
         long above = before != null ? before.sentAtMs : messages.isEmpty() ? 0 : messages.get(0).timestampMs;
         info.date = first.sentAtMs - above >= TIME_GAP_MS ? headingTime(first.sentAtMs) : null;
         row.bind(Collections.emptyList(), going.get(first), info);
@@ -375,6 +376,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         @Override public NativeInboxView.Features features() { return features; }
         @Override public Palette palette() { return palette; }
         @Override public int accent() { return accent; }
+        @Override public int ink() { return inkOnAccent(); }
         @Override public int ground() { return cleared(palette.background); }
         @Override public int words(int usual) { return onGround(usual); }
         @Override public long generation() { return generation; }

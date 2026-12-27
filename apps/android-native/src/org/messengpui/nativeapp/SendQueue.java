@@ -27,6 +27,9 @@ final class SendQueue {
 
         /** The pictures it is sent together with, as {@link NativeSendFlow.File#set}, or null. */
         default String set() { return null; }
+
+        /** Whether that set goes as one message, which leaves once all of it is uploaded. */
+        default boolean joined() { return false; }
     }
 
     /** What the queue cannot do itself. */
@@ -34,6 +37,8 @@ final class SendQueue {
         /** Bytes uploaded and in all of a large file, or null for any other. */
         long[] uploaded(long request);
         void cancel(long request);
+        /** The uploads of a set that goes as one message are sent, or given back. Harmless when repeated. */
+        void settle(String set, boolean send);
         void wipe(NativeSendFlow.File file);
         void say(String words);
         boolean signingOut();
@@ -50,6 +55,8 @@ final class SendQueue {
         private NativeSendFlow.File ready;
         private long request;
         private boolean closed;
+        /** Uploaded, and waits for the rest of its set. */
+        private boolean held;
 
         private Entry(NativeSendFlow flow, Maker maker, boolean slow) {
             this.flow = flow; this.maker = maker; this.slow = slow;
@@ -68,6 +75,8 @@ final class SendQueue {
 
         @Override public String set() { return maker.set(); }
 
+        @Override public boolean joined() { return maker.joined(); }
+
         @Override public boolean stoppable() { return request == 0 || world.uploaded(request) != null; }
 
         @Override public void stop() {
@@ -80,6 +89,7 @@ final class SendQueue {
         @Override public void again(NativeSendFlow.Waiting next) {
             row = next;
             request = 0;
+            held = false;
             waiting.add(this);
             step();
         }
@@ -88,6 +98,7 @@ final class SendQueue {
             if (closed) return;
             closed = true;
             waiting.remove(this);
+            joined.remove(this);
             if (watch != null) watch.cancel();
             maker.close();
         }
@@ -95,6 +106,8 @@ final class SendQueue {
 
     private final World world;
     private final List<Entry> waiting = new ArrayList<>(), under = new ArrayList<>();
+    /** Those of sets that go as one message, for as long as they have a row. */
+    private final List<Entry> joined = new ArrayList<>();
     /** The one being made ready, or made and waiting for its turn. */
     private Entry current;
 
@@ -107,6 +120,7 @@ final class SendQueue {
         entry.row = chat.make(thread, thing, caption, reply, picture, entry);
         if (entry.row == null) return null;
         waiting.add(entry);
+        if (maker.set() != null && maker.joined()) joined.add(entry);
         return entry.row;
     }
 
@@ -129,6 +143,7 @@ final class SendQueue {
             if (one.request != 0) one.flow.refresh();
             if (one.request == 0) { under.remove(one); continue; }
             NativeSendFlow.Outcome outcome = one.flow.outcome(one.request);
+            one.held = outcome != null && "held".equals(outcome.state);
             if (!one.flow.live() || outcome != null && NativeE2eeText.sendIsFinal(outcome.state)) under.remove(one);
         }
         if (world.signingOut()) {
@@ -141,6 +156,29 @@ final class SendQueue {
             Entry next = waiting.remove(0);
             if (next.flow.wants(next.row)) make(next);
         }
+        settle();
+    }
+
+    /** A set of which nothing is on its way any more goes as one message, or is given back when a part failed. */
+    private void settle() {
+        java.util.Map<String, Boolean> whole = new java.util.LinkedHashMap<>();
+        java.util.Map<String, String> names = new java.util.HashMap<>();
+        java.util.Set<String> moving = new java.util.HashSet<>();
+        for (Entry one : joined) {
+            String set = one.maker.set().split(" ")[0];
+            names.putIfAbsent(set, one.maker.set());
+            if (one == current || waiting.contains(one) || under.contains(one) && !one.held) moving.add(set);
+            whole.merge(set, one.held, Boolean::logicalAnd);
+        }
+        for (java.util.Map.Entry<String, Boolean> set : whole.entrySet())
+            if (!moving.contains(set.getKey())) world.settle(names.get(set.getKey()), set.getValue());
+    }
+
+    /** How many uploads have not ended. One that waits for its set holds nothing in memory. */
+    private int uploading() {
+        int found = 0;
+        for (Entry one : under) if (!one.held) found++;
+        return found;
     }
 
     private void make(Entry entry) {
@@ -164,7 +202,7 @@ final class SendQueue {
     private void hand() {
         Entry entry = current;
         boolean wanted = entry.flow.wants(entry.row);
-        if (wanted && (under.size() >= UNDER_WAY || !entry.flow.takes(entry.row))) return;
+        if (wanted && (uploading() >= UNDER_WAY || !entry.flow.takes(entry.row))) return;
         NativeSendFlow.File file = entry.ready;
         entry.ready = null;
         current = null;

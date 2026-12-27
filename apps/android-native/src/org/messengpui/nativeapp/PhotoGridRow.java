@@ -39,6 +39,8 @@ final class PhotoGridRow {
         NativeInboxView.Features features();
         Palette palette();
         int accent();
+        /** The color of words on the accent. */
+        default int ink() { return Color.WHITE; }
         /** What the row lays behind itself. */
         default int ground() { return palette().background; }
         /** The color of words straight on the chat's ground, which a theme can change. */
@@ -70,6 +72,8 @@ final class PhotoGridRow {
         String date, name;
         /** The sender's name as TalkBack says it before a picture, or empty. */
         String said = "";
+        /** What was written with pictures that are one message on its way, or empty. */
+        String words = "";
         /** Whose picture stands beside this row, or null. */
         NativeInbox.Message face;
         /** The room at the row's start and end. */
@@ -400,6 +404,7 @@ final class PhotoGridRow {
     private final Host host;
     final LinearLayout container;
     private final TextView date, identity, face;
+    private TextView words;
     private final GradientDrawable circle = new GradientDrawable();
     private final Strip strip;
     /** The first is the front one. */
@@ -522,6 +527,7 @@ final class PhotoGridRow {
             } else if (pile && i > 0) tile.behind((NativeInbox.Message) card, set, edge);
             else tile.show((NativeInbox.Message) card, info, which, pile, edge);
         }
+        written(info.words);
         if (info.face == null) {
             face.setVisibility(View.GONE);
             host.face(face, null);
@@ -532,6 +538,24 @@ final class PhotoGridRow {
         }
         bindReaders();
         paint();
+    }
+
+    /** The bubble under the pictures, as the message will have it once it is sent. */
+    private void written(String said) {
+        if (words == null) {
+            if (said.isEmpty()) return;
+            words = new TextView(context);
+            words.setTextSize(16);
+            words.setPadding(dp(12), dp(8), dp(12), dp(8));
+            GradientDrawable bubble = new GradientDrawable();
+            bubble.setCornerRadius(dp(CORNER_DP));
+            words.setBackground(bubble);
+            container.addView(words, container.indexOfChild(strip) + 1, new LinearLayout.LayoutParams(-2, -2));
+        }
+        words.setVisibility(said.isEmpty() ? View.GONE : View.VISIBLE);
+        words.setText(said);
+        ((GradientDrawable) words.getBackground()).setColor(host.accent());
+        words.setTextColor(host.ink());
     }
 
     /** Lights the one picture that was jumped to, or the front of the pile it is in. */

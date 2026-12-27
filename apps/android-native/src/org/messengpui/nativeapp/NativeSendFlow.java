@@ -69,6 +69,8 @@ final class NativeSendFlow {
         /** The pictures it is sent together with and its place among them, or null and 0. */
         String set;
         int setIndex;
+        /** Whether that set is one message once it is sent. */
+        private boolean joined;
         /** Still being read or made smaller: the session does not know of it yet. */
         private Kind making;
         /** The ID it goes out with, however often it is tried, or 0. */
@@ -86,7 +88,7 @@ final class NativeSendFlow {
         boolean later() { return later != null; }
 
         private Waiting like(Waiting from) {
-            picture = from.picture; trip = from.trip; set = from.set; setIndex = from.setIndex;
+            picture = from.picture; trip = from.trip; set = from.set; setIndex = from.setIndex; joined = from.joined;
             id = from.id; tries = from.tries; waited = from.waited; mentions = from.mentions; card = from.card;
             return this;
         }
@@ -156,6 +158,9 @@ final class NativeSendFlow {
 
         /** The pictures it is sent together with, as {@link File#set}, or null. */
         default String set() { return null; }
+
+        /** Whether that set goes as one message. */
+        default boolean joined() { return false; }
     }
 
     /** One request that has not ended. */
@@ -587,7 +592,7 @@ final class NativeSendFlow {
                     : row.id != 0 && shows.test(Long.toString(row.id)) ? Long.toString(row.id) : null;
             if (as != null) {
                 row.saved = true;
-                if (row.picture != null) passed.accept(as, row.picture);
+                if (row.picture != null) passed.accept(row.joined ? as + "\n" + row.setIndex : as, row.picture);
                 if (row.trip != null && (row.making() || row.unsent())) row.trip.over();
                 all.remove();
             } else found.add(row);
@@ -722,14 +727,21 @@ final class NativeSendFlow {
     boolean retry(Waiting row) {
         if (!canRetry(row)) return false;
         if (row.trip != null) {
-            tracked.waiting.remove(row);
-            Waiting next = row.stage(checkedConnection, 0, System.currentTimeMillis());
-            next.making = kind;
-            next.tries = 0;
-            tracked.waiting.add(next);
+            // Pictures sent together are tried again together.
+            List<Waiting> together = new ArrayList<>();
+            for (Waiting other : tracked.waiting)
+                if (other == row || row.set != null && row.set.equals(other.set) && canRetry(other)) together.add(other);
+            tracked.waiting.removeAll(together);
+            for (int i = 0; i < together.size(); i++) {
+                Waiting next = together.get(i).stage(checkedConnection, 0, System.currentTimeMillis());
+                next.making = kind;
+                next.tries = 0;
+                tracked.waiting.add(next);
+                together.set(i, next);
+            }
             settleLine();
             fire();
-            next.trip.again(next);
+            for (Waiting next : together) next.trip.again(next);
             return true;
         }
         if (sender.keeps()) {
@@ -792,6 +804,7 @@ final class NativeSendFlow {
         if (among != null) {
             row.set = among[0];
             row.setIndex = Integer.parseInt(among[2]);
+            row.joined = trip.joined();
         }
         row.making = kind;
         tracked.waiting.add(row);
