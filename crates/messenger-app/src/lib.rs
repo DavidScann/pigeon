@@ -12,3 +12,4 @@ pub mod recent;
 pub mod stories;
 #[cfg(feature = "times")]
 pub mod when;
+pub mod words;

@@ -177,6 +177,7 @@ fn threads(inbox: &Path, account: &str, list: List, query: Option<&str>, cursor:
             "pinned": row.pinned, "muted": row.muted, "sender": latest.map(|p| &p.sender_id),
             "sender_name": latest.and_then(|p| p.sender_name.as_ref()), "excerpt": latest.map(|p| &p.excerpt),
             "kind": latest.map(|p| format!("{:?}", p.kind)), "unsent": latest.is_some_and(|p| p.unsent),
+            "edited": latest.is_some_and(|p| p.edited), "shown": latest.is_some_and(|p| p.shown),
             "group": matches!(row.thread.kind, 2 | 16), "first_unread": row.first_unread, "card": latest.is_some_and(|p| p.card),
             "reaction": latest.and_then(|p| p.reaction.as_ref()).map(|r| json!({ "emoji": r.emoji, "name": r.sender_name, "kind": format!("{:?}", r.kind) })),
             "reached": latest.and_then(|p| p.reached.as_ref()).map(|d| json!({ "delivered": d.delivered, "seen": d.seen, "seen_by": d.seen_by,

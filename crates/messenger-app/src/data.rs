@@ -1,6 +1,6 @@
 //! What the core answers, as a screen needs it. The rules are those of the Android app.
 
-use crate::read::Read;
+use crate::{read::Read, words::{self, Newest}};
 use serde_json::Value;
 
 /// What a message is. The names are the core's.
@@ -8,10 +8,16 @@ use serde_json::Value;
 pub enum Kind {
     #[default]
     Text,
-    Image, Video, Voice, Audio, Document, Sticker, Gif, Location, Contact, Poll, Invite, Bumped,
-    /// A photo or video to be opened once.
+    Image, Video, Voice, Audio, Document, Sticker, Gif, Location, LiveLocation, Contact, Poll, Invite, Bumped,
+    /// A photo or video to be opened once, of which nothing more is known.
     Once,
-    Viewed,
+    /// One that can still be opened here.
+    OncePhoto, OnceVideo,
+    ViewedPhoto, ViewedVideo,
+    /// Taken with the camera of Messenger itself.
+    Camera,
+    /// Something that happened, not something sent.
+    Event,
     Other,
 }
 
@@ -19,23 +25,41 @@ impl Kind {
     pub fn named(name: &str) -> Self {
         match name {
             "" | "Text" => Self::Text,
-            "Image" | "Camera" => Self::Image,
+            "Image" => Self::Image,
+            "Camera" => Self::Camera,
             "Video" => Self::Video,
             "Voice" => Self::Voice,
             "Audio" => Self::Audio,
             "Document" => Self::Document,
             "Sticker" => Self::Sticker,
             "Gif" => Self::Gif,
-            "Location" | "LiveLocation" => Self::Location,
+            "Location" => Self::Location,
+            "LiveLocation" => Self::LiveLocation,
             "Contact" => Self::Contact,
             "Poll" => Self::Poll,
             "Invite" => Self::Invite,
             "Bumped" => Self::Bumped,
-            "ViewOnce" | "OncePhoto" | "OnceVideo" | "ReplayPhoto" | "ReplayVideo" => Self::Once,
-            "ViewedPhoto" | "ViewedVideo" => Self::Viewed,
+            "ViewOnce" => Self::Once,
+            "OncePhoto" | "ReplayPhoto" => Self::OncePhoto,
+            "OnceVideo" | "ReplayVideo" => Self::OnceVideo,
+            "ViewedPhoto" => Self::ViewedPhoto,
+            "ViewedVideo" => Self::ViewedVideo,
             _ => Self::Other,
         }
     }
+
+    /// By the number that the core and Java know it by. One that is not known is text.
+    pub fn coded(code: i64) -> Self {
+        match code {
+            1 => Self::Image, 2 => Self::Video, 3 => Self::Voice, 4 => Self::Audio, 5 => Self::Document, 6 => Self::Sticker, 7 => Self::Other, 8 => Self::Event,
+            9 => Self::Once, 10 => Self::Location, 11 => Self::LiveLocation, 12 => Self::Contact, 13 => Self::Poll, 14 => Self::Invite, 15 => Self::Camera,
+            16 => Self::Gif, 17 => Self::Bumped, 18 | 20 => Self::OncePhoto, 19 | 21 => Self::OnceVideo, 22 => Self::ViewedPhoto, 23 => Self::ViewedVideo,
+            _ => Self::Text,
+        }
+    }
+
+    /// To be opened once, whether or not it still can be.
+    pub fn once(self) -> bool { matches!(self, Self::Once | Self::OncePhoto | Self::OnceVideo) }
 
     /// Shown as a picture in the chat.
     pub fn pictured(self) -> bool { matches!(self, Self::Image | Self::Video | Self::Gif | Self::Sticker) }
@@ -43,44 +67,30 @@ impl Kind {
     /// Has a file that can be opened.
     pub fn filed(self) -> bool { self.pictured() || matches!(self, Self::Voice | Self::Audio | Self::Document) }
 
+    /// Its name by itself, for a button or a file.
     pub fn words(self) -> &'static str {
         match self {
-            Self::Text => "",
-            Self::Image => "Photo",
+            Self::Text | Self::Event => "",
+            Self::Image | Self::Camera => "Photo",
             Self::Video => "Video",
             Self::Voice => "Voice message",
             Self::Audio => "Audio",
             Self::Document => "File",
             Self::Sticker => "Sticker",
             Self::Gif => "GIF",
-            Self::Location => "Location",
+            Self::Location | Self::LiveLocation => "Location",
             Self::Contact => "Contact",
             Self::Poll => "Poll",
             Self::Invite => "Group invite",
             Self::Bumped => "Bumped a message",
-            Self::Once => "View once message",
-            Self::Viewed => "Opened",
+            Self::Once | Self::OncePhoto | Self::OnceVideo => "View once message",
+            Self::ViewedPhoto | Self::ViewedVideo => "Opened",
             Self::Other => "Attachment",
-        }
-    }
-
-    /// What the chat list says someone did.
-    fn sent(self) -> &'static str {
-        match self {
-            Self::Image => "sent a photo.",
-            Self::Video => "sent a video.",
-            Self::Voice => "sent a voice message.",
-            Self::Sticker => "sent a sticker.",
-            Self::Gif => "sent a GIF.",
-            Self::Location => "sent a location.",
-            _ => "sent an attachment.",
         }
     }
 }
 
-pub const NOBODY: &str = "Messenger user";
-
-fn first_name(name: &str) -> &str { name.split_whitespace().next().unwrap_or(name) }
+pub const NOBODY: &str = words::NAMELESS;
 
 /// One line of the chat list.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,30 +117,18 @@ impl Chat {
         let kind = Kind::named(row.text("kind"));
         let own = row.text("sender") == me;
         let group = row.flag("group");
-        let who = row.words("sender_name");
-        let first = who.as_deref().map(first_name);
-        let line = if let Some(reaction) = row.row("reaction") {
-            format!("{} reacted {} to {}", reaction.words("name").as_deref().map_or("Someone", first_name), reaction.text("emoji"),
-                if own { "your message" } else { "a message" })
-        } else if row.flag("unsent") {
-            if own { "You unsent a message".into() } else { format!("{} unsent a message", first.unwrap_or("Someone")) }
-        } else if let Some(text) = row.words("excerpt") {
-            let text = text.replace('\n', " ");
-            match first {
-                _ if own => format!("You: {text}"),
-                Some(first) if group => format!("{first}: {text}"),
-                _ => text,
-            }
-        } else if row.flag("card") || kind != Kind::Text {
-            let what = if row.flag("card") { "sent a link." } else { kind.sent() };
-            if own { format!("You {what}") } else { format!("{} {what}", first.unwrap_or("Someone")) }
-        } else {
-            String::new()
-        };
+        let name = row.words("name").unwrap_or_else(|| NOBODY.into());
+        let line = words::preview(&Newest {
+            title: &name, any: row["sender"].is_string(), sender: row.text("sender_name"), own, kind, body: row.text("excerpt"), here: row.flag("shown"),
+            card: row.flag("card").then_some("Link"), card_only: row.flag("card"), edited: row.flag("edited"), unsent: row.flag("unsent"),
+            // The row is bold and has a dot; what came last says more than how many there are.
+            unread: 0,
+            reaction: row.row("reaction").map(|reaction| (reaction.text("emoji"), reaction.text("name"), Kind::named(reaction.text("kind")))),
+        });
         let reached = row.row("reached");
         Self {
             id: row.text("id").into(),
-            name: row.words("name").unwrap_or_else(|| NOBODY.into()),
+            name,
             line,
             at: row.number("at"),
             encrypted: row.flag("encrypted"),
@@ -272,9 +270,10 @@ impl Message {
 
     /// One line that stands for the message in a quote or a notice.
     pub fn short(&self) -> String {
-        if self.unsent { "Unsent a message".into() }
-        else if !self.body.is_empty() { self.body.replace('\n', " ") }
-        else { self.card.as_ref().map_or_else(|| self.kind.words().into(), |card| card.title.clone()) }
+        if self.unsent { return words::UNSENT.into(); }
+        // A card without a name is called by what it is.
+        let card = self.card.as_ref().map(|card| Some(card.title.as_str()).filter(|title| !title.is_empty()).unwrap_or("Link"));
+        words::display(self.kind, &self.body, true, card).replace('\n', " ")
     }
 
     /// One to three emoji and nothing else are shown large.
@@ -473,17 +472,17 @@ mod tests {
     #[test]
     fn a_chat_says_who_did_what() {
         let row = |more: Value| {
-            let mut row = json!({ "id": "1", "name": "Ada", "sender": "7", "sender_name": "Ada Lin", "group": true, "at": 5 });
+            let mut row = json!({ "id": "1", "name": "Team", "sender": "7", "sender_name": "Ada", "group": true, "at": 5 });
             row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
             Chat::read(&row, "1").line
         };
         assert_eq!(row(json!({ "excerpt": "Hi\nthere", "kind": "Text" })), "Ada: Hi there");
         assert_eq!(row(json!({ "excerpt": "Hi", "sender": "1" })), "You: Hi");
-        assert_eq!(row(json!({ "excerpt": "Hi", "group": false })), "Hi");
+        assert_eq!(row(json!({ "excerpt": "Hi", "name": "Ada", "group": false, "edited": true })), "Hi · Edited");
         assert_eq!(row(json!({ "excerpt": "", "kind": "Sticker" })), "Ada sent a sticker.");
-        assert_eq!(row(json!({ "excerpt": "", "kind": "Document", "sender": "1" })), "You sent an attachment.");
+        assert_eq!(row(json!({ "excerpt": "", "kind": "Document", "sender": "1" })), "You sent a file.");
         assert_eq!(row(json!({ "unsent": true })), "Ada unsent a message");
-        assert_eq!(row(json!({ "sender": "1", "reaction": { "emoji": "💛", "name": "Noah Kim" } })), "Noah reacted 💛 to your message");
+        assert_eq!(row(json!({ "sender": "1", "reaction": { "emoji": "💛", "name": "Noah", "kind": "Image" } })), "Noah reacted 💛 to your photo");
     }
 
     #[test]
