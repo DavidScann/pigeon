@@ -6,7 +6,7 @@ use jni::{
     objects::{JClass, JIntArray, JLongArray, JObject, JObjectArray, JString, JValue},
     sys::{jboolean, jint, jintArray, jlong, jobject, jstring},
 };
-use messenger_app::{data::Kind, look::{self, Theme, Usual, WHITE}, photos::{Photo, together}, stories::{self, Place, Spot}, words::{self, Newest}};
+use messenger_app::{data::Kind, emoji, look::{self, Theme, Usual, WHITE}, photos::{Photo, together}, stories::{self, Place, Spot}, words::{self, Newest}};
 use std::{panic::{AssertUnwindSafe, catch_unwind}, ptr};
 
 /// Colors are opaque in Java, and have no such part here.
@@ -237,6 +237,18 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_previewNative(
             reaction: (!emoji.is_null()).then(|| (face.as_str(), name.as_str(), Kind::coded(target.into()))),
         }))
     })
+}
+
+/// How many emoji a text is made of, or -1 when it holds anything else but spaces.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_emojiNative(mut env: JNIEnv<'_>, _: JClass<'_>, value: JString<'_>) -> jint {
+    made(|| Some(emoji::count(&text(&mut env, &value)?)? as jint)).unwrap_or(-1)
+}
+
+/// Whether it is one complete emoji without anything beside it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_singleEmojiNative(mut env: JNIEnv<'_>, _: JClass<'_>, value: JString<'_>) -> jboolean {
+    made(|| Some(emoji::single(&text(&mut env, &value)?))).unwrap_or(false).into()
 }
 
 #[cfg(test)]

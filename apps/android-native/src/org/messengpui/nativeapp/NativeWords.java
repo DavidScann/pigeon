@@ -27,4 +27,8 @@ final class NativeWords {
             String emoji, String who, int target);
     /** An audience of a note as Messenger names it. */
     static native String audienceNative(String code);
+    /** How many emoji a text is made of, or -1 when it holds anything else but spaces. */
+    static native int emojiNative(String text);
+    /** Whether it is one complete emoji without anything beside it. */
+    static native boolean singleEmojiNative(String text);
 }
