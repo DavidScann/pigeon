@@ -1,7 +1,7 @@
 //! The panel beside a chat: who is in it, what is pinned and shared, and what can be changed.
 
 use crate::{
-    chats::{ask_delete, mute_menu}, core::{Core, News, Outcome}, data::{Info, Member, Message}, engine::Read, icons::icon, input::{TextBox, Typed}, look::{Look, solid},
+    chats::{ask_delete, mute_menu}, core::{Core, News, Outcome}, data::{Info, Member, Message}, engine::Read, icons::icon, input::{TextBox, Typed}, look::{COLORS, Look, Own, Theme, solid},
     over::{self, Question, item}, parts::{chat_face, dots, heading, paint, person_face, round, wide}, people::{Aim, People, line}, pick::EmojiPicker, room::Room,
     when::{ago, divider, now_ms},
 };
@@ -20,6 +20,8 @@ pub struct Details {
     room: Entity<Room>,
     open: Vec<Part>,
     page: Page,
+    /// The themes shown are for this computer only.
+    here: bool,
     field: Entity<TextBox>,
     found: Vec<Message>,
     shared: Vec<Message>,
@@ -38,7 +40,7 @@ impl Details {
         let typed = cx.subscribe_in(&field, window, |this, _, typed, _, cx| match typed { Typed::Changed => this.search(cx), Typed::Leave => { this.page = Page::Main; cx.notify(); } _ => {} });
         let heard = cx.subscribe(&core, |_, _, news, cx| if matches!(news, News::Media(_)) { cx.notify(); });
         Self {
-            core, room: room.clone(), open: vec![Part::Info, Part::Members], page: Page::Main, field, found: Vec::new(), shared: Vec::new(), cursor: None, busy: false, work: None,
+            core, room: room.clone(), open: vec![Part::Info, Part::Look, Part::Members], page: Page::Main, here: false, field, found: Vec::new(), shared: Vec::new(), cursor: None, busy: false, work: None,
             _subs: [typed, heard, cx.observe(room, |_, _, cx| cx.notify())],
         }
     }
@@ -173,23 +175,21 @@ impl Details {
         if self.open.contains(&Part::Info) {
             rows.push(self.row("pin", if pins == 0 { "No pinned messages" } else { "View pinned messages" }, false, move |this, _, _, cx| if pins > 0 { this.page = Page::Pins; cx.notify(); }, cx));
         }
-        if info.can_theme() || info.can_emoji() || info.can_nickname() || info.can_rename() {
-            rows.push(self.section(Part::Look, "Customise chat", cx));
-            if self.open.contains(&Part::Look) {
-                if info.can_rename() {
-                    let now = info.name.clone();
-                    rows.push(self.row("pencil", "Change chat name", false, move |this, _, window, cx| { let view = cx.entity();
-                        this.ask_line("Change chat name", "Changing the name of a group chat changes it for everyone.", &now, "Save", move |name, cx| if !name.is_empty() { view.update(cx, |this, cx| this.change(json!({ "rename": { "name": name } }), "Group renamed", false, cx)) }, window, cx); }, cx));
-                    rows.push(self.row("image", "Change photo", false, |this, _, window, cx| this.photo(window, cx), cx));
-                }
-                if info.can_theme() { rows.push(self.row("palette", "Change theme", false, |this, _, _, cx| { this.page = Page::Themes; this.core.update(cx, |core, cx| core.load_themes(true, cx)); cx.notify(); }, cx)); }
-                if info.can_emoji() { rows.push(self.row("smile", "Change emoji", false, |this, event, window, cx| {
-                    let view = cx.entity();
-                    let picker = EmojiPicker::new(&this.core, false, move |sign, _, cx| view.update(cx, |this, cx| this.change(json!({ "quick_emoji": { "emoji": sign } }), "Emoji changed", false, cx)), window, cx);
-                    over::popup(picker, event.position(), Anchor::TopRight, window, cx);
-                }, cx)); }
-                if info.can_nickname() || info.can_rename() { rows.push(self.row("pencil", "Edit nicknames", false, |this, _, _, cx| { this.page = Page::Names; cx.notify(); }, cx)); }
+        rows.push(self.section(Part::Look, "Customise chat", cx));
+        if self.open.contains(&Part::Look) {
+            if info.can_rename() {
+                let now = info.name.clone();
+                rows.push(self.row("pencil", "Change chat name", false, move |this, _, window, cx| { let view = cx.entity();
+                    this.ask_line("Change chat name", "Changing the name of a group chat changes it for everyone.", &now, "Save", move |name, cx| if !name.is_empty() { view.update(cx, |this, cx| this.change(json!({ "rename": { "name": name } }), "Group renamed", false, cx)) }, window, cx); }, cx));
+                rows.push(self.row("image", "Change photo", false, |this, _, window, cx| this.photo(window, cx), cx));
             }
+            rows.push(self.row("palette", "Change theme", false, |this, _, _, cx| { this.page = Page::Themes; this.core.update(cx, |core, cx| core.load_themes(true, cx)); cx.notify(); }, cx));
+            if info.can_emoji() { rows.push(self.row("smile", "Change emoji", false, |this, event, window, cx| {
+                let view = cx.entity();
+                let picker = EmojiPicker::new(&this.core, false, move |sign, _, cx| view.update(cx, |this, cx| this.change(json!({ "quick_emoji": { "emoji": sign } }), "Emoji changed", false, cx)), window, cx);
+                over::popup(picker, event.position(), Anchor::TopRight, window, cx);
+            }, cx)); }
+            if info.can_nickname() || info.can_rename() { rows.push(self.row("pencil", "Edit nicknames", false, |this, _, _, cx| { this.page = Page::Names; cx.notify(); }, cx)); }
         }
         if info.group {
             rows.push(self.section(Part::Members, "Chat members", cx));
@@ -232,7 +232,7 @@ impl Details {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(files))) = asked.await else { return };
             let Some(file) = files.into_iter().next() else { return };
-            let small = cx.background_executor().spawn(async move { crate::files::group_photo(&file, &outbox) }).await;
+            let small = cx.background_executor().spawn(async move { crate::files::smaller(&file, &outbox, 1024) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let Some(small) = small else { return this.core.update(cx, |core, cx| core.say("This photo can’t be read.", cx)) };
                 let act = this.asked(json!({ "photo": { "path": small } }), "Photo changed", false, cx);
@@ -241,24 +241,74 @@ impl Details {
         }).detach();
     }
 
+    /// Where a theme is chosen: for everyone in the chat, or for this computer only.
     fn themes(&mut self, info: &Info, cx: &mut Context<Self>) -> AnyElement {
         let colors = paint(cx);
-        let themes = self.core.read(cx).themes.clone();
-        if themes.is_empty() { return div().py(px(40.)).flex().justify_center().child(dots("themes", colors.quiet, 7.)).into_any_element(); }
-        let now = info.theme;
-        div().id("themes").flex_1().min_h_0().overflow_y_scroll().p(px(12.)).flex().flex_wrap().gap(px(10.)).children(themes.into_iter().map(|theme| {
-            let look = Look::of(&theme, colors.dark);
-            let sample = theme.sample(colors.dark);
-            let (from, to) = (look.back.first().copied(), look.back.last().copied());
-            let id = theme.id;
-            div().id(("theme", id as u64)).w(px(88.)).flex().flex_col().items_center().gap(px(5.)).cursor_pointer().hover(|s| s.opacity(0.85))
-                .child(div().size(px(88.)).p(px(10.)).rounded(px(14.)).border_2().border_color(if id == now { colors.accent } else { colors.line }).flex().flex_col().justify_end().gap(px(6.))
-                    .map(|this| match (from, to) { (Some(from), Some(to)) => this.bg(linear_gradient(180., linear_color_stop(solid(from), 0.), linear_color_stop(solid(to), 1.))), _ => this.bg(colors.field) })
-                    .child(div().w(px(36.)).h(px(13.)).rounded_full().bg(look.other.as_ref().map_or(colors.incoming, |fill| solid(fill.stops[0]))))
-                    .child(div().self_end().w(px(46.)).h(px(13.)).rounded_full().bg(linear_gradient(180., linear_color_stop(solid(sample[0]), 0.), linear_color_stop(solid(sample[sample.len() - 1]), 1.)))))
-                .child(div().w_full().text_center().text_size(px(12.)).truncate().child(theme.name))
-                .on_click(cx.listener(move |this, _, _, cx| this.change(json!({ "theme": { "theme": id } }), "Theme changed", false, cx)))
-        })).into_any_element()
+        let here = self.here || !info.can_theme();
+        let thread = self.thread(cx);
+        let (listed, worn, own, now) = { let core = self.core.read(cx); (core.themes.clone(), core.worn.clone(), core.keep.saved.looks.get(&thread).cloned().unwrap_or_default(), core.worn_by(info)) };
+        // What someone made for a chat comes first. For everyone, Messenger takes only what it lists, so only this chat's own is shown there.
+        let mut made: Vec<Theme> = worn.into_values().filter(|theme| (here || theme.id == now) && listed.iter().all(|one| one.id != theme.id)).collect();
+        made.sort_by_key(|theme| (theme.id != now, theme.name.clone()));
+        let waits = listed.is_empty();
+        let chosen = if here { own.theme.filter(|_| own.color.is_none()) } else { Some(now) };
+        let part = |words: &'static str| div().w_full().pt(px(6.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(colors.quiet).child(words);
+        let tab = |id: &'static str, to: bool, cx: &mut Context<Self>| div().id(id).flex_1().py(px(7.)).rounded(px(8.)).cursor_pointer().text_center().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD)
+            .when(here == to, |this| this.bg(colors.panel).shadow_sm()).child(id).on_click(cx.listener(move |this, _, _, cx| { this.here = to; cx.notify(); }));
+        let tabs = info.can_theme().then(|| div().w_full().p(px(3.)).flex().rounded(px(10.)).bg(colors.field).child(tab("For everyone", false, cx)).child(tab("On this device only", true, cx)));
+        let mut all: Vec<AnyElement> = Vec::new();
+        if here {
+            let change = |this: &mut Self, edit: Box<dyn FnOnce(&mut Own)>, cx: &mut Context<Self>| { let thread = this.thread(cx); this.core.update(cx, |core, cx| core.restyle(&thread, edit, cx)); };
+            all.push(part("Color").into_any_element());
+            all.push(div().w_full().flex().flex_wrap().gap(px(8.)).children(COLORS.map(|(color, name)| {
+                let on = own.color == Some(color);
+                div().id(name).size(px(36.)).rounded_full().p(px(3.)).border_2().border_color(if on { colors.accent.into() } else { gpui::transparent_black() }).cursor_pointer().hover(|s| s.opacity(0.85))
+                    .role(gpui::Role::Button).aria_label(name).tooltip(crate::parts::tip(name)).child(div().size_full().rounded_full().bg(solid(color)))
+                    .on_click(cx.listener(move |this, _, _, cx| change(this, Box::new(move |own| own.color = Some(color)), cx)))
+            })).into_any_element());
+            all.push(part("Background").into_any_element());
+            let photo = own.photo.is_some();
+            all.push(div().w_full().flex().gap(px(8.)).child(wide("own-photo", if photo { "Change photo" } else { "Choose photo" }, colors.button, colors.ink).on_click(cx.listener(|this, _, _, cx| {
+                let asked = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+                let (core, thread) = (this.core.clone(), this.thread(cx));
+                cx.spawn(async move |_, cx| if let Ok(Ok(Some(files))) = asked.await && let Some(file) = files.into_iter().next() { core.update(cx, |core, cx| core.photo_behind(&thread, file, cx)); }).detach();
+            }))).when(photo, |this| this.child(wide("no-photo", "Remove", colors.button, colors.ink).on_click(cx.listener(move |this, _, _, cx| change(this, Box::new(|own| own.photo = None), cx))))).into_any_element());
+            if own != Own::default() {
+                all.push(div().w_full().pt(px(4.)).child(wide("reset-look", "Reset to chat theme", colors.button, colors.ink).on_click(cx.listener(move |this, _, _, cx| change(this, Box::new(|own| *own = Own::default()), cx)))).into_any_element());
+            }
+        }
+        if !made.is_empty() { all.push(part("Custom themes").into_any_element()); }
+        for theme in made { all.push(self.sample(&theme, chosen, here, cx)); }
+        all.push(part("Themes").into_any_element());
+        for theme in listed { all.push(self.sample(&theme, chosen, here, cx)); }
+        div().id("themes").flex_1().min_h_0().overflow_y_scroll().p(px(12.)).pt_0().flex().flex_wrap().content_start().gap(px(10.)).children(tabs).children(all)
+            .when(waits, |this| this.child(div().w_full().py(px(24.)).flex().justify_center().map(|this| if self.core.read(cx).online() { this.child(dots("themes", colors.quiet, 7.)) } else { this.text_color(colors.quiet).child("Connect to see more themes.") })))
+            .into_any_element()
+    }
+
+    fn sample(&mut self, theme: &Theme, chosen: Option<i64>, here: bool, cx: &mut Context<Self>) -> AnyElement {
+        let colors = paint(cx);
+        let look = Look::of(theme, colors.dark);
+        let bubbles = theme.sample(colors.dark);
+        let (from, to, id, on) = (look.back.first().copied(), look.back.last().copied(), theme.id, chosen == Some(theme.id));
+        // Only for the few that a chat wears: the list is long, and each picture is a large one.
+        let worn = self.core.read(cx).worn.contains_key(&id) || on;
+        let picture = (worn && !look.picture.is_empty()).then(|| { let address = look.picture.clone();
+            self.core.update(cx, |core, cx| core.side_picture(&address, "", |to| json!({ "theme_picture": { "address": address, "to": to } }), cx)) }).flatten();
+        let name = if theme.name.is_empty() { "Custom".to_owned() } else { theme.name.clone() };
+        div().id(("theme", id as u64)).w(px(88.)).flex().flex_col().items_center().gap(px(5.)).cursor_pointer().hover(|s| s.opacity(0.85)).role(gpui::Role::Button).aria_label(name.clone())
+            .child(div().relative().size(px(88.)).p(px(10.)).rounded(px(14.)).overflow_hidden().border_2().border_color(if on { colors.accent } else { colors.line }).flex().flex_col().justify_end().gap(px(6.))
+                .map(|this| match (from, to) { (Some(from), Some(to)) => this.bg(linear_gradient(180., linear_color_stop(solid(from), 0.), linear_color_stop(solid(to), 1.))), _ => this.bg(colors.field) })
+                .when_some(picture, |this, file| this.child(img(file).absolute().top_0().left_0().size_full().rounded(px(12.)).object_fit(ObjectFit::Cover)))
+                .child(div().w(px(36.)).h(px(13.)).rounded_full().bg(look.other.as_ref().map_or(colors.incoming, |fill| solid(fill.stops[0]))))
+                .child(div().self_end().w(px(46.)).h(px(13.)).rounded_full().bg(linear_gradient(180., linear_color_stop(solid(bubbles[0]), 0.), linear_color_stop(solid(bubbles[bubbles.len() - 1]), 1.)))))
+            .child(div().w_full().text_center().text_size(px(12.)).truncate().child(name))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if on { return; }
+                if !here { return this.change(json!({ "theme": { "theme": id } }), "Theme changed", false, cx); }
+                let thread = this.thread(cx);
+                this.core.update(cx, |core, cx| core.restyle(&thread, |own| (own.color, own.theme) = (None, Some(id)), cx));
+            })).into_any_element()
     }
 
     fn names(&mut self, info: &Info, cx: &mut Context<Self>) -> AnyElement {

@@ -4,11 +4,23 @@ use crate::{data::{Kind, Message}, files::{self, hashed}, look::Theme, shelf::Sh
 use image::{Rgb, RgbImage};
 use std::path::Path;
 
-pub fn theme() -> Theme {
-    let side = "-11184641\t-10092289,-6737153,-1155943\t\t-15263940,-14277052,-12571047\t\t0,0,0,0,0,0,0,0,0";
-    let light = "-11184641\t-10092289,-6737153,-1155943\t\t-1315861,-989964,-4909\t\t0,0,0,0,0,0,0,0,0";
-    Theme::read(&format!("9\tDusk\t{light}\t{side}")).expect("a whole line")
+/// A theme from its own bubbles and its ground, in the light and in the dark.
+fn theme(id: i64, name: &str, own: &str, light: &str, dark: &str) -> Theme {
+    let color = |hex: &str| (i64::from_str_radix(hex, 16).expect("a color") - 0x1000000).to_string();
+    let colors = |all: &str| all.split(' ').map(color).collect::<Vec<_>>().join(",");
+    let side = |back: &str| format!("{}\t{}\t\t{}\t\t0,0,0,0,0,0,0,0,0", colors(own).split(',').next().unwrap_or_default(), colors(own), colors(back));
+    Theme::read(&format!("{id}\t{name}\t{}\t{}", side(light), side(dark))).expect("a whole line")
 }
+
+pub fn themes() -> Vec<Theme> {
+    [
+        ("Dusk", "6600ff 9933ff ee5c99", "ebebfb f0e4f4 ffecd3", "17173c 262744 402d59"), ("Meadow", "1f7a4d 3c9d5b", "e9f6ec f8fbe8", "10231a 1d3324"),
+        ("Tide", "0b63b8 0a8fa8", "e4f2fb e2f7f4", "0c1c2c 0f2f38"), ("Ember", "b3410a c9512b 8f1d4f", "fdeee4 fbe3ea", "2a1410 331326"), ("Slate", "4a5568 2d3748", "eef1f5 e2e7ee", "181c23 222833"),
+    ].into_iter().enumerate().map(|(at, (name, own, light, dark))| theme(if at == 0 { 9 } else { 20 + at as i64 }, name, own, light, dark)).collect()
+}
+
+/// One that somebody made for a chat, so it is in no list.
+pub fn custom() -> Theme { theme(10, "Our lake", "006c7a 3b5bdb", "e0f4f1 eae6fb", "0d2a30 221d3d") }
 
 pub fn shown(message: &Message, media: &Path) -> Shown {
     let mut shown = Shown { encrypted: true, parts: vec![(0, String::new())], settled: true, seconds: 14., ..Shown::default() };

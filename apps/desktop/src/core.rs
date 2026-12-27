@@ -5,7 +5,7 @@ use crate::{
     data::{Chat, Info, Kind, Message, NOBODY, same_emoji},
     engine::{self, Answer, Place, Read},
     files, keep::{self, Keep},
-    look::{Look, Theme},
+    look::{Look, Own, Theme},
     shelf::{Faces, Media},
     when::now_ms,
 };
@@ -28,6 +28,8 @@ const PAGE: usize = 40;
 const WAIT_MS: u64 = 1_500;
 /// After this long without being taken, a message is the person's turn again.
 const PATIENCE_MS: i64 = 90_000;
+/// A theme that could not be read is asked for again after this long at the earliest.
+const THEME_PAUSE_MS: i64 = 60_000;
 
 /// What must stay secret: the Facebook session and the key of the encrypted chats.
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -179,6 +181,9 @@ pub struct Core {
     pub faces: Faces,
     pub media: Media,
     pub themes: Vec<Theme>,
+    /// By number, those in no list among them.
+    pub worn: HashMap<i64, Theme>,
+    theme_asked: HashMap<i64, i64>,
     pub restore: Restore,
     pub asking: Option<Asking>,
     /// A PIN is being tried, not only looked whether one can be.
@@ -222,7 +227,7 @@ impl Core {
         let mut core = Self {
             stage: Stage::Opening, place: Place::default(), me: String::new(), list: List::Chats, chats: Vec::new(), loaded: false, requests: 0,
             phase: "starting".into(), sealed: "off".into(), expired: false, typing: HashMap::new(), active: HashMap::new(), open: None, items: Vec::new(),
-            chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), restore: Restore::default(), asking: None, trying: false, toast: None,
+            chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), worn: HashMap::new(), theme_asked: HashMap::new(), restore: Restore::default(), asking: None, trying: false, toast: None,
             in_front: true, covered: false, demo, folder: PathBuf::new(), secrets: None, cursor: None, signature: String::new(), appearance: -1, failures: 0, registered: false,
             reading: None, pumping: false, changing: false, swept: 0, toasts: 0, acts: HashMap::new(), themes_asked: false, restore_looked: false, watching: None,
         };
@@ -355,6 +360,7 @@ impl Core {
         }).detach();
         self.folder = folder;
         self.stage = Stage::Inside;
+        self.load_worn(cx);
         self.reload(cx);
         cx.notify();
     }
@@ -680,14 +686,81 @@ impl Core {
         }).detach();
     }
 
-    pub fn look(&mut self, info: &Info, dark: bool, cx: &mut Context<Self>) -> Look {
-        #[cfg(feature = "demo")]
-        if self.demo && info.peer == "9" { return Look::of(&self.themes[0], dark); }
-        if info.theme > 0 {
-            if let Some(theme) = self.themes.iter().find(|theme| theme.id == info.theme) { return Look::of(theme, dark); }
+    /// The themes that chats wear and no list offers, such as those that people made for one chat.
+    fn load_worn(&mut self, cx: &mut Context<Self>) {
+        if self.demo { return; }
+        let found = self.ask(cx, |place| place.chat("", json!({ "worn_themes": {} })).unwrap_or_default());
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let found = found.await;
+            let _ = this.update(cx, |core, cx| core.wear(&found, cx));
+        }).detach();
+    }
+
+    fn wear(&mut self, found: &Value, cx: &mut Context<Self>) {
+        let themes: Vec<Theme> = found.rows("lines").iter().filter_map(Value::as_str).filter_map(Theme::read).collect();
+        if themes.is_empty() { return; }
+        for theme in themes { self.worn.insert(theme.id, theme); }
+        cx.emit(News::Look);
+        cx.notify();
+    }
+
+    /// A theme by its number. It is asked for when it is not known, or when its picture has moved.
+    pub fn theme(&mut self, id: i64, dark: bool, cx: &mut Context<Self>) -> Option<Theme> {
+        let found = self.worn.get(&id).or_else(|| self.themes.iter().find(|theme| theme.id == id)).cloned();
+        let lost = found.as_ref().is_none_or(|theme| self.media.is_lost(&Look::of(theme, dark).picture));
+        if !lost || !self.online() || self.demo || self.theme_asked.get(&id).is_some_and(|at| now_ms() - at < THEME_PAUSE_MS) { return found; }
+        if self.themes_asked {
+            self.theme_asked.insert(id, now_ms());
+            let asked = self.ask_far("", json!({ "one_theme": { "theme": id } }));
+            cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+                if let Ok(asked) = asked.await { let _ = this.update(cx, |core, cx| core.wear(&asked, cx)); }
+            }).detach();
+        } else {
+            // Most are in the list, so that is read first and this one by itself a little later.
+            self.theme_asked.insert(id, now_ms() - THEME_PAUSE_MS + 5_000);
             self.load_themes(true, cx);
         }
-        Look::plain(Some(info.color as u32 & 0xffffff).filter(|color| *color != 0), dark)
+        found
+    }
+
+    pub fn look(&mut self, thread: &str, info: &Info, dark: bool, cx: &mut Context<Self>) -> Look {
+        let own = self.keep.saved.looks.get(thread).cloned().unwrap_or_default();
+        let plain = |color: Option<u32>| Look::plain(color.filter(|color| *color != 0), dark);
+        let mut look = if own.color.is_some() { plain(own.color) } else {
+            let id = own.theme.unwrap_or(self.worn_by(info));
+            let theme = if id > 0 { self.theme(id, dark, cx) } else { None };
+            theme.map_or_else(|| plain(Some(info.color as u32 & 0xffffff)), |theme| Look::of(&theme, dark))
+        };
+        look.photo = own.photo.map(|name| self.folder.join("looks").join(name));
+        look
+    }
+
+    /// The theme that everyone in the chat sees, or 0.
+    pub fn worn_by(&self, info: &Info) -> i64 {
+        #[cfg(feature = "demo")]
+        if self.demo && info.theme == 0 && info.peer == "9" { return 9; }
+        info.theme
+    }
+
+    /// Changes how a chat looks on this computer.
+    pub fn restyle(&mut self, thread: &str, edit: impl FnOnce(&mut Own), cx: &mut Context<Self>) {
+        let mut own = self.keep.saved.looks.get(thread).cloned().unwrap_or_default();
+        let before = own.photo.clone();
+        edit(&mut own);
+        if let Some(old) = before.filter(|old| own.photo.as_ref() != Some(old)) { let _ = std::fs::remove_file(self.folder.join("looks").join(old)); }
+        self.keep.change(|saved| if own == Own::default() { saved.looks.remove(thread); } else { saved.looks.insert(thread.into(), own); });
+        cx.emit(News::Look);
+        cx.notify();
+    }
+
+    /// Puts a photo behind a chat on this computer, as a copy of its own.
+    pub fn photo_behind(&mut self, thread: &str, file: PathBuf, cx: &mut Context<Self>) {
+        let (thread, folder) = (thread.to_owned(), self.folder.join("looks"));
+        let copied = cx.background_executor().spawn(async move { files::smaller(&file, &folder, 2560) });
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let name = copied.await.and_then(|file| Some(file.file_name()?.to_string_lossy().into_owned()));
+            let _ = this.update(cx, |core, cx| match name { Some(name) => core.restyle(&thread, |own| own.photo = Some(name), cx), None => core.say("This photo can’t be read.", cx) });
+        }).detach();
     }
 
     // Sending
@@ -1053,10 +1126,11 @@ impl Core {
     fn start_demo(&mut self, cx: &mut Context<Self>) {
         const ME: &str = "100000000000001";
         let folder = std::env::temp_dir().join(format!("pigeon-demo-{}", std::process::id()));
-        for part in ["faces", "media", "outbox"] { let _ = std::fs::create_dir_all(folder.join(part)); }
+        for part in ["faces", "media", "outbox", "looks"] { let _ = std::fs::create_dir_all(folder.join(part)); }
         let _ = engine::ask(&json!({ "op": "demo", "inbox": folder.join("inbox.sqlite"), "account": ME }));
         self.media.demo = true;
-        self.themes = vec![crate::demo::theme()];
+        self.themes = crate::demo::themes();
+        self.worn = [(10, crate::demo::custom())].into();
         self.move_in(folder, ME.into(), cx);
         self.phase = "live".into();
         self.sealed = "online".into();

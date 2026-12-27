@@ -73,6 +73,8 @@ pub struct Media {
     folder: PathBuf,
     known: HashMap<String, Shown>,
     pictures: HashMap<String, Option<PathBuf>>,
+    /// Pictures that could not be fetched: their address no longer works.
+    lost: HashSet<String>,
 }
 
 impl Media {
@@ -82,9 +84,12 @@ impl Media {
     pub fn again(&mut self) {
         self.known.retain(|_, shown| shown.failed_at == 0);
         self.pictures.retain(|_, file| file.is_some());
+        self.lost.clear();
     }
 
     pub fn of(&self, message: &str) -> Option<&Shown> { self.known.get(message) }
+
+    pub fn is_lost(&self, key: &str) -> bool { self.lost.contains(key) }
 
     /// A folder of its own for each file, so that it can keep its name.
     pub fn home(&self, key: &str) -> PathBuf { self.folder.join(hashed(key)) }
@@ -280,8 +285,13 @@ impl Core {
             std::fs::create_dir_all(home).is_ok() && place.chat(&thread, what).is_ok() && files::still(&file).is_some()
         } });
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            if !fetched.await.unwrap_or(false) { return; }
-            let _ = this.update(cx, |core, cx| { core.media.pictures.insert(key, Some(file)); cx.emit(News::Look); cx.notify(); });
+            let fetched = fetched.await.unwrap_or(false);
+            let _ = this.update(cx, |core, cx| {
+                if !fetched { core.media.lost.insert(key); return; }
+                core.media.pictures.insert(key, Some(file));
+                cx.emit(News::Look);
+                cx.notify();
+            });
         }).detach();
         None
     }

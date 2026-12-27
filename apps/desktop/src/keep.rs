@@ -13,6 +13,8 @@ pub struct Saved {
     pub drafts: BTreeMap<String, String>,
     /// Until when, as Unix milliseconds; -1 until turned off.
     pub muted: BTreeMap<String, i64>,
+    /// How chats look on this computer only.
+    pub looks: BTreeMap<String, crate::look::Own>,
     /// Newest first.
     pub emoji: Vec<String>,
     /// Messages up to here were told of, or were there before there was anything to tell.
@@ -37,7 +39,7 @@ pub struct Saved {
 impl Default for Saved {
     fn default() -> Self {
         Self {
-            drafts: BTreeMap::new(), muted: BTreeMap::new(), emoji: Vec::new(), told: None, dark: None, notices: true, previews: true,
+            drafts: BTreeMap::new(), muted: BTreeMap::new(), looks: BTreeMap::new(), emoji: Vec::new(), told: None, dark: None, notices: true, previews: true,
             receipts: true, active: true, folded: false, details: false, asked: false, still: false,
         }
     }
@@ -93,7 +95,7 @@ pub fn folder(account: &str) -> std::io::Result<PathBuf> {
     maker.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut maker, 0o700);
-    for part in ["", "faces", "media", "outbox"] { maker.create(folder.join(part))?; }
+    for part in ["", "faces", "media", "outbox", "looks"] { maker.create(folder.join(part))?; }
     Ok(folder)
 }
 

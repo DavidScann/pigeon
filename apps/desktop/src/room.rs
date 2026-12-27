@@ -641,6 +641,11 @@ impl Room {
     fn backdrop(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.look.themed() { return None; }
         let stops = &self.look.back;
+        // The person's own photo is dimmed, so that times and names read on whatever it shows.
+        if let Some(photo) = self.look.photo.clone() {
+            return Some(div().absolute().top_0().left_0().size_full().bg(gpui::rgb(0x2a2a2a)).child(img(photo).size_full().object_fit(ObjectFit::Cover))
+                .child(div().absolute().top_0().left_0().size_full().bg(gpui::black().opacity(0.38))).into_any_element());
+        }
         let shade = |from: u32, to: u32| div().flex_1().bg(linear_gradient(180., linear_color_stop(solid(from), 0.), linear_color_stop(solid(to), 1.)));
         let picture = (!self.look.picture.is_empty()).then(|| { let address = self.look.picture.clone();
             self.core.update(cx, |core, cx| core.side_picture(&address, "", |to| json!({ "theme_picture": { "address": address, "to": to } }), cx)) }).flatten();
@@ -794,7 +799,7 @@ impl Render for Room {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = paint(cx);
         let info = self.info.clone().unwrap_or_default();
-        self.look = self.core.update(cx, |core, cx| core.look(&info, colors.dark, cx));
+        self.look = self.core.update(cx, |core, cx| core.look(&self.spot.id, &info, colors.dark, cx));
         let this = cx.entity();
         let rows = list(self.list.clone(), move |at, window, cx| this.update(cx, |room, cx| crate::row::draw(room, at, window, cx))).size_full();
         let composer = self.composer(cx);

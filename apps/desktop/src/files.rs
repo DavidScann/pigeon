@@ -150,10 +150,11 @@ pub fn outgoing(file: &Path, outbox: &Path) -> Option<Value> {
     Some(out)
 }
 
-/// A picture for a group, no larger than one needs.
-pub fn group_photo(file: &Path, outbox: &Path) -> Option<PathBuf> {
-    let to = outbox.join(format!("{:016x}.jpg", rand::random::<u64>()));
-    decode(file)?.0.thumbnail(1024, 1024).into_rgb8().save(&to).ok().map(|()| to)
+/// A copy of a picture, no larger than this and without what a camera notes in it.
+pub fn smaller(file: &Path, folder: &Path, side: u32) -> Option<PathBuf> {
+    let to = folder.join(format!("{:016x}.jpg", rand::random::<u64>()));
+    let picture = decode(file)?.0;
+    (if picture.width().max(picture.height()) > side { picture.thumbnail(side, side) } else { picture }).into_rgb8().save(&to).ok().map(|()| to)
 }
 
 fn thumbnail(picture: &DynamicImage, outbox: &Path) -> Option<PathBuf> {

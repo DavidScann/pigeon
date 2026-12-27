@@ -86,6 +86,20 @@ impl Theme {
     }
 }
 
+/// What a person chose for one chat on this computer only. The first that is there counts for the colors;
+/// the photo goes behind either.
+#[derive(Clone, Debug, Default, serde::Deserialize, PartialEq, serde::Serialize)]
+#[serde(default)]
+pub struct Own {
+    pub color: Option<u32>,
+    pub theme: Option<i64>,
+    /// The name of the app's own copy.
+    pub photo: Option<String>,
+}
+
+/// The colors of a chat on this device, with the names that the phone app gives them.
+pub const COLORS: [(u32, &str); 6] = [(0x0060df, "Ocean blue"), (0x7436c9, "Violet"), (0xb62061, "Berry"), (0x006c58, "Pine"), (0xb3410a, "Sunset"), (0x343a48, "Graphite")];
+
 /// The colors of one side's bubbles and the text on them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fill {
@@ -101,6 +115,8 @@ pub struct Look {
     pub other: Option<Fill>,
     pub back: Vec<u32>,
     pub picture: String,
+    /// A photo of the person's own behind the messages, on this computer only.
+    pub photo: Option<std::path::PathBuf>,
     /// The ground of the header and of the message box, where the theme colors them.
     pub bar: Option<u32>,
     pub foot: Option<u32>,
@@ -113,7 +129,7 @@ impl Look {
         let own = fill(&[color.unwrap_or(0x0060df)]);
         let keys = if color.is_some() { own.stops[0] } else if dark { 0x4f94ff } else { 0x0064e0 };
         let keys = legible(keys, if dark { 0x1f1f1f } else { WHITE });
-        Self { own, other: None, back: Vec::new(), picture: String::new(), bar: None, foot: None, keys }
+        Self { own, other: None, back: Vec::new(), picture: String::new(), photo: None, bar: None, foot: None, keys }
     }
 
     pub fn of(theme: &Theme, dark: bool) -> Self {
@@ -127,16 +143,16 @@ impl Look {
         let bar = part(BAR).or_else(|| themed.then_some(ground));
         let foot = part(BOX).or_else(|| themed.then(|| back.last().copied().unwrap_or(ground)));
         let keys = legible(part(BAR_KEYS).unwrap_or(own.stops[0]), bar.unwrap_or(ground));
-        Self { own, other: (!colors.other.is_empty()).then(|| fill(&colors.other)), back, picture: colors.picture.clone(), bar, foot, keys }
+        Self { own, other: (!colors.other.is_empty()).then(|| fill(&colors.other)), back, picture: colors.picture.clone(), photo: None, bar, foot, keys }
     }
 
-    pub fn themed(&self) -> bool { !self.back.is_empty() || !self.picture.is_empty() }
+    pub fn themed(&self) -> bool { !self.back.is_empty() || !self.picture.is_empty() || self.photo.is_some() }
 }
 
 impl Look {
     /// Text that stands on the background itself: times, names, notes.
     pub fn ground_ink(&self, usual: Rgba) -> Hsla {
-        if !self.picture.is_empty() { faded(rgb(WHITE), 0.95) } else if self.back.is_empty() { usual.into() } else { faded(solid(better(&self.back)), 0.85) }
+        if !self.picture.is_empty() || self.photo.is_some() { faded(rgb(WHITE), 0.95) } else if self.back.is_empty() { usual.into() } else { faded(solid(better(&self.back)), 0.85) }
     }
 }
 
@@ -218,6 +234,11 @@ mod tests {
         assert_eq!((look.back.clone(), look.picture.as_str(), look.bar), (vec![0x111111, 0x222222], "https://p.example/x", Some(0x111111)));
         assert!(contrast(look.keys, look.bar.unwrap()) >= 3.);
         assert!(Theme::read("42\tDusk").is_none() && Theme::read(&format!("0\tx\t{side}\t{side}")).is_none());
+    }
+
+    #[test]
+    fn the_colors_to_choose_from_carry_white_words() {
+        for (color, name) in COLORS { assert_eq!(Look::plain(Some(color), true).own, Fill { stops: vec![color], ink: WHITE }, "{name}"); }
     }
 
     #[test]
