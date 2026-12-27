@@ -12,6 +12,8 @@ mod inbox_compose;
 mod inbox_gallery;
 #[cfg(any(target_os = "android", feature = "host-jni"))]
 mod inbox_jni;
+#[cfg(any(target_os = "android", feature = "host-jni"))]
+mod shown_jni;
 mod inbox_reader;
 mod inbox_notify;
 mod call_target;

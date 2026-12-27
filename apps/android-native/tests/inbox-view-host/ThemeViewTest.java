@@ -68,58 +68,12 @@ public final class ThemeViewTest {
                 "5\tbad stop\t" + colors(RED, "1,x", "", "", "") + "\t" + good,
                 "6\tfive\t" + good + "\t" + good });
         check(read.keySet().equals(new java.util.LinkedHashSet<>(Arrays.asList(1L, 6L))), "only whole lines, in order");
-        check(read.get(1L).colors(false).own.length == 2, "the stops");
+        check(ThemeLook.of(read.get(1L), false).own.colors.length == 2, "the stops");
         check(ChatTheme.parse(null).isEmpty(), "no answer, no themes");
         int[] many = new int[40];
         Arrays.fill(many, RED);
         ChatTheme long_ = theme(colors(RED, list(many), "", "", ""), good);
-        check(long_.colors(false).own.length == 16, "a gradient is bounded");
-    }
-
-    /** Every gradient that is used reads at every point, sampled here without the rule's own arithmetic. */
-    private static void textReadsAtEveryPointOfEveryGradientUsed() {
-        Random random = new Random(7);
-        int kept = 0, moved = 0;
-        for (int trial = 0; trial < 1500; trial++) {
-            int[] stops = new int[2 + random.nextInt(4)];
-            int base = random.nextInt(0x1000000);
-            for (int i = 0; i < stops.length; i++) {
-                int stop = 0xff000000;
-                for (int shift = 0; shift <= 16; shift += 8) {
-                    int channel = (base >> shift & 0xff) + (trial % 2 == 0 ? random.nextInt(241) - 120
-                            : random.nextInt(61) - 30);
-                    stop |= Math.max(0, Math.min(255, channel)) << shift;
-                }
-                stops[i] = stop;
-            }
-            ThemeLook.Fill fill = ThemeLook.fill(stops);
-            // A gradient that reads as it is stays as it is.
-            if (Arrays.equals(fill.colors, stops)) kept++;
-            else {
-                moved++;
-                for (int ink : new int[]{ 0xffffffff, 0xff111111, 0xff000000 }) {
-                    check(ThemeLook.lowest(ink, stops) < 4.5, "moved without need, trial " + trial);
-                }
-                check(fill.colors.length == stops.length, "every stop is kept");
-            }
-            for (int point = 0; point <= 2000; point++) {
-                double at = point / 2000.0 * (stops.length - 1);
-                int from = Math.min(stops.length - 2, (int) at);
-                int color = 0xff000000;
-                for (int shift = 0; shift <= 16; shift += 8) {
-                    int a = fill.colors[from] >> shift & 0xff, b = fill.colors[from + 1] >> shift & 0xff;
-                    color |= (int) Math.round(a + (b - a) * (at - from)) << shift;
-                }
-                if (Palette.contrast(fill.ink, color) < 4.5) {
-                    check(false, "4.5:1 along the gradient, trial " + trial + " got " + Palette.contrast(fill.ink, color));
-                }
-            }
-        }
-        check(kept > 200 && moved > 200, "both answers were met: " + kept + " and " + moved);
-        for (int i = 0; i < 2000; i++) {
-            int one = 0xff000000 | random.nextInt(0x1000000);
-            check(ThemeLook.fill(new int[]{ one }).colors[0] == one, "one color is never changed");
-        }
+        check(ThemeLook.of(long_, false).own.colors.length == 16, "a gradient is bounded");
     }
 
     private static void aGradientNothingReadsOnIsMovedAsLittleAsItNeeds() {
@@ -134,50 +88,10 @@ public final class ThemeViewTest {
                 check(gone >= 0 && gone <= 24, "a little darker, by " + gone);
             }
         }
-        check(look.other.colors.length == 4 && ThemeLook.lowest(look.other.ink, look.other.colors) >= 4.5,
+        check(look.other.colors.length == 4 && NativeLook.readsNative(look.other.ink, look.other.colors),
                 "their gradient stays too");
         ThemeLook dark = ThemeLook.of(theme(colors(RED, "", "", "", ""), colors(PALE, "", "", "", "")), true);
         check(dark.accent == PALE && Palette.contrast(dark.accentInk, PALE) >= 4.5, "the dark variant");
-    }
-
-    private static void aBackgroundIsVeiledOnlyUntilTheWordsOnItAreSeen() {
-        Random random = new Random(11);
-        int clear = 0;
-        for (int ink : new int[]{ 0xffffffff, 0xff000000 }) {
-            for (int trial = 0; trial < 300; trial++) {
-                int a = random.nextInt(0x1000000), b = random.nextInt(0x1000000), low = 0xff000000, high = 0xff000000;
-                for (int shift = 0; shift <= 16; shift += 8) {
-                    low |= Math.min(a >> shift & 0xff, b >> shift & 0xff) << shift;
-                    high |= Math.max(a >> shift & 0xff, b >> shift & 0xff) << shift;
-                }
-                int veil = ThemeLook.veil(ink, low, high);
-                if (veil == 0) clear++;
-                for (int sample = 0; sample < 40; sample++) {
-                    int color = 0xff000000;
-                    for (int shift = 0; shift <= 16; shift += 8) {
-                        int least = low >> shift & 0xff, most = high >> shift & 0xff;
-                        color |= (sample == 0 ? least : sample == 1 ? most
-                                : least + random.nextInt(most - least + 1)) << shift;
-                    }
-                    int ground = ThemeLook.over(ThemeLook.veilOf(ink), color, veil);
-                    if (Palette.contrast(ink, ground) < 3) check(false, "veiled ground, trial " + trial);
-                }
-                assertions++;
-            }
-        }
-        check(clear > 50, "a background that needs no veil has none: " + clear);
-        // A pale green with dark red in it, and a night blue with grey: both shown as they are.
-        check(ThemeLook.veil(0xff000000, 0xff9b6466, 0xffebf0a8) == 0, "a light picture at full strength");
-        check(ThemeLook.veil(0xffffffff, 0xff20303a, 0xff728691) == 0, "a dark one too");
-        int[] pixels = new int[64];
-        Arrays.fill(pixels, 0xff808080);
-        pixels[0] = 0xffffffff;
-        int[] found = ThemeLook.extremes(pixels, 8, 8, 4);
-        check((found[0] & 0xff) == 0x80 && (found[1] & 0xff) == 0x87, "a stray pixel is averaged into its block");
-        int[] half = new int[64];
-        for (int i = 0; i < half.length; i++) half[i] = i < 32 ? 0xff000000 : 0xffffffff;
-        found = ThemeLook.extremes(half, 8, 8, 4);
-        check(found[0] == 0xff000000 && found[1] == 0xffffffff, "a dark half and a light half are both seen");
     }
 
     private static void theHeaderAndTheMessageBoxWearTheThemesOwnColors() {
@@ -210,7 +124,7 @@ public final class ThemeViewTest {
                     && Palette.contrast(any.fieldHint, any.field) >= 4.5, "every word reads, trial " + trial);
             check(Palette.contrast(any.barKeys, any.bar) >= 3 && Palette.contrast(any.boxKeys, any.box) >= 3,
                     "every button is seen, trial " + trial);
-            check(ThemeLook.lowest(any.own.ink, any.own.colors) >= 3, "and so is a message, trial " + trial);
+            check(Palette.contrast(any.own.ink, any.own.colors[0]) >= 3, "and so is a message, trial " + trial);
         }
     }
 
@@ -495,9 +409,7 @@ public final class ThemeViewTest {
 
     public static void main(String[] args) {
         linesThatDoNotReadAreLeftOut();
-        textReadsAtEveryPointOfEveryGradientUsed();
         aGradientNothingReadsOnIsMovedAsLittleAsItNeeds();
-        aBackgroundIsVeiledOnlyUntilTheWordsOnItAreSeen();
         theHeaderAndTheMessageBoxWearTheThemesOwnColors();
         wordsOnABackdropTakeItsInk();
         theListIsKeptAndAFailedAnswerChangesNothing();

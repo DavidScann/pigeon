@@ -1915,13 +1915,13 @@ final class WebChatTools implements NativeInboxView.Features {
         android.view.Window window = activity.getWindow();
         fadeStatus(statusColor);
         window.setNavigationBarColor(footColor);
-        FullScreen.statusIcons(window, ThemeLook.better(new int[]{ statusColor }) == Color.WHITE);
-        FullScreen.footIcons(window, ThemeLook.better(new int[]{ footColor }) == Color.WHITE);
+        FullScreen.statusIcons(window, NativeLook.inkNative(statusColor) == Color.WHITE);
+        FullScreen.footIcons(window, NativeLook.inkNative(footColor) == Color.WHITE);
     }
 
     @Override public void dim(boolean on) {
         dimmed = on;
-        int color = on ? ThemeLook.over(Color.BLACK, statusColor, 0x99) : palette.background;
+        int color = on ? NativeLook.overNative(Color.BLACK, statusColor, 0x99) : palette.background;
         if (on) {
             fadeStatus(color);
             activity.getWindow().setNavigationBarColor(MessageOverlay.raised(palette));

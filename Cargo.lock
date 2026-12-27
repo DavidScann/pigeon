@@ -1008,6 +1008,7 @@ dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "jni",
+ "messenger-app",
  "messenger-core",
  "messenger-e2ee",
  "messenger-history",

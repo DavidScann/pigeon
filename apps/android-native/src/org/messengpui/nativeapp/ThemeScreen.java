@@ -232,7 +232,7 @@ final class ThemeScreen {
     /** A theme's name behind a dot of its colour. */
     CharSequence row(long id, String name) {
         ChatTheme theme = themes.theme(id);
-        return dotted(theme == null ? palette.outgoing : theme.colors(palette.dark).fallback, name);
+        return dotted(theme == null ? palette.outgoing : theme.color(palette.dark), name);
     }
 
     private static CharSequence dotted(int color, String name) {

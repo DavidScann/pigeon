@@ -5,7 +5,6 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
@@ -39,25 +38,7 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
     /** {@code plain} is the screen's own colour, for a theme with only a picture. */
     ThemeBackdrop(ThemeLook look, int plain) {
         this.plain = plain;
-        stops = veiled(look.groundInk, look.background);
-    }
-
-    /** The gradient's stops as seen through the veil that they need. */
-    static int[] veiled(int ink, int[] background) {
-        if (background.length == 0) return new int[0];
-        int[] least = { 255, 255, 255 }, most = { 0, 0, 0 };
-        for (int stop : background) {
-            for (int c = 0; c < 3; c++) {
-                int channel = stop >> (16 - 8 * c) & 0xff;
-                least[c] = Math.min(least[c], channel);
-                most[c] = Math.max(most[c], channel);
-            }
-        }
-        int veil = ThemeLook.veil(ink, Color.rgb(least[0], least[1], least[2]),
-                Color.rgb(most[0], most[1], most[2]));
-        int[] seen = new int[background.length];
-        for (int i = 0; i < seen.length; i++) seen[i] = ThemeLook.over(ThemeLook.veilOf(ink), background[i], veil);
-        return seen;
+        stops = NativeLook.veiledNative(look.groundInk, look.background);
     }
 
     /**
@@ -92,9 +73,7 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
         decoded.recycle();
         int[] pixels = new int[width * height];
         screen.getPixels(pixels, 0, width, 0, 0, width, height);
-        int[] found = ThemeLook.extremes(pixels, width, height, BLOCK);
-        int veil = ThemeLook.veil(look.groundInk, found[0], found[1]);
-        if (veil > 0) canvas.drawColor(ThemeLook.veilOf(look.groundInk) & 0xffffff | veil << 24);
+        canvas.drawColor(NativeLook.veilNative(look.groundInk, pixels, width, BLOCK));
         return screen;
     }
 

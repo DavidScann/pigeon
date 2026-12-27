@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 sha2 = "=0.11.3"
+messenger-app = { path = "../messenger-app", default-features = false }
 messenger-protocol = { path = "../messenger-protocol" }
 messenger-core = { path = "../messenger-core", features = ["sqlite"] }
 messenger-e2ee = { path = "../messenger-e2ee" }

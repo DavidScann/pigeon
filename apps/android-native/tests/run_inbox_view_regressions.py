@@ -12,9 +12,18 @@ sys.dont_write_bytecode = True
 from run_recycling_regressions import SHIMS, run
 
 
-def attempt(path, name, source):
+def core():
+    """The folder of the Rust library, which works out much of what the rows show."""
+    root = Path(__file__).resolve().parents[3]
+    target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target")).resolve()
+    subprocess.run(["cargo", "build", "--locked", "--offline", "--quiet", "--target-dir", target,
+                    "-p", "messenger-android", "--features", "host-jni"], cwd=root, check=True)
+    return target / "debug"
+
+
+def attempt(path, library, name, source):
     arguments = [str(source)] if name == "SettingsViewTest" else []
-    return subprocess.run(["java", "-cp", path, "org.messengpui.nativeapp." + name, *arguments],
+    return subprocess.run(["java", "-Xcheck:jni", f"-Djava.library.path={library}", "--enable-native-access=ALL-UNNAMED", "-cp", path, "org.messengpui.nativeapp." + name, *arguments],
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
 
@@ -36,7 +45,7 @@ def main():
     production = [source / (name + ".java") for name in (
         "StickerRecents", "NativeInbox", "LinkCard", "LinkCardView", "LinkDraft", "LinkDraftRow", "ReadableContent", "ReadableCard", "NativeWebInbox", "NativeInboxRows", "NativeInboxController", "NativeInputCallbacks",
         "NativeInboxView", "NativeInboxAdapter", "NativeInboxCompose", "NativeInboxEditor", "NativeInboxActivity",
-        "LatestButton", "ChatTheme", "ThemeLook", "ThemedBubble", "ChatThemes", "ThemeArt", "StateMark", "NativeSendBar", "NativeSendFlow", "LocationShare", "Mentions", "MentionStyle", "NativeE2eeText", "Palette", "EmojiText", "ChatDrafts", "NativeHistory", "ServerSearch", "SearchWords", "RowTime", "InitialDrawable",
+        "LatestButton", "NativeLook", "ChatTheme", "ThemeLook", "ThemedBubble", "ChatThemes", "ThemeArt", "StateMark", "NativeSendBar", "NativeSendFlow", "LocationShare", "Mentions", "MentionStyle", "NativeE2eeText", "Palette", "EmojiText", "ChatDrafts", "NativeHistory", "ServerSearch", "SearchWords", "RowTime", "InitialDrawable",
         "PollCard", "Polls", "PollFlow", "ChatManageFlow", "NewMessageFlow",
         "MessageActions", "MessageActionIcon", "MessageOverlay", "MessageOverlayPlacement",
         "ComposerPanel", "ComposerPanelState", "ComposerFold", "AttachChoices", "AttachSheet", "AttachmentInput", "MediaData", "MediaFiles", "MediaTransfer", "MediaCleaner", "LargeAttachment", "SendQueue", "SendRing", "HoldToRecord", "RecordBar", "HoldToSize", "PictureInput",
@@ -50,6 +59,7 @@ def main():
     if not android.is_file():
         raise SystemExit("Install Android API 35 locally or set ANDROID_SDK_ROOT.")
 
+    library = core()
     with TemporaryDirectory(prefix="messengpui-inbox-view-") as directory:
         tmp = Path(directory)
         api, classes = tmp / "api", tmp / "host"
@@ -85,7 +95,7 @@ def main():
         failed = False
         # Each test is its own Java process, so they run side by side. All of them are reported.
         with ThreadPoolExecutor(int(os.environ.get("TEST_JOBS", 4))) as pool:
-            for name, done in [(name, pool.submit(attempt, path, name, source)) for name in tests]:
+            for name, done in [(name, pool.submit(attempt, path, library, name, source)) for name in tests]:
                 result = done.result()
                 print(result.stdout, end="", flush=True)
                 if result.returncode:
