@@ -1,9 +1,8 @@
-//! Who has a note or a story up, what it is, and in which order the row over the chats shows it. The
-//! order and the pace of asking are those of the phone app's `Stories.java`.
+//! Who has a note or a story up, what it is, and in which order the row over the chats shows it.
 
 use crate::read::{Answer, Read};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::{cmp::Ordering, collections::HashSet};
 
 /// People asked about in one request; the server refuses more.
 const TOGETHER: usize = 5;
@@ -126,30 +125,71 @@ impl Stories {
 
     pub fn answered(&mut self, card: &str) { self.answered.insert(card.into()); }
 
-    /// The row: who has something up and, after Messenger's own formula, who is active. The account itself is first.
-    pub fn row(&self, active: &[(String, String)], now: i64) -> Vec<Person> {
-        let is_active = |person: &Person| active.iter().any(|(chat, _)| *chat == person.id || person.thread.as_ref() == Some(chat));
-        let mut row: Vec<(f64, Person)> = Vec::new();
-        for (place, person) in self.people.iter().filter(|person| !person.own).enumerate() {
-            let shown = person.up && person.cards.as_ref().is_none_or(|cards| !cards.is_empty());
-            if shown || is_active(person) { row.push((self.score(person, place as f64, is_active(person), now), person.clone())); }
-        }
-        for (chat, name) in active {
-            if row.iter().any(|(_, person)| person.id == *chat || person.thread.as_ref() == Some(chat)) { continue; }
-            let person = Person { id: chat.clone(), name: name.clone(), thread: Some(chat.clone()), ..Person::default() };
-            row.push((self.score(&person, f64::INFINITY, true, now), person));
-        }
-        row.sort_by(|a, b| b.0.total_cmp(&a.0));
-        self.people.iter().find(|person| person.own).cloned().into_iter().chain(row.into_iter().map(|one| one.1)).take(MOST).collect()
+    /// The row, in the order of [`order`]. `active` are the chats of two whose person is active or was within the hour,
+    /// each with its name and since how many minutes.
+    pub fn row(&self, active: &[(String, String, i64)], now: i64) -> Vec<Person> {
+        let since = |chat: &str| active.iter().find(|one| one.0 == chat).map(|one| one.2);
+        let people: Vec<Place> = self.people.iter().map(|person| Place {
+            id: &person.id, thread: person.thread.as_deref(), own: person.own, shown: person.up && person.cards.as_ref().is_none_or(|cards| !cards.is_empty()),
+            minutes: since(&person.id).or_else(|| since(person.thread.as_deref()?)), unseen: person.unseen(),
+            note: person.note().map(|note| (note.at, self.answered.contains(&note.id))),
+        }).collect();
+        let chats: Vec<(&str, Option<i64>)> = active.iter().map(|one| (one.0.as_str(), Some(one.2))).collect();
+        order(&people, &chats, now).into_iter().map(|spot| match spot {
+            Spot::Person(at) => self.people[at].clone(),
+            Spot::Chat(at) => Person { id: active[at].0.clone(), name: active[at].1.clone(), thread: Some(active[at].0.clone()), ..Person::default() },
+        }).collect()
     }
+}
 
-    fn score(&self, person: &Person, place: f64, active: bool, now: i64) -> f64 {
-        let mut score = 0.034 + 0.589 * (-place / 22.).exp();
-        if active { score += 0.416; }
-        if let Some(note) = person.note() { score += if self.answered.contains(&note.id) { -500. } else { 0.4 * (1. - (now - note.at) as f64 / 86_400.).clamp(0., 1.) }; }
-        if person.unseen() { score += 0.14; }
-        score
+/// What someone's place in the row goes by.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Place<'a> {
+    pub id: &'a str,
+    pub thread: Option<&'a str>,
+    pub own: bool,
+    /// They have a note or a story up.
+    pub shown: bool,
+    /// Since they were active, 0 for now, or nothing for longer than an hour.
+    pub minutes: Option<i64>,
+    /// When their note came, and whether it was answered here.
+    pub note: Option<(i64, bool)>,
+    pub unseen: bool,
+}
+
+/// Who stands in the row: one of the people, or one of the chats with nobody of those.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Spot { Person(usize), Chat(usize) }
+
+/// The row, in the order Messenger's own formula gives: closeness, being active, a fresh note and a story not seen yet
+/// lift someone; a note answered already puts them last. The account itself is first.
+///
+/// The people are as the server lists them, the closest first. The chats are those of two whose person is active, with
+/// since when. `now` is in Unix seconds.
+pub fn order(people: &[Place], chats: &[(&str, Option<i64>)], now: i64) -> Vec<Spot> {
+    let mut named = HashSet::new();
+    let own: Vec<Spot> = people.iter().enumerate().filter(|(_, person)| person.own && named.insert(person.id)).map(|(at, _)| Spot::Person(at)).collect();
+    let mut row: Vec<(f64, Spot)> = Vec::new();
+    for (place, (at, person)) in people.iter().enumerate().filter(|(_, person)| !person.own).enumerate() {
+        if !person.shown && person.minutes.is_none() || !named.insert(person.id) { continue; }
+        named.extend(person.thread);
+        row.push((score(person, place as f64, now), Spot::Person(at)));
     }
+    for (at, (chat, minutes)) in chats.iter().enumerate() {
+        if named.insert(chat) { row.push((score(&Place { minutes: *minutes, ..Place::default() }, f64::INFINITY, now), Spot::Chat(at))); }
+    }
+    row.sort_by(|one, other| other.0.partial_cmp(&one.0).unwrap_or(Ordering::Equal));
+    own.into_iter().chain(row.into_iter().map(|one| one.1)).take(MOST).collect()
+}
+
+/// Comes close to the order of Messenger's own row. The web list gives the order of closeness but no number, so that is
+/// a curve over the places.
+fn score(person: &Place, place: f64, now: i64) -> f64 {
+    let mut score = 0.034 + 0.589 * (-place / 22.).exp();
+    if let Some(minutes) = person.minutes { score += 0.416 * (1. - minutes as f64 / 60.); }
+    if let Some((at, answered)) = person.note { score += if answered { -500. } else { 0.4 * (1. - (now - at) as f64 / 86_400.).clamp(0., 1.) }; }
+    if person.unseen { score += 0.2 * 0.7; }
+    score
 }
 
 /// How a change ended that others see, in words where it did not go well.
@@ -193,11 +233,21 @@ mod tests {
         let mut stories = stories();
         let asked = ["2", "3", "5"].map(str::to_owned);
         stories.fill(&asked, &["2\ta\t100\t0\t1\tnote\t\t\t\thello".into(), "3\tc\t100\t0\t0\tphoto\t\t\t\t".into()]);
-        let names = |stories: &Stories, active: &[(String, String)]| stories.row(active, 100).into_iter().map(|person| person.name).collect::<Vec<_>>();
+        let names = |stories: &Stories, active: &[(String, String, i64)]| stories.row(active, 100).into_iter().map(|person| person.name).collect::<Vec<_>>();
         assert_eq!(names(&stories, &[]), ["Me", "Near", "Far"]);
-        assert_eq!(names(&stories, &[("9".into(), "Here".into()), ("4".into(), "Nothing".into())]), ["Me", "Near", "Nothing", "Far", "Here"]);
+        assert_eq!(names(&stories, &[("9".into(), "Here".into(), 0), ("4".into(), "Nothing".into(), 0)]), ["Me", "Near", "Nothing", "Far", "Here"]);
+        assert_eq!(names(&stories, &[("9".into(), "Here".into(), 50), ("4".into(), "Nothing".into(), 55)]), ["Me", "Near", "Far", "Nothing", "Here"], "a while ago counts for less");
         stories.answered("a");
         assert_eq!(names(&stories, &[]), ["Me", "Far", "Near"]);
+    }
+
+    #[test]
+    fn nobody_stands_in_the_row_twice() {
+        let person = |id, thread| Place { id, thread, shown: true, ..Place::default() };
+        let people = [person("2", Some("20")), Place { own: true, ..person("1", None) }, person("2", None), Place { shown: false, ..person("3", None) }];
+        assert_eq!(order(&people, &[("20", Some(0)), ("4", None)], 0), [Spot::Person(1), Spot::Person(0), Spot::Chat(1)]);
+        let many: Vec<String> = (0..60).map(|id| id.to_string()).collect();
+        assert_eq!(order(&many.iter().map(|id| person(id, None)).collect::<Vec<_>>(), &[], 0).len(), MOST);
     }
 
     #[test]
