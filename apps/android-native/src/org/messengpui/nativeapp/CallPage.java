@@ -18,13 +18,17 @@ final class CallPage {
     enum Phase { OPENING, CALLING, TALKING, ENDED }
 
     /** Meta's page asks for a tap before it calls; the tap on the call button was that. */
-    enum Tap { START, END, MUTE, UNMUTE, ACCEPT, DECLINE }
+    enum Tap { START, END, MUTE, UNMUTE, CAMERA_ON, CAMERA_OFF, ACCEPT, DECLINE }
 
     static final class Reading {
         final Phase phase;
         final boolean start, muted;
         /** Whether the page rings, with a button to accept. */
         boolean rings;
+        /** Whether the page's camera is on, and whether it can be turned on. */
+        boolean camera, cameraReady;
+        /** Whether there is a picture of the other person, and one of this side. */
+        boolean theirs, mine;
         /** Why it ended, in the page's own words, or null. */
         final String reason;
         Reading(Phase phase, boolean start, boolean muted, String reason) {
@@ -38,12 +42,12 @@ final class CallPage {
     final String url, nonce;
 
     /** @param peer the other person of an encrypted chat, in plain digits */
-    CallPage(String peer) { this(peer, 1 + (RANDOM.nextLong() >>> 11), Long.toHexString(RANDOM.nextLong() | Long.MIN_VALUE)); }
+    CallPage(String peer, boolean video) { this(peer, video, 1 + (RANDOM.nextLong() >>> 11), Long.toHexString(RANDOM.nextLong() | Long.MIN_VALUE)); }
 
-    CallPage(String peer, long call, String nonce) {
+    CallPage(String peer, boolean video, long call, String nonce) {
         if (CallHandoff.links(peer).isEmpty()) throw new IllegalArgumentException("Not an account");
         this.nonce = nonce;
-        url = HOME + "groupcall/ROOM:/?call_id=" + call + "&has_video=false&initialize_video=false&is_e2ee_mandated=true&nonce=" + nonce
+        url = HOME + "groupcall/ROOM:/?call_id=" + call + "&has_video=" + video + "&initialize_video=" + video + "&is_e2ee_mandated=true&nonce=" + nonce
                 + "&peer_id=" + peer + "&referrer_context=zenon_precall&thread_type=15&use_joining_context=true"
                 + "&users_to_ring%5B0%5D=" + peer + "&locale=en_US";
     }
@@ -117,14 +121,15 @@ final class CallPage {
 
     /** What the page shows now, for {@link #read}. */
     static final String LOOK = "(function(){" + BUTTONS + "return{start:!!f(/^(start|join) call$/i),end:!!f(/^(end|leave) call$/i),"
-            + "redial:!!f(/^redial$/i),muted:!!f(/^unmute mic/i),rings:!!r(/^accept$/i),"
+            + "redial:!!f(/^redial$/i),muted:!!f(/^unmute mic/i),camera:!!f(/^turn off video$/i),cameraReady:!!f(/^turn on video$/i),rings:!!r(/^accept$/i),"
             + "on:(window.pigeonCalls||[]).some(function(c){return c.connectionState==='connected'}),"
-            + "text:document.body?document.body.innerText.slice(0,400):''}})()";
+            + "text:document.body?document.body.innerText.slice(0,400):'',video:window.pigeonVideo?pigeonVideo.look():{}}})()";
 
     static String tap(Tap what) {
         boolean ring = what == Tap.ACCEPT || what == Tap.DECLINE;
         String label = what == Tap.START ? "(start|join) call" : what == Tap.END ? "(end|leave) call" : what == Tap.MUTE ? "mute mic.*"
-                : what == Tap.UNMUTE ? "unmute mic.*" : what == Tap.ACCEPT ? "accept" : "decline";
+                : what == Tap.UNMUTE ? "unmute mic.*" : what == Tap.CAMERA_ON ? "turn on video" : what == Tap.CAMERA_OFF ? "turn off video"
+                : what == Tap.ACCEPT ? "accept" : "decline";
         return "(function(){" + BUTTONS + "var e=" + (ring ? "r" : "f") + "(/^" + label + "$/i);if(e)e.click();return !!e})()";
     }
 
@@ -138,11 +143,16 @@ final class CallPage {
             // It never rang, and the page doesn't say so.
             return new Reading(Phase.ENDED, false, muted, reason == null && was == Phase.OPENING ? "Couldn’t start the call" : reason);
         }
-        if (page.optBoolean("end")) return new Reading(page.optBoolean("on") ? Phase.TALKING
-                : was == Phase.TALKING ? Phase.TALKING : Phase.CALLING, false, muted, null);
-        Reading waits = new Reading(was, was == Phase.OPENING && page.optBoolean("start"), muted, null);
-        waits.rings = page.optBoolean("rings");
-        return waits;
+        boolean on = page.optBoolean("end");
+        Reading now = on ? new Reading(page.optBoolean("on") || was == Phase.TALKING ? Phase.TALKING : Phase.CALLING, false, muted, null)
+                : new Reading(was, was == Phase.OPENING && page.optBoolean("start"), muted, null);
+        now.rings = !on && page.optBoolean("rings");
+        now.camera = page.optBoolean("camera");
+        now.cameraReady = page.optBoolean("cameraReady");
+        JSONObject video = page.optJSONObject("video");
+        now.theirs = video != null && video.optBoolean("theirs");
+        now.mine = video != null && video.optBoolean("mine");
+        return now;
     }
 
     private static String reason(String text) {

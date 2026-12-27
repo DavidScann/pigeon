@@ -89,10 +89,10 @@ final class MessageNotifier {
         long left = call.until - System.currentTimeMillis();
         if (left <= 0) { manager.cancel(CALL_ID); return; }
         if (!allowed(context)) return;
-        Intent own = account == null || peer == null || call.video ? null
-                : CallActivity.incoming(context, account, call.thread, peer, title, call.token, call.until);
+        Intent own = account == null || peer == null ? null
+                : CallActivity.incoming(context, account, call.thread, peer, title, call.token, call.until, call.video);
         boolean busy = CallService.busy(context);
-        if (own != null && !busy) CallRingingService.begin(context, account, peer);
+        if (own != null && !busy) CallRingingService.begin(context, account, peer, call.video);
         manager.notify(CALL_ID, incomingCall(context, call, title, peer, left, own, busy, official(context) != null));
     }
 

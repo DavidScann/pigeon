@@ -20,10 +20,11 @@ public final class CallRingingService extends Service {
     private static boolean bound;
 
     /** From the main process, for as long as the call rings. */
-    static synchronized void begin(Context context, String account, String peer) {
+    static synchronized void begin(Context context, String account, String peer, boolean video) {
         if (bound) return;
         Intent browser = new Intent(context, CallRingingService.class)
-                .putExtra(CallActivity.EXTRA_ACCOUNT, account).putExtra(CallActivity.EXTRA_PEER, peer);
+                .putExtra(CallActivity.EXTRA_ACCOUNT, account).putExtra(CallActivity.EXTRA_PEER, peer)
+                .putExtra(CallActivity.EXTRA_VIDEO, video);
         try { bound = context.getApplicationContext().bindService(browser, BOUND, BIND_AUTO_CREATE); }
         catch (RuntimeException refused) { /* The call screen opens it then. */ }
     }
@@ -48,7 +49,8 @@ public final class CallRingingService extends Service {
 
     @Override public IBinder onBind(Intent intent) {
         CallBrowser.open(this, String.valueOf(intent.getStringExtra(CallActivity.EXTRA_ACCOUNT)),
-                String.valueOf(intent.getStringExtra(CallActivity.EXTRA_PEER)), true);
+                String.valueOf(intent.getStringExtra(CallActivity.EXTRA_PEER)), true,
+                intent.getBooleanExtra(CallActivity.EXTRA_VIDEO, false));
         return new Binder();
     }
 

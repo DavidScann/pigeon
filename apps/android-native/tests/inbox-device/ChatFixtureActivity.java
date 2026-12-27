@@ -312,7 +312,7 @@ public final class ChatFixtureActivity extends Activity {
         CallPlanner.Ring sampleCall = new CallPlanner.Ring("sample-call", 0, true, "state-thread");
         Notification ring = MessageNotifier.incomingCall(this,sampleCall,"Team","8",55000,null,false,true);
         Notification absent = MessageNotifier.incomingCall(this,sampleCall,"Team","8",5000,null,false,false);
-        android.content.Intent own = CallActivity.incoming(this,"1","state-thread","8","Team","sample-call",0);
+        android.content.Intent own = CallActivity.incoming(this,"1","state-thread","8","Team","sample-call",0,false);
         Notification here = MessageNotifier.incomingCall(this,sampleCall,"Team","8",5000,own,false,true);
         Notification busy = MessageNotifier.incomingCall(this,sampleCall,"Team","8",5000,own,true,true);
         if (here.fullScreenIntent == null || here.contentIntent == null

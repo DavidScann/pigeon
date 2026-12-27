@@ -48,7 +48,7 @@ final class CallBrowser {
     private final Runnable look = this::look;
     private final Context context;
     private final String account, peer;
-    private final boolean incoming;
+    private final boolean incoming, video;
     /** The page that carries the call, and Messenger's own one, where a call from someone rang. */
     private WebView call, rang;
     /** Hears the ring before Messenger's page is up, until it has or that rang by itself. */
@@ -58,16 +58,18 @@ final class CallBrowser {
     private String failed;
     private Runnable declined;
     private CallPage.Phase phase = CallPage.Phase.OPENING;
-    private boolean answered, accepted, started, closed;
+    private boolean answered, accepted, started, closed, camera;
+    /** {@code res/raw/call_video.js}. */
+    private final String pictures;
     private long since;
 
     /** The browser of the one call of this process, opened if it is not yet. Null if it can't be. */
-    static CallBrowser open(Context context, String account, String peer, boolean incoming) {
+    static CallBrowser open(Context context, String account, String peer, boolean incoming, boolean video) {
         if (only != null) return only.closed || !only.peer.equals(peer) || only.incoming != incoming ? null : only;
         Context app = context.getApplicationContext();
         if (!new CallProfile(app.getDataDir(), app.getCacheDir(), app.getNoBackupFilesDir()).open(account)) return null;
         if (Build.VERSION.SDK_INT >= 28) try { WebView.setDataDirectorySuffix(CallProfile.NAME); } catch (IllegalStateException used) { return null; }
-        return only = new CallBrowser(app, account, peer, incoming);
+        return only = new CallBrowser(app, account, peer, incoming, video);
     }
 
     /** Whether one was opened and no screen has taken it. */
@@ -81,11 +83,13 @@ final class CallBrowser {
 
     static void closeOnly(Runnable then) { if (only == null) then.run(); else only.close(then); }
 
-    private CallBrowser(Context app, String account, String peer, boolean incoming) {
+    private CallBrowser(Context app, String account, String peer, boolean incoming, boolean video) {
         context = app;
         this.account = account;
         this.peer = peer;
         this.incoming = incoming;
+        this.video = video;
+        pictures = script(app);
         since = SystemClock.elapsedRealtime();
         new Thread(() -> {
             String cookies = null;
@@ -134,6 +138,30 @@ final class CallBrowser {
     private void refuse(Runnable done) {
         declined = done;
         if (failed != null) done.run(); else main.postDelayed(done, DECLINING_MS);
+    }
+
+    /** Whether the page may use the camera from now on. It still has to be turned on. */
+    void camera(boolean allowed) {
+        camera = allowed;
+        run("window.pigeonVideo&&pigeonVideo.allow(" + allowed + ")");
+    }
+
+    /** To the camera on the other side of the phone. */
+    void flip() { run("window.pigeonVideo&&pigeonVideo.flip()"); }
+
+    /** How much at the top and the bottom is drawn over, in the page's own units. */
+    void edges(int top, int bottom) { run("window.pigeonVideo&&pigeonVideo.edges(" + top + "," + bottom + ")"); }
+
+    private void run(String script) { if (call != null) call.evaluateJavascript(script, null); }
+
+    private static String script(Context context) {
+        int file = context.getResources().getIdentifier("call_video", "raw", context.getPackageName());
+        try (java.io.InputStream in = context.getResources().openRawResource(file)) {
+            java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
+            byte[] part = new byte[8192];
+            for (int read; (read = in.read(part)) > 0; ) all.write(part, 0, read);
+            return new String(all.toByteArray(), StandardCharsets.UTF_8);
+        } catch (java.io.IOException | RuntimeException missing) { return ""; }
     }
 
     void tap(CallPage.Tap what) { if (call != null) call.evaluateJavascript(CallPage.tap(what), null); }
@@ -189,7 +217,7 @@ final class CallBrowser {
                 ear.loadDataWithBaseURL(CallPage.HOME, CallPage.listens(account, peer), "text/html", "utf-8", null);
                 first.loadUrl(CallPage.rings(peer));
             }
-            else first.loadDataWithBaseURL(CallPage.HOME, new CallPage(peer).before(), "text/html", "utf-8", null);
+            else first.loadDataWithBaseURL(CallPage.HOME, new CallPage(peer, video).before(), "text/html", "utf-8", null);
         });
         main.postDelayed(look, LOOK_MS);
     }
@@ -211,10 +239,13 @@ final class CallBrowser {
         window.setWebViewClient(new Client());
         window.setWebChromeClient(new WebChromeClient() {
             @Override public void onPermissionRequest(PermissionRequest request) {
-                boolean voice = answered && WebSessionLoginActivity.allowedNavigation(request.getOrigin())
-                        && Arrays.asList(request.getResources()).contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE);
-                if (voice) request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE}); else request.deny();
+                java.util.List<String> given = new java.util.ArrayList<>();
+                if (answered && WebSessionLoginActivity.allowedNavigation(request.getOrigin())) for (String one : request.getResources())
+                    if (one.equals(PermissionRequest.RESOURCE_AUDIO_CAPTURE) || camera && one.equals(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) given.add(one);
+                if (given.isEmpty()) request.deny(); else request.grant(given.toArray(new String[0]));
             }
+            /** Nothing, where a picture has not come yet. */
+            @Override public Bitmap getDefaultVideoPoster() { return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888); }
             /** The page that rang opens the call's, once. */
             @Override public boolean onCreateWindow(WebView from, boolean dialog, boolean tapped, Message result) {
                 if (from != rang || call != null || !accepted || declined != null || closed) return false;
@@ -255,7 +286,7 @@ final class CallBrowser {
             return !WebSessionLoginActivity.allowedNavigation(request.getUrl());
         }
         @Override public void onPageStarted(WebView view, String url, Bitmap icon) {
-            if (view == call) view.evaluateJavascript(CallPage.WATCH, null);
+            if (view == call) watch();
             if (view == rang) view.evaluateJavascript(CallPage.HEARS, null);
             if (url != null && url.startsWith("https:") && WebSessionLoginActivity.inSignInFlow(url)) fail("Couldn’t start the call");
         }
@@ -278,7 +309,7 @@ final class CallBrowser {
             deafen();
         });
         WebView window = call == null ? rang : call;
-        if (window == call) call.evaluateJavascript(CallPage.WATCH, null);
+        if (window == call) watch();
         if (window == call || (answered || declined != null) && !accepted) window.evaluateJavascript(CallPage.LOOK, json -> {
             if (!closed && phase != CallPage.Phase.ENDED) seen(window, CallPage.read(json, phase));
         });
@@ -290,6 +321,16 @@ final class CallBrowser {
             return;
         }
         main.postDelayed(look, LOOK_MS);
+    }
+
+    /** Once in every page, however often it is run. */
+    private void watch() {
+        call.evaluateJavascript(CallPage.WATCH, null);
+        WebView window = call;
+        window.evaluateJavascript("!!window.pigeonVideo", there -> {
+            if (closed || "true".equals(there)) return;
+            window.evaluateJavascript(pictures + ";window.pigeonVideo&&pigeonVideo.allow(" + camera + ")", null);
+        });
     }
 
     private void deafen() {

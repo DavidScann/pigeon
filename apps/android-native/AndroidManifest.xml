@@ -18,6 +18,7 @@
     <!-- A call: its sound, its microphone while another app is in front, and the screen off at the ear. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Only for "Location" in an encrypted chat: asked after that tap, read once, never in the background.
@@ -135,7 +136,7 @@
             android:launchMode="singleTask" android:taskAffinity="moe.saltcute.pigeon.call" android:excludeFromRecents="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode" />
         <service android:name=".CallRingingService" android:exported="false" android:process=":call" />
-        <service android:name=".CallService" android:exported="false" android:process=":call" android:foregroundServiceType="microphone" />
+        <service android:name=".CallService" android:exported="false" android:process=":call" android:foregroundServiceType="microphone|camera" />
         <service android:name=".MessengerSyncService" android:exported="false" android:foregroundServiceType="remoteMessaging" />
         <!-- One app-private cache file for camera capture. Not exported; the write grant comes from the
              capture intent's URI-permission flag, the same pattern FileProvider uses. -->

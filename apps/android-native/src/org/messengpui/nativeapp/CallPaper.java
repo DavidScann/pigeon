@@ -26,13 +26,16 @@ final class CallPaper extends Drawable {
     private Shader[] colors = {}, shadows = {};
     private float[] reaches = {};
     private float x, y;
-    private int ground;
+    private final int ground;
     private boolean waiting;
     private TimeAnimator clock;
     private float strength, breath;
 
     CallPaper(int[] pixels) {
         this.pixels = pixels;
+        // The keys need it before anything has a size, on which it does not depend.
+        float[] sheet = NativeLook.foldNative(pixels, 1, 0, 0, 1);
+        ground = sheet == null ? 0xff1b1e23 : color(sheet[0]);
         // Each flap reaches a hair over its edge, or the creases would let the ground through.
         paint.setStrokeWidth(1);
     }
@@ -43,7 +46,6 @@ final class CallPaper extends Drawable {
         this.y = y;
         float[] sheet = NativeLook.foldNative(pixels, getBounds().height(), x, y, radius);
         if (sheet == null || radius <= 0) return;
-        ground = color(sheet[0]);
         int many = (int) sheet[1], layers = (sheet.length - 2) / (1 + many * EACH);
         flaps = new Path[layers * many];
         colors = new Shader[layers * many];

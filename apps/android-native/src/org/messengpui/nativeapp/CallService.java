@@ -15,12 +15,17 @@ import android.os.IBinder;
 
 /** Keeps a call and its microphone while other apps are in front, and shows it with a way to end it. */
 public final class CallService extends Service {
-    private static final String CHANNEL = "call", ACTION_END = "end", EXTRA_NAME = "name";
+    private static final String CHANNEL = "call", ACTION_END = "end", EXTRA_NAME = "name", EXTRA_SINCE = "since";
     private static final int ID = 7301;
 
-    static boolean start(Context context, String name) {
+    /**
+     * Also run again once the camera is allowed, which the service has to name to Android too.
+     *
+     * @param since when the other person came, or 0
+     */
+    static boolean start(Context context, String name, long since) {
         try {
-            context.startForegroundService(new Intent(context, CallService.class).putExtra(EXTRA_NAME, name));
+            context.startForegroundService(new Intent(context, CallService.class).putExtra(EXTRA_NAME, name).putExtra(EXTRA_SINCE, since));
             return true;
         } catch (RuntimeException refused) { return false; }
     }
@@ -58,8 +63,10 @@ public final class CallService extends Service {
         }
         String name = intent == null ? null : intent.getStringExtra(EXTRA_NAME);
         try {
-            Notification notice = notice(this, name == null ? "Pigeon call" : name, 0);
-            if (Build.VERSION.SDK_INT >= 30) startForeground(ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            Notification notice = notice(this, name == null ? "Pigeon call" : name, intent == null ? 0 : intent.getLongExtra(EXTRA_SINCE, 0));
+            boolean camera = checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (Build.VERSION.SDK_INT >= 30) startForeground(ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    | (camera ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA : 0));
             else startForeground(ID, notice);
         } catch (RuntimeException refused) { stopSelf(); }
         return START_NOT_STICKY;

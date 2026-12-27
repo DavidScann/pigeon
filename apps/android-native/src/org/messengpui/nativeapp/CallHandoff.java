@@ -12,7 +12,7 @@ import java.util.List;
 import org.json.JSONObject;
 
 /**
- * Starts a call: a voice call in an encrypted chat on {@link CallActivity}, any other by opening Meta's
+ * Starts a call: one in an encrypted chat on {@link CallActivity}, any other by opening Meta's
  * Messenger on the right chat, which it says first.
  *
  * <p>Which link forms Messenger honors is NOT established by any reference in this repository.
@@ -98,12 +98,11 @@ final class CallHandoff {
     }
 
     /**
-     * The header call and video buttons. A voice call in an encrypted chat is made here; the others are
+     * The header call and video buttons. A call in an encrypted chat is made here; the others are
      * offered to Messenger.
      */
     static void call(Activity activity, String account, String thread, boolean video) {
         if (thread == null) return;
-        if (video) { confirm(activity, account, thread, true); return; }
         new Thread(() -> {
             JSONObject target = target(activity, account, thread);
             // The inbox is out of reach for a moment while the app starts.
@@ -112,10 +111,10 @@ final class CallHandoff {
                 target = target(activity, account, thread);
             }
             Intent own = target.optBoolean("encrypted") && !target.isNull("peer")
-                    ? CallActivity.intent(activity, account, thread, target.optString("peer"), target.isNull("title") ? null : target.optString("title")) : null;
+                    ? CallActivity.intent(activity, account, thread, target.optString("peer"), target.isNull("title") ? null : target.optString("title"), video) : null;
             activity.runOnUiThread(() -> {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
-                if (own == null) confirm(activity, account, thread, false); else activity.startActivity(own);
+                if (own == null) confirm(activity, account, thread, video); else activity.startActivity(own);
             });
         }, "call-target").start();
     }

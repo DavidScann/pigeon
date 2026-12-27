@@ -33,7 +33,7 @@ final class CallAudio {
 
     private final AudioManager manager;
     private final Runnable changed;
-    private final boolean aloud;
+    private boolean aloud;
     private final AudioFocusRequest focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).build();
@@ -86,6 +86,14 @@ final class CallAudio {
         again = AGAIN;
         set(place);
         changed.run();
+    }
+
+    /** Pictures came to the call or went: one looks at the phone then, and does not hold it to the ear. */
+    void aloud(boolean on) {
+        if (aloud == on) return;
+        aloud = on;
+        if (now == null || headset(now)) return;
+        for (Place place : places) if (place.kind == (on ? Kind.SPEAKER : Kind.PHONE) && place.id != now.id) { choose(place); return; }
     }
 
     private void look() {

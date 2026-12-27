@@ -23,7 +23,7 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 
 /**
- * A voice call with one person, made here or ringing. This app draws the screen; Meta's own call page, signed in with this
+ * A call with one person, with or without video, made here or ringing. This app draws the screen; Meta's own call page, signed in with this
  * session, carries the call behind it (see {@link CallPage}). Leaving the screen keeps the call, under
  * {@link CallService}.
  *
@@ -34,9 +34,10 @@ public final class CallActivity extends Activity {
     static final String EXTRA_ACCOUNT = "account", EXTRA_PEER = "peer", EXTRA_THREAD = "thread", EXTRA_NAME = "name";
     /** Of a call from the other person: which one it is, until when it rings, and whether it is answered. */
     static final String EXTRA_TOKEN = "token", EXTRA_UNTIL = "until", EXTRA_ANSWER = "answer";
+    static final String EXTRA_VIDEO = "video";
     private static final String ACTION_RING_OVER = "org.messengpui.nativeapp.RING_OVER";
-    private static final int ASK_MICROPHONE = 1;
-    private static final long FAREWELL_MS = 1_200;
+    private static final int ASK_MICROPHONE = 1, ASK_CAMERA = 2;
+    private static final long FAREWELL_MS = 1_200, KEYS_MS = 4_000;
 
     /** The call under way in this process, for {@link CallService}. */
     static CallActivity current;
@@ -47,10 +48,15 @@ public final class CallActivity extends Activity {
     private CallBrowser browser;
     private FrameLayout root;
     private CallStage stage;
-    private TextView mute, sound;
+    private TextView mute, sound, camera;
     private android.widget.PopupWindow choosing;
     private String token;
     private boolean incoming, ringing, muted, closing, left;
+    /** Whether this side's camera is meant to be on, whether the page was told, and whether it is. */
+    private boolean wanted, asked, filming;
+    /** Whether there are pictures to see, and whether one is of the other person. */
+    private boolean pictures, them;
+    private final Runnable hideKeys = () -> controls(false);
     /** The other person's picture, or null. */
     Bitmap picture;
     private final BroadcastReceiver ringOver = new BroadcastReceiver() {
@@ -59,7 +65,7 @@ public final class CallActivity extends Activity {
             hangUp();
         }
     };
-    private long talkingSince;
+    private long talkingSince, talkingFrom;
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag") // Older versions have no such flag; the sender names this app.
     @SuppressWarnings("deprecation")
@@ -71,6 +77,7 @@ public final class CallActivity extends Activity {
         current = this;
         token = String.valueOf(getIntent().getStringExtra(EXTRA_TOKEN));
         incoming = getIntent().hasExtra(EXTRA_TOKEN);
+        wanted = getIntent().getBooleanExtra(EXTRA_VIDEO, false);
         // A call is answered and ended without unlocking the phone.
         if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(incoming); }
         else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | (!incoming ? 0 : WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON));
@@ -91,10 +98,10 @@ public final class CallActivity extends Activity {
         long rings = getIntent().getLongExtra(EXTRA_UNTIL, 0) - System.currentTimeMillis();
         if (rings <= 0) { finish(); return; }
         ringing = true;
-        stage.say("Audio call");
+        stage.say(wanted ? "Video call" : "Audio call");
         stage.waiting(true);
         stage.key(ChatHeaderIcon.Icon.HANG_UP, "Decline", CallStage.RED, view -> decline());
-        stage.key(ChatHeaderIcon.Icon.PHONE, "Answer", CallStage.GREEN, view -> answer());
+        stage.key(wanted ? ChatHeaderIcon.Icon.VIDEO : ChatHeaderIcon.Icon.PHONE, "Answer", CallStage.GREEN, view -> answer());
         main.postDelayed(() -> { if (ringing) over("Call ended"); }, rings);
     }
 
@@ -148,37 +155,55 @@ public final class CallActivity extends Activity {
         stage.waiting(true);
         stage.clearKeys();
         sound = stage.key(ChatHeaderIcon.Icon.SPEAKER, "Speaker", CallStage.KEY, view -> place());
+        camera = stage.key(ChatHeaderIcon.Icon.VIDEO, "Camera", CallStage.KEY, view -> camera(!filming));
         mute = stage.key(ChatHeaderIcon.Icon.MIC_OFF, "Mute", CallStage.KEY, view -> {
             if (browser != null) browser.tap(muted ? CallPage.Tap.UNMUTE : CallPage.Tap.MUTE);
             stage.shown(mute, muted = !muted);
         });
         stage.key(ChatHeaderIcon.Icon.HANG_UP, "End call", CallStage.RED, view -> hangUp());
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) begin();
-        else requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, ASK_MICROPHONE);
+        if (has(Manifest.permission.RECORD_AUDIO) && (!wanted || has(Manifest.permission.CAMERA))) begin();
+        else requestPermissions(wanted ? new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA}
+                : new String[]{Manifest.permission.RECORD_AUDIO}, ASK_MICROPHONE);
     }
 
+    private boolean has(String permission) { return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED; }
+
     @Override public void onRequestPermissionsResult(int request, String[] names, int[] results) {
-        if (request != ASK_MICROPHONE || closing || audio != null) return;
-        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) begin();
-        else over("Allow the microphone to call");
+        if (closing) return;
+        if (request == ASK_CAMERA && has(Manifest.permission.CAMERA)) camera(true);
+        if (request != ASK_MICROPHONE || audio != null) return;
+        // Without the camera it is a call all the same.
+        if (has(Manifest.permission.RECORD_AUDIO)) begin(); else over("Allow the microphone to call");
     }
 
     private void begin() {
-        if (!CallService.start(this, name())) { over("Couldn’t start the call"); return; }
+        if (!CallService.start(this, name(), 0)) { over("Couldn’t start the call"); return; }
         PowerManager power = getSystemService(PowerManager.class);
         if (power.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
             nearEar = power.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "pigeon:call");
             nearEar.setReferenceCounted(false);
         }
-        audio = new CallAudio(this, false, this::placed);
+        audio = new CallAudio(this, wanted, this::placed);
         audio.begin();
         if (browser == null && !browse()) return;
+        browser.camera(wanted &= has(Manifest.permission.CAMERA));
         browser.answer();
+    }
+
+    private void camera(boolean on) {
+        if (browser == null || closing) return;
+        if (on && !has(Manifest.permission.CAMERA)) { requestPermissions(new String[]{Manifest.permission.CAMERA}, ASK_CAMERA); return; }
+        if (on && !wanted) CallService.start(this, name(), talkingFrom);
+        wanted = asked = on;
+        browser.camera(on);
+        browser.tap(on ? CallPage.Tap.CAMERA_ON : CallPage.Tap.CAMERA_OFF);
+        stage.shown(camera, filming = on);
     }
 
     /** Gets the browser that the call goes through. It may have been opened when the call began to ring. */
     private boolean browse() {
-        browser = CallBrowser.open(this, String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)), getIntent().getStringExtra(EXTRA_PEER), incoming);
+        browser = CallBrowser.open(this, String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)), getIntent().getStringExtra(EXTRA_PEER), incoming,
+                getIntent().getBooleanExtra(EXTRA_VIDEO, false));
         if (browser == null) { over("Couldn’t start the call"); return false; }
         browser.show(root, new CallBrowser.Listener() {
             @Override public void read(CallPage.Reading now) { if (!closing) seen(now); }
@@ -192,12 +217,43 @@ public final class CallActivity extends Activity {
         if (now.phase == CallPage.Phase.TALKING && talkingSince == 0) {
             talkingSince = SystemClock.elapsedRealtime();
             stage.waiting(false);
-            CallService.talking(this, name(), System.currentTimeMillis());
+            CallService.talking(this, name(), talkingFrom = System.currentTimeMillis());
         }
+        // A page that opened without its camera can turn it on now.
+        if (wanted && !asked && now.phase == CallPage.Phase.TALKING && !now.camera && now.cameraReady) { asked = true; browser.tap(CallPage.Tap.CAMERA_ON); }
+        if (now.camera || now.cameraReady) stage.shown(camera, filming = now.camera);
+        pictures(now.theirs, now.mine);
         // The page has the last word on what is heard, whatever was tapped.
         if (now.phase != CallPage.Phase.OPENING) stage.shown(mute, muted = now.muted);
         stage.say(now.phase == CallPage.Phase.TALKING ? CallPage.length(SystemClock.elapsedRealtime() - talkingSince)
                 : now.phase == CallPage.Phase.OPENING || incoming ? "Connecting…" : "Calling…");
+    }
+
+    /** The page's pictures take the place of the paper, and the keys leave them alone after a while. */
+    private void pictures(boolean theirs, boolean mine) {
+        stage.flips(mine);
+        if (pictures != (theirs || mine)) {
+            pictures = theirs || mine;
+            stage.pictures(pictures);
+            if (audio != null) audio.aloud(pictures);
+            if (pictures) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            controls(true);
+        }
+        if (them != theirs) {
+            them = theirs;
+            controls(true);
+        }
+        browser.edges(stage.edge(true), stage.edge(false));
+    }
+
+    private void controls(boolean on) {
+        stage.controls(on);
+        main.removeCallbacks(hideKeys);
+        if (browser != null) browser.edges(stage.edge(true), stage.edge(false));
+        // They stay for someone who finds them by touch.
+        android.view.accessibility.AccessibilityManager reader = getSystemService(android.view.accessibility.AccessibilityManager.class);
+        if (on && them && !reader.isTouchExplorationEnabled()) main.postDelayed(hideKeys, KEYS_MS);
     }
 
     /** Ends the call from here: the page tells the other person, then goes. */
@@ -212,6 +268,9 @@ public final class CallActivity extends Activity {
         ringing = false;
         if (choosing != null) choosing.dismiss();
         if (browser != null) browser.stop();
+        main.removeCallbacks(hideKeys);
+        stage.pictures(false);
+        stage.controls(true);
         stage.farewell(why);
         if (nearEar != null && nearEar.isHeld()) nearEar.release();
         main.postDelayed(this::finish, why.equals("Call ended") ? FAREWELL_MS : 2 * FAREWELL_MS);
@@ -239,7 +298,7 @@ public final class CallActivity extends Activity {
         stage.name(sound, one ? ChatHeaderIcon.Icon.SPEAKER : icon(now), one ? "Speaker" : label(now));
         stage.shown(sound, !ear);
         if (nearEar == null) return;
-        if (!ear) nearEar.release(); else if (!closing) nearEar.acquire();
+        if (!ear || pictures) nearEar.release(); else if (!closing) nearEar.acquire();
     }
 
     private static ChatHeaderIcon.Icon icon(CallAudio.Place place) {
@@ -292,25 +351,36 @@ public final class CallActivity extends Activity {
     }
 
     private void draw() {
-        root = new FrameLayout(this);
+        android.view.GestureDetector taps = new android.view.GestureDetector(this, new android.view.GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onSingleTapUp(android.view.MotionEvent up) {
+                if (them && !closing && !(stage.controls() && stage.keyAt(up.getX(), up.getY()))) controls(!stage.controls());
+                return false;
+            }
+        });
+        root = new FrameLayout(this) {
+            @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+                taps.onTouchEvent(event);
+                return super.dispatchTouchEvent(event);
+            }
+        };
         AvatarDisk.Entry saved = incoming && !named() ? null : new AvatarDisk(getCacheDir(), String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)))
                 .last(String.valueOf(getIntent().getStringExtra(EXTRA_THREAD)));
         picture = saved == null ? null : BitmapFactory.decodeByteArray(saved.jpeg, 0, saved.jpeg.length);
-        stage = new CallStage(this, name(), picture);
+        stage = new CallStage(this, name(), picture, () -> { if (browser != null) browser.flip(); });
         root.addView(stage, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
     }
 
     /** A call from the other person of an encrypted chat. {@code name} is null where it may not be shown. */
-    static Intent incoming(Context context, String account, String thread, String peer, String name, String token, long until) {
-        return intent(context, account, name == null ? null : thread, peer, name).putExtra(EXTRA_TOKEN, token)
+    static Intent incoming(Context context, String account, String thread, String peer, String name, String token, long until, boolean video) {
+        return intent(context, account, name == null ? null : thread, peer, name, video).putExtra(EXTRA_TOKEN, token)
                 .putExtra(EXTRA_UNTIL, until).setData(android.net.Uri.fromParts("messengpui", "ringing/" + token, null))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     }
 
     /** A call to the other person of an encrypted chat. */
-    static Intent intent(Context context, String account, String thread, String peer, String name) {
+    static Intent intent(Context context, String account, String thread, String peer, String name, boolean video) {
         return new Intent(context, CallActivity.class).putExtra(EXTRA_ACCOUNT, account).putExtra(EXTRA_THREAD, thread)
-                .putExtra(EXTRA_PEER, peer).putExtra(EXTRA_NAME, name);
+                .putExtra(EXTRA_PEER, peer).putExtra(EXTRA_NAME, name).putExtra(EXTRA_VIDEO, video);
     }
 }

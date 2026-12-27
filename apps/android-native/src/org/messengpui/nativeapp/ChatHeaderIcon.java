@@ -14,7 +14,7 @@ import android.widget.TextView;
  * The accessible button label and click handling belong to the TextView. */
 final class ChatHeaderIcon extends Drawable {
     enum Icon { BACK, FIND, PHONE, VIDEO, MORE, ATTACH, FACE, MIC, SEND, BELL, BELL_OFF, COMPOSE, CHEVRON, KEYBOARD, CAMERA, PHOTOS, FILE, STICKER,
-            SETTINGS, REQUESTS, SPAM, ARCHIVE, MOON, PREVIEW, SEEN, SIGNAL, DATA, LOG_OUT, LOCK, PERSON, BLOCK, CODE, PIN, CHATS, MENU, MIC_OFF, SPEAKER, HANG_UP, CALL_MISSED, BLUETOOTH, HEADSET, TICK }
+            SETTINGS, REQUESTS, SPAM, ARCHIVE, MOON, PREVIEW, SEEN, SIGNAL, DATA, LOG_OUT, LOCK, PERSON, BLOCK, CODE, PIN, CHATS, MENU, MIC_OFF, SPEAKER, HANG_UP, CALL_MISSED, BLUETOOTH, HEADSET, TICK, FLIP }
     private final Icon icon;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -206,6 +206,12 @@ final class ChatHeaderIcon extends Drawable {
             path.moveTo(17.5f,21); path.lineTo(21,21); path.lineTo(21,18);
         } else if (icon == Icon.BLUETOOTH) {
             path.moveTo(6.5f,7); path.lineTo(17.5f,17); path.lineTo(12,22); path.lineTo(12,2); path.lineTo(17.5f,7); path.lineTo(6.5f,17);
+        } else if (icon == Icon.FLIP) {
+            // Two arrows around, one after the other.
+            path.addArc(4,4,20,20,200,130);
+            path.moveTo(19.6f,3.6f); path.lineTo(19.2f,8.6f); path.lineTo(14.2f,8.2f);
+            path.addArc(4,4,20,20,20,130);
+            path.moveTo(4.4f,20.4f); path.lineTo(4.8f,15.4f); path.lineTo(9.8f,15.8f);
         } else if (icon == Icon.TICK) {
             path.moveTo(5,12.5f); path.lineTo(10,17.5f); path.lineTo(19,7);
         } else if (icon == Icon.HEADSET) {

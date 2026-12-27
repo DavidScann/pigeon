@@ -25,25 +25,46 @@ import java.util.List;
 /** What {@link CallActivity} shows: the other person on paper in the colors of their picture, over a row of keys. */
 final class CallStage extends FrameLayout {
     static final int RED = 0xffe53935, GREEN = 0xff2e9e4f, KEY = 0x33ffffff;
-    private static final int INK = 0xffffffff, FACE_DP = 144, SWAP_MS = 150;
+    private static final int INK = 0xffffffff, FACE_DP = 144, KEY_DP = 64, SWAP_MS = 150;
 
     private final LinearLayout keys;
     private final TextView status;
     private final android.graphics.Rect folded = new android.graphics.Rect();
     private final CallPaper paper;
+    /** What is seen without pictures, what is instead of it with them, and what of that can hide. */
+    private final View sheet;
+    private final LinearLayout person;
+    private final FrameLayout head;
+    private final View[] shades = new View[2];
+    private final TextView time, flip;
+    private boolean pictures, controls = true;
     private final ImageView face;
 
     /** @param picture the other person's, or null */
-    CallStage(Activity activity, String name, Bitmap picture) {
+    CallStage(Activity activity, String name, Bitmap picture, Runnable flips) {
         super(activity);
         paper = new CallPaper(pixels(picture));
-        setBackground(paper);
+        sheet = new View(activity);
+        sheet.setBackground(paper);
+        addView(sheet, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // White is read on any picture then.
+        for (int i = 0; i < 2; i++) {
+            shades[i] = new View(activity);
+            shades[i].setBackground(new GradientDrawable(i == 0 ? GradientDrawable.Orientation.TOP_BOTTOM : GradientDrawable.Orientation.BOTTOM_TOP,
+                    new int[]{0xb0000000, 0x70000000, 0}));
+            shades[i].setAlpha(0);
+            addView(shades[i], new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(i == 0 ? 140 : 240), i == 0 ? Gravity.TOP : Gravity.BOTTOM));
+        }
         setClickable(true); // Nothing reaches the page below.
         LinearLayout screen = new LinearLayout(activity);
         screen.setOrientation(LinearLayout.VERTICAL);
         screen.setGravity(Gravity.CENTER_HORIZONTAL);
         addView(screen, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        screen.addView(new View(activity), new LinearLayout.LayoutParams(1, 0, 2));
+        person = new LinearLayout(activity);
+        person.setOrientation(LinearLayout.VERTICAL);
+        person.setGravity(Gravity.CENTER_HORIZONTAL);
+        screen.addView(person, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        person.addView(new View(activity), new LinearLayout.LayoutParams(1, 0, 2));
         face = new ImageView(activity);
         face.setScaleType(ImageView.ScaleType.CENTER_CROP);
         face.setOutlineProvider(new ViewOutlineProvider() {
@@ -52,24 +73,50 @@ final class CallStage extends FrameLayout {
         face.setClipToOutline(true);
         if (picture != null) face.setImageBitmap(picture);
         else { face.setBackground(round(KEY)); face.setImageDrawable(ChatHeaderIcon.drawable(ChatHeaderIcon.Icon.PERSON, INK)); }
-        screen.addView(face, new LinearLayout.LayoutParams(dp(FACE_DP), dp(FACE_DP)));
+        person.addView(face, new LinearLayout.LayoutParams(dp(FACE_DP), dp(FACE_DP)));
         TextView title = text(name, 32, INK);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         title.setMaxLines(2);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         title.setPadding(0, dp(40), 0, dp(8));
-        screen.addView(title);
+        person.addView(title);
         status = text("", 17, INK);
         status.setFontFeatureSettings("tnum"); // The time does not shake as it counts.
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
-        screen.addView(status);
-        screen.addView(new View(activity), new LinearLayout.LayoutParams(1, 0, 3));
+        person.addView(status);
+        person.addView(new View(activity), new LinearLayout.LayoutParams(1, 0, 3));
+        head = new FrameLayout(activity);
+        LinearLayout names = new LinearLayout(activity);
+        names.setOrientation(LinearLayout.VERTICAL);
+        TextView small = text(name, 18, INK);
+        small.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        small.setGravity(Gravity.START);
+        small.setSingleLine();
+        small.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        names.addView(small);
+        time = text("", 14, INK);
+        time.setGravity(Gravity.START);
+        time.setFontFeatureSettings("tnum");
+        names.addView(time);
+        LayoutParams beside = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.CENTER_VERTICAL);
+        beside.setMarginEnd(dp(64));
+        head.addView(names, beside);
+        flip = button(view -> flips.run());
+        flip.setContentDescription("Switch camera");
+        flip.setTooltipText("Switch camera");
+        flip.setTag(ChatHeaderIcon.Icon.FLIP);
+        dress(flip, KEY, INK);
+        head.addView(flip, new LayoutParams(dp(48), dp(48), Gravity.END | Gravity.CENTER_VERTICAL));
+        head.setVisibility(GONE);
+        addView(head, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64), Gravity.TOP));
         keys = new LinearLayout(activity);
         keys.setGravity(Gravity.CENTER);
         screen.addView(keys);
         setOnApplyWindowInsetsListener((view, insets) -> {
             screen.setPadding(dp(24) + insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                     dp(24) + insets.getSystemWindowInsetRight(), dp(40) + insets.getSystemWindowInsetBottom());
+            head.setPadding(dp(20) + insets.getSystemWindowInsetLeft(), 0, dp(16) + insets.getSystemWindowInsetRight(), 0);
+            head.setTranslationY(insets.getSystemWindowInsetTop());
             return insets;
         });
     }
@@ -83,7 +130,54 @@ final class CallStage extends FrameLayout {
         return all;
     }
 
-    void say(String words) { if (!words.contentEquals(status.getText())) status.setText(words); }
+    void say(String words) {
+        if (words.contentEquals(status.getText())) return;
+        status.setText(words);
+        time.setText(words);
+    }
+
+    /** The pictures of the call lie under this view: with them the paper and the face go, and touches pass between the keys. */
+    void pictures(boolean on) {
+        if (pictures == on) return;
+        pictures = on;
+        setClickable(!on);
+        if (on) paper.waiting(false);
+        fade(sheet, !on);
+        fade(person, !on);
+        fade(head, on && controls);
+        for (View shade : shades) fade(shade, on && controls);
+    }
+
+    boolean controls() { return controls; }
+
+    /** The keys and the name over the pictures. Without pictures they always stay. */
+    void controls(boolean on) {
+        if (controls == on) return;
+        controls = on;
+        fade(keys, on);
+        fade(head, on && pictures);
+        for (View shade : shades) fade(shade, on && pictures);
+    }
+
+    /** Whether there is a camera to turn around. */
+    void flips(boolean on) { flip.setVisibility(on ? VISIBLE : GONE); }
+
+    /** How much at the top or the bottom is drawn over the pictures, in dp. */
+    int edge(boolean top) {
+        int inset = getRootWindowInsets() == null ? 0 : top ? getRootWindowInsets().getSystemWindowInsetTop() : getRootWindowInsets().getSystemWindowInsetBottom();
+        int all = !controls ? inset : top ? inset + dp(64) : inset + dp(40) + keys.getHeight();
+        return Math.round(all / getResources().getDisplayMetrics().density);
+    }
+
+    /** Whether there is a key here, in this view. */
+    boolean keyAt(float x, float y) { return y > getHeight() - dp(edge(false)) || y < dp(edge(true)); }
+
+    /** Hidden things take no touches, and come back where they were. */
+    private static void fade(View view, boolean in) {
+        view.animate().cancel();
+        if (in) { if (view.getVisibility() != VISIBLE) { view.setAlpha(0); view.setVisibility(VISIBLE); } view.animate().alpha(1).setDuration(SWAP_MS).withEndAction(null); }
+        else view.animate().alpha(0).setDuration(SWAP_MS).withEndAction(() -> view.setVisibility(INVISIBLE));
+    }
 
     /** Said once and read out, as the last thing. */
     void farewell(String words) {
@@ -120,6 +214,22 @@ final class CallStage extends FrameLayout {
         LinearLayout column = new LinearLayout(getContext());
         column.setOrientation(LinearLayout.VERTICAL);
         column.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView button = button(act);
+        column.addView(button, new LinearLayout.LayoutParams(dp(KEY_DP), dp(KEY_DP)));
+        TextView words = text("", 13, INK);
+        words.setSingleLine();
+        words.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        words.setPadding(0, dp(8), 0, 0);
+        words.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        words.setOnClickListener(view -> { if (button.isEnabled()) button.performClick(); });
+        column.addView(words);
+        keys.addView(column, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        name(button, icon, label);
+        dress(button, fill, INK);
+        return button;
+    }
+
+    private TextView button(View.OnClickListener act) {
         TextView button = new TextView(getContext());
         button.setAccessibilityDelegate(new View.AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
@@ -131,17 +241,6 @@ final class CallStage extends FrameLayout {
             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             act.onClick(view);
         });
-        column.addView(button, new LinearLayout.LayoutParams(dp(68), dp(68)));
-        TextView words = text("", 13, INK);
-        words.setSingleLine();
-        words.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        words.setPadding(0, dp(8), 0, 0);
-        words.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        words.setOnClickListener(view -> { if (button.isEnabled()) button.performClick(); });
-        column.addView(words);
-        keys.addView(column, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        name(button, icon, label);
-        dress(button, fill, INK);
         return button;
     }
 

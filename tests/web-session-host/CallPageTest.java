@@ -21,11 +21,17 @@ public final class CallPageTest {
     }
 
     public static void main(String[] args) throws Exception {
-        CallPage page = new CallPage("100000000000002", 77, "abc");
+        CallPage page = new CallPage("100000000000002", false, 77, "abc");
         check(page.url.startsWith("https://www.facebook.com/groupcall/ROOM:/?call_id=77&has_video=false&"), "a voice call");
         for (String part : new String[]{"&is_e2ee_mandated=true", "&nonce=abc", "&peer_id=100000000000002", "&thread_type=15",
                 "&users_to_ring%5B0%5D=100000000000002", "&locale=en_US"})
             check((page.url + "&").contains(part + "&"), "address has " + part);
+        check(new CallPage("2", true).url.contains("&has_video=true&initialize_video=true&"), "a video call");
+        CallPage.Reading seen = CallPage.read("{\"end\":true,\"on\":true,\"camera\":true,\"video\":{\"theirs\":true,\"mine\":false}}", CallPage.Phase.CALLING);
+        check(seen.camera && !seen.cameraReady && seen.theirs && !seen.mine && seen.phase == CallPage.Phase.TALKING, "what there is to see");
+        CallPage.Reading dark = CallPage.read("{\"end\":true,\"cameraReady\":true,\"video\":{}}", CallPage.Phase.TALKING);
+        check(!dark.camera && dark.cameraReady && !dark.theirs && !dark.mine && !dark.rings, "a voice call that can show more");
+        check(CallPage.tap(CallPage.Tap.CAMERA_ON).contains("/^turn on video$/i") && CallPage.tap(CallPage.Tap.CAMERA_OFF).contains("/^turn off video$/i"), "the camera's button");
         check(page.before().contains("'isE2eeMandated',JSON.stringify({'abc':'true'})")
                 && page.before().indexOf("setItem") < page.before().indexOf(page.url), "marked encrypted before it opens");
         String listens = CallPage.listens("1", "2");
@@ -42,11 +48,11 @@ public final class CallPageTest {
         check(ring.rings && ring.phase == CallPage.Phase.OPENING && !ring.start, "a ringing page waits for the answer");
         check(CallPage.tap(CallPage.Tap.ACCEPT).contains("r(/^accept$/i)") && CallPage.tap(CallPage.Tap.DECLINE).contains("r(/^decline$/i)"),
                 "answered and declined in a dialog only");
-        CallPage one = new CallPage("2"), other = new CallPage("2");
+        CallPage one = new CallPage("2", false), other = new CallPage("2", false);
         check(!one.nonce.equals(other.nonce) && !one.url.equals(other.url), "every call is its own");
         for (String bad : new String[]{null, "", "2&x=1", "2');alert('", "-2"}) {
             boolean refused = false;
-            try { new CallPage(bad); } catch (IllegalArgumentException expected) { refused = true; }
+            try { new CallPage(bad, false); } catch (IllegalArgumentException expected) { refused = true; }
             check(refused, "refused: " + bad);
         }
 
