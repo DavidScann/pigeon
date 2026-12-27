@@ -257,9 +257,14 @@ public final class CallActivity extends Activity {
 
     // ---- the screen ---------------------------------------------------------------------------
 
-    private String name() {
+    /** With app lock on, a ring comes without the caller's name: who it is stays hidden. */
+    private boolean named() {
         String name = getIntent().getStringExtra(EXTRA_NAME);
-        return name == null || name.trim().isEmpty() ? incoming ? "Incoming call" : "Pigeon call" : name.trim();
+        return name != null && !name.trim().isEmpty();
+    }
+
+    private String name() {
+        return !named() ? incoming ? "Incoming call" : "Pigeon call" : getIntent().getStringExtra(EXTRA_NAME).trim();
     }
 
     private void draw() {
@@ -279,7 +284,7 @@ public final class CallActivity extends Activity {
             @Override public void getOutline(View view, Outline outline) { outline.setOval(0, 0, view.getWidth(), view.getHeight()); }
         });
         face.setClipToOutline(true);
-        AvatarDisk.Entry saved = new AvatarDisk(getCacheDir(), String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)))
+        AvatarDisk.Entry saved = incoming && !named() ? null : new AvatarDisk(getCacheDir(), String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)))
                 .last(String.valueOf(getIntent().getStringExtra(EXTRA_THREAD)));
         picture = saved == null ? null : BitmapFactory.decodeByteArray(saved.jpeg, 0, saved.jpeg.length);
         if (picture != null) face.setImageBitmap(picture);
