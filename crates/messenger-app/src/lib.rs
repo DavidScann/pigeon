@@ -10,6 +10,7 @@ pub mod look;
 pub mod photos;
 pub mod read;
 pub mod recent;
+pub mod rights;
 pub mod stories;
 #[cfg(feature = "times")]
 pub mod when;

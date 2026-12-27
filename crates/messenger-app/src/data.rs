@@ -1,6 +1,6 @@
 //! What the core answers, as a screen needs it. The rules are those of the Android app.
 
-use crate::{emoji, read::Read, words::{self, Newest}};
+use crate::{emoji, read::Read, rights::{Folder, Offer, Standing}, words::{self, Newest}};
 use serde_json::Value;
 
 /// What a message is. The names are the core's.
@@ -332,8 +332,7 @@ impl Member {
     }
 }
 
-/// Everything saved about one chat, and what may be changed in it. The rules are those of the Android
-/// app's `ChatManageFlow`.
+/// Everything saved about one chat, and what may be changed in it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Info {
     pub encrypted: bool,
@@ -350,11 +349,7 @@ pub struct Info {
     pub emoji: Option<String>,
     pub color: i64,
     pub theme: i64,
-    kind: i64,
-    member: bool,
-    listed: bool,
-    restricted: bool,
-    sealed: Vec<i64>,
+    pub standing: Standing,
 }
 
 impl Info {
@@ -377,37 +372,29 @@ impl Info {
             emoji: look.words("emoji"),
             color: look.number("color"),
             theme: look.number("theme"),
-            kind: row.number("kind"),
-            member: row.flag("member"),
-            listed: row.flag("listed"),
-            restricted: row.flag("restricted"),
-            sealed: row.rows("sealed_settings").iter().filter_map(Value::as_i64).collect(),
+            standing: Standing {
+                encrypted: row.flag("encrypted"),
+                kind: row.number("kind"),
+                folder: Folder::named(row.text("folder")),
+                member: row.flag("member"),
+                listed: row.flag("listed"),
+                admin: row.flag("admin"),
+                peer: !row.text("peer").is_empty(),
+                blocked: row.flag("blocked"),
+                restricted: row.flag("restricted"),
+                approval: row["approval"].is_boolean(),
+                invite: !row.text("invite").is_empty(),
+                sealed: row.rows("sealed_settings").iter().filter_map(Value::as_i64).collect(),
+            },
         }
     }
 
-    fn single(&self) -> bool { matches!(self.kind, 1 | 15) }
-    fn known(&self) -> bool { matches!((self.encrypted, self.kind), (false, 1 | 2) | (true, 15 | 16)) }
-    pub fn request(&self) -> bool { matches!(self.folder.as_str(), "requests" | "spam") }
-    fn held(&self) -> bool { self.request() || self.folder == "hidden" }
-    fn inside(&self) -> bool { self.member || self.single() && !self.listed }
-    fn may(&self, setting: i64) -> bool { !self.encrypted || self.sealed.contains(&setting) }
-    fn open(&self) -> bool { self.known() && !self.held() && self.inside() && !self.blocked }
-
-    pub fn can_theme(&self) -> bool { self.open() && self.may(16) }
-    pub fn can_emoji(&self) -> bool { self.open() && self.may(14) }
-    pub fn can_nickname(&self) -> bool { self.open() && self.single() && !self.peer.is_empty() && self.may(13) }
-    /// The account can mute it. Otherwise only this device can.
-    pub fn can_mute(&self) -> bool { self.known() && !self.held() && !self.encrypted && self.inside() }
-    pub fn can_leave(&self) -> bool { !self.held() && self.member && matches!((self.encrypted, self.kind), (false, 2) | (true, 16)) }
-    pub fn can_block(&self) -> bool { self.known() && !self.peer.is_empty() }
-    pub fn can_accept(&self) -> bool { self.known() && self.request() }
-    pub fn can_archive(&self) -> bool { self.known() && self.folder == "inbox" && self.may(19) }
-    pub fn can_unarchive(&self) -> bool { self.known() && self.folder == "archived" && self.may(20) }
-    pub fn can_delete(&self) -> bool { self.known() && (!self.encrypted || self.kind == 16 || self.listed) }
-    pub fn can_rename(&self) -> bool { self.can_leave() }
-    pub fn can_poll(&self) -> bool { self.can_leave() && !self.encrypted }
+    pub fn request(&self) -> bool { self.standing.folder.request() }
+    pub fn can(&self, offer: Offer) -> bool { self.standing.offers().contains(&offer) }
+    pub fn can_block(&self) -> bool { self.can(Offer::Block) || self.can(Offer::Unblock) }
+    pub fn can_poll(&self) -> bool { self.can(Offer::Leave) && !self.encrypted }
     /// The other device of an encrypted chat takes no pin from a request or a blocked chat.
-    pub fn can_pin(&self) -> bool { self.open() && !self.restricted }
+    pub fn can_pin(&self) -> bool { self.standing.open() && !self.standing.restricted }
 
     /// Why nothing can be written here, or nothing when it can.
     pub fn closed(&self) -> Option<&'static str> {
