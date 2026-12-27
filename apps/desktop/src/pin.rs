@@ -141,7 +141,8 @@ impl Render for PinPage {
         let go = match restore.stage { 2 | 7 | 1 if cells => Some("Restore now"), 8 | 9 if ready => Some("Try again"), _ => None };
         let can = restore.stage != 1 && (full || !cells);
         let done = matches!(restore.stage, 3..=6);
-        div().size_full().flex().flex_col().items_center().justify_center().bg(colors.window).text_color(colors.ink).child(
+        // A click beside the cells doesn't take the keys away from them.
+        div().size_full().flex().flex_col().items_center().justify_center().bg(colors.window).text_color(colors.ink).on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default()).child(
             div().w(px(560.)).max_w_full().px(px(20.)).flex().flex_col().items_center().text_center()
                 .child(div().size(px(64.)).rounded_full().bg(faded(colors.accent, 0.16)).flex().items_center().justify_center().child(icon("lock", px(28.), colors.accent)))
                 .child(div().pt(px(20.)).child(heading(if cells { "Enter your PIN to restore your chat history" } else { "Restore chat history" }, px(22.))))
