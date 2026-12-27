@@ -12,8 +12,8 @@ import java.util.List;
 import org.json.JSONObject;
 
 /**
- * Hands a call to Meta's Messenger. This app never places, answers or ends a call: it only opens the
- * official app on the right chat and says so first.
+ * Starts a call: a voice call in an encrypted chat on {@link CallActivity}, any other by opening Meta's
+ * Messenger on the right chat, which it says first.
  *
  * <p>Which link forms Messenger honors is NOT established by any reference in this repository.
  * They are tried in order and the next one is used when nothing handles the previous one:
@@ -78,26 +78,49 @@ final class CallHandoff {
 
     /** The peer of a one-to-one thread, or null for a group, an unknown thread or an unreadable inbox. */
     static String peerOf(Context context, String account, String thread) {
-        try {
-            File inbox = new File(context.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite");
-            JSONObject target = new JSONObject(NativeCalls.targetNative(inbox.getAbsolutePath(), account, thread));
-            return target.optBoolean("ok") && !target.isNull("peer") ? target.optString("peer") : null;
-        } catch (Exception | LinkageError unreadable) {
-            return null;
-        }
+        JSONObject target = target(context, account, thread);
+        return target.optBoolean("ok") && !target.isNull("peer") ? target.optString("peer") : null;
     }
 
     /** Whether this is the account's encrypted chat with itself, where nobody can be called. Not on the main thread. */
     static boolean itself(Context context, String account, String thread) {
+        return target(context, account, thread).optBoolean("itself");
+    }
+
+    /** What {@link NativeCalls#targetNative} says, or nothing when it can't be read. */
+    private static JSONObject target(Context context, String account, String thread) {
         try {
             File inbox = new File(context.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite");
-            return new JSONObject(NativeCalls.targetNative(inbox.getAbsolutePath(), account, thread)).optBoolean("itself");
+            return new JSONObject(NativeCalls.targetNative(inbox.getAbsolutePath(), account, thread));
         } catch (Exception | LinkageError unreadable) {
-            return false;
+            return new JSONObject();
         }
     }
 
-    /** The header call and video buttons: say what will happen, then open Messenger on this chat. */
+    /**
+     * The header call and video buttons. A voice call in an encrypted chat is made here; the others are
+     * offered to Messenger.
+     */
+    static void call(Activity activity, String account, String thread, boolean video) {
+        if (thread == null) return;
+        if (video) { confirm(activity, account, thread, true); return; }
+        new Thread(() -> {
+            JSONObject target = target(activity, account, thread);
+            // The inbox is out of reach for a moment while the app starts.
+            for (int again = 0; again < 8 && !target.optBoolean("ok"); again++) {
+                android.os.SystemClock.sleep(250);
+                target = target(activity, account, thread);
+            }
+            Intent own = target.optBoolean("encrypted") && !target.isNull("peer")
+                    ? CallActivity.intent(activity, account, thread, target.optString("peer"), target.isNull("title") ? null : target.optString("title")) : null;
+            activity.runOnUiThread(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                if (own == null) confirm(activity, account, thread, false); else activity.startActivity(own);
+            });
+        }, "call-target").start();
+    }
+
+    /** Says what will happen, then opens Messenger on this chat. */
     static void confirm(Activity activity, String account, String thread, boolean video) {
         if (thread == null) return;
         new ChatQuestion(activity)

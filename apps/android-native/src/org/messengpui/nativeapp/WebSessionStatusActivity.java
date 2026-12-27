@@ -886,6 +886,7 @@ public final class WebSessionStatusActivity extends Activity {
         statusRoot.setVisibility(View.VISIBLE);
         signedOut = true;
         loggedOut = false;
+        CallService.stop(this);
         signOutCleared = null;
         signOutRemoval = "";
         MediaSends.forget();
@@ -967,6 +968,7 @@ public final class WebSessionStatusActivity extends Activity {
                             .remove(NativeE2eeText.triesKey(owner)).remove(RestoreHistory.askedKey(owner));
                     forget.apply();
                     if (!NativeChatDrafts.eraseStateFiles(dir, owner)) removal |= 16;
+                    if (!new CallProfile(app.getDataDir(), app.getCacheDir(), dir).forget()) removal |= 16;
                     if (!NativeInbox.forgetEarlier(dir, owner)) removal |= 16;
                     try { NativeE2eeKey.discard(keyStore, owner); } catch (NativeSessionStore.StoreException e) { removal |= 16; }
                     store.clear(owner);

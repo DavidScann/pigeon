@@ -1204,7 +1204,7 @@ final class WebChatTools implements NativeInboxView.Features {
         }
     }
 
-    @Override public void call(String thread, boolean video) { CallHandoff.confirm(activity, account, thread, video); }
+    @Override public void call(String thread, boolean video) { CallHandoff.call(activity, account, thread, video); }
 
     @Override public void viewed(String thread, String messageId) {
         MessengerSyncState.Snapshot now = MessengerSyncState.get();
