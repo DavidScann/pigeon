@@ -141,6 +141,8 @@ public final class PhotoGridTest {
         final NativeInboxViewTest.Inbox h;
         /** What the session says of a message's files, for the next chat. */
         static java.util.function.ToLongFunction<NativeInbox.Message> stamps = row -> 0;
+        /** Whether those files are all pictures, for the next chat. */
+        static boolean several;
         /** Whether the network is spared, and the pictures asked for by a tap since. */
         boolean sparing;
         final List<String> loaded = new ArrayList<>();
@@ -149,7 +151,7 @@ public final class PhotoGridTest {
             NativeInboxViewTest.senderForNext = session;
             NativeInboxViewTest.featuresForNext = new NativeInboxView.Features() {
                 public void avatar(TextView view, String thread) {}
-                public void openMedia(NativeInbox.Message row) { opened.add(row.id); }
+                public void openMedia(NativeInbox.Message row) { opened.add(row.whole == null ? row.id : row.id + "#" + row.part); }
                 public void openSet(List<NativeInbox.Message> set) {
                     piled.clear();
                     for (NativeInbox.Message row : set) piled.add(row.id);
@@ -166,6 +168,11 @@ public final class PhotoGridTest {
                 }
                 public void jumps(Consumer<NativeInbox.Message> value) { showInChat = value; }
                 public long mediaStamp(NativeInbox.Message row) { return stamps.applyAsLong(row); }
+                public List<NativeInbox.Message> pieces(NativeInbox.Message row) {
+                    List<NativeInbox.Message> pieces = new ArrayList<>();
+                    for (int i = 0; several && i < stamps.applyAsLong(row); i++) pieces.add(row.piece(70 + i, NativeInbox.KIND_IMAGE, i));
+                    return pieces;
+                }
                 public void showReactions(NativeInbox.Message row) { reactors.add(row.id); }
                 public boolean waitsForTap(ImageView view) {
                     for (int i = asked.size() - 1; i >= 0; i--)

@@ -1039,6 +1039,26 @@ mod tests {
     }
 
     #[test]
+    fn each_picture_of_a_message_has_its_own_preview() {
+        let mut f = Fixture::new();
+        f.apply(&[
+            Record::Message(message("album", 42, None)),
+            part("album", 42, 1, "image/jpeg"),
+            part("album", 42, 2, "video/mp4"),
+        ]);
+        let parts = f.parts("album");
+        assert_eq!(parts.len(), 2);
+        for (i, part) in parts.iter().enumerate() {
+            let found = f.shared.plain_preview("42", "album", part.token, |url| {
+                assert!(url.ends_with(&format!("preview-{}", i + 1)), "{url}");
+                Some(vec![5])
+            });
+            assert!(found.is_some());
+        }
+        assert!(f.shared.plain_preview("42", "album", 999, |_| panic!("no request")).is_none());
+    }
+
+    #[test]
     fn video_only_fetches_a_distinct_approved_still_for_the_current_primary() {
         let mut f = Fixture::new();
         f.apply(&[
@@ -1059,7 +1079,9 @@ mod tests {
         };
         a.preview_url = Some("https://example.invalid/still".into());
         f.apply(&[Record::Attachment(a)]);
-        for selected in [0, token, f.parts("clip")[0].token] {
+        // The first has no approved still. The other is a part of its own, with its own.
+        assert!(f.shared.plain_preview("42", "clip", token, |_| Some(vec![5])).is_some());
+        for selected in [0, f.parts("clip")[0].token] {
             assert!(
                 f.shared
                     .plain_preview("42", "clip", selected, |_| panic!("no request"))

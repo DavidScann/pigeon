@@ -47,6 +47,8 @@ final class NativeWebSession {
     static native byte[] plainPreviewNative(long handle, String thread, String messageId, long token);
     /** Worker only. A card's preview picture, from Meta's CDN or encrypted media, never from the linked site. */
     static native byte[] cardPictureNative(long handle, String thread, String messageId);
+    /** In memory only: the token and the kind of each attachment, one after the other. Kind 0 is the message's own. */
+    static native long[] mediaPiecesNative(long handle, String thread, String messageId);
     static native Part[] mediaPartsNative(long handle, String thread, String messageId);
     static native byte[] mediaPartNative(long handle, String thread, String messageId, long token);
     /** Worker-only cache stamp for the current picture. No URL crosses into Java. */

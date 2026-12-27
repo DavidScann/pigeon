@@ -371,7 +371,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         return row.container;
     }
 
-    private final PhotoGridRow.Host gridHost = new PhotoGridRow.Host() {
+    private class GridHost implements PhotoGridRow.Host {
         @Override public NativeInboxView.Features features() { return features; }
         @Override public Palette palette() { return palette; }
         @Override public int accent() { return accent; }
@@ -405,7 +405,17 @@ final class NativeInboxAdapter extends BaseAdapter {
         @Override public void reader(TextView view, String id, String name, String thread) {
             readerFace(view, id, name, thread);
         }
-    };
+    }
+
+    private final PhotoGridRow.Host gridHost = new GridHost();
+
+    /** For pictures inside a message's own row, which has the state, the reply swipe and the light itself. */
+    private final class PieceHost extends GridHost {
+        @Override public void actions(NativeInbox.Message piece) { super.actions(piece.whole); }
+        @Override public long replyGeneration(NativeInbox.Message piece) { return -1; }
+        @Override public Integer mark(String id) { return null; }
+        @Override public float lit(String id) { return -1; }
+    }
 
     /** The round picture of someone who read a message, over their initial; a null ID lets go of it. */
     private void readerFace(TextView view, String id, String name, String thread) {
@@ -851,7 +861,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         NativeInbox.Message bound = held.container.bound;
         if (held.container != row || bound == null || !bound.id.equals(id)) return null;
         List<View> parts = new ArrayList<>();
-        for (View part : new View[] {held.quote, held.quoted, held.preview, held.voice, held.body, held.card, held.readable,
+        for (View part : new View[] {held.quote, held.quoted, held.preview, held.together == null ? null : held.together.container, held.voice, held.body, held.card, held.readable,
                 held.reactions}) {
             if (part != null && part.getVisibility() == View.VISIBLE) parts.add(part);
         }
@@ -942,6 +952,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (quoted != null) quoted.setTranslationX(offset);
                 body.setTranslationX(offset);
                 preview.setTranslationX(offset);
+                if (together != null) together.container.setTranslationX(offset);
                 slid = offset;
                 placeForward();
                 reactions.setTranslationX(offset);
@@ -991,6 +1002,8 @@ final class NativeInboxAdapter extends BaseAdapter {
         private ColorStateList links;
         /** Inline picture of an attachment. Hidden for text and for kinds without a preview. */
         final PreviewImage preview = new PreviewImage(context);
+        /** In place of the picture where the message holds several. Made when a row first shows some. */
+        private PhotoGridRow together;
         /** The round key beside a picture or card, and what it stands beside. Made when a row first shows one. */
         private TextView forward;
         private View beside;
@@ -1228,7 +1241,9 @@ final class NativeInboxAdapter extends BaseAdapter {
             int count = (int)(mediaStamp & 63);
             // A non-media rebind must also unregister the old media key.
             preview.fallback = null;
-            boolean previewed = features != null && features.preview(preview, said, dp(260), mediaStamp) && attachment;
+            boolean tiled = bindTogether(said, count, own);
+            if (tiled) features.drop(preview);
+            boolean previewed = !tiled && features != null && features.preview(preview, said, dp(260), mediaStamp) && attachment;
             if (!previewed) { preview.setTag(null); preview.setVisibility(View.GONE); }
             // A file is a card with its name. An encrypted one keeps that name as its text; a plain one keeps a
             // caption there.
@@ -1253,13 +1268,13 @@ final class NativeInboxAdapter extends BaseAdapter {
                     ? ReadableContent.Contact.parse(said.contact) : null;
             // A card says what came; the bubble then holds only words the sender typed with it.
             boolean carded = shared != null || asked != null || person != null || filed;
-            String shown = previewed || voiced || carded ? caption
+            String shown = previewed || tiled || voiced || carded ? caption
                     : said.unsent ? said.unsentNotice(own)
                     : brought && said == message ? excerpt(reference) : said.display();
-            if (attachment && !voiced && !filed && (!previewed || count > 1)) shown += (shown.isEmpty() ? "" : "\n") + action;
+            if (attachment && !voiced && !filed && !tiled && (!previewed || count > 1)) shown += (shown.isEmpty() ? "" : "\n") + action;
             // A card stands in for text that is not there: no bubble with its label above it.
             boolean onlyCard = (said.card != null && !said.unsent && !attachment || carded) && caption.isEmpty();
-            body.setVisibility((previewed || voiced) && shown.isEmpty() || onlyCard ? View.GONE : View.VISIBLE);
+            body.setVisibility((previewed || tiled || voiced) && shown.isEmpty() || onlyCard ? View.GONE : View.VISIBLE);
             // One to three emoji and nothing else: large, with no bubble. An implementation choice.
             boolean big = said.kind == NativeInbox.KIND_TEXT && !said.unsent && EmojiText.isBig(said.display());
             // An unsent message is an outline. A reply is ringed in the row's color, to stand off what it quotes.
@@ -1398,8 +1413,26 @@ final class NativeInboxAdapter extends BaseAdapter {
             bindReadable(said, shared, asked, person, filed ? named ? said.body.trim() : "" : null, available, selected,
                     showName ? "" : author + ". ", told);
             // Messenger puts none beside a bump.
-            bindForward(said, own, brought ? null : previewed ? preview : filed ? readable
+            bindForward(said, own, brought ? null : previewed ? preview : tiled ? together.container : filed ? readable
                     : said.card != null && !said.unsent ? card : null);
+        }
+
+        /** The photos and videos of a message that holds several, laid out like those sent one by one. */
+        private boolean bindTogether(NativeInbox.Message message, int count, boolean own) {
+            List<NativeInbox.Message> pieces = count > 1 ? features.pieces(message) : Collections.emptyList();
+            if (together == null) {
+                if (pieces.isEmpty()) return false;
+                together = new PhotoGridRow(context, density, new PieceHost());
+                container.addView(together.container, container.indexOfChild(preview) + 1, new LinearLayout.LayoutParams(-2, -2));
+                // It is found by its row, not as one.
+                together.container.setTag(null);
+            }
+            together.container.setVisibility(pieces.isEmpty() ? View.GONE : View.VISIBLE);
+            PhotoGridRow.Info info = new PhotoGridRow.Info();
+            info.own = own;
+            info.said = own ? "You" : message.sender();
+            together.bind(pieces, Collections.emptyList(), info);
+            return !pieces.isEmpty();
         }
 
         /** Beside a picture, a file or a link's card, on the side where its row has room, as in Messenger. */

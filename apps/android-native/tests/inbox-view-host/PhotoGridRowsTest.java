@@ -39,6 +39,7 @@ public final class PhotoGridRowsTest {
         swipingATileRepliesToIt();
         aSwipeOnAPileAnswersItsFront();
         aRecycledRowForgets();
+        oneMessageOfSeveral();
         cost();
         sample();
         System.out.println("PASS " + assertions + " photo grid row assertions.");
@@ -103,6 +104,36 @@ public final class PhotoGridRowsTest {
         StringBuilder all = new StringBuilder();
         for (int i = from; i <= to; i++) all.append(i == from ? "p" : " p").append(i);
         return all.toString();
+    }
+
+    /** A message of an ordinary chat holds all its pictures. They lie the same way, in the message's own row. */
+    private static void oneMessageOfSeveral() {
+        for (int count = 2; count <= 5; count++) {
+            int holds = count;
+            Chat.stamps = row -> row.id.equals("p2") ? holds : 1;
+            Chat.several = true;
+            try (Chat chat = new Chat(PhotoGridTest.page(null, chat(PhotoGridTest.run("p", "peer", 2, 1_000_000))))) {
+                check(!isTile(chat, "p2"), "it keeps a row of its own");
+                List<View> parts = chat.parts("p2");
+                ViewGroup grid = (ViewGroup) parts.get(0);
+                List<String> tiles = new ArrayList<>();
+                List<View> cards = new ArrayList<>();
+                for (int i = 0; i < grid.getChildCount(); i++) if (grid.getChildAt(i) instanceof ViewGroup)
+                    for (View card : cards(grid.getChildAt(i))) {
+                        cards.add(card);
+                        if (card.getContentDescription() != null) tiles.add(card.getContentDescription().toString());
+                    }
+                check(cards.size() == Math.min(count, PhotoRuns.PILE), count + " pictures are cards: " + cards.size());
+                check(tiles.get(0).startsWith(count > PhotoRuns.SPREAD ? count + " photos" : "Photo 1 of " + count), tiles.get(0));
+                check(!words(chat.row("p2")).toString().contains("attachments"), "nothing is left to choose from a list");
+                cards.get(0).performClick();
+                if (count > PhotoRuns.SPREAD) check(chat.piled.size() == count, "a pile opens as a page");
+                else check(chat.opened.equals(Arrays.asList("p2#70")), "a tap opens that picture");
+            } finally {
+                Chat.stamps = row -> 0;
+                Chat.several = false;
+            }
+        }
     }
 
     // ---- shapes ---------------------------------------------------------------------------------

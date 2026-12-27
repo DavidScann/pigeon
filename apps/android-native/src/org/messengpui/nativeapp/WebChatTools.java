@@ -3207,6 +3207,16 @@ final class WebChatTools implements NativeInboxView.Features {
         byte[] sticker(long session, StickerRecents.Entry item);
         byte[] avatar(long session, String thread);
         long stamp(long session, NativeInbox.Message row);
+        /** The token and the kind of each attachment, one after the other. Main thread. */
+        default long[] pieces(long session, NativeInbox.Message row) {
+            NativeWebSession.Part[] parts = parts(session, row);
+            long[] pieces = new long[parts == null ? 0 : parts.length * 2];
+            for (int i = 0; i < pieces.length; i += 2) {
+                pieces[i] = parts[i / 2].token;
+                pieces[i + 1] = parts[i / 2].kind;
+            }
+            return pieces;
+        }
         NativeWebSession.Part[] parts(long session, NativeInbox.Message row);
         byte[] load(long session, NativeInbox.Message row, long token);
         byte[] preview(long session, NativeInbox.Message row, long token);
@@ -3249,6 +3259,9 @@ final class WebChatTools implements NativeInboxView.Features {
         public byte[] avatar(long s, String thread) { return NativeWebSession.mediaNative(s,thread,null); }
         public long stamp(long s, NativeInbox.Message row) {
             return NativeWebSession.mediaStampNative(s, row.threadId, row.id);
+        }
+        @Override public long[] pieces(long s, NativeInbox.Message row) {
+            return NativeWebSession.mediaPiecesNative(s, row.threadId, row.id);
         }
         public NativeWebSession.Part[] parts(long s, NativeInbox.Message row) {
             return NativeWebSession.mediaPartsNative(s, row.threadId, row.id);
@@ -3315,8 +3328,25 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public long mediaStamp(NativeInbox.Message row) {
         long session = source.session();
         if (session == 0 || row.unsent || row.kind == NativeInbox.KIND_TEXT) return 0;
+        if (row.whole != null) return row.part << 6 | 1;
         try { return source.stamp(session, row); }
         catch (RuntimeException | LinkageError unavailable) { return 0; }
+    }
+
+    @Override public void drop(ImageView view) { media.drop(view); }
+
+    @Override public List<NativeInbox.Message> pieces(NativeInbox.Message row) {
+        long session = source.session();
+        long[] found;
+        try { found = session == 0 || row.unsent ? null : source.pieces(session, row); }
+        catch (RuntimeException | LinkageError unavailable) { found = null; }
+        List<NativeInbox.Message> pieces = new ArrayList<>();
+        for (int i = 0; found != null && i + 1 < found.length; i += 2) {
+            int kind = found[i + 1] == 0 ? row.kind : (int) found[i + 1];
+            if (!MediaAlbum.shows(kind)) return java.util.Collections.emptyList();
+            pieces.add(row.piece(found[i], kind, i / 2));
+        }
+        return pieces.size() > 1 ? pieces : java.util.Collections.emptyList();
     }
 
     @Override public void openSet(List<NativeInbox.Message> set) {
@@ -3335,7 +3365,8 @@ final class WebChatTools implements NativeInboxView.Features {
         }, () -> photoSet = null);
     }
 
-    @Override public void openMedia(NativeInbox.Message row) {
+    @Override public void openMedia(NativeInbox.Message piece) {
+        NativeInbox.Message row = piece.whole == null ? piece : piece.whole;
         long session = source.session();
         if (session == 0 || row.unsent) { note("Reconnect to open this attachment"); return; }
         if (!MediaAlbum.shows(row.kind)) { openPart(session, row, null, false); return; }
@@ -3349,7 +3380,9 @@ final class WebChatTools implements NativeInboxView.Features {
                 NativeWebSession.Part[] found = parts;
                 activity.runOnUiThread(() -> {
                     if (gone() || opened != mediaGeneration || session != source.session()) return;
-                    if (found != null && found.length == 1 && MediaAlbum.shows(found[0].kind)) view(session, row, found, found[0]);
+                    NativeWebSession.Part wanted = found != null && found.length == 1 ? found[0] : null;
+                    if (found != null && piece.whole != null) for (NativeWebSession.Part part : found) if (part.token == piece.part) wanted = part;
+                    if (wanted != null && MediaAlbum.shows(wanted.kind)) view(session, row, found, wanted);
                     else openPart(session, row, null, false);
                 });
             });

@@ -144,6 +144,10 @@ final class NativeInboxView {
          */
         default boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx, long stamp) { return false; }
         default long mediaStamp(NativeInbox.Message row) { return 0; }
+        /** This view shows no picture any more. */
+        default void drop(ImageView view) {}
+        /** The photos and videos of a message that holds several and nothing else, else none. */
+        default List<NativeInbox.Message> pieces(NativeInbox.Message row) { return java.util.Collections.emptyList(); }
         /** Whether {@link #preview} left the picture in {@code view} for a tap, to spare the network. */
         default boolean waitsForTap(ImageView view) { return false; }
         /** The person asked for that picture: previewing the row again fetches it. */

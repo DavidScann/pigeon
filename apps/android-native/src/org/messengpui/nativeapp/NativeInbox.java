@@ -266,6 +266,9 @@ final class NativeInbox {
         /** Names the pictures it was sent together with, or null, and its place among them. Set once by the reader. */
         String set;
         int setIndex;
+        /** For one of several pictures in a message: that message and which it is, as its session names it. */
+        Message whole;
+        long part;
         /** The heading of a reply to a story or a note, in the server's words, or null. Set once by the reader. */
         String replyLine;
         /** How many earlier texts of this edited message are saved. Set once by the reader. */
@@ -510,6 +513,17 @@ final class NativeInbox {
 
         /** The kind its words go by. */
         int wordKind() { return gif ? KIND_GIF : kind; }
+
+        /** One picture of this message, to be drawn by itself; {@code kind} as the picture has it. */
+        Message piece(long token, int kind, int index) {
+            Message piece = new Message(id, threadId, senderId, "", timestampMs, null, Activity.EMPTY, title, encrypted,
+                    unread, senderName, hasMessages, kind, false, unsent, null, null, false, null, null);
+            piece.whole = this;
+            piece.part = token;
+            piece.setIndex = index;
+            piece.unsaved = unsaved;
+            return piece;
+        }
 
         /** Same row with different local state; thread metadata and the sender name are kept. */
         Message with(Preview newPreview, Activity newActivity) {

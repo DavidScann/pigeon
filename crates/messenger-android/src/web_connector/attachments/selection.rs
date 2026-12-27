@@ -56,20 +56,22 @@ impl Shared {
         }
         let resolve = || {
             let pictures = lock(&self.pictures);
-            let first = pictures.attachments.shown(thread, id).first()?;
-            if token <= 0 || first.token != token || first.display_kind(kind) != kind {
+            if pictures.attachments.shown(thread, id).first()?.display_kind(kind) != kind {
                 return None;
             }
-            Some(first.clone())
+            Some(pictures.attachments.selected(thread, id, token)?.clone())
         };
         let link = resolve()?;
+        // One of several can be of another kind than the first, which the message goes by.
+        let kind = link.display_kind(kind);
+        if !matches!(kind, MessageKind::Image | MessageKind::Video | MessageKind::Sticker) {
+            return None;
+        }
         // Some photos come without a small version. One that is small enough stands in for it.
         let still = link.preview.is_some() || kind != MessageKind::Image;
         let bytes = Zeroizing::new(self.while_good(thread, id, kind, &link, still, fetch)?);
-        if self.attachment_kind(thread, id)? != (kind, false) {
-            return None;
-        }
-        (lock(&self.pictures).attachments.shown(thread, id).first()?.token == token).then_some(bytes)
+        // Replaced, unsent or removed meanwhile.
+        (!self.attachment_kind(thread, id)?.1 && resolve().is_some()).then_some(bytes)
     }
 
     pub(in crate::web_connector) fn plain_bytes(
@@ -188,6 +190,31 @@ mod jni_boundary {
         .ok()
         .flatten()
         .unwrap_or(0)
+    }
+
+    /// The token and the kind of each attachment, one after the other; kind 0 is the message's own. Only an
+    /// in-memory lookup, as for the stamp.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_mediaPiecesNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        thread: JString<'_>,
+        id: JString<'_>,
+    ) -> jni::sys::jlongArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = session(handle as u64)?;
+            let thread = crate::inbox_jni::identifier(&mut env, &thread).ok()?;
+            let id = crate::inbox_jni::identifier(&mut env, &id).ok()?;
+            let pieces: Vec<jlong> = lock(&shared.pictures).attachments.shown(&thread, &id).iter()
+                .flat_map(|part| [part.token, part.kind.map_or(0, jlong::from)]).collect();
+            let array = env.new_long_array(pieces.len() as i32).ok()?;
+            env.set_long_array_region(&array, 0, &pieces).ok()?;
+            Some(array.into_raw())
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(std::ptr::null_mut())
     }
 
     #[unsafe(no_mangle)]
