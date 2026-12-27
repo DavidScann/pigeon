@@ -452,16 +452,18 @@ pub fn links(text: &str) -> Vec<std::ops::Range<usize>> {
     found
 }
 
-/// Where the chosen names stand in what is sent, in UTF-16 units.
+/// Where the chosen names stand in what is sent, in UTF-16 units. Each was chosen once for each time it is listed.
 pub fn named(text: &str, mentions: &[(String, String)]) -> Vec<(String, usize, usize)> {
-    let mut from = 0;
-    let mut sorted: Vec<_> = mentions.iter().filter_map(|mention| Some((text.find(&mention.1)?, mention))).collect();
-    sorted.sort_by_key(|found| found.0);
-    sorted.into_iter().filter_map(|(_, (person, name))| {
-        let at = from + text[from..].find(name.as_str())?;
+    // One name can start another, and then the longer one is meant.
+    let mut left: Vec<_> = mentions.iter().filter(|mention| !mention.1.is_empty()).collect();
+    left.sort_by_key(|mention| std::cmp::Reverse(mention.1.len()));
+    let (mut found, mut from) = (Vec::new(), 0);
+    while let Some((at, which)) = left.iter().enumerate().filter_map(|(which, mention)| Some((from + text[from..].find(mention.1.as_str())?, which))).min_by_key(|one| one.0) {
+        let (person, name) = left.remove(which);
+        found.push((person.clone(), text[..at].encode_utf16().count(), name.encode_utf16().count()));
         from = at + name.len();
-        Some((person.clone(), text[..at].encode_utf16().count(), name.encode_utf16().count()))
-    }).collect()
+    }
+    found
 }
 
 #[cfg(test)]
@@ -517,5 +519,12 @@ mod tests {
     fn names_are_counted_as_messenger_counts() {
         let chosen = [("8".to_owned(), "@Noah".to_owned()), ("7".to_owned(), "@Maya Chen".to_owned()), ("9".to_owned(), "@Gone".to_owned())];
         assert_eq!(named("🥐 @Maya Chen and @Noah", &chosen), [("7".into(), 3, 10), ("8".into(), 18, 5)]);
+    }
+
+    #[test]
+    fn a_name_that_starts_another_does_not_take_its_place() {
+        let chosen = [("1".to_owned(), "@An".to_owned()), ("2".to_owned(), "@An Nguyen".to_owned())];
+        assert_eq!(named("@An Nguyen and @An", &chosen), [("2".into(), 0, 10), ("1".into(), 15, 3)]);
+        assert_eq!(named("@An and @An Nguyen", &chosen), [("1".into(), 0, 3), ("2".into(), 8, 10)]);
     }
 }
