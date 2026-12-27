@@ -270,6 +270,7 @@ public final class BubbleActivity extends Activity {
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == WebChatTools.VOICE_REQUEST && tools != null) tools.voicePermissionResult(results);
+        if (request == WebChatTools.CAMERA_REQUEST && tools != null) tools.cameraPermissionResult(results);
         if (request == RecentMedia.REQUEST && tools != null) tools.galleryPermissionResult(results);
         if (request == LocationPrompt.REQUEST && tools != null) tools.locationPermissionResult(results);
     }

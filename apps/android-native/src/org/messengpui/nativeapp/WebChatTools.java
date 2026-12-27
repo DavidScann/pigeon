@@ -32,7 +32,7 @@ import java.util.function.Consumer;
 final class WebChatTools implements NativeInboxView.Features {
     private static final int PICK = 71, EXPORT = 72, CAPTURE = 73, PICK_STORY = 79;
     /** The runtime-permission request code for the voice-note microphone. The activity forwards its result here. */
-    public static final int VOICE_REQUEST = 74;
+    public static final int VOICE_REQUEST = 74, CAMERA_REQUEST = 75;
     private static final int[] COLORS = {0xff0060df, 0xff7436c9, 0xffb62061, 0xff006c58, 0xffb3410a, 0xff343a48};
     private static final String[] THEMES = {"Ocean blue", "Violet", "Berry", "Pine", "Sunset", "Graphite"};
 
@@ -150,6 +150,8 @@ final class WebChatTools implements NativeInboxView.Features {
         }
     }
     private NativeSendBar pendingVoiceBar;
+    /** What goes on once the camera is allowed. */
+    private Runnable cameraAllowed;
     private String pendingVoiceThread;
     /** Held while a held recording runs, so that a ringing phone ends it. */
     private AudioFocusRequest focus;
@@ -2310,6 +2312,14 @@ final class WebChatTools implements NativeInboxView.Features {
      */
     private void camera(String thread, NativeSendBar bar, boolean video) {
         if (!CameraCapture.available(activity, video)) { note("No camera app is available"); return; }
+        // Calls use the camera itself, and Android then lends no camera app without this either.
+        if (activity.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            long opened = bar.generation();
+            cameraAllowed = () -> { if (bar.acceptsFile(thread, opened)) camera(thread, bar, video); };
+            try { activity.requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_REQUEST); }
+            catch (RuntimeException unavailable) { cameraAllowed = null; }
+            return;
+        }
         Uri output = CaptureProvider.uri(video);
         // A stale file from an earlier capture must not be sent by accident.
         CaptureProvider.discard(activity, output);
@@ -2395,6 +2405,13 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     /** The activity forwards the microphone permission result; it only ever starts the pending recording. */
+    void cameraPermissionResult(int[] results) {
+        Runnable then = cameraAllowed;
+        cameraAllowed = null;
+        if (disposed || then == null || results == null || results.length == 0) return;
+        if (results[0] == PackageManager.PERMISSION_GRANTED) then.run(); else note("Allow the camera to take a photo or video");
+    }
+
     void voicePermissionResult(int[] results) {
         NativeSendBar bar = pendingVoiceBar;
         String thread = pendingVoiceThread;
