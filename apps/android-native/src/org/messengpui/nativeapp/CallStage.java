@@ -1,0 +1,193 @@
+package org.messengpui.nativeapp;
+
+import android.app.Activity;
+import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.Outline;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+/** What {@link CallActivity} shows: the other person on paper in the colors of their picture, over a row of keys. */
+final class CallStage extends FrameLayout {
+    static final int RED = 0xffe53935, GREEN = 0xff2e9e4f, KEY = 0x33ffffff;
+    private static final int INK = 0xffffffff, FACE_DP = 144, SWAP_MS = 150;
+
+    private final LinearLayout keys;
+    private final TextView status;
+    private final android.graphics.Rect folded = new android.graphics.Rect();
+    private final CallPaper paper;
+    private final ImageView face;
+
+    /** @param picture the other person's, or null */
+    CallStage(Activity activity, String name, Bitmap picture) {
+        super(activity);
+        paper = new CallPaper(pixels(picture));
+        setBackground(paper);
+        setClickable(true); // Nothing reaches the page below.
+        LinearLayout screen = new LinearLayout(activity);
+        screen.setOrientation(LinearLayout.VERTICAL);
+        screen.setGravity(Gravity.CENTER_HORIZONTAL);
+        addView(screen, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        screen.addView(new View(activity), new LinearLayout.LayoutParams(1, 0, 2));
+        face = new ImageView(activity);
+        face.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        face.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline outline) { outline.setOval(0, 0, view.getWidth(), view.getHeight()); }
+        });
+        face.setClipToOutline(true);
+        if (picture != null) face.setImageBitmap(picture);
+        else { face.setBackground(round(KEY)); face.setImageDrawable(ChatHeaderIcon.drawable(ChatHeaderIcon.Icon.PERSON, INK)); }
+        screen.addView(face, new LinearLayout.LayoutParams(dp(FACE_DP), dp(FACE_DP)));
+        TextView title = text(name, 32, INK);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setMaxLines(2);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        title.setPadding(0, dp(40), 0, dp(8));
+        screen.addView(title);
+        status = text("", 17, INK);
+        status.setFontFeatureSettings("tnum"); // The time does not shake as it counts.
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
+        screen.addView(status);
+        screen.addView(new View(activity), new LinearLayout.LayoutParams(1, 0, 3));
+        keys = new LinearLayout(activity);
+        keys.setGravity(Gravity.CENTER);
+        screen.addView(keys);
+        setOnApplyWindowInsetsListener((view, insets) -> {
+            screen.setPadding(dp(24) + insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    dp(24) + insets.getSystemWindowInsetRight(), dp(40) + insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+    }
+
+    /** Small, since only its colors count. */
+    private static int[] pixels(Bitmap picture) {
+        if (picture == null) return new int[0];
+        Bitmap small = Bitmap.createScaledBitmap(picture, 32, 32, true);
+        int[] all = new int[32 * 32];
+        small.getPixels(all, 0, 32, 0, 0, 32, 32);
+        return all;
+    }
+
+    void say(String words) { if (!words.contentEquals(status.getText())) status.setText(words); }
+
+    /** Said once and read out, as the last thing. */
+    void farewell(String words) {
+        paper.waiting(false);
+        say(words);
+        status.announceForAccessibility(words);
+        for (int i = 0; i < keys.getChildCount(); i++) ((ViewGroup) keys.getChildAt(i)).getChildAt(0).setEnabled(false);
+        keys.animate().alpha(.4f).setDuration(SWAP_MS);
+    }
+
+    /** Whether someone is being waited for, for which the paper moves. */
+    void waiting(boolean on) { paper.waiting(on); }
+
+    /** The paper is folded around wherever the picture came to be. */
+    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        android.graphics.Rect at = new android.graphics.Rect(0, 0, face.getWidth(), face.getHeight());
+        offsetDescendantRectToMyCoords(face, at);
+        if (at.equals(folded) && !changed) return;
+        folded.set(at);
+        paper.setBounds(0, 0, right - left, bottom - top);
+        paper.around(at.exactCenterX(), at.exactCenterY(), at.width() / 2f);
+    }
+
+    /** Takes the keys away, for others that come in the same place. */
+    void clearKeys() {
+        if (keys.getChildCount() == 0) return;
+        keys.removeAllViews();
+        keys.setAlpha(0);
+        keys.animate().alpha(1).setDuration(SWAP_MS);
+    }
+
+    TextView key(ChatHeaderIcon.Icon icon, String label, int fill, View.OnClickListener act) {
+        LinearLayout column = new LinearLayout(getContext());
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView button = new TextView(getContext());
+        button.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName("android.widget.Button");
+            }
+        });
+        button.setOnClickListener(view -> {
+            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            act.onClick(view);
+        });
+        column.addView(button, new LinearLayout.LayoutParams(dp(68), dp(68)));
+        TextView words = text("", 13, INK);
+        words.setSingleLine();
+        words.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        words.setPadding(0, dp(8), 0, 0);
+        words.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        words.setOnClickListener(view -> { if (button.isEnabled()) button.performClick(); });
+        column.addView(words);
+        keys.addView(column, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        name(button, icon, label);
+        dress(button, fill, INK);
+        return button;
+    }
+
+    /** What a key is, which can change while it is there. */
+    void name(TextView button, ChatHeaderIcon.Icon icon, String label) {
+        if (button.getTag() == icon && label.contentEquals(button.getContentDescription())) return;
+        button.setContentDescription(label);
+        ((TextView) ((ViewGroup) button.getParent()).getChildAt(1)).setText(label);
+        button.setTag(icon);
+        if (button.getBackground() != null) dress(button, button.isActivated() ? INK : KEY, button.isActivated() ? inked() : INK);
+    }
+
+    /** A key that is on is white, as in the phone's own calls. */
+    void shown(TextView button, boolean on) {
+        if (button.isActivated() == on && button.isSelected() == on) return;
+        button.setActivated(on);
+        button.setSelected(on);
+        dress(button, on ? INK : KEY, on ? inked() : INK);
+    }
+
+    /** What is drawn on white has the paper's color. */
+    private int inked() { return paper.ground(); }
+
+    private void dress(TextView button, int fill, int ink) {
+        LayerDrawable face = new LayerDrawable(new Drawable[]{round(fill), ChatHeaderIcon.drawable((ChatHeaderIcon.Icon) button.getTag(), ink)});
+        face.setLayerInset(1, dp(6), dp(6), dp(6), dp(6));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40ffffff & (ink | 0xff000000)), face, null));
+    }
+
+    private TextView text(String words, int sp, int color) {
+        TextView view = new TextView(getContext());
+        view.setText(words);
+        view.setTextSize(sp);
+        view.setTextColor(color);
+        view.setGravity(Gravity.CENTER);
+        return view;
+    }
+
+    private static GradientDrawable round(int color) {
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(color);
+        return circle;
+    }
+
+    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+
+    @Override protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        paper.stop();
+    }
+}

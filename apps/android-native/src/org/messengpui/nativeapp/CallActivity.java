@@ -10,27 +10,16 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Outline;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.LayerDrawable;
-import android.graphics.drawable.RippleDrawable;
-import android.content.res.ColorStateList;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
-import android.view.Gravity;
-import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
@@ -48,7 +37,6 @@ public final class CallActivity extends Activity {
     private static final String ACTION_RING_OVER = "org.messengpui.nativeapp.RING_OVER";
     private static final int ASK_MICROPHONE = 1;
     private static final long FAREWELL_MS = 1_200;
-    private static final int GROUND = 0xff16181c, INK = 0xffffffff, QUIET = 0xffb8bcc4, KEY = 0xff34383f, RED = 0xffe53935, GREEN = 0xff2e9e4f;
 
     /** The call under way in this process, for {@link CallService}. */
     static CallActivity current;
@@ -58,8 +46,8 @@ public final class CallActivity extends Activity {
     private PowerManager.WakeLock nearEar;
     private CallBrowser browser;
     private FrameLayout root;
-    private TextView status, mute, speaker;
-    private LinearLayout keys;
+    private CallStage stage;
+    private TextView mute, speaker;
     private String token;
     private boolean incoming, ringing, muted, loud, closing, left;
     /** The other person's picture, or null. */
@@ -86,9 +74,12 @@ public final class CallActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(incoming); }
         else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | (!incoming ? 0 : WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON));
         setVolumeControlStream(android.media.AudioManager.STREAM_VOICE_CALL);
-        getWindow().setStatusBarColor(GROUND);
-        getWindow().setNavigationBarColor(GROUND);
-        getWindow().getDecorView().setSystemUiVisibility(0);
+        // The ground goes behind the phone's own bars.
+        getWindow().setStatusBarColor(0);
+        getWindow().setNavigationBarColor(0);
+        if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         draw();
         if (!incoming) { inCall(); return; }
         IntentFilter filter = new IntentFilter(ACTION_RING_OVER);
@@ -99,9 +90,10 @@ public final class CallActivity extends Activity {
         long rings = getIntent().getLongExtra(EXTRA_UNTIL, 0) - System.currentTimeMillis();
         if (rings <= 0) { finish(); return; }
         ringing = true;
-        status.setText("Audio call");
-        key(keys, ChatHeaderIcon.Icon.HANG_UP, "Decline", RED, view -> decline());
-        key(keys, ChatHeaderIcon.Icon.PHONE, "Answer", GREEN, view -> answer());
+        stage.say("Audio call");
+        stage.waiting(true);
+        stage.key(ChatHeaderIcon.Icon.HANG_UP, "Decline", CallStage.RED, view -> decline());
+        stage.key(ChatHeaderIcon.Icon.PHONE, "Answer", CallStage.GREEN, view -> answer());
         main.postDelayed(() -> { if (ringing) over("Call ended"); }, rings);
     }
 
@@ -151,14 +143,15 @@ public final class CallActivity extends Activity {
     }
 
     private void inCall() {
-        status.setText("Connecting…");
-        keys.removeAllViews();
-        speaker = key(keys, ChatHeaderIcon.Icon.SPEAKER, "Speaker", KEY, view -> loud(!loud));
-        mute = key(keys, ChatHeaderIcon.Icon.MIC_OFF, "Mute", KEY, view -> {
+        stage.say("Connecting…");
+        stage.waiting(true);
+        stage.clearKeys();
+        speaker = stage.key(ChatHeaderIcon.Icon.SPEAKER, "Speaker", CallStage.KEY, view -> loud(!loud));
+        mute = stage.key(ChatHeaderIcon.Icon.MIC_OFF, "Mute", CallStage.KEY, view -> {
             if (browser != null) browser.tap(muted ? CallPage.Tap.UNMUTE : CallPage.Tap.MUTE);
-            shown(mute, muted = !muted);
+            stage.shown(mute, muted = !muted);
         });
-        key(keys, ChatHeaderIcon.Icon.HANG_UP, "End call", RED, view -> hangUp());
+        stage.key(ChatHeaderIcon.Icon.HANG_UP, "End call", CallStage.RED, view -> hangUp());
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) begin();
         else requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, ASK_MICROPHONE);
     }
@@ -198,11 +191,12 @@ public final class CallActivity extends Activity {
         if (now.phase == CallPage.Phase.ENDED) { over(now.reason == null ? "Call ended" : now.reason); return; }
         if (now.phase == CallPage.Phase.TALKING && talkingSince == 0) {
             talkingSince = SystemClock.elapsedRealtime();
+            stage.waiting(false);
             CallService.talking(this, name(), System.currentTimeMillis());
         }
         // The page has the last word on what is heard, whatever was tapped.
-        if (now.phase != CallPage.Phase.OPENING) shown(mute, muted = now.muted);
-        status.setText(now.phase == CallPage.Phase.TALKING ? CallPage.length(SystemClock.elapsedRealtime() - talkingSince)
+        if (now.phase != CallPage.Phase.OPENING) stage.shown(mute, muted = now.muted);
+        stage.say(now.phase == CallPage.Phase.TALKING ? CallPage.length(SystemClock.elapsedRealtime() - talkingSince)
                 : now.phase == CallPage.Phase.OPENING || incoming ? "Connecting…" : "Calling…");
     }
 
@@ -217,16 +211,14 @@ public final class CallActivity extends Activity {
         closing = true;
         ringing = false;
         if (browser != null) browser.stop();
-        status.setText(why);
-        status.announceForAccessibility(why);
-        for (int i = 0; i < keys.getChildCount(); i++) ((ViewGroup) keys.getChildAt(i)).getChildAt(0).setEnabled(false);
+        stage.farewell(why);
         if (nearEar != null && nearEar.isHeld()) nearEar.release();
         main.postDelayed(this::finish, why.equals("Call ended") ? FAREWELL_MS : 2 * FAREWELL_MS);
     }
 
     private void loud(boolean on) {
         loud = on;
-        shown(speaker, on);
+        stage.shown(speaker, on);
         if (audio != null) audio.speaker(on);
         if (nearEar == null) return;
         if (on) nearEar.release(); else if (!closing) nearEar.acquire();
@@ -269,106 +261,13 @@ public final class CallActivity extends Activity {
 
     private void draw() {
         root = new FrameLayout(this);
-        root.setBackgroundColor(GROUND);
-        LinearLayout screen = new LinearLayout(this);
-        screen.setOrientation(LinearLayout.VERTICAL);
-        screen.setGravity(Gravity.CENTER_HORIZONTAL);
-        screen.setBackgroundColor(GROUND);
-        screen.setClickable(true); // Nothing reaches the page below.
-        screen.setPadding(dp(24), 0, dp(24), dp(40));
-        root.addView(screen, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        screen.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 2));
-        ImageView face = new ImageView(this);
-        face.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        face.setOutlineProvider(new ViewOutlineProvider() {
-            @Override public void getOutline(View view, Outline outline) { outline.setOval(0, 0, view.getWidth(), view.getHeight()); }
-        });
-        face.setClipToOutline(true);
         AvatarDisk.Entry saved = incoming && !named() ? null : new AvatarDisk(getCacheDir(), String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)))
                 .last(String.valueOf(getIntent().getStringExtra(EXTRA_THREAD)));
         picture = saved == null ? null : BitmapFactory.decodeByteArray(saved.jpeg, 0, saved.jpeg.length);
-        if (picture != null) face.setImageBitmap(picture);
-        else { face.setBackground(round(KEY)); face.setImageDrawable(ChatHeaderIcon.drawable(ChatHeaderIcon.Icon.PERSON, INK)); }
-        screen.addView(face, new LinearLayout.LayoutParams(dp(128), dp(128)));
-        TextView title = text(name(), 28, INK);
-        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        title.setMaxLines(2);
-        title.setPadding(0, dp(24), 0, dp(6));
-        screen.addView(title);
-        status = text("Connecting…", 16, QUIET);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
-        screen.addView(status);
-        screen.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 3));
-        keys = new LinearLayout(this);
-        keys.setGravity(Gravity.CENTER);
-        screen.addView(keys);
-        root.setOnApplyWindowInsetsListener((view, insets) -> {
-            screen.setPadding(dp(24), insets.getSystemWindowInsetTop(), dp(24), dp(40) + insets.getSystemWindowInsetBottom());
-            return insets;
-        });
+        stage = new CallStage(this, name(), picture);
+        root.addView(stage, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
     }
-
-    private TextView text(String words, int sp, int color) {
-        TextView view = new TextView(this);
-        view.setText(words);
-        view.setTextSize(sp);
-        view.setTextColor(color);
-        view.setGravity(Gravity.CENTER);
-        return view;
-    }
-
-    private TextView key(LinearLayout keys, ChatHeaderIcon.Icon icon, String label, int fill, View.OnClickListener act) {
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView button = new TextView(this);
-        button.setContentDescription(label);
-        button.setTag(icon);
-        button.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                info.setClassName("android.widget.Button");
-            }
-        });
-        dress(button, fill, INK);
-        button.setOnClickListener(view -> {
-            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            act.onClick(view);
-        });
-        column.addView(button, new LinearLayout.LayoutParams(dp(68), dp(68)));
-        TextView words = text(label, 13, QUIET);
-        words.setPadding(0, dp(8), 0, 0);
-        words.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        words.setOnClickListener(view -> { if (button.isEnabled()) button.performClick(); });
-        column.addView(words);
-        keys.addView(column, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        return button;
-    }
-
-    private void dress(TextView button, int fill, int ink) {
-        LayerDrawable face = new LayerDrawable(new android.graphics.drawable.Drawable[]{round(fill),
-                ChatHeaderIcon.drawable((ChatHeaderIcon.Icon) button.getTag(), ink)});
-        face.setLayerInset(1, dp(6), dp(6), dp(6), dp(6));
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40ffffff & (ink | 0xff000000)), face, null));
-    }
-
-    /** A key that is on is white, as in the phone's own calls. */
-    private void shown(TextView button, boolean on) {
-        if (button.isActivated() == on && button.isSelected() == on) return;
-        button.setActivated(on);
-        button.setSelected(on);
-        dress(button, on ? INK : KEY, on ? GROUND : INK);
-    }
-
-    private static GradientDrawable round(int color) {
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(color);
-        return circle;
-    }
-
-    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 
     /** A call from the other person of an encrypted chat. {@code name} is null where it may not be shown. */
     static Intent incoming(Context context, String account, String thread, String peer, String name, String token, long until) {
