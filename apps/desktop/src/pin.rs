@@ -52,7 +52,7 @@ impl PinBox {
         match keys.key.as_str() {
             "backspace" => { self.digits.pop(); }
             "enter" => cx.emit(Entered),
-            "v" if keys.modifiers.secondary(cx) => if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) { put(&mut self.digits, &Zeroizing::new(text)); },
+            "v" if keys.modifiers.secondary(cx) => if let Some(text) = crate::clip::take(cx).and_then(|item| item.text()) { put(&mut self.digits, &Zeroizing::new(text)); },
             _ if keys.modifiers.secondary(cx) || keys.modifiers.alt => return,
             key => match keys.key_char.as_deref().unwrap_or(key) { typed if typed.len() == 1 && typed.as_bytes()[0].is_ascii_digit() => put(&mut self.digits, typed), _ => return },
         }

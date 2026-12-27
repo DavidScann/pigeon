@@ -107,10 +107,12 @@ fn picture(room: &Room, message: &Message, token: i64, name: &str, square: Optio
     let (wide, tall) = match message.kind { Kind::Sticker => (160., 160.), Kind::Gif => (280., 280.), _ => (340., 400.) };
     let size = square.map(|side| (side, side)).or(still.as_ref().map(|still| fit(still, wide, tall))).unwrap_or(match message.kind { Kind::Sticker => (120., 120.), _ => (240., 180.) });
     let sticker = message.kind == Kind::Sticker;
-    let (clicked, id) = (message.clone(), format!("picture-{}-{token}", message.id));
+    let (clicked, held, id) = (message.clone(), message.clone(), format!("picture-{}-{token}", message.id));
     let corner = px(if square.is_some() { 6. } else { ROUND });
     div().id(gpui::ElementId::Name(id.into())).relative().w(px(size.0)).h(px(size.1)).rounded(corner).overflow_hidden().aria_label(message.kind.words())
         .when(!sticker, |this| this.cursor_pointer().reach_picture(message.kind.words(), colors.accent).on_click(cx.listener(move |room, _, window, cx| room.open(&clicked, token, window, cx))))
+        // Of several in one row, the one under the pointer.
+        .on_mouse_down(MouseButton::Right, cx.listener(move |room, event: &MouseDownEvent, window, cx| { cx.stop_propagation(); room.message_menu(&held, Some(token), event.position, window, cx); }))
         .map(|this| match still {
             Some(still) => this.child(img(still.file).size_full().rounded(corner).object_fit(if sticker { ObjectFit::Contain } else { ObjectFit::Cover })),
             None => this.bg(colors.field).flex().items_center().justify_center().text_color(colors.quiet).text_size(px(13.))
@@ -282,7 +284,7 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
                 over::popup(view, event.position() - gpui::point(px(0.), px(18.)), Anchor::BottomCenter, window, cx);
             }))),
             can.then(|| round(id("reply"), "reply", 28., ink, None, "Reply").on_click(cx.listener(move |room, _, window, cx| room.reply(&two, window, cx)))),
-            Some(round(id("more"), "ellipsis", 28., ink, None, "More").on_click(cx.listener(move |room, event: &ClickEvent, window, cx| room.message_menu(&three, event.position(), window, cx)))),
+            Some(round(id("more"), "ellipsis", 28., ink, None, "More").on_click(cx.listener(move |room, event: &ClickEvent, window, cx| room.message_menu(&three, None, event.position(), window, cx)))),
         ];
         let keys: Vec<_> = keys.into_iter().flatten().map(|key| key.shown_over(group.clone())).collect();
         div().flex_none().flex().items_center()
@@ -291,7 +293,7 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
     });
     let held = message.clone();
     let body = div().relative().min_w_0().max_w(px(wide)).when(marked, |this| this.opacity(0.6)).child(body).children(pill)
-        .on_mouse_down(MouseButton::Right, cx.listener(move |room, event: &MouseDownEvent, window, cx| if !held.unsent { room.message_menu(&held, event.position, window, cx) }));
+        .on_mouse_down(MouseButton::Right, cx.listener(move |room, event: &MouseDownEvent, window, cx| if !held.unsent { room.message_menu(&held, None, event.position, window, cx) }));
     let at = div().id(gpui::ElementId::Name(format!("at-{}", message.id).into())).flex().items_center().gap(px(4.)).tooltip(crate::parts::tip(when::full(message.at)))
         .map(|this| if own { this.children(acts).child(body) } else { this.child(body).children(acts) });
     stack.push(at.into_any_element());
@@ -312,7 +314,7 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
         .into_any_element()
 }
 
-fn first_token(room: &Room, message: &Message, cx: &gpui::App) -> i64 { room.core.read(cx).media.of(&message.id).and_then(|shown| shown.parts.first()).map_or(0, |part| part.0) }
+pub fn first_token(room: &Room, message: &Message, cx: &gpui::App) -> i64 { room.core.read(cx).media.of(&message.id).and_then(|shown| shown.parts.first()).map_or(0, |part| part.0) }
 
 /// Who reacted with what.
 fn reacted_by(room: &mut Room, message: &Message, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Room>) {

@@ -212,7 +212,7 @@ impl TextBox {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = cx.read_from_clipboard() else { return };
+        let Some(item) = crate::clip::take(cx) else { return };
         // A picture copied from a page comes with its address as text; the picture is what was meant.
         let other = item.entries().iter().any(|entry| !matches!(entry, ClipboardEntry::String(_)));
         if other && self.rows > 1 { cx.emit(Typed::Pasted(item)); }

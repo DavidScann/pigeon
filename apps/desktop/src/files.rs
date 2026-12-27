@@ -121,6 +121,13 @@ pub fn still(file: &Path) -> Option<Still> {
     Some(Still { file: small, width: picture.width(), height: picture.height() })
 }
 
+/// The picture as a PNG, which every app can paste.
+pub fn png(file: &Path) -> Option<Vec<u8>> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    decode(file)?.0.write_to(&mut bytes, ImageFormat::Png).ok()?;
+    Some(bytes.into_inner())
+}
+
 /// Whether a WebP has more than one picture: its extended header says so.
 fn moves(file: &Path) -> bool {
     use std::io::Read;
@@ -234,5 +241,17 @@ mod tests {
         assert_eq!(still(&small).unwrap(), Still { file: small, width: 30, height: 20 });
         std::fs::write(&file, b"no picture").unwrap();
         assert_eq!((still(&file), outgoing(&file, &folder.0).unwrap()["mime"].as_str()), (None, Some("application/octet-stream")));
+    }
+
+    #[test]
+    fn a_photo_is_copied_whole_as_a_png() {
+        let folder = Folder::new("copied");
+        let file = folder.0.join("wide.jpg");
+        DynamicImage::new_rgb8(3000, 1500).save(&file).unwrap();
+        let bytes = png(&file).unwrap();
+        assert_eq!(known(&bytes), Some(("png", "image/png")));
+        let read = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((read.width(), read.height()), (3000, 1500));
+        assert_eq!(png(&folder.0.join("gone.jpg")), None);
     }
 }

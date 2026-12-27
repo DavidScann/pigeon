@@ -5252,10 +5252,12 @@ dependencies = [
  "image",
  "messenger-android",
  "rand 0.8.8",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tao",
  "unicode-segmentation",
+ "wayland-client",
  "wry",
  "zeroize",
 ]

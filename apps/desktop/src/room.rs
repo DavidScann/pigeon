@@ -516,7 +516,8 @@ impl Room {
 
     // What can be done with a message
 
-    pub fn message_menu(&mut self, message: &Message, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `token` tells which picture was clicked, where it was one.
+    pub fn message_menu(&mut self, message: &Message, token: Option<i64>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let mut items = Vec::new();
         let (sendable, info) = (self.can_send(), self.info.clone().unwrap_or_default());
         let text = !message.body.is_empty();
@@ -526,12 +527,16 @@ impl Room {
             move |window: &mut Window, cx: &mut App| room.update(cx, |room, cx| act(room, &message, window, cx))
         };
         if sendable { items.push(item("reply", "Reply", does(|room, message, window, cx| room.reply(message, window, cx)))); }
-        if text { items.push(item("copy", "Copy", does(|_, message, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(message.body.clone()))))); }
+        let part = token.unwrap_or_else(|| crate::row::first_token(self, message, cx));
+        if matches!(message.kind, Kind::Image | Kind::Gif) && (token.is_some() || !text) {
+            let (core, message) = (self.core.clone(), message.clone());
+            items.push(item("copy", "Copy", move |window, cx| copy(&core, &message, part, window, cx)));
+        } else if text { items.push(item("copy", "Copy", does(|_, message, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(message.body.clone()))))); }
         if text || message.kind.filed() { items.push(item("external-link", "Forward", does(|room, message, window, cx| {
             crate::people::People::open(&room.core, crate::people::Aim::Forward(Box::new(message.clone())), "", window, cx);
         }))); }
         if message.own && sendable && message.kind == Kind::Text && text { items.push(item("pencil", "Edit", does(|room, message, window, cx| room.edit(message, window, cx)))); }
-        if message.kind.filed() { items.push(item("download", "Save", does(|room, message, _, cx| room.save(message, 0, cx)))); }
+        if message.kind.filed() { let (core, message) = (self.core.clone(), message.clone()); items.push(item("download", "Save", move |_, cx| save(&core, &message, part, cx))); }
         if let Some(url) = message.card.as_ref().map(|card| card.url.clone()).filter(|url| !url.is_empty()) {
             items.push(item("link", "Copy link", move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()))));
         }
@@ -796,6 +801,19 @@ pub fn save(core: &Entity<Core>, message: &Message, token: i64, cx: &mut App) {
             let Ok(Ok(Some(to))) = asked.await else { return };
             let copied = cx.background_executor().spawn(async move { std::fs::copy(file, to).is_ok() }).await;
             let _ = this.update(cx, |core, cx| core.say(if copied { "Saved" } else { "Couldn’t save this file." }, cx));
+        }).detach();
+    }));
+}
+
+/// The picture itself, for another app or chat.
+pub fn copy(core: &Entity<Core>, message: &Message, token: i64, window: &Window, cx: &mut App) {
+    let window = window.window_handle();
+    core.update(cx, |core, cx| core.with_file(message, token, cx, move |_, file, cx| {
+        let read = cx.background_executor().spawn(async move { files::png(&file) });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let done = read.is_some_and(|png| window.update(cx, |_, window, cx| crate::clip::put(png, window, cx)).unwrap_or(false));
+            let _ = this.update(cx, |core, cx| core.say(if done { "Copied" } else { "Couldn’t copy this photo." }, cx));
         }).detach();
     }));
 }
