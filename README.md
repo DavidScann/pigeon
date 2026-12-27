@@ -92,7 +92,6 @@ test needs an account. Some need the `org.json` library; point `JSON_JAR` at its
 | `crates/messenger-protocol` | Facebook's web session and the connection for ordinary chats |
 | `crates/messenger-e2ee`, `messenger-signal`, `messenger-history` | Encrypted chats and their history |
 | `crates/messenger-android`, `messenger-ios` | What joins the core to each app |
-| `crates/messenger-app` | What an app shows, worked out once for all that are written in Rust |
 | `docs` | How the [connection](docs/web-session-connector.md) and the [encryption](docs/e2ee-client.md) work |
 
 ## Contributing
