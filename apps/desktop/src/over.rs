@@ -11,7 +11,7 @@ use std::{rc::Rc, sync::atomic::{AtomicUsize, Ordering}, time::Instant};
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Clone)]
-pub struct Popup { at: Point<Pixels>, anchor: Anchor, view: AnyView, turn: usize }
+pub struct Popup { at: Point<Pixels>, anchor: Anchor, view: AnyView, turn: usize, back: Option<FocusHandle> }
 
 pub struct Question {
     pub title: String,
@@ -66,7 +66,12 @@ fn front(cx: &App) -> Entity<Over> {
 
 pub fn popup(view: impl Into<AnyView>, at: Point<Pixels>, anchor: Anchor, window: &mut Window, cx: &mut App) {
     let view = view.into();
-    front(cx).update(cx, |over, cx| { over.open.popup = Some(Popup { at, anchor, view, turn: depth() }); over.take_keys(window, cx); });
+    front(cx).update(cx, |over, cx| {
+        // In a page, what had the keys gets them back.
+        let back = window.focused(cx).filter(|_| over.open.popup.is_none() && over.top().is_some());
+        over.open.popup = Some(Popup { at, anchor, view, turn: depth(), back });
+        over.take_keys(window, cx);
+    });
 }
 
 pub fn page(view: impl Into<AnyView>, window: &mut Window, cx: &mut App) {
@@ -92,10 +97,11 @@ pub fn close(window: &mut Window, cx: &mut App) -> bool {
         gone.popup = over.open.popup.take();
         if gone.popup.is_none() { gone.question = over.open.question.take(); }
         if gone.popup.is_none() && gone.question.is_none() { gone.page = over.open.page.take(); }
+        let back = gone.popup.as_ref().and_then(|popup| popup.back.clone());
         let closed = gone.popup.is_some() || gone.question.is_some() || gone.page.is_some();
         if closed && !cx.reduce_motion() { over.gone = Some((gone, Instant::now())); }
         cx.notify();
-        (closed, over.top().or_else(|| over.before.take()))
+        (closed, back.or_else(|| over.top()).or_else(|| over.before.take()))
     });
     if closed && let Some(back) = back { window.focus(&back, cx); }
     closed
@@ -159,7 +165,7 @@ impl Render for Over {
                         .comes("question-in", CALM, 0., 14.))
                     .with_animation("question-shade", eased(QUICK), |this, part| this.opacity(part))))
             })
-            .when_some(self.open.popup.clone().map(|popup| (popup, false)).or(gone.popup.map(|popup| (popup, true))), |this, (Popup { at, anchor, view, turn: count }, fades)| {
+            .when_some(self.open.popup.clone().map(|popup| (popup, false)).or(gone.popup.map(|popup| (popup, true))), |this, (Popup { at, anchor, view, turn: count, .. }, fades)| {
                 this.when(!fades, |this| this.child(div().absolute().top_0().left_0().size_full().occlude()
                     .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| { close(window, cx); })
                     .on_mouse_down(gpui::MouseButton::Right, |_, window, cx| { close(window, cx); })
