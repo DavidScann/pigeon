@@ -6,7 +6,7 @@
 
 use crate::files;
 use gpui::{App, Asset, EntityId, Global, ImageCacheError, ImageSource, Img, ImgResourceLoader, Pixels, RenderImage, Resource, Window, img};
-use std::{collections::HashMap, future::Future, path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
+use std::{collections::HashMap, future::Future, panic::{AssertUnwindSafe, catch_unwind}, path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
 
 /// From this many pixels on, pictures come in steps, so that not every size of the window makes a new one.
 const LARGE: u32 = 128;
@@ -22,6 +22,8 @@ pub enum Made {
     Moves(Arc<Reel>),
     /// It cannot be read here. GPUI may.
     Not,
+    /// What reads it gave up. GPUI would fall over it too.
+    Broken,
 }
 
 /// The pictures of one that moves, and when each of them is over.
@@ -107,7 +109,7 @@ impl Shrunk {
                 cx.default_global::<Moving>().seen.remove(self);
                 for (picture, _) in &reel.pictures { cx.drop_image(picture.clone(), None); }
             }
-            Some(Made::Not) | None => {}
+            Some(Made::Not | Made::Broken) | None => {}
         }
         cx.remove_asset::<Self>(self);
     }
@@ -118,7 +120,8 @@ impl Asset for Shrunk {
     type Output = Made;
 
     fn load(source: Self, _: &mut App) -> impl Future<Output = Made> + Send + 'static {
-        async move {
+        // Anyone can send a picture, and none may end the app.
+        async move { catch_unwind(AssertUnwindSafe(|| {
             // GPUI draws blue first.
             let drawn = |mut picture: image::RgbaImage| {
                 for pixel in picture.pixels_mut() { pixel.0.swap(0, 2); }
@@ -131,7 +134,7 @@ impl Asset for Shrunk {
             let mut over = Duration::ZERO;
             let pictures = reel.into_iter().map(|(picture, time)| { over += time; (drawn(picture), over) }).collect();
             Made::Moves(Arc::new(Reel { pictures, room, began: Instant::now() }))
-        }
+        })).unwrap_or(Made::Broken) }
     }
 }
 
@@ -153,6 +156,7 @@ fn made(file: PathBuf, size: (Pixels, Pixels), fills: bool, kept: impl Fn(Shrunk
         match made {
             Made::Still(made) => { cx.default_global::<Last>().0.insert(key, made.clone()); Some(Ok(made)) }
             Made::Moves(reel) => Some(Ok(now(&shrunk, &reel, window, cx))),
+            Made::Broken => Some(Err(ImageCacheError::Asset("broken picture".into()))),
             Made::Not => window.use_asset::<ImgResourceLoader>(&Resource::Path(file.clone().into()), cx),
         }
     };

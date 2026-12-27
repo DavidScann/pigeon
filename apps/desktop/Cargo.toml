@@ -47,6 +47,10 @@ wayland-client = { version = "0.31", features = ["system"] }
 [profile.dev]
 debug = 0
 
+# One of its checks is stricter than its sums need, and fails for good pictures that move.
+[profile.dev.package.image-webp]
+debug-assertions = false
+
 [profile.release]
 lto = "thin"
 strip = true
