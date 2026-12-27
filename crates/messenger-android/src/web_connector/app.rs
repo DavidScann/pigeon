@@ -28,7 +28,8 @@ pub(crate) struct Place<'a> {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) struct Mention { person: String, at: i32, length: i32 }
 
-/// The pictures one is sent together with, and its place among them. Only encrypted chats have such a thing.
+/// The pictures one is sent together with, and its place among them. In an encrypted chat each is a message of its own.
+/// In an ordinary one they become one message: each is `held` once it is uploaded, until [`Ask::SettleSet`].
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) struct Together { id: String, size: u32, index: u32 }
@@ -85,6 +86,9 @@ pub(crate) enum Ask {
     ListedSticker { sticker: i64, reply: Option<String> },
     UploadProgress { request: u64 },
     CancelUpload { request: u64 },
+    /// In an ordinary chat: no upload of this set is under way any more. What is held of it goes as one message, or
+    /// fails so that all of it can be tried again.
+    SettleSet { set: String, send: bool },
     SavedAs { requests: Vec<u64> },
     Composing { active: bool },
     // This account's side of a chat
@@ -470,9 +474,9 @@ impl Place<'_> {
         let bytes = if small { Zeroizing::new(std::fs::read(&path).map_err(|_| "file")?) } else { Zeroizing::default() };
         if self.kind() == SEND_PLAIN {
             // Never sent as an ordinary attachment in its place.
-            if once || gif || sticker && mime != "image/webp" { return Err("file"); }
+            if once || gif || sticker && mime != "image/webp" || set.is_some() && !pictured { return Err("file"); }
             let large = (!small).then(|| plain::Large { source: Box::new(source), length, progress: Arc::default() });
-            return requested(shared.queue_plain_file(self.thread, plain::File { name, mime, caption, voice_note: voice, bytes, large }, reply));
+            return requested(shared.queue_plain_part(self.thread, plain::File { name, mime, caption, voice_note: voice, bytes, large }, reply, set));
         }
         if self.kind() != SEND_ENCRYPTED { return Err("read_only"); }
         let kind = kind_for(&mime, sticker, gif, voice).ok_or("file")?;
@@ -629,6 +633,7 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
             Ok(json!({ "done": progress.map(|p| p.0), "total": progress.map(|p| p.1) }))
         }
         Ask::CancelUpload { request } => Ok(json!({ "cancelled": place.shared()?.cancel_upload(request) })),
+        Ask::SettleSet { set, send } => { place.shared()?.settle_set(set, send); Ok(json!({})) }
         Ask::SavedAs { requests } => {
             let shared = place.shared()?;
             let saved: serde_json::Map<String, Value> = requests.into_iter()
