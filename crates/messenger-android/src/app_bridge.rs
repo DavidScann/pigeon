@@ -261,6 +261,7 @@ mod tests {
         let row = |id: &str| page["rows"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap().clone();
         assert_eq!((&row("g4")["poll"]["question"], &row("g4")["poll"]["options"][0]["mine"]), (&json!("Which trail?"), &json!(true)));
         assert_eq!((&row("g2")["card"]["host"], &row("g1")["pinned"], &row("e1")["event"]), (&json!("example.com"), &json!(true), &json!(true)));
+        assert_eq!(chat("101", json!({"from":{"message":"m6","limit":1}}))["rows"][0]["set"], json!({"id":"PAIR","index":1}));
         assert!(row("g6")["seen_by"].is_string() && row("g5")["reactions"].is_string());
 
         assert_eq!(chat("102", json!({"reaction_people":{"message":"g5"}}))["people"].as_array().unwrap().len(), 3);
@@ -280,7 +281,7 @@ mod tests {
 
         // Whatever sends or changes something for others needs a session, and says so.
         for what in [json!({"text":{"text":"x"}}), json!({"react":{"message":"m1","emoji":"👍"}}), json!({"leave":{}}), json!({"restore_pin":{"pin":"000000"}}),
-            json!({"file":{"file":{"path":"/x","name":"x","mime":"image/jpeg"}}}), json!({"picture":{"key":"c:7","to":"/x"}}), json!({"now":{}}),
+            json!({"file":{"file":{"path":"/x","name":"x","mime":"image/jpeg","set":{"id":"A","size":2,"index":0}}}}), json!({"picture":{"key":"c:7","to":"/x"}}), json!({"now":{}}),
             json!({"story_tray":{}}), json!({"story_song":{"story":"1","to":"/x"}}), json!({"new_note":{"text":"x","audience":"FRIENDS"}}), json!({"story_reply":{"story":"1","text":"x"}}), json!({"one_theme":{"theme":7}})] {
             assert_eq!(chat("101", what.clone()), json!({"ok":false,"error":"no_session"}), "{what}");
         }

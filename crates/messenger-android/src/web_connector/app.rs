@@ -28,6 +28,11 @@ pub(crate) struct Place<'a> {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) struct Mention { person: String, at: i32, length: i32 }
 
+/// The pictures one is sent together with, and its place among them. Only encrypted chats have such a thing.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) struct Together { id: String, size: u32, index: u32 }
+
 /// A file the app prepared. `shape` is a voice message's: its seconds, then its bars from 0 to 100.
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -43,6 +48,7 @@ pub(crate) struct Outgoing {
     #[serde(default)] sticker: bool,
     #[serde(default)] once: bool,
     reply: Option<String>,
+    set: Option<Together>,
 }
 
 /// `{"react":{"message":"…","emoji":"…"}}`. One without fields still has its braces.
@@ -275,6 +281,7 @@ pub(crate) fn message_page(inbox: &Path, account: &str, request: PageRequest<'_>
         }
         let reactions = d.reaction_summary();
         if !reactions.is_empty() { put("reactions", json!(reactions)); }
+        if let Some((id, index)) = &d.set { put("set", json!({ "id": id, "index": index })); }
         if let Some(emoji) = &d.my_reaction { put("mine", json!(emoji)); }
         if let Some(r) = &d.reply {
             put("reply", json!({ "id": r.message_id, "name": r.sender_name, "sender": r.sender_id, "excerpt": r.excerpt }));
@@ -446,13 +453,17 @@ impl Place<'_> {
         use messenger_protocol::e2ee_message::MediaKind;
         use std::os::unix::fs::FileExt;
         let shared = self.shared()?;
-        let Outgoing { path, name, mime, caption, width, height, thumbnail, shape, voice, gif, sticker, once, reply } = file;
+        let Outgoing { path, name, mime, caption, width, height, thumbnail, shape, voice, gif, sticker, once, reply, set } = file;
         let pictured = matches!(mime.as_str(), "image/jpeg" | "image/webp" | "image/png" | "image/gif" | "video/mp4");
         if !shared.sending_allowed() || name.is_empty() || name.len() > 512 || name.chars().any(char::is_control)
             || mime.len() > 128 || !mime.is_ascii() || width > 32_768 || height > 32_768 || shape.len() > 257
             || !caption.is_empty() && (caption.len() > MAX_TEXT_BYTES || caption.trim().is_empty() || sticker || voice || !pictured) {
             return Err("file");
         }
+        let set = match set {
+            Some(set) => Some(messenger_protocol::e2ee_message::PhotoSet::new(&set.id, set.size, set.index).ok_or("file")?),
+            None => None,
+        };
         let source = std::fs::File::open(&path).map_err(|_| "file")?;
         let length = source.metadata().map_err(|_| "file")?.len();
         let small = length <= MAX_BYTES as u64;
@@ -478,7 +489,7 @@ impl Place<'_> {
             (_, Some(path)) => std::fs::read(path).ok().filter(|small| small.len() <= 32_768).unwrap_or_default(),
             _ => Vec::new(),
         };
-        let meta = Upload { kind, name, mime, width, height, thumbnail: Zeroizing::new(thumbnail), bytes, seconds, gif, voice_note: voice, view_once: once, set: None };
+        let meta = Upload { kind, name, mime, width, height, thumbnail: Zeroizing::new(thumbnail), bytes, seconds, gif, voice_note: voice, view_once: once, set };
         if small {
             return requested(match reply {
                 Some(target) => shared.enqueue_reply(self.thread, &caption, meta, target),

@@ -3,7 +3,7 @@
 use crate::web_connector;
 use messenger_core::sqlite::inbox::{
     AdminUpdate, ContactName, GroupRead, InboxChange, InboxMessage, InboxStore, MessageCard, MessageKind, ParticipantChange, PinUpdate,
-    PollChange, PollUpdate, Receipt, ReplyLink, ThreadFolder, ThreadMeta,
+    PollChange, PollUpdate, Receipt, ReplyLink, SetPlace, ThreadFolder, ThreadMeta,
 };
 use messenger_core::sqlite::StorageError;
 use std::path::Path;
@@ -86,6 +86,7 @@ fn rest(store: &mut InboxStore, me: &str, now: u64, changes: &[InboxChange]) -> 
     store.apply_participants(me, &members)?;
     store.apply_admins(me, &[me, "8"].map(|person| AdminUpdate::Set { thread_id: "102".into(), contact_id: person.into(), admin: true }))?;
     store.set_thread_folders(me, &[("107".into(), ThreadFolder::Requests), ("108".into(), ThreadFolder::Archived)])?;
+    store.mark_sets(me, &[("m5", 0), ("m6", 1)].map(|(id, index)| SetPlace { thread_id: "101".into(), message_id: id.into(), set_id: "PAIR".into(), index }))?;
     store.link_replies(me, &[("101", "m8", "m3"), ("102", "g6", "g5")]
         .map(|(chat, id, target)| ReplyLink { thread_id: chat.into(), message_id: id.into(), target_id: target.into() }))?;
     let event = |id: &str, who: &str, body: &str, ago: u64| InboxMessage { id: id.into(), thread_id: "102".into(), sender_id: who.into(),
