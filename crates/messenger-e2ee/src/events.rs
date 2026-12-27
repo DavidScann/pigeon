@@ -159,6 +159,9 @@ pub enum ClientEvent {
     /// store it. `answered` is true when the call ended because someone answered or rejected it,
     /// so it was not missed (an implementation choice from the stanza's tag and `reason`).
     Call { token: u64, offer: bool, video: bool, timestamp: u64, caller: u64, answered: bool },
+    /// A call in an encrypted chat started or ended, by either side. Its acknowledgement does not
+    /// wait for the owner.
+    CallNotice(Box<crate::call_notice::CallNotice>),
     ChatActivity(crate::activity::ChatActivity),
     /// A group notice that states a change a chat shows a line for. Its acknowledgement
     /// does not wait for the owner.

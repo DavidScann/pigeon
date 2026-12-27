@@ -25,6 +25,7 @@
 //! taken from whatsmeow and stays MPL-2.0.
 
 pub mod activity;
+pub mod call_notice;
 pub mod cert;
 pub mod client;
 pub mod connection;

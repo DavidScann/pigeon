@@ -706,6 +706,9 @@ impl<T: Transport> Client<T> {
                 if let Some(event) = receive::call_signal(&node, self.device.account_id()) {
                     self.emit(event);
                 }
+                if let Some(notice) = crate::call_notice::decode(&node, self.device.account_id()) {
+                    self.emit(ClientEvent::CallNotice(Box::new(notice)));
+                }
                 if node.tag == "notification" && !self.forget_recipients(&node) {
                     return;
                 }
