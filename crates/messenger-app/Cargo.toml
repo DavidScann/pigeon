@@ -6,8 +6,13 @@ license.workspace = true
 rust-version.workspace = true
 description = "What every app of Pigeon shows, before it is drawn"
 
+[features]
+default = ["times"]
+# Times in words, and the rows of a chat with them. The Android app has its system write them, in the phone's own way.
+times = ["dep:chrono"]
+
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 unicode-segmentation = "1.12"

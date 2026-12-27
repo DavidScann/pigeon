@@ -3,9 +3,12 @@
 //! of the network itself. An app draws what is here and adds only what its own system has.
 
 pub mod data;
+#[cfg(feature = "times")]
 pub mod lines;
 pub mod look;
+pub mod photos;
 pub mod read;
 pub mod recent;
 pub mod stories;
+#[cfg(feature = "times")]
 pub mod when;
