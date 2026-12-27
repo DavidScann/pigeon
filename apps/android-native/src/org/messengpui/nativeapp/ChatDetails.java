@@ -343,7 +343,7 @@ final class ChatDetails {
 
     /** Pin or Unpin, for a chat of the main list alone: not an archived, held, restricted or unreadable one. */
     private static Item pin(ChatManageFlow.Chat chat, Boolean pinned) {
-        if (chat == null || pinned == null || chat.held() || chat.restricted || "3".equals(chat.folder)) return null;
+        if (chat == null || pinned == null || chat.held() || chat.restricted || chat.folder == 3) return null;
         return Item.of(Id.PIN, pinned ? UNPIN : PIN, pinned ? Action.UNPIN_CHAT : Action.PIN_CHAT);
     }
 

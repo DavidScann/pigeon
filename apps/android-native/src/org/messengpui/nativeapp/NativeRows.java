@@ -32,4 +32,15 @@ final class NativeRows {
      */
     static native int[] storiesNative(String[] ids, String[] threads, int[] flags, int[] minutes, long[] notes,
             String[] chats, int[] since, long now);
+
+    /** Flags of {@link #offersNative}. */
+    static final int ENCRYPTED = 1, MEMBER = 2, LISTED = 4, ADMIN = 8, PEER = 16, BLOCKED = 32, RESTRICTED = 64, APPROVAL = 128, INVITE = 256;
+
+    /**
+     * What a chat offers, as places in {@link ChatManageFlow.Option}.
+     *
+     * @param sealed  the numbers of the settings an encrypted chat has
+     * @param instead what stands in place of the composer, which is nothing for most
+     */
+    static native int[] offersNative(int kind, int folder, int flags, int[] sealed, boolean instead);
 }

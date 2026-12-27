@@ -133,7 +133,7 @@ final class ChatManageFlow {
         final boolean admin;
         final int kind;
         /** The folder the chat is in: inbox 0, requests 1, spam 2, archived 3, hidden 4. */
-        final String folder;
+        final int folder;
         /** The other person of a one-to-one chat, or empty. */
         final String peer;
         final String name;
@@ -149,7 +149,7 @@ final class ChatManageFlow {
          * The numbers of the settings an encrypted chat offers, as the native side says: its one list
          * ({@code SEALED_SETTINGS} in {@code web_connector/manage.rs}) decides.
          */
-        private final String sealed;
+        private final int[] sealed;
         /** The account restricted the other person of this one-to-one, and has not also blocked them. */
         final boolean restricted;
 
@@ -159,17 +159,25 @@ final class ChatManageFlow {
             this.member = "1".equals(v[2]);
             this.listed = "1".equals(v[3]);
             this.name = v[4];
-            this.folder = v[6];
+            this.folder = Integer.parseInt(v[6]);
             this.peer = v[7];
             this.blocked = "1".equals(v[8]);
             this.admin = "1".equals(v[9]);
             this.invite = v[10];
             this.approval = "1".equals(v[11]) ? Boolean.TRUE : "0".equals(v[11]) ? Boolean.FALSE : null;
             this.disappearing = "1".equals(v[12]);
-            this.sealed = " " + v[13] + " ";
+            this.sealed = numbers(v[13]);
             this.restricted = "1".equals(v[14]);
             this.muteUntil = muteUntil;
             this.members = members;
+        }
+
+        private static int[] numbers(String words) {
+            if (words.isEmpty()) return new int[0];
+            String[] part = words.split(" ");
+            int[] read = new int[part.length];
+            for (int i = 0; i < read.length; i++) read[i] = Integer.parseInt(part[i]);
+            return read;
         }
 
         static Chat parse(String[] v) {
@@ -198,21 +206,21 @@ final class ChatManageFlow {
         boolean sealedGroup() { return encrypted && kind == 16 && member; }
 
         /** Whether an encrypted chat offers the setting with this number. */
-        boolean offers(int action) { return encrypted && sealed.contains(" " + action + " "); }
+        boolean offers(int action) {
+            if (encrypted) for (int one : sealed) if (one == action) return true;
+            return false;
+        }
 
         boolean mutedAt(long now) { return muteUntil == MUTE_UNTIL_OFF || muteUntil > now; }
 
         /** Waiting in Message requests or Spam. */
-        boolean request() { return "1".equals(folder) || "2".equals(folder); }
+        boolean request() { return folder == 1 || folder == 2; }
 
         /** Outside Chats and Archived, where it cannot be replied to. */
-        boolean held() { return request() || "4".equals(folder); }
+        boolean held() { return request() || folder == 4; }
 
         /** A one-to-one or group, with or without encryption. */
         boolean known() { return plain() || encrypted && (kind == 15 || kind == 16); }
-
-        /** An encrypted chat this device can name to another: a group, or one whose people are saved. */
-        boolean sealedDeletable() { return encrypted && (kind == 16 || kind == 15 && listed); }
 
         /** The chat's name or the other person's, or empty. A nickname comes first. */
         String shownName() {
@@ -239,11 +247,7 @@ final class ChatManageFlow {
     }
 
     /** What to offer in place of the composer. A blocked person's chat elsewhere needs only the way back. */
-    static List<Option> heldOptions(Chat chat) {
-        if (chat != null && chat.held()) return options(chat);
-        return chat != null && chat.known() && chat.blocked && !chat.peer.isEmpty()
-                ? Collections.singletonList(Option.UNBLOCK) : Collections.<Option>emptyList();
-    }
+    static List<Option> heldOptions(Chat chat) { return options(chat, true); }
 
     /** The line a restricted person\u2019s chat carries above the composer, or null for any other chat. */
     static String restrictedLine(Chat chat) {
@@ -251,80 +255,18 @@ final class ChatManageFlow {
                 ? String.format(RESTRICTED_LINE, chat.who()) : null;
     }
 
-    /**
-     * Restrict or unrestrict, beside block, for the other person of a one-to-one. Where they are
-     * blocked as well the block is what shows. Nobody is newly restricted from a held chat.
-     */
-    private static Option restriction(Chat chat) {
-        if (chat.peer.isEmpty() || chat.blocked || chat.kind != 1 && chat.kind != 15) return null;
-        if (chat.restricted) return Option.UNRESTRICT;
-        return chat.held() ? null : Option.RESTRICT;
-    }
+    static List<Option> options(Chat chat) { return options(chat, false); }
 
-    static List<Option> options(Chat chat) {
+    /** In the order they stand, which is Rust's to know ({@link NativeRows}). */
+    private static List<Option> options(Chat chat, boolean instead) {
         List<Option> out = new ArrayList<>();
-        if (chat == null || !chat.known()) return out;
-        Option block = chat.peer.isEmpty() ? null : chat.blocked ? Option.UNBLOCK : Option.BLOCK;
-        if (chat.held()) {
-            if (chat.request()) out.add(Option.ACCEPT);
-            if (chat.plain() || chat.sealedDeletable()) out.add(Option.DELETE);
-            if (restriction(chat) != null) out.add(restriction(chat));
-            if (block != null) out.add(block);
-            return out;
-        }
-        if (!chat.plain()) {
-            sealedOptions(chat, block, out);
-            return out;
-        }
-        if (chat.inGroup()) {
-            out.add(Option.MEMBERS);
-            out.add(Option.RENAME);
-            out.add(Option.PHOTO);
-            // Offered as a change of admin is, and only when the setting is known.
-            if (chat.admin && chat.approval != null) out.add(Option.APPROVAL);
-            // Only an admin, and only a link the saved rows show: nothing here makes a first one.
-            if (chat.runsGroup() && !chat.invite.isEmpty()) out.add(Option.RESET_INVITE);
-        }
-        // A group sets nicknames from its member list.
-        if (chat.kind == 1 && !chat.peer.isEmpty() && (chat.member || !chat.listed)) out.add(Option.NICKNAMES);
-        // A one-to-one may be saved without its member list.
-        boolean inside = chat.member || chat.kind == 1 && !chat.listed;
-        // Changes everyone sees are not offered toward a blocked person.
-        if (inside && !chat.blocked) {
-            out.add(Option.QUICK_EMOJI);
-            out.add(Option.THEME);
-        }
-        if (inside) out.add(Option.MUTE);
-        // By the folder alone, as for deleting: a group that was left can be put away too.
-        if ("0".equals(chat.folder)) out.add(Option.ARCHIVE);
-        else if ("3".equals(chat.folder)) out.add(Option.UNARCHIVE);
-        if (chat.inGroup()) out.add(Option.LEAVE);
-        if (restriction(chat) != null) out.add(restriction(chat));
-        if (block != null) out.add(block);
-        out.add(Option.DELETE);
+        if (chat == null) return out;
+        int flags = (chat.encrypted ? NativeRows.ENCRYPTED : 0) | (chat.member ? NativeRows.MEMBER : 0) | (chat.listed ? NativeRows.LISTED : 0)
+                | (chat.admin ? NativeRows.ADMIN : 0) | (chat.peer.isEmpty() ? 0 : NativeRows.PEER) | (chat.blocked ? NativeRows.BLOCKED : 0)
+                | (chat.restricted ? NativeRows.RESTRICTED : 0) | (chat.approval == null ? 0 : NativeRows.APPROVAL)
+                | (chat.invite.isEmpty() ? 0 : NativeRows.INVITE);
+        for (int at : NativeRows.offersNative(chat.kind, chat.folder, flags, chat.sealed, instead)) out.add(Option.values()[at]);
         return out;
-    }
-
-    /** An encrypted chat: a group's name, photo and members, the settings it offers, and delete. */
-    private static void sealedOptions(Chat chat, Option block, List<Option> out) {
-        if (chat.sealedGroup()) {
-            out.add(Option.MEMBERS);
-            out.add(Option.RENAME);
-            out.add(Option.PHOTO);
-        }
-        // A group sets nicknames from its member list.
-        boolean inside = chat.member || chat.kind == 15 && !chat.listed;
-        if (chat.kind == 15 && inside && !chat.peer.isEmpty() && chat.offers(NICKNAME)) out.add(Option.NICKNAMES);
-        if (inside && !chat.blocked) {
-            if (chat.offers(QUICK_EMOJI)) out.add(Option.QUICK_EMOJI);
-            if (chat.offers(THEME)) out.add(Option.THEME);
-        }
-        if ("0".equals(chat.folder) && chat.offers(ARCHIVE)) out.add(Option.ARCHIVE);
-        else if ("3".equals(chat.folder) && chat.offers(UNARCHIVE)) out.add(Option.UNARCHIVE);
-        if (chat.sealedGroup()) out.add(Option.LEAVE);
-        if (restriction(chat) != null) out.add(restriction(chat));
-        if (block != null) out.add(block);
-        if (chat.sealedDeletable()) out.add(Option.DELETE);
     }
 
     /** What to send, and the question asked first. A null title sends without asking. */

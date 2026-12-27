@@ -6,7 +6,7 @@ use jni::{
     objects::{JClass, JIntArray, JLongArray, JObject, JObjectArray, JString, JValue},
     sys::{jboolean, jint, jintArray, jlong, jobject, jstring},
 };
-use messenger_app::{data::Kind, emoji, look::{self, Theme, Usual, WHITE}, photos::{Photo, together}, stories::{self, Place, Spot}, words::{self, Newest}};
+use messenger_app::{data::Kind, emoji, look::{self, Theme, Usual, WHITE}, photos::{Photo, together}, rights::{Folder, Standing}, stories::{self, Place, Spot}, words::{self, Newest}};
 use std::{panic::{AssertUnwindSafe, catch_unwind}, ptr};
 
 /// Colors are opaque in Java, and have no such part here.
@@ -155,6 +155,21 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeRows_storiesNative(
         let chats: Vec<_> = chats.iter().zip(since).map(|(chat, since)| (chat.as_deref().unwrap_or_default(), known(since))).collect();
         let row: Vec<jint> = stories::order(&people, &chats, now).into_iter().map(|spot| match spot { Spot::Person(at) => at as jint, Spot::Chat(at) => -1 - at as jint }).collect();
         Some(ints(&env, &row)?.into_raw())
+    }).unwrap_or(ptr::null_mut())
+}
+
+/// What a chat offers, or what stands `instead` of the field to write in. `flags` from the lowest bit are encrypted,
+/// member, listed, admin, a known other person, blocked, restricted, a known approval, an invite link.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeRows_offersNative(env: JNIEnv<'_>, _: JClass<'_>, kind: jint, folder: jint, flags: jint, sealed: JIntArray<'_>, instead: jboolean) -> jintArray {
+    made(|| {
+        let flag = |bit: u32| flags >> bit & 1 == 1;
+        let chat = Standing {
+            encrypted: flag(0), kind: kind.into(), folder: Folder::numbered(folder.into()), member: flag(1), listed: flag(2), admin: flag(3), peer: flag(4), blocked: flag(5),
+            restricted: flag(6), approval: flag(7), invite: flag(8), sealed: numbers(&env, &sealed)?.into_iter().map(i64::from).collect(),
+        };
+        let offers = if instead != 0 { chat.instead() } else { chat.offers() };
+        Some(ints(&env, &offers.into_iter().map(|offer| offer as jint).collect::<Vec<_>>())?.into_raw())
     }).unwrap_or(ptr::null_mut())
 }
 
