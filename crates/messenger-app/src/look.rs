@@ -159,7 +159,7 @@ const INK: u32 = 0x111111;
 ///
 /// Every text on a bubble reaches 4.5:1 at every color its fill passes through. A gradient that no text color reads
 /// on all along is darkened or lightened, as a whole and as little as that needs. Where the theme names the text
-/// color of its bubbles itself, that one is used if it reads at 3:1.
+/// color of its bubbles itself, that one is used on the fill as it is, unless it could hardly be seen.
 ///
 /// The background is shown as the theme has it, with nothing laid over it. The words straight on it are black or
 /// white, after the theme's own title, which is made for that background; without one, whichever reads better.
@@ -209,13 +209,13 @@ impl Worn {
         let named = |at: usize, under: u32, usual: u32, enough: f64| if colors.parts[at] == 0 { legible(usual, under, enough) } else { legible(part(at, under, usual), under, NAMED) };
         let side = |stops: &[u32], text: usize| {
             let wanted = colors.parts[text];
-            if wanted >> 24 >= 0x80 && lowest(wanted & WHITE, stops) >= VISIBLE { Fill { stops: stops.to_vec(), ink: wanted & WHITE } } else { fill(stops) }
+            if wanted >> 24 >= 0x80 && lowest(wanted & WHITE, stops) >= NAMED { Fill { stops: stops.to_vec(), ink: wanted & WHITE } } else { fill(stops) }
         };
         let own = side(if colors.own.is_empty() { std::slice::from_ref(&colors.plain) } else { &colors.own }, OWN_TEXT);
         let other = (!colors.other.is_empty()).then(|| side(&colors.other, OTHER_TEXT));
         // The plain color of a theme can be another one than its bubbles are.
         let accent = if colors.own.is_empty() { colors.plain } else { own.stops[0] };
-        let accent_ink = if contrast(own.ink, accent) >= VISIBLE { own.ink } else { fill(&[accent]).ink };
+        let accent_ink = if contrast(own.ink, accent) >= if colors.parts[OWN_TEXT] == 0 { VISIBLE } else { NAMED } { own.ink } else { fill(&[accent]).ink };
         let behind = colors.back.first().copied().unwrap_or(usual.ground);
         let bar = part(BAR, behind, behind);
         let bar_ink = named(BAR_TEXT, bar, better(&[bar]), READABLE);

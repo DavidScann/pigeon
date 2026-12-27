@@ -124,7 +124,7 @@ public final class ThemeViewTest {
                     && Palette.contrast(any.fieldHint, any.field) >= 4.5, "every word reads, trial " + trial);
             check(Palette.contrast(any.barKeys, any.bar) >= (parts[3] == 0 ? 3 : 1.5) && Palette.contrast(any.boxKeys, any.box) >= (parts[5] == 0 ? 3 : 1.5),
                     "every button is seen, trial " + trial);
-            check(Palette.contrast(any.own.ink, any.own.colors[0]) >= 3, "and so is a message, trial " + trial);
+            check(Palette.contrast(any.own.ink, any.own.colors[0]) >= (parts[7] == 0 ? 3 : 1.5), "and so is a message, trial " + trial);
         }
     }
 
