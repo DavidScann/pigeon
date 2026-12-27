@@ -244,7 +244,7 @@ impl Core {
 
     /// Nothing when connected and nothing needs saying.
     pub fn notice(&self) -> Option<&'static str> {
-        if self.expired { return Some("Facebook signed you out. Log out in Settings, then log in again."); }
+        if self.expired { return Some("Session expired. Log out in Preferences, then log in again."); }
         match self.phase.as_str() {
             "live" => None,
             "disconnected" | "failed" | "stopped" => Some("Waiting to connect…"),
@@ -343,7 +343,7 @@ impl Core {
         let opened = account.and_then(|account| Some((keep::folder(&account).ok()?, account)));
         let Some((folder, account)) = opened else {
             self.stage = Stage::SignedOut;
-            self.say("Couldn’t open the saved login.", cx);
+            self.say("Couldn’t load your login.", cx);
             return;
         };
         self.secrets = Some(secrets);
@@ -386,7 +386,7 @@ impl Core {
             let kept = vault.await.is_err();
             let _ = this.update(cx, |core, cx| {
                 *core = Self::new(core.demo, cx);
-                if kept { core.say("Your system’s keyring didn’t remove the login.", cx); }
+                if kept { core.say("Couldn’t remove your login from the keyring.", cx); }
                 cx.emit(News::Open);
                 cx.notify();
             });
@@ -505,7 +505,7 @@ impl Core {
         if next == self.restore { return; }
         let before = std::mem::replace(&mut self.restore, next);
         if stage != 1 && std::mem::take(&mut self.trying) && stage == 3 {
-            self.say("Your chat history is restored. Older messages load as you scroll up.", cx);
+            self.say("Chat history restored", cx);
             self.restore_later(cx);
         }
         match stage {
@@ -551,7 +551,7 @@ impl Core {
             let _ = this.update(cx, |core, cx| {
                 if begun { return core.restores(&state, cx); }
                 core.trying = false;
-                core.say("That could not be started. Check the connection. A PIN that was just refused is not tried again.", cx);
+                core.say("Couldn’t restore. Check your connection or try a different PIN.", cx);
             });
         }).detach();
     }
@@ -562,7 +562,7 @@ impl Core {
             .map(|row| (row.text("thread").to_owned(), row.rows("names").iter().filter_map(Value::as_str).map(str::to_owned).collect())).collect();
         let active: HashMap<_, _> = now.rows("active").iter().map(|row| (row.text("id").to_owned(), (row.number("until_ms"), row.number("last_ms")))).collect();
         if typing != self.typing || active != self.active { (self.typing, self.active) = (typing, active); cx.notify(); }
-        if now.flag("pin_refused") { self.say("Messenger didn’t take the pin.", cx); }
+        if now.flag("pin_refused") { self.say("Couldn’t update the pinned message.", cx); }
         if !self.online() || now_ms() - self.swept < 20_000 { return; }
         self.swept = now_ms();
         self.tell_presence(cx);
@@ -658,7 +658,7 @@ impl Core {
                     let name = info.peer_name().map(str::to_owned).or(Some(info.name.clone()).filter(|name| !name.is_empty())).unwrap_or_else(|| NOBODY.into());
                     core.show(Spot { id, name, encrypted: info.encrypted, group: info.group }, cx);
                 }
-                Err(_) => core.say("This chat isn’t on this computer yet.", cx),
+                Err(_) => core.say("This chat hasn’t loaded yet.", cx),
             });
         }).detach();
     }
@@ -786,7 +786,7 @@ impl Core {
         let copied = cx.background_executor().spawn(async move { files::smaller(&file, &folder, 2560) });
         cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
             let name = copied.await.and_then(|file| Some(file.file_name()?.to_string_lossy().into_owned()));
-            let _ = this.update(cx, |core, cx| match name { Some(name) => core.restyle(&thread, |own| own.photo = Some(name), cx), None => core.say("This photo can’t be read.", cx) });
+            let _ = this.update(cx, |core, cx| match name { Some(name) => core.restyle(&thread, |own| own.photo = Some(name), cx), None => core.say("Couldn’t open this photo.", cx) });
         }).detach();
     }
 
@@ -888,7 +888,7 @@ impl Core {
             let way = match row.text("state") {
                 "confirmed" => { self.acts.remove(&request); Way::Sent }
                 "unconfirmed" => {
-                    if self.acts.remove(&request).is_some() { news.push("Messenger has not confirmed this. It may or may not have happened."); }
+                    if self.acts.remove(&request).is_some() { news.push("Couldn’t confirm this. Check before trying again."); }
                     Way::Unsure
                 }
                 "failed" | "rejected" | "not_sent" => {
@@ -989,8 +989,8 @@ impl Core {
     }
 
     fn begin(&mut self, thread: &str, what: Value, state_of: &'static str, done: &'static str, tell: futures::channel::oneshot::Sender<i64>, cx: &mut Context<Self>) -> Task<Outcome> {
-        if self.changing { self.say("Still waiting for the last change.", cx); return Task::ready(Outcome::Not); }
-        if !self.online() { self.say("Nothing was sent. You are offline.", cx); return Task::ready(Outcome::Not); }
+        if self.changing { self.say("Still working on your last change.", cx); return Task::ready(Outcome::Not); }
+        if !self.online() { self.say("You’re offline.", cx); return Task::ready(Outcome::Not); }
         self.changing = true;
         let (place, thread) = (self.place.clone(), thread.to_owned());
         let state = engine::aside(move || {
@@ -1013,10 +1013,10 @@ impl Core {
                 core.reload(cx);
                 let (words, outcome) = match state.as_str() {
                     "done" | "partial" => (done, Outcome::Done),
-                    "refused" => ("Nothing was sent. This change cannot be made right now.", Outcome::Not),
-                    "failed" => ("Failed. The change was not made.", Outcome::Not),
-                    "gone" => ("Messenger said this chat was removed, not moved.", Outcome::Done),
-                    _ => ("Messenger has not confirmed this change. It may or may not have happened.", Outcome::Not),
+                    "refused" => ("You can’t do that right now.", Outcome::Not),
+                    "failed" => ("Something went wrong. Please try again.", Outcome::Not),
+                    "gone" => ("This chat was deleted.", Outcome::Done),
+                    _ => ("Couldn’t confirm the change. Check before trying again.", Outcome::Not),
                 };
                 if !words.is_empty() { core.say(words, cx); }
                 outcome
@@ -1170,7 +1170,7 @@ impl Core {
     }
 }
 
-const NO_VAULT: &str = "Pigeon keeps your login in the system’s keyring, and there is none open. Unlock or set up KWallet or GNOME Keyring, then try again.";
+const NO_VAULT: &str = "Pigeon needs a keyring to save your login. Unlock KWallet or GNOME Keyring, then try again.";
 
 /// Chats of one list, or those a search finds, from a place on.
 pub fn read_list(place: &Place, list: List, cursor: Option<String>, count: usize) -> Option<(Vec<Chat>, Option<String>)> {

@@ -251,7 +251,7 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
             }
             (_, Some(name)) => parts.push(plain("users", name.clone()).into_any_element()),
             _ if parts.is_empty() => {
-                let text = if message.kind == Kind::Once { "Open this in Messenger on your phone.".to_owned() } else { message.kind.words().to_owned() };
+                let text = if message.kind == Kind::Once { "Open Messenger on your phone to see this.".to_owned() } else { message.kind.words().to_owned() };
                 parts.push(plain(if message.kind == Kind::Once { "image" } else { "file" }, if text.is_empty() { "Unavailable message".into() } else { text }).into_any_element());
             }
             _ => {}

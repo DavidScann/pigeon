@@ -110,7 +110,7 @@ impl Shell {
                             item("external-link", "Source code", |_, cx| cx.open_url("https://github.com/DavidScann/pigeon")),
                         ], event.position(), Anchor::BottomLeft, window, cx);
                     })))
-                .child(crate::parts::round("fold", "panel-left", 36., colors.ink, Some(colors.button), if folded { "Show the chat list" } else { "Fold the chat list" })
+                .child(crate::parts::round("fold", "panel-left", 36., colors.ink, Some(colors.button), if folded { "Show chat list" } else { "Hide chat list" })
                     .on_click(cx.listener(|this, _, _, cx| this.core.update(cx, |core, cx| { core.keep.change(|saved| saved.folded = !saved.folded); cx.notify(); })))))
     }
 
@@ -126,7 +126,7 @@ impl Shell {
         let side = if !beside { 0. } else if wide < 1_100. { 270. } else { 328. };
         if let Some(room) = &self.room { room.update(cx, |room, _| room.pane = wide - 92. - list - if beside { side + 12. } else { 0. }); }
         let empty = || div().size_full().rounded(px(12.)).bg(colors.panel).flex().flex_col().items_center().justify_center().gap(px(10.)).text_color(colors.quiet)
-            .child(icon("chats", px(48.), colors.quiet)).child(heading("No chat selected", px(18.)).text_color(colors.ink)).child("Choose one from the list, or start a new one.");
+            .child(icon("chats", px(48.), colors.quiet)).child(heading("No chat selected", px(18.)).text_color(colors.ink)).child("Select a chat or start a new one.");
         div().size_full().p(px(12.)).pl(px(4.)).flex().gap(px(4.)).child(self.rail(cx))
             .child(div().flex_1().min_w_0().flex().gap(px(12.))
                 .child(div().w(px(list)).flex_none().h_full().child(self.chats.clone()))
@@ -148,12 +148,11 @@ impl Shell {
         center.child(self.mark.clone())
             .child(div().text_color(colors.quiet).child("As light as an avian messenger. Get it?"))
             .child(div().pt(px(12.)).map(|this| if stage == Stage::SigningIn {
-                this.flex().flex_col().items_center().gap(px(14.)).child(dots("signing-in", colors.quiet, 8.)).child(quiet("Log in on Facebook’s page, in the window that just opened. Close it to cancel."))
+                this.flex().flex_col().items_center().gap(px(14.)).child(dots("signing-in", colors.quiet, 8.)).child(quiet("Continue in the Facebook window."))
             } else {
                 this.child(wide("log-in", "Log in with Facebook", colors.fill, gpui::white()).h(px(44.)).px(px(28.)).on_click(cx.listener(|this, _, _, cx| this.core.update(cx, |core, cx| core.sign_in(cx)))))
             }))
-            .child(quiet("You log in on Facebook’s own page. Your password never reaches Pigeon, and nothing goes to anyone but Facebook."))
-            .child(quiet("Logging in adds this computer to your account’s end-to-end encrypted chats. Logging out here takes it off again."))
+            .child(quiet("You’ll log in on Facebook. Pigeon never sees your password."))
             .into_any_element()
     }
 

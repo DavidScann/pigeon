@@ -235,7 +235,7 @@ impl Sheet {
             let small = cx.background_executor().spawn(async move { files::smaller(&file, &outbox, 2048) }).await;
             let _ = this.update(cx, |this, cx| match small {
                 Some(small) => this.change(json!({ "new_story_photo": { "path": small } }), ["Added to your story", "Couldn’t add to your story", "Couldn’t confirm that it was added to your story"], cx),
-                None => this.core.update(cx, |core, cx| core.say("This photo can’t be read.", cx)),
+                None => this.core.update(cx, |core, cx| core.say("Couldn’t open this photo.", cx)),
             });
         }).detach();
     }

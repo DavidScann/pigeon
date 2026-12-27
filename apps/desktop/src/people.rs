@@ -41,8 +41,8 @@ pub struct People {
     _typed: Subscription,
 }
 
-const TYPE: &str = "Type a name to find people.";
-const FAILED: &str = "Could not search for more people. Check the connection and try again.";
+const TYPE: &str = "Search for people by name.";
+const FAILED: &str = "Couldn’t search. Check your connection and try again.";
 
 impl People {
     pub fn open(core: &Entity<Core>, aim: Aim, query: &str, window: &mut Window, cx: &mut App) {
@@ -95,7 +95,7 @@ impl People {
         if matches!(self.aim, Aim::Forward(_)) { self.chats = self.all_chats.iter().filter(|chat| chat.name.to_lowercase().contains(&words)).take(40).cloned().collect(); return; }
         if words.is_empty() { self.near = self.offered.iter().filter(|person| !without.contains(&person.id)).cloned().collect(); if self.near.is_empty() { self.note = TYPE; } return; }
         self.near = self.known.iter().filter(|person| person.name.to_lowercase().contains(&words) && !without.contains(&person.id)).take(30).cloned().collect();
-        if !self.core.read(cx).online() { self.note = "Offline. Showing people saved on this computer."; return; }
+        if !self.core.read(cx).online() { self.note = "You’re offline. Showing people saved on this computer."; return; }
         self.note = "Searching…";
         let (core, without) = (self.core.clone(), without.to_vec());
         self.work = Some(cx.spawn(async move |this, cx| {
@@ -144,11 +144,11 @@ impl People {
                 cx.notify();
                 if let Some(thread) = known { return this.show(&thread, window, cx); }
                 let Some(search) = this.search else {
-                    let words = if this.core.read(cx).online() { "Search for this person by name to start a chat." } else { "You are offline. Nothing was sent." };
+                    let words = if this.core.read(cx).online() { "Search for this person by name to start a chat." } else { "You’re offline." };
                     return this.core.update(cx, |core, cx| core.say(words, cx));
                 };
                 let (view, name) = (cx.entity(), person.name.clone());
-                over::ask(Question { title: format!("Start a chat with {name}?"), text: "This creates the chat on Messenger. No message is sent.".into(), button: "Start chat", danger: false, field: None,
+                over::ask(Question { title: format!("Start a chat with {name}?"), text: "This won’t send a message.".into(), button: "Start chat", danger: false, field: None,
                     act: Box::new(move |_, window, cx| view.update(cx, |this, cx| this.start(person.id.clone(), search, window, cx))) }, window, cx);
             });
         }).detach();
@@ -164,7 +164,7 @@ impl People {
         cx.notify();
         let place = self.core.read(cx).place.clone();
         let made = engine::aside(move || {
-            let ask = |what: Value| place.chat("", what).map_err(|_| "Could not start the chat. Nothing was sent. Search again to retry.");
+            let ask = |what: Value| place.chat("", what).map_err(|_| "Couldn’t start the chat. Please try again.");
             let request = ask(json!({ "new_chat": { "search": search, "person": person } }))?.number("request");
             for _ in 0..120 {
                 std::thread::sleep(Duration::from_millis(350));
@@ -174,7 +174,7 @@ impl People {
                 if let Some(thread) = ask(json!({ "chat_with": { "person": person } }))?.words("thread") { return Ok(thread); }
                 std::thread::sleep(Duration::from_millis(500));
             }
-            Err("The chat was started. It appears in your chats soon.")
+            Err("Your new chat will show up soon.")
         });
         cx.spawn_in(window, async move |this, cx| {
             let made = made.await.unwrap_or(Err(FAILED));
@@ -190,7 +190,7 @@ impl People {
         let people: Vec<i64> = self.chosen.iter().filter_map(|person| person.id.parse().ok()).collect();
         let aim = self.aim.clone();
         self.core.update(cx, |core, cx| match aim {
-            Aim::Group if people.len() < 2 => core.say("Choose at least two people.", cx),
+            Aim::Group if people.len() < 2 => core.say("Add at least two people.", cx),
             Aim::Group => core.new_group(people, cx),
             Aim::Add(thread, _) => core.change(&thread, json!({ "add_people": { "people": people } }), "Added", cx).detach(),
             _ => {}
@@ -216,7 +216,7 @@ impl People {
                         let ready = ready.await;
                         let _ = core.update(cx, |core, cx| match ready {
                             Some(mut file) => { if message.kind == Kind::Gif { file["gif"] = true.into(); } core.send(Item::new(&thread, What::File(file), String::new()), cx); }
-                            None => core.say("Couldn’t read this file.", cx),
+                            None => core.say("Couldn’t open this file.", cx),
                         });
                     }).detach();
                 }));
@@ -295,7 +295,7 @@ impl NewPoll {
         let mut words = self.fields.iter().map(|field| field.read(cx).text().trim().to_owned());
         let question = words.next().unwrap_or_default();
         let options: Vec<String> = words.filter(|option| !option.is_empty()).collect();
-        if question.is_empty() || options.len() < 2 { return self.core.update(cx, |core, cx| core.say("Write a question and at least two options.", cx)); }
+        if question.is_empty() || options.len() < 2 { return self.core.update(cx, |core, cx| core.say("Add a question and at least two options.", cx)); }
         self.core.update(cx, |core, cx| core.poll(&self.thread, json!({ "new_poll": { "question": question, "options": options } }), "Poll created", cx));
         over::close(window, cx);
     }

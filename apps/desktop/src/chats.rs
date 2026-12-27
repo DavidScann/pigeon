@@ -182,7 +182,7 @@ impl Chats {
             .child(div().flex_1().min_w_0().truncate().child(format!("Find people named “{query}”")))
             .on_click(cx.listener(move |this, _, window, cx| People::open(&this.core, crate::people::Aim::Chat, &query, window, cx))).into_any_element());
         if self.looked && self.found.is_empty() && self.said.is_empty() {
-            rows.push(div().p(px(8.)).text_color(colors.quiet).child("Nothing found on this computer").into_any_element());
+            rows.push(div().p(px(8.)).text_color(colors.quiet).child("No results found").into_any_element());
         }
         div().id("results").track_scroll(&self.hits).flex_1().min_h_0().overflow_y_scroll().px(px(8.)).pb(px(8.)).children(rows).into_any_element()
     }
@@ -200,8 +200,8 @@ pub fn ask_delete(core: &Entity<Core>, chat: &str, name: &str, encrypted: bool, 
     let (core, chat) = (core.clone(), chat.to_owned());
     over::ask(Question {
         title: "Delete chat?".into(),
-        text: if encrypted { format!("“{name}” and its messages will be removed from this computer and your other devices. Other people keep their copy. You can’t undo this.") }
-            else { "This removes the chat and its history from your account on all your devices. It cannot be undone. Other people keep their copy.".into() },
+        text: if encrypted { format!("This will delete “{name}” from all your devices. You can’t undo this.") }
+            else { "You can’t undo this. The chat will be deleted from all your devices.".into() },
         button: "Delete", danger: true, field: None, act: Box::new(move |_, _, cx| core.update(cx, |core, cx| core.delete_chat(&chat, encrypted, cx))),
     }, window, cx);
 }

@@ -138,14 +138,14 @@ impl Details {
                     let (view, on, name) = (view.clone(), !who.admin, who.shown().to_owned());
                     items.push(item("users", if on { "Make admin" } else { "Remove as admin" }, move |window, cx| view.update(cx, |this, cx| {
                         let act = this.asked(json!({ "admin": { "person": person, "admin": on } }), "Done", false, cx);
-                        over::ask(Question { title: if on { format!("Make {name} an admin?") } else { format!("Remove {name} as admin?") }, text: "Everyone in the group can see this.".into(), button: if on { "Make admin" } else { "Remove admin" }, danger: false, field: None, act }, window, cx);
+                        over::ask(Question { title: if on { format!("Make {name} an admin?") } else { format!("Remove {name} as admin?") }, text: "Everyone in the group will see this change.".into(), button: if on { "Make admin" } else { "Remove admin" }, danger: false, field: None, act }, window, cx);
                     })));
                 }
                 if manage {
                     let name = who.shown().to_owned();
                     items.push(item("x", "Remove from group", move |window, cx| view.update(cx, |this, cx| {
                         let act = this.asked(json!({ "remove_person": { "person": person } }), "Removed", false, cx);
-                        over::ask(Question { title: format!("Remove {name}?"), text: "They stop receiving messages from this group, and the group can see that you removed them.".into(), button: "Remove", danger: true, field: None, act }, window, cx);
+                        over::ask(Question { title: format!("Remove {name}?"), text: "They’ll no longer get messages from this group.".into(), button: "Remove", danger: true, field: None, act }, window, cx);
                     })).danger());
                 }
                 over::menu(items, event.position(), Anchor::TopRight, window, cx);
@@ -214,12 +214,12 @@ impl Details {
                 if info.blocked { rows.push(self.row("ban", "Unblock", false, |this, _, _, cx| this.change(json!({ "block": { "block": false } }), "Unblocked", false, cx), cx)); }
                 else { rows.push(self.row("ban", "Block", false, move |this, _, window, cx| {
                     let act = this.asked(json!({ "block": { "block": true } }), "Blocked", false, cx);
-                    over::ask(Question { title: format!("Block {who}?"), text: "They are blocked on your account, on all your devices. You cannot reply to them until you unblock them.".into(), button: "Block", danger: true, field: None, act }, window, cx);
+                    over::ask(Question { title: format!("Block {who}?"), text: "You won’t get messages or calls from them.".into(), button: "Block", danger: true, field: None, act }, window, cx);
                 }, cx)); }
             }
             if info.can_leave() { rows.push(self.row("log-out", "Leave group", true, |this, _, window, cx| {
                 let act = this.asked(json!({ "leave": {} }), "You left the group", true, cx);
-                over::ask(Question { title: "Leave this group?".into(), text: "Everyone in it can see that you left. You cannot return unless someone in the group adds you.".into(), button: "Leave", danger: true, field: None, act }, window, cx);
+                over::ask(Question { title: "Leave this group?".into(), text: "You’ll stop getting messages from this group. Someone in it will have to add you back.".into(), button: "Leave", danger: true, field: None, act }, window, cx);
             }, cx)); }
             if info.can_delete() { rows.push(self.row("trash", "Delete chat", true, move |this, _, window, cx| ask_delete(&this.core, &spot.id, &spot.name, spot.encrypted, window, cx), cx)); }
         }
@@ -236,7 +236,7 @@ impl Details {
             let _ = this.update_in(cx, |this, window, cx| {
                 let Some(small) = small else { return this.core.update(cx, |core, cx| core.say("This photo can’t be read.", cx)) };
                 let act = this.asked(json!({ "photo": { "path": small } }), "Photo changed", false, cx);
-                over::ask(Question { title: "Change the group photo?".into(), text: "Everyone in this group will see this picture. It is uploaded without end-to-end encryption.".into(), button: "Change photo", danger: false, field: None, act }, window, cx);
+                over::ask(Question { title: "Change the group photo?".into(), text: "Everyone in the group will see it. Group photos aren’t end-to-end encrypted.".into(), button: "Change photo", danger: false, field: None, act }, window, cx);
             });
         }).detach();
     }
@@ -320,8 +320,8 @@ impl Details {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let Ok(person) = one.id.parse::<i64>() else { return };
                     let (view, before) = (cx.entity(), one.nickname.clone());
-                    this.ask_line("Edit nickname", "Everyone in this chat will see it. Leave it empty to remove it.", &one.nickname, "Save", move |name, cx| if name != before {
-                        let done = if name.is_empty() { "Nickname cleared" } else { "Nickname set" };
+                    this.ask_line("Edit nickname", "Everyone in this chat will see this.", &one.nickname, "Save", move |name, cx| if name != before {
+                        let done = if name.is_empty() { "Nickname removed" } else { "Nickname set" };
                         view.update(cx, |this, cx| this.change(json!({ "nickname": { "person": person, "name": name } }), done, false, cx));
                     }, window, cx);
                 }))

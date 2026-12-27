@@ -319,7 +319,7 @@ impl Room {
             }));
             cx.notify();
         } else if self.more && self.count < 6_000 { self.seek = Some(id); self.count += 400; self.read(cx); }
-        else { self.core.update(cx, |core, cx| core.say("This message isn’t on this computer yet.", cx)); }
+        else { self.core.update(cx, |core, cx| core.say("This message hasn’t loaded yet.", cx)); }
     }
 
     pub fn to_end(&mut self, cx: &mut Context<Self>) { self.list.scroll_to_end(); self.away = false; cx.notify(); }
@@ -548,7 +548,7 @@ impl Room {
                 let account = room.info.as_ref().is_some_and(|info| info.removal == 1);
                 let (core, message) = (room.core.clone(), message.clone());
                 over::ask(Question { title: if account { "Remove for you?" } else { "Remove from this device?" }.into(),
-                    text: format!("{} Other people keep their copy. You can’t undo this.", if account { "This removes the message from your account on all your devices." } else { "This will remove the message from your devices." }),
+                    text: format!("{} Others in the chat will still be able to see it.", if account { "This message will be removed from all your devices." } else { "This message will be removed from your devices." }),
                     button: "Remove", danger: true, field: None,
                     act: Box::new(move |_, _, cx| core.update(cx, |core, cx| core.note(&message.thread, json!({ "remove": { "message": message.id } }), "Couldn’t remove this message.", cx))) }, window, cx);
             })).danger());
@@ -570,7 +570,7 @@ impl Room {
             }
             Kind::Document => self.save(message, token, cx),
             _ => self.core.update(cx, |core, cx| core.with_file(message, token, cx, |core, file, cx| {
-                if files::plays(&file) { cx.open_with_system(&file); } else { core.say("This file can only be saved.", cx); }
+                if files::plays(&file) { cx.open_with_system(&file); } else { core.say("Can’t open this file here. Save it instead.", cx); }
             })),
         }
     }
@@ -606,7 +606,7 @@ impl Room {
         let title = self.title();
         let call = |id, icon, says| round(id, icon, 36., keys, None, says).on_click({ let core = self.core.clone(); let spot = self.spot.clone(); move |_, _, cx| {
             cx.open_url(&format!("https://www.facebook.com/messages/{}t/{}", if spot.encrypted { "e2ee/" } else { "" }, spot.id));
-            core.update(cx, |core, cx| core.say("Calls open in your browser, on Messenger’s own page.", cx));
+            core.update(cx, |core, cx| core.say("Calls open in your browser.", cx));
         } });
         let details = self.core.read(cx).keep.saved.details && !crate::shell::narrow(window);
         div().flex_none().h(px(64.)).rounded_t(px(12.)).px(px(12.)).gap(px(10.)).flex().items_center().bg(ground).text_color(ink)
@@ -727,7 +727,7 @@ impl Room {
                     this.child(round("send", if editing { "check" } else { "send" }, 36., keys, None, if editing { "Save" } else { "Send" }).on_click(cx.listener(|room, _, window, cx| room.send(window, cx))))
                 } else {
                     this.child(div().id("quick").relative().size(px(36.)).flex_none().flex().items_center().justify_center().rounded_full().cursor_pointer().hover(|s| s.bg(colors.hover))
-                        .text_size(px(22.)).child(quick.clone()).tooltip(crate::parts::tip("Hold to make it larger"))
+                        .text_size(px(22.)).child(quick.clone()).tooltip(crate::parts::tip("Hold for a bigger one"))
                         .when(grown > 0, |this| this.child(div().absolute().bottom(px(30.)).right_0().text_size(px(22. + 16. * f32::from(grown))).line_height(px(30. + 18. * f32::from(grown))).child(quick)))
                         .on_mouse_down(MouseButton::Left, cx.listener(|room, _, _, cx| room.quick_down(cx)))
                         .on_mouse_up(MouseButton::Left, cx.listener(|room, _, _, cx| room.quick_up(true, cx)))
@@ -751,7 +751,7 @@ impl Room {
             .child(div().text_center().text_size(px(13.)).text_color(colors.quiet).child(format!("If you reply, {who} will also be able to see info like your Active Status and when you’ve read messages.")))
             .child(div().flex().justify_center().gap(px(8.))
                 .when(info.can_block(), |this| this.child(wide("block", "Block", colors.button, colors.danger).on_click(move |_, window, cx| { let block = block.clone(); over::ask(Question {
-                    title: format!("Block {name}?"), text: "They are blocked on your account, on all your devices.".into(), button: "Block", danger: true, field: None, act: Box::new(move |_, _, cx| block(cx)) }, window, cx); })))
+                    title: format!("Block {name}?"), text: "You won’t get messages or calls from them.".into(), button: "Block", danger: true, field: None, act: Box::new(move |_, _, cx| block(cx)) }, window, cx); })))
                 .when(info.can_delete(), |this| this.child(wide("delete", "Delete", colors.button, colors.danger).on_click(move |_, window, cx| crate::chats::ask_delete(&core, &spot.id, &spot.name, spot.encrypted, window, cx))))
                 .when(info.can_accept(), |this| this.child(wide("accept", "Accept", colors.fill, gpui::white()).on_click(move |_, _, cx| accept(cx)))))
     }
@@ -768,7 +768,7 @@ impl Room {
             .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(if self.look.themed() { ink } else { colors.ink.into() }).child(title))
             .when(self.spot.encrypted, |this| this.child(div().max_w(px(420.)).text_size(px(12.))
                 .child("Messages and calls are secured with end-to-end encryption. Only people in this chat can read, listen to, or share them.")))
-            .when(missing, |this| this.child(div().pt(px(8.)).max_w(px(420.)).flex().flex_col().items_center().gap(px(10.)).text_size(px(13.)).child("To see missing messages, restore chat history on this device.")
+            .when(missing, |this| this.child(div().pt(px(8.)).max_w(px(420.)).flex().flex_col().items_center().gap(px(10.)).text_size(px(13.)).child("Messages missing? Restore your chat history.")
                 .child(wide("restore", "Restore now", colors.button, colors.ink).on_click(cx.listener(|room, _, _, cx| room.core.update(cx, |core, cx| core.ask_restore(cx)))))))
             .into_any_element()
     }

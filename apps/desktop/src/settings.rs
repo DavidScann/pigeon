@@ -7,8 +7,8 @@ use gpui::{App, Context, Entity, FontWeight, Subscription, Window, div, prelude:
 use serde_json::json;
 
 const KEYS: [(&str, &str); 7] = [
-    ("Ctrl+K", "Search"), ("Ctrl+N", "New message"), ("Alt+↓  Alt+↑", "Next or previous chat"), ("Ctrl+1 … Ctrl+9", "One of the first nine chats"),
-    ("↑", "Edit your last message, from an empty box"), ("Ctrl+,", "Preferences"), ("Ctrl+Q", "Quit"),
+    ("Ctrl+K", "Search"), ("Ctrl+N", "New message"), ("Alt+↓  Alt+↑", "Next or previous chat"), ("Ctrl+1 … Ctrl+9", "Go to a chat"),
+    ("↑", "Edit last message"), ("Ctrl+,", "Preferences"), ("Ctrl+Q", "Quit"),
 ];
 
 pub struct Settings { core: Entity<Core>, _seen: Subscription }
@@ -36,19 +36,19 @@ impl Render for Settings {
             .child(div().py(px(8.)).flex().items_center().gap(px(14.)).child(mine).child(heading(me.clone(), px(18.))))
             .child(part("Appearance"))
             .child(row("Dark mode", "").child(shades))
-            .child(row("Reduce motion", "Pages, menus and messages come up without moving").child(switch("still", saved.still, cx).on_click(cx.listener(|this, _, _, cx| {
+            .child(row("Reduce motion", "Turn off most animations").child(switch("still", saved.still, cx).on_click(cx.listener(|this, _, _, cx| {
                 this.keep(|saved| saved.still = !saved.still, cx);
                 let still = this.core.read(cx).keep.saved.still;
                 cx.set_reduce_motion(still);
             }))))
-            .child(row("Notes and stories", "Show them over the chats").child(switch("stories", saved.stories, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.stories = !saved.stories, cx)))))
+            .child(row("Notes and stories", "Show above your chats").child(switch("stories", saved.stories, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.stories = !saved.stories, cx)))))
             .child(part("Notifications"))
-            .child(row("Notifications", "While Pigeon is running").child(switch("notices", saved.notices, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.notices = !saved.notices, cx)))))
-            .child(row("Message previews", "Show who wrote and what").child(switch("previews", saved.previews, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.previews = !saved.previews, cx)))))
-            .child(row("Keep running when closed", "Messages still arrive. Open Pigeon again to bring its window back").child(switch("stays", saved.stays, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.stays = !saved.stays, cx)))))
+            .child(row("Notifications", "").child(switch("notices", saved.notices, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.notices = !saved.notices, cx)))))
+            .child(row("Message previews", "Show names and messages in notifications").child(switch("previews", saved.previews, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.previews = !saved.previews, cx)))))
+            .child(row("Keep running when closed", "Keep getting messages in the background").child(switch("stays", saved.stays, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.stays = !saved.stays, cx)))))
             .child(part("Privacy"))
-            .child(row("Active Status", "Show when you’re active, and see when others are").child(switch("active", saved.active, cx).on_click(cx.listener(|this, _, _, cx| { this.keep(|saved| saved.active = !saved.active, cx); this.core.update(cx, |core, cx| core.tell_presence(cx)); }))))
-            .child(row("Read receipts and typing", "Others see when you have read a message or are typing").child(switch("receipts", saved.receipts, cx).on_click(cx.listener(|this, _, _, cx| {
+            .child(row("Active Status", "Show when you’re active and see when others are").child(switch("active", saved.active, cx).on_click(cx.listener(|this, _, _, cx| { this.keep(|saved| saved.active = !saved.active, cx); this.core.update(cx, |core, cx| core.tell_presence(cx)); }))))
+            .child(row("Read receipts and typing indicators", "Let others see when you’ve read a message or are typing").child(switch("receipts", saved.receipts, cx).on_click(cx.listener(|this, _, _, cx| {
                 this.keep(|saved| saved.receipts = !saved.receipts, cx);
                 let core = this.core.clone();
                 let on = core.read(cx).keep.saved.receipts;
@@ -62,10 +62,10 @@ impl Render for Settings {
             .children(KEYS.map(|(keys, does)| div().h(px(32.)).flex().items_center().justify_between().child(does).child(div().text_size(px(13.)).text_color(colors.quiet).child(if cfg!(target_os = "macos") { keys.replace("Ctrl+", "⌘").replace("Alt+", "⌥") } else { keys.to_owned() }))))
             .child(div().pt(px(20.)).child(wide("log-out", "Log out", colors.button, colors.danger).on_click(cx.listener(|this, _, window, cx| {
                 let core = this.core.clone();
-                over::ask(Question { title: "Log out?".into(), text: "Everything this app keeps on this computer is deleted, also encrypted messages that no other device has. This computer is taken off your account’s encrypted chats.".into(), button: "Log out", danger: true, field: None,
+                over::ask(Question { title: "Log out?".into(), text: "Your messages will be deleted from this computer. Encrypted messages that aren’t on another device will be lost.".into(), button: "Log out", danger: true, field: None,
                     act: Box::new(move |_, window, cx| { over::close(window, cx); core.update(cx, |core, cx| core.sign_out(cx)); }) }, window, cx);
             }))))
-            .child(div().pt(px(20.)).text_size(px(12.)).text_color(faded(colors.quiet, 0.9)).child(format!("Pigeon {} for the desktop. Not made by, or connected with, Meta.", env!("CARGO_PKG_VERSION"))));
+            .child(div().pt(px(20.)).text_size(px(12.)).text_color(faded(colors.quiet, 0.9)).child(format!("Pigeon {} · Not affiliated with Meta", env!("CARGO_PKG_VERSION"))));
         div().w(px(560.)).max_h_full().flex().flex_col().rounded(px(16.)).bg(colors.popup).text_color(colors.ink).overflow_hidden().shadow_lg()
             .child(div().flex_none().h(px(60.)).px(px(20.)).gap(px(8.)).flex().items_center()
                 .child(div().flex_1().child(heading("Preferences", px(20.))))

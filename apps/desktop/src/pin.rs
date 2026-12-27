@@ -114,16 +114,16 @@ impl PinPage {
 fn words(restore: &Restore, ready: bool, trying: bool) -> (String, bool) {
     let left = restore.tries.map(|tries| if tries == 1 { "1 PIN try is left.".to_owned() } else { format!("{tries} PIN tries are left.") });
     match restore.stage {
-        3 => ("Chat history can be restored on this computer. Older messages load when you scroll up in an end-to-end encrypted chat.".into(), false),
+        3 => ("Your chat history is restored.".into(), false),
         _ if !ready => ("Connecting…".into(), true),
         0 | 1 if !trying => ("Checking your secure storage…".into(), true),
-        1 => ("Restoring… Keep the app open.".into(), true),
+        1 => ("Restoring…".into(), true),
         2 => (left.unwrap_or_default(), false),
-        4 => ("This account has no secure storage, so there is nothing to restore.".into(), false),
-        5 => ("Your secure storage has no PIN. This app can only restore with a PIN.".into(), false),
-        6 => (format!("{} This app stops here so that you are not locked out. Restore in Messenger instead.", left.unwrap_or("Messenger does not say how many PIN tries are left.".into())), false),
+        4 => ("You haven’t turned on secure storage, so there’s nothing to restore.".into(), false),
+        5 => ("You need a PIN to restore here. Create one in Messenger first.".into(), false),
+        6 => (format!("{} To avoid getting locked out, restore in Messenger instead.", left.unwrap_or("Can’t tell how many PIN tries are left.".into())), false),
         7 => (format!("Incorrect PIN. {}", left.unwrap_or_default()), false),
-        8 => ("Messenger did not confirm adding this computer. Trying again sends the same request, so it is not added twice.".into(), false),
+        8 => ("Couldn’t confirm that this computer was added. Please try again.".into(), false),
         _ if restore.why.is_empty() => ("Couldn’t restore your chats.".into(), false),
         _ => (format!("Couldn’t restore your chats ({}).", restore.why), false),
     }
@@ -145,7 +145,7 @@ impl Render for PinPage {
             div().w(px(560.)).max_w_full().px(px(20.)).flex().flex_col().items_center().text_center()
                 .child(div().size(px(64.)).rounded_full().bg(faded(colors.accent, 0.16)).flex().items_center().justify_center().child(icon("lock", px(28.), colors.accent)))
                 .child(div().pt(px(20.)).child(heading(if cells { "Enter your PIN to restore your chat history" } else { "Restore chat history" }, px(22.))))
-                .child(div().pt(px(10.)).max_w(px(430.)).text_color(colors.quiet).child("Personal chats are secured with end-to-end encryption, so you need to restore chat history when you switch devices."))
+                .when(!done, |this| this.child(div().pt(px(10.)).max_w(px(430.)).text_color(colors.quiet).child("Restore to see your older end-to-end encrypted messages on this computer.")))
                 .when(cells, |this| this.child(div().pt(px(28.)).child(self.pin.clone())))
                 .child(div().pt(px(18.)).min_h(px(58.)).flex().flex_col().items_center().gap(px(12.)).text_color(if restore.stage == 7 && ready { colors.danger } else { colors.quiet })
                     .child(words).when(waits, |this| this.child(dots("restore", colors.quiet, 7.))))
@@ -154,7 +154,7 @@ impl Render for PinPage {
                     .when_some(go, |this, words| this.child(wide("restore-go", words, colors.fill, gpui::white()).h(px(40.)).when(!can, |this| this.opacity(0.45).cursor_default())
                         .on_click(cx.listener(move |this, _, _, cx| if can { this.go(cx) })))))
                 .when(cells, |this| this.child(div().pt(px(22.)).text_size(px(12.)).text_color(colors.quiet)
-                    .child("Restoring adds this computer to the devices of your secure storage. Pigeon can’t remove it again.")))
+                    .child("This adds the computer to your secure storage. Pigeon can’t undo that.")))
                 .comes("pin-page", CALM, 0., 14.))
             .with_animation("pin-ground", eased(QUICK), |this, part| this.opacity(part))
     }
