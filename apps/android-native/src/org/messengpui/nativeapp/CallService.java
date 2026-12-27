@@ -65,11 +65,6 @@ public final class CallService extends Service {
         return START_NOT_STICKY;
     }
 
-    private static Person person(String name) {
-        android.graphics.Bitmap face = CallActivity.current == null ? null : CallActivity.current.picture;
-        return new Person.Builder().setName(name).setImportant(true).setIcon(face == null ? null : Icon.createWithBitmap(face)).build();
-    }
-
     private static Notification notice(Context context, String name, long since) {
         NotificationChannel channel = new NotificationChannel(CHANNEL, "Ongoing calls", NotificationManager.IMPORTANCE_DEFAULT);
         channel.setSound(null, null); // The call itself is heard.
@@ -87,7 +82,9 @@ public final class CallService extends Service {
         if (since != 0) notice.setWhen(since);
         if (Build.VERSION.SDK_INT >= 31) {
             notice.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
-            notice.setStyle(Notification.CallStyle.forOngoingCall(person(name), end));
+            android.graphics.Bitmap face = CallActivity.current == null ? null : CallActivity.current.picture;
+            Person person = new Person.Builder().setName(name).setImportant(true).setIcon(face == null ? null : Icon.createWithBitmap(face)).build();
+            notice.setStyle(Notification.CallStyle.forOngoingCall(person, end));
         } else notice.addAction(new Notification.Action.Builder(
                 Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel), "End call", end).build());
         return notice.build();
