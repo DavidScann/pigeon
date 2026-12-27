@@ -124,7 +124,8 @@ impl Render for Over {
                     .on_mouse_down(gpui::MouseButton::Right, |_, window, cx| { close(window, cx); })
                     .on_scroll(|_, window, cx| { close(window, cx); }))
                     .child(deferred(anchored().anchor(anchor).position(at).snap_to_window_with_margin(px(8.))
-                        .child(div().occlude().rounded(px(12.)).bg(colors.popup).text_color(colors.ink).border_1().border_color(colors.line).shadow_lg().child(view)
+                        // Drawn after the rest of the window, so it does not take over how the window writes.
+                        .child(div().text_size(px(15.)).line_height(px(20.)).font(crate::letters::font()).occlude().rounded(px(12.)).bg(colors.popup).text_color(colors.ink).border_1().border_color(colors.line).shadow_lg().child(view)
                             .comes(("popup", turn), QUICK, 0., if matches!(anchor, Anchor::BottomLeft | Anchor::BottomRight) { 8. } else { -8. }))).with_priority(3))
             })
     }
