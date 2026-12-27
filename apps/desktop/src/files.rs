@@ -228,12 +228,44 @@ fn moves(file: &Path) -> bool {
     bytes.get(12..16) == Some(b"VP8X") && bytes.get(20).is_some_and(|flags| flags & 2 != 0)
 }
 
+/// The longest side of a film made from a GIF, as on the phone.
+const LOOP: u32 = 480;
+
+/// A film of this GIF. What can be seen through becomes white, which a film cannot do.
+fn filmed(gif: &Path, outbox: &Path) -> Option<PathBuf> {
+    let to = outbox.join(format!("{:016x}.mp4", rand::random::<u64>()));
+    let made = loops::write(frames(gif)?.map(|(picture, time)| {
+        let small = shrink(DynamicImage::ImageRgba8(picture), LOOP, LOOP, false);
+        let even = |side: u32| (side & !1).max(2);
+        let mut ground = RgbaImage::from_pixel(even(small.width()), even(small.height()), image::Rgba([255; 4]));
+        image::imageops::overlay(&mut ground, &small, 0, 0);
+        (ground, time)
+    }), &to);
+    if made.is_some() && std::fs::metadata(&to).is_ok_and(|made| made.len() <= loops::MOST) { return Some(to); }
+    let _ = std::fs::remove_file(&to);
+    None
+}
+
 /// What the core is told of a file to be sent. A photo gets its size and a small copy; one from a phone
-/// that lies on its side is turned.
-pub fn outgoing(file: &Path, outbox: &Path) -> Option<Value> {
+/// that lies on its side is turned. In a sealed chat a film gets them too, and a GIF is sent as a film that
+/// goes round, as Messenger does. `gif` says that a film is one.
+pub fn outgoing(file: &Path, outbox: &Path, sealed: bool, gif: bool) -> Option<Value> {
     let name = file.file_name()?.to_string_lossy().into_owned();
     let mime = known(&head(file)).map_or_else(|| by_name(&name), |known| known.1);
+    if sealed && mime == "image/gif" {
+        let mut out = outgoing(&filmed(file, outbox)?, outbox, true, true)?;
+        out["name"] = format!("{}.mp4", file.file_stem()?.to_string_lossy()).into();
+        return Some(out);
+    }
     let mut out = json!({ "path": file, "name": name, "mime": mime });
+    if sealed && mime == "video/mp4" {
+        out["gif"] = gif.into();
+        if let Some((first, _)) = loops::Frames::read(file, true).and_then(|mut frames| frames.next()) {
+            (out["width"], out["height"]) = (first.width().into(), first.height().into());
+            if let Some(small) = thumbnail(&first.into(), outbox) { out["thumbnail"] = json!(small); }
+        }
+    }
+    if mime == "image/gif" && let Some(still) = still(file) { (out["width"], out["height"]) = (still.width.into(), still.height.into()); }
     if mime.starts_with("image/") && mime != "image/gif" {
         let (picture, turned) = decode(file)?;
         if turned {
@@ -325,14 +357,14 @@ mod tests {
         assert_eq!((shown.width, shown.height), (1200, 600));
         assert_ne!(shown.file, file);
         assert_eq!(still(&file).unwrap(), shown, "made once");
-        let out = outgoing(&file, &folder.0).unwrap();
+        let out = outgoing(&file, &folder.0, true, false).unwrap();
         assert_eq!((&out["path"], &out["mime"], &out["width"]), (&json!(file), &json!("image/jpeg"), &json!(3000)));
         assert!(std::fs::metadata(out["thumbnail"].as_str().unwrap()).unwrap().len() <= SMALL as u64);
         let small = folder.0.join("small.png");
         DynamicImage::new_rgba8(30, 20).save(&small).unwrap();
         assert_eq!(still(&small).unwrap(), Still { file: small, width: 30, height: 20 });
         std::fs::write(&file, b"no picture").unwrap();
-        assert_eq!((still(&file), outgoing(&file, &folder.0).unwrap()["mime"].as_str()), (None, Some("application/octet-stream")));
+        assert_eq!((still(&file), outgoing(&file, &folder.0, true, false).unwrap()["mime"].as_str()), (None, Some("application/octet-stream")));
     }
 
     #[test]
@@ -372,5 +404,31 @@ mod tests {
         assert_eq!(reel.iter().map(|one| (one.0.dimensions(), one.1.as_millis())).collect::<Vec<_>>(), [((16, 8), 100), ((16, 8), 200), ((16, 8), 100)]);
         assert!(reel[0].0.get_pixel(3, 3).0[0] < reel[2].0.get_pixel(3, 3).0[0]);
         assert!(shrunk(&file, 16, 16, false).is_none());
+    }
+
+    /// Needs what GStreamer makes H.264 with.
+    #[test]
+    fn a_gif_is_a_film_in_a_sealed_chat_and_keeps_moving() {
+        let folder = Folder::new("loop");
+        let file = folder.0.join("round.gif");
+        let frame = |shade, time| image::Frame::from_parts(RgbaImage::from_pixel(65, 33, image::Rgba([shade, shade, shade, 255])), 0, 0, image::Delay::from_numer_denom_ms(time, 1));
+        image::codecs::gif::GifEncoder::new(std::fs::File::create(&file).unwrap()).encode_frames([frame(10, 200), frame(120, 200), frame(240, 400)]).unwrap();
+
+        let plain = outgoing(&file, &folder.0, false, true).unwrap();
+        assert_eq!((&plain["path"], &plain["mime"], &plain["gif"], &plain["width"]), (&json!(file), &json!("image/gif"), &Value::Null, &json!(65)));
+
+        let sealed = outgoing(&file, &folder.0, true, false).unwrap();
+        assert_eq!((&sealed["name"], &sealed["mime"], &sealed["gif"], &sealed["width"], &sealed["height"]), (&json!("round.mp4"), &json!("video/mp4"), &json!(true), &json!(64), &json!(32)));
+        assert!(sealed["thumbnail"].is_string());
+        let film = PathBuf::from(sealed["path"].as_str().unwrap());
+        assert_eq!(moving(&film), Some(Still { file: film.clone(), width: 64, height: 32 }));
+        let reel = reel(&film, 32, 32, false).unwrap();
+        let long: Duration = reel.iter().map(|one| one.1).sum();
+        assert!((750..=850).contains(&long.as_millis()), "{long:?}");
+        let shade = |at: usize| reel[at].0.get_pixel(5, 5).0[0];
+        assert!(reel[0].0.dimensions() == (32, 16) && shade(0) < 40 && (90..150).contains(&shade(reel.len() * 3 / 8)) && shade(reel.len() - 1) > 210);
+        assert_eq!(outgoing(&film, &folder.0, false, true).unwrap()["gif"], Value::Null, "an ordinary chat knows no such film");
+        std::fs::write(&film, b"\0\0\0\x20ftypisom and nothing more").unwrap();
+        assert_eq!(moving(&film), None);
     }
 }

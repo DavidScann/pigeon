@@ -232,9 +232,7 @@ impl Tray {
         let file = engine::aside(move || {
             let to = outbox.join(format!("{:016x}.{}", rand::random::<u64>(), if sealed { "mp4" } else { "gif" }));
             place.chat("", json!({ "gif_file": { "gif": gif, "video": sealed, "to": to } })).ok()?;
-            let mut file = files::outgoing(&to, &outbox)?;
-            file["gif"] = true.into();
-            Some(file)
+            files::outgoing(&to, &outbox, sealed, true)
         });
         let core = self.core.clone();
         cx.spawn(async move |_, cx| {

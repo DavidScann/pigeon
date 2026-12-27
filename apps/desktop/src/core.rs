@@ -131,7 +131,7 @@ impl Item {
         match &self.what {
             What::Text | What::Large(_) => Kind::Text,
             What::Sticker(_) | What::Copied(..) => Kind::Sticker,
-            What::File(file) if file.flag("gif") => Kind::Gif,
+            What::File(file) if file.flag("gif") || file.text("mime") == "image/gif" => Kind::Gif,
             What::File(file) => match file.text("mime").split('/').next() {
                 Some("image") => Kind::Image,
                 Some("video") => Kind::Video,

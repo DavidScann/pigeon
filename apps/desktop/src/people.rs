@@ -206,7 +206,8 @@ impl People {
         let Aim::Forward(message) = &self.aim else { return };
         if !self.sent.insert(chat.id.clone()) { return; }
         cx.notify();
-        let (thread, message) = (chat.id.clone(), message.clone());
+        let (thread, message, sealed) = (chat.id.clone(), message.clone(), chat.encrypted);
+        let gif = message.kind == Kind::Gif;
         if message.kind == Kind::Sticker { return self.core.update(cx, |core, cx| core.send(Item::new(&thread, What::Copied(message.thread.clone(), message.id.clone()), String::new()), cx)); }
         let tokens: Vec<i64> = self.core.read(cx).media.of(&message.id).map(|shown| shown.parts.iter().map(|part| part.0).collect()).unwrap_or_default();
         if message.kind.filed() {
@@ -214,11 +215,11 @@ impl People {
                 let (thread, message) = (thread.clone(), message.clone());
                 self.core.update(cx, |core, cx| core.with_file(&message.clone(), token, cx, move |core, file, cx| {
                     let outbox = core.outbox();
-                    let ready = cx.background_executor().spawn(async move { files::outgoing(&file, &outbox) });
+                    let ready = cx.background_executor().spawn(async move { files::outgoing(&file, &outbox, sealed, gif) });
                     cx.spawn(async move |core, cx| {
                         let ready = ready.await;
                         let _ = core.update(cx, |core, cx| match ready {
-                            Some(mut file) => { if message.kind == Kind::Gif { file["gif"] = true.into(); } core.send(Item::new(&thread, What::File(file), String::new()), cx); }
+                            Some(file) => core.send(Item::new(&thread, What::File(file), String::new()), cx),
                             None => core.say("Couldn’t open this file.", cx),
                         });
                     }).detach();

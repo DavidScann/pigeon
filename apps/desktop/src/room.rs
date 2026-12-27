@@ -421,7 +421,7 @@ impl Room {
         let answers = reply.is_some();
         let ready = cx.background_executor().spawn(async move {
             let count = picked.len();
-            let mut ready: Vec<Value> = picked.iter().filter_map(|file| files::outgoing(file, &outbox)).collect();
+            let mut ready: Vec<Value> = picked.iter().filter_map(|file| files::outgoing(file, &outbox, sealed, false)).collect();
             join(&mut ready, &format!("{:032X}", rand::random::<u128>()), sealed && answers);
             (count > ready.len(), ready)
         });

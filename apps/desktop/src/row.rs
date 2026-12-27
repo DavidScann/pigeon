@@ -13,7 +13,7 @@ use crate::scale::px;
 use crate::sharp;
 use gpui::{
     Anchor, AnyElement, BorderStyle, ClickEvent, Context, Corners, Div, FontWeight, HighlightStyle, InteractiveText, MouseButton, MouseDownEvent, ObjectFit, Pixels, SharedString,
-    StyledText, UnderlineStyle, Window, canvas, div, img, linear_color_stop, linear_gradient, prelude::*, quad,
+    StyledText, UnderlineStyle, Window, canvas, div, linear_color_stop, linear_gradient, prelude::*, quad,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -362,9 +362,9 @@ fn waiting(room: &Room, item: &Item, cx: &mut Context<Room>) -> AnyElement {
         What::Text if !messenger_app::emoji::large(&item.text) => bubble(room, true, true, true, cx).child(div().relative().px(px(12.)).py(px(8.)).text_size(px(15.)).line_height(px(20.)).child(item.text.clone())).into_any_element(),
         What::Text => div().text_size(px(38.)).line_height(px(48.)).child(item.text.clone()).into_any_element(),
         What::Large(size) => { let size = 38. + 22. * f32::from(*size); div().text_size(px(size)).line_height(px(size * 1.25)).child(item.text.clone()).into_any_element() }
-        What::File(file) if file.text("mime").starts_with("image/") => {
+        What::File(file) if file.text("mime").starts_with("image/") || file.flag("gif") => {
             let still = Still { file: file.text("path").into(), width: file.number("width").max(1) as u32, height: file.number("height").max(1) as u32 };
-            let size = if file.number("width") > 0 { fit(&still, 340., 400.) } else { (240., 180.) };
+            let size = if file.number("width") > 0 { if item.kind() == Kind::Gif { fit(&still, 280., 280.) } else { fit(&still, 340., 400.) } } else { (240., 180.) };
             div().relative().w(px(size.0)).h(px(size.1)).rounded(px(ROUND)).overflow_hidden().child(sharp::filling(still.file, px(size.0), px(size.1)).size_full().rounded(px(ROUND)).object_fit(ObjectFit::Cover))
                 .when_some(item.part.filter(|part| *part < 1.), |this, part| this.child(veil("image", Some(part)))).into_any_element()
         }
