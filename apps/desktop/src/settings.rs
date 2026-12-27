@@ -6,6 +6,11 @@ use crate::{
 use gpui::{App, Context, Entity, FontWeight, Subscription, Window, div, prelude::*, px};
 use serde_json::json;
 
+const KEYS: [(&str, &str); 7] = [
+    ("Ctrl+K", "Search"), ("Ctrl+N", "New message"), ("Alt+↓  Alt+↑", "Next or previous chat"), ("Ctrl+1 … Ctrl+9", "One of the first nine chats"),
+    ("↑", "Edit your last message, from an empty box"), ("Ctrl+,", "Preferences"), ("Ctrl+Q", "Quit"),
+];
+
 pub struct Settings { core: Entity<Core>, _seen: Subscription }
 
 impl Settings {
@@ -52,6 +57,8 @@ impl Render for Settings {
             .child(row("Encrypted chats", match sealed.as_str() { "online" => "On", "registering" | "not_registered" => "Turning on…", "failed" => "Couldn’t connect", _ => "Connecting…" })
                 .map(|this| if restored { this.child(div().text_color(colors.quiet).child("Chat history restored")) } else {
                     this.child(wide("restore", "Restore chat history", colors.button, colors.ink).on_click(cx.listener(|this, _, window, cx| { over::close(window, cx); this.core.update(cx, |core, cx| core.ask_restore(cx)); }))) }))
+            .child(part("Keyboard shortcuts"))
+            .children(KEYS.map(|(keys, does)| div().h(px(32.)).flex().items_center().justify_between().child(does).child(div().text_size(px(13.)).text_color(colors.quiet).child(if cfg!(target_os = "macos") { keys.replace("Ctrl+", "⌘").replace("Alt+", "⌥") } else { keys.to_owned() }))))
             .child(div().pt(px(20.)).child(wide("log-out", "Log out", colors.button, colors.danger).on_click(cx.listener(|this, _, window, cx| {
                 let core = this.core.clone();
                 over::ask(Question { title: "Log out?".into(), text: "Everything this app keeps on this computer is deleted, also encrypted messages that no other device has. This computer is taken off your account’s encrypted chats.".into(), button: "Log out", danger: true, field: None,

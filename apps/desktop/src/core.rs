@@ -663,6 +663,17 @@ impl Core {
         }).detach();
     }
 
+    /// Opens the chat this far down the list from the open one.
+    pub fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let at = self.open.as_ref().and_then(|spot| self.chats.iter().position(|chat| chat.id == spot.id));
+        let next = match at { Some(at) => at.checked_add_signed(by), None => Some(0) };
+        self.show_at(next.unwrap_or(0), cx);
+    }
+
+    pub fn show_at(&mut self, at: usize, cx: &mut Context<Self>) {
+        if self.stage == Stage::Inside && self.asking.is_none() && let Some(chat) = self.chats.get(at) { self.show(chat.into(), cx); }
+    }
+
     pub fn leave_chat(&mut self, thread: &str, cx: &mut Context<Self>) {
         if self.open.as_ref().is_some_and(|spot| spot.id == thread) { self.open = None; cx.emit(News::Open); cx.notify(); }
     }

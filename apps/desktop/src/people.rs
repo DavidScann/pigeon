@@ -53,7 +53,7 @@ impl People {
                 Typed::Changed => this.look(cx),
                 Typed::Leave => { over::close(window, cx); }
                 Typed::Submit => if let Some(person) = this.near.first().or(this.far.first()).cloned() { this.choose(person, window, cx); }
-                Typed::Pasted(_) => {}
+                Typed::Pasted(_) | Typed::Step(_) => {}
             });
             let mut this = Self {
                 core: core.clone(), aim, field: field.clone(), offered: Vec::new(), known: Vec::new(), near: Vec::new(), far: Vec::new(), search: None, chats: Vec::new(),

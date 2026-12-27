@@ -23,6 +23,8 @@ const MOST_UNDO: usize = 100;
 pub enum Typed {
     Changed,
     Submit,
+    /// Up or down where there is no other line to go to.
+    Step(isize),
     /// Escape.
     Leave,
     /// A picture or files, which are no text.
@@ -178,6 +180,9 @@ impl TextBox {
         let to = self.index_at(point(if end { px(1e6) } else { px(0.) }, y));
         self.go(to, extend, window, cx);
     }
+
+    /// Whether up and down have no line to go to.
+    fn lone(&self) -> bool { self.marked.is_none() && (self.rows == 1 || self.text.is_empty()) }
 
     // Editing
 
@@ -452,8 +457,8 @@ impl Render for TextBox {
                 let to = if this.selected.is_empty() { this.after(this.caret_at()) } else { this.selected.end };
                 this.go(to, false, w, cx);
             }))
-            .on_action(cx.listener(|this, _: &Up, w, cx| this.step(-1., false, w, cx)))
-            .on_action(cx.listener(|this, _: &Down, w, cx| this.step(1., false, w, cx)))
+            .on_action(cx.listener(|this, _: &Up, w, cx| if this.lone() { cx.emit(Typed::Step(-1)) } else { this.step(-1., false, w, cx) }))
+            .on_action(cx.listener(|this, _: &Down, w, cx| if this.lone() { cx.emit(Typed::Step(1)) } else { this.step(1., false, w, cx) }))
             .on_action(cx.listener(|this, _: &SelectUp, w, cx| this.step(-1., true, w, cx)))
             .on_action(cx.listener(|this, _: &SelectDown, w, cx| this.step(1., true, w, cx)))
             .on_action(cx.listener(|this, _: &WordLeft, w, cx| this.go(this.word_before(this.caret_at()), false, w, cx)))

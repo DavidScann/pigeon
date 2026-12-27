@@ -8,7 +8,7 @@ use crate::{
     room::Room, story, when::{ago, now_ms},
 };
 use gpui::{
-    Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable, FontWeight, ListAlignment, ListState, Point, Pixels, Subscription, Task, Window, div, prelude::*, px,
+    Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable, FontWeight, ListAlignment, ListState, Point, Pixels, ScrollHandle, Subscription, Task, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::{collections::HashMap, time::Duration};
@@ -21,6 +21,9 @@ pub struct Chats {
     said: Vec<Message>,
     names: HashMap<String, String>,
     looked: bool,
+    /// Which of the results the arrow keys are at.
+    pick: usize,
+    hits: ScrollHandle,
     /// The notes and stories first, then the chats.
     rows: ListState,
     /// What the rows were made for: which list, and whether the first one shows anything.
@@ -41,19 +44,30 @@ impl Chats {
         let typed = cx.subscribe_in(&field, window, |this, field, typed, window, cx| match typed {
             Typed::Changed => this.look(cx),
             Typed::Leave => { field.update(cx, |field, cx| field.set("", window, cx)); this.look(cx); window.blur(cx); }
-            Typed::Submit => if let Some(chat) = this.found.first() { let spot = chat.into(); this.core.update(cx, |core, cx| core.show(spot, cx)); }
+            Typed::Submit => this.choose(cx),
+            Typed::Step(by) => {
+                this.pick = this.pick.saturating_add_signed(*by).min((this.found.len() + this.said.len()).saturating_sub(1));
+                this.hits.scroll_to_item(this.pick + usize::from(this.pick >= this.found.len()));
+                cx.notify();
+            }
             Typed::Pasted(_) => {}
         });
         Self {
-            core: core.clone(), field, query: String::new(), found: Vec::new(), said: Vec::new(), names: HashMap::new(), looked: false,
+            core: core.clone(), field, query: String::new(), found: Vec::new(), said: Vec::new(), names: HashMap::new(), looked: false, pick: 0, hits: ScrollHandle::new(),
             rows: ListState::new(1, ListAlignment::Top, px(400.)), shape: (List::Chats, false), stories: cx.new(|cx| story::Row::new(core, cx)), work: None, brand: cx.new(|_| Mark::new(40., false)), _subs: [typed, cx.observe(core, |_, _, cx| cx.notify())],
         }
     }
 
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) { let focus = self.field.focus_handle(cx); window.focus(&focus, cx); }
 
+    fn choose(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self.found.get(self.pick) { let spot = chat.into(); return self.core.update(cx, |core, cx| core.show(spot, cx)); }
+        if let Some(message) = self.said.get(self.pick - self.found.len().min(self.pick)) { cx.emit(Jump(message.thread.clone(), message.id.clone())); }
+    }
+
     fn look(&mut self, cx: &mut Context<Self>) {
         self.query = self.field.read(cx).text().trim().to_owned();
+        self.pick = 0;
         cx.notify();
         if self.query.is_empty() { (self.found, self.said, self.looked, self.work) = (Vec::new(), Vec::new(), false, None); return; }
         let (core, query) = (self.core.clone(), self.query.clone());
@@ -147,17 +161,20 @@ impl Chats {
         let colors = paint(cx);
         let title = |words: &'static str| div().px(px(8.)).pt(px(12.)).pb(px(6.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(colors.quiet).child(words);
         let mut rows: Vec<AnyElement> = Vec::new();
-        for chat in &self.found { rows.push(self.row(chat, false, cx)); }
+        // The one that Enter opens has a frame.
+        let framed = |row: AnyElement, on: bool| div().flex_none().rounded(px(9.)).border_1().border_color(if on { colors.accent.into() } else { gpui::transparent_black() }).child(row).into_any_element();
+        for (at, chat) in self.found.iter().enumerate() { rows.push(framed(self.row(chat, false, cx), at == self.pick)); }
         if !self.said.is_empty() { rows.push(title("Messages").into_any_element()); }
-        for message in &self.said {
+        for (at, message) in self.said.iter().enumerate() {
             let name = self.names.get(&message.thread).cloned().or(message.sender_name.clone()).unwrap_or_else(|| NOBODY.into());
             let (thread, id) = (message.thread.clone(), message.id.clone());
             let line = if message.own { format!("You: {}", message.short()) } else { message.short() };
-            rows.push(div().id(gpui::ElementId::Name(format!("said-{id}").into())).h(px(64.)).px(px(8.)).flex().items_center().gap(px(12.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover))
+            let on = self.found.len() + at == self.pick;
+            rows.push(framed(div().id(gpui::ElementId::Name(format!("said-{id}").into())).h(px(64.)).px(px(8.)).flex().items_center().gap(px(12.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover))
                 .child(chat_face(&self.core, &thread, None, &name, 44., colors.panel, cx))
                 .child(div().flex_1().min_w_0().child(div().truncate().child(name))
                     .child(div().flex().text_size(px(13.)).text_color(colors.quiet).child(div().truncate().child(line)).child(div().flex_none().child(format!(" · {}", ago(message.at, now_ms()))))))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Jump(thread.clone(), id.clone())))).into_any_element());
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Jump(thread.clone(), id.clone())))).into_any_element(), on));
         }
         let query = self.query.clone();
         rows.push(div().id("people").h(px(56.)).px(px(8.)).flex().items_center().gap(px(12.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover))
@@ -167,7 +184,7 @@ impl Chats {
         if self.looked && self.found.is_empty() && self.said.is_empty() {
             rows.push(div().p(px(8.)).text_color(colors.quiet).child("Nothing found on this computer").into_any_element());
         }
-        div().id("results").flex_1().min_h_0().overflow_y_scroll().px(px(8.)).pb(px(8.)).children(rows).into_any_element()
+        div().id("results").track_scroll(&self.hits).flex_1().min_h_0().overflow_y_scroll().px(px(8.)).pb(px(8.)).children(rows).into_any_element()
     }
 }
 

@@ -339,6 +339,12 @@ impl Room {
             Typed::Submit => {
                 if let Some(first) = self.offered(cx).first().cloned() { self.name(&first.0, &first.1, window, cx) } else { self.send(window, cx) }
             }
+            // Up in the empty box takes up the last message again, as in Messenger.
+            Typed::Step(-1) if self.editing.is_none() && self.picked.is_empty() && self.can_send() => {
+                let last = self.rows.iter().take(20).find(|row| row.own && !row.event && !row.unsent && row.kind == Kind::Text && !row.body.is_empty()).cloned();
+                if let Some(message) = last { self.edit(&message, window, cx); }
+            }
+            Typed::Step(_) => {}
             Typed::Leave => if self.editing.is_some() { self.stop_editing(window, cx) } else { self.replying = None; self.pins_open = false; cx.notify(); },
             Typed::Pasted(content) => {
                 let mut found = Vec::new();

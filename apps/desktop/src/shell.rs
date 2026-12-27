@@ -8,7 +8,7 @@ use gpui::{
     Anchor, AnimationExt, AnyElement, ClickEvent, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Subscription, Window, WindowAppearance, actions, div, prelude::*, px,
 };
 
-actions!(pigeon, [Find, Write, Close, Preferences, Quit]);
+actions!(pigeon, [Find, Write, NextChat, PreviousChat, Close, Preferences, Quit]);
 
 pub struct Shell {
     core: Entity<Core>,
@@ -51,6 +51,8 @@ impl Shell {
                 if front && let Some(room) = &this.room { room.update(cx, |room, cx| room.noticed(cx)); }
             }),
             cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+            // Keys always go somewhere, or the shortcuts would be dead after a search was left.
+            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -179,10 +181,14 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Find, window, cx| this.chats.update(cx, |chats, cx| chats.search(window, cx))))
             .on_action(cx.listener(|this, _: &Write, window, cx| if this.core.read(cx).stage == Stage::Inside { crate::people::People::open(&this.core, crate::people::Aim::Chat, "", window, cx) }))
             .on_action(cx.listener(|this, _: &Preferences, window, cx| if this.core.read(cx).stage == Stage::Inside { Settings::open(&this.core, window, cx) }))
+            .on_action(cx.listener(|this, _: &NextChat, _, cx| this.core.update(cx, |core, cx| core.step(1, cx))))
+            .on_action(cx.listener(|this, _: &PreviousChat, _, cx| this.core.update(cx, |core, cx| core.step(-1, cx))))
             .on_action(|_: &Close, window, cx| { over::close(window, cx); })
             // Typing goes to the message box, wherever one clicked last.
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let keys = &event.keystroke.modifiers;
+                // Control and a number: the first nine chats.
+                if keys.secondary(cx) && let Ok(at @ 1..=9) = event.keystroke.key.parse::<usize>() { cx.stop_propagation(); return this.core.update(cx, |core, cx| core.show_at(at - 1, cx)); }
                 let (Some(room), Some(typed)) = (&this.room, &event.keystroke.key_char) else { return };
                 if !this.focus.is_focused(window) || keys.control || keys.platform || keys.alt || typed.chars().any(char::is_control) { return; }
                 let field = room.read(cx).field.clone();
