@@ -59,7 +59,7 @@ final class MessageNotifier {
         manager.createNotificationChannel(messages);
         manager.deleteNotificationChannel("calls");
         NotificationChannel ringing = new NotificationChannel(CHANNEL_RINGING, "Incoming calls", NotificationManager.IMPORTANCE_HIGH);
-        ringing.setDescription("Rings while someone is calling you in Meta’s Messenger");
+        ringing.setDescription("Rings while someone is calling you");
         ringing.setSound(android.provider.Settings.System.DEFAULT_RINGTONE_URI, new android.media.AudioAttributes.Builder()
                 .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
                 .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
@@ -69,7 +69,7 @@ final class MessageNotifier {
         ringing.setShowBadge(false);
         manager.createNotificationChannel(ringing);
         NotificationChannel missed = new NotificationChannel(CHANNEL_MISSED, "Missed calls", NotificationManager.IMPORTANCE_LOW);
-        missed.setDescription("A quiet note when a call ended before you opened Messenger");
+        missed.setDescription("A quiet note when nobody answered a call");
         manager.createNotificationChannel(missed);
     }
 
@@ -81,45 +81,79 @@ final class MessageNotifier {
      * Rings: one high-importance notification with a looping ringtone-style sound, which stays until
      * {@link #cancelCall} or its own timeout. {@code title} is the conversation, when the caller maps to
      * one; the lock screen shows neither it nor the caller. A refresh with the title does not ring again.
+     * {@code account} is given when the chat's calls can be answered here.
      */
-    static void ring(Context context, CallPlanner.Ring call, String title, String peer) {
+    static void ring(Context context, CallPlanner.Ring call, String title, String peer, String account) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) return;
         long left = call.until - System.currentTimeMillis();
         if (left <= 0) { manager.cancel(CALL_ID); return; }
         if (!allowed(context)) return;
-        manager.notify(CALL_ID, incomingCall(context,call,title,peer,left,official(context) != null));
+        Intent own = account == null || peer == null || call.video ? null
+                : CallActivity.incoming(context, account, call.thread, peer, title, call.token, call.until);
+        boolean busy = CallService.busy(context);
+        if (own != null && !busy) CallRingingService.begin(context, account, peer);
+        manager.notify(CALL_ID, incomingCall(context, call, title, peer, left, own, busy, official(context) != null));
     }
 
+    /**
+     * @param own the call screen, where the call can be answered here; else Messenger is offered
+     * @param busy whether a call is under way here, which nothing may take away
+     */
     static Notification incomingCall(Context context, CallPlanner.Ring call, String title, String peer,
-            long left, boolean installed) {
-        String kind = call.video ? "Incoming Messenger video call" : "Incoming Messenger call";
-        Intent open = new Intent(context, CallOpenActivity.class)
-                .putExtra(CallOpenActivity.EXTRA_TOKEN, call.token).putExtra(CallOpenActivity.EXTRA_PEER, peer)
-                .setData(Uri.fromParts("messengpui", "call/" + call.token, null))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_HISTORY);
-        PendingIntent openPending = PendingIntent.getActivity(context, 3, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            long left, Intent own, boolean busy, boolean installed) {
+        boolean named = title != null && !title.trim().isEmpty();
+        String kind = call.video ? "Incoming video call" : "Incoming audio call";
+        PendingIntent openPending = null, answerPending = null;
+        if (own != null && !busy) {
+            openPending = PendingIntent.getActivity(context, 3, own, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            answerPending = PendingIntent.getActivity(context, 7, new Intent(own).putExtra(CallActivity.EXTRA_ANSWER, true),
+                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        } else if (own == null && installed) {
+            Intent open = new Intent(context, CallOpenActivity.class)
+                    .putExtra(CallOpenActivity.EXTRA_TOKEN, call.token).putExtra(CallOpenActivity.EXTRA_PEER, peer)
+                    .setData(Uri.fromParts("messengpui", "call/" + call.token, null))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_HISTORY);
+            openPending = PendingIntent.getActivity(context, 3, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        }
         PendingIntent dismissPending = PendingIntent.getService(context, 4,
                 new Intent(context, MessengerSyncService.class).setAction(MessengerSyncService.ACTION_DISMISS_CALL)
                         .setData(Uri.fromParts("messengpui", "dismiss/" + call.token, null))
                         .putExtra(CallOpenActivity.EXTRA_TOKEN, call.token),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        PendingIntent quietPending = PendingIntent.getService(context, 8,
+                new Intent(context, MessengerSyncService.class).setAction(MessengerSyncService.ACTION_DISMISS_CALL)
+                        .setData(Uri.fromParts("messengpui", "quiet/" + call.token, null))
+                        .putExtra(CallOpenActivity.EXTRA_TOKEN, call.token).putExtra(MessengerSyncService.EXTRA_QUIET, true),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification hidden = new Notification.Builder(context, CHANNEL_RINGING)
                 .setSmallIcon(android.R.drawable.sym_call_incoming).setContentTitle(kind).build();
+        String says = own != null ? named ? kind : "Someone is calling you"
+                : installed ? named ? kind + " · answer in Meta’s Messenger" : "Open Meta’s Messenger to answer" : "Answer on another device";
         Notification.Builder notice = new Notification.Builder(context, CHANNEL_RINGING)
                 .setSmallIcon(android.R.drawable.sym_call_incoming)
                 .setCategory(Notification.CATEGORY_CALL).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setPublicVersion(hidden)
-                .setContentTitle(title == null || title.trim().isEmpty() ? kind : title.trim())
-                .setContentText(installed ? (title == null || title.trim().isEmpty() ? "Open Meta’s Messenger to answer"
-                        : kind + " · answer in Meta’s Messenger") : "Answer on another device")
-                .setTimeoutAfter(Math.min(45000, left)).setAutoCancel(true).setOnlyAlertOnce(true)
-                .setDeleteIntent(dismissPending);
-        if (installed) notice.setContentIntent(openPending);
-        if (installed) notice.addAction(new Notification.Action.Builder(
+                .setContentTitle(named ? title.trim() : kind).setContentText(says)
+                // Beside the connection's quiet note Android would fold them together and show no banner.
+                .setGroup("ringing").setTimeoutAfter(Math.min(60_000, left)).setAutoCancel(true).setOnlyAlertOnce(true)
+                .setDeleteIntent(quietPending);
+        if (openPending != null) notice.setContentIntent(openPending);
+        // Over the lock screen, the call screen itself comes up.
+        if (answerPending != null) notice.setFullScreenIntent(openPending, true);
+        boolean styled = answerPending != null && android.os.Build.VERSION.SDK_INT >= 31;
+        if (styled) {
+            AvatarDisk.Entry face = !named ? null : new AvatarDisk(context.getCacheDir(), String.valueOf(own.getStringExtra(CallActivity.EXTRA_ACCOUNT)))
+                    .last(String.valueOf(own.getStringExtra(CallActivity.EXTRA_THREAD)));
+            notice.setStyle(Notification.CallStyle.forIncomingCall(new android.app.Person.Builder().setName(named ? title.trim() : kind)
+                    .setImportant(true).setIcon(face == null ? null : Icon.createWithData(face.jpeg, 0, face.jpeg.length)).build(), dismissPending, answerPending));
+        } else if (answerPending != null) notice.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(context, android.R.drawable.sym_action_call), "Answer", answerPending).build());
+        else if (openPending != null) notice.addAction(new Notification.Action.Builder(
                 Icon.createWithResource(context, android.R.drawable.sym_action_call), "Open Messenger", openPending).build());
-        notice.addAction(new Notification.Action.Builder(
-                Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel), "Dismiss", dismissPending).build());
+        // The caller can only be told no by the page that answers too.
+        if (!styled) notice.addAction(new Notification.Action.Builder(Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel),
+                answerPending == null ? "Ignore" : "Decline", answerPending == null ? quietPending : dismissPending).build());
         Notification built = notice.build();
         built.flags |= Notification.FLAG_INSISTENT;
         return built;
@@ -129,10 +163,11 @@ final class MessageNotifier {
     static void cancelCall(Context context) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager != null) manager.cancel(CALL_ID);
+        CallRingingService.end(context);
     }
 
     /**
-     * A quiet note that a call ended with nobody opening Messenger. It never makes a sound, and the lock
+     * A quiet note that a call ended with nobody answering. It never makes a sound, and the lock
      * screen shows only "Missed call". Tapping it opens the conversation here, when it is known.
      */
     static void missed(Context context, CallPlanner.Missed call, String title) {

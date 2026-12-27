@@ -7,7 +7,7 @@ import java.util.ArrayDeque;
  * nothing else: no Android types and no network. It sees one {@link Snapshot} per status poll.
  *
  * <p>Implementation choices, not Messenger behavior: a call is "missed" when it ends (caller hung
- * up, the 45 s window passed) with no tap on "Open Messenger" or "Dismiss" and no sign that someone
+ * up, its window passed) with no tap on one of its buttons and no sign that someone
  * answered or rejected it; a repeated offer for a call already seen rings once; an offer that
  * arrives after its call ended does not ring again; a status with no call, or an own echo (which
  * the native side never reports), changes nothing.
@@ -53,6 +53,8 @@ final class CallPlanner {
     static final class Step {
         /** True when the ringing notification must be taken down. */
         boolean cancel;
+        /** The call that rings no more, with {@link #cancel}. */
+        String over;
         Ring ring;
         Missed missed;
         boolean idle() { return !cancel && ring == null && missed == null; }
@@ -90,6 +92,7 @@ final class CallPlanner {
             Call ended = current;
             current = null;
             step.cancel = true;
+            step.over = ended.token;
             boolean answered = ended.token.equals(s.lastToken) && s.lastAnswered;
             if (!ended.handled && !answered) step.missed = new Missed(ended.token, ended.video, ended.thread);
         }
@@ -115,7 +118,7 @@ final class CallPlanner {
         return step;
     }
 
-    /** The person tapped "Open Messenger" or "Dismiss" for this call: it is not missed. */
+    /** The person answered, ignored or took this call to Messenger: it is not missed. */
     synchronized boolean handled(String token) {
         if (!ringing(token)) return false;
         current.handled = true;

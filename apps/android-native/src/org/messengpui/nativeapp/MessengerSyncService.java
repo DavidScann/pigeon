@@ -33,6 +33,9 @@ import org.json.JSONObject;
 public final class MessengerSyncService extends Service {
     static final String ACTION_DISCONNECT = "org.messengpui.nativeapp.DISCONNECT";
     static final String ACTION_DISMISS_CALL = "org.messengpui.nativeapp.DISMISS_CALL";
+    /** With {@link #ACTION_DISMISS_CALL}: it only stops ringing here, and the caller isn't told. */
+    static final String EXTRA_QUIET = "quiet";
+    static final String ACTION_JOINED_CALL = "org.messengpui.nativeapp.JOINED_CALL";
     static final String PREFERENCES = "message_notifications";
     private static final long TICK_SENDING_MS = 500, TICK_WATCHED_MS = 1_000, TICK_BACKGROUND_MS = 3_000, SAFETY_POLL_MS = 15_000, WHOLE_TURN_MS = 1_000;
     private static final long RETRY_FIRST_MS = 2_000, RETRY_MAX_MS = 300_000, RETRY_WATCHED_MS = 8_000, RETRY_SENDING_MS = 30_000, LASTING_MS = 60_000, STOP_GRACE_MS = 3_000;
@@ -129,10 +132,19 @@ public final class MessengerSyncService extends Service {
         }
     }
 
+    /** The call answered here that was last said to be over. */
+    private String callOver = "";
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_DISMISS_CALL.equals(intent.getAction())) {
-            // Only the notification's own action reaches here. The service is already running.
-            callHandled(this, intent.getStringExtra(CallOpenActivity.EXTRA_TOKEN));
+        boolean joined = intent != null && ACTION_JOINED_CALL.equals(intent.getAction());
+        if (joined || intent != null && ACTION_DISMISS_CALL.equals(intent.getAction())) {
+            // From the notification's own action or the call screen. The service is already running.
+            String token = intent.getStringExtra(CallOpenActivity.EXTRA_TOKEN);
+            if (!joined && !intent.getBooleanExtra(EXTRA_QUIET, false)) CallRingingService.decline(this);
+            callHandled(this, token);
+            long handle = MessengerSyncState.get().handle;
+            if (joined && token != null && handle != 0) NativeWebSession.joinedCallNative(handle, token);
+            else CallActivity.ringOver(this, token);
             if (!begun) { stopSelf(startId); return START_NOT_STICKY; }
             return START_STICKY;
         }
@@ -448,9 +460,17 @@ public final class MessengerSyncService extends Service {
                 encrypted != null && encrypted.optBoolean("last_call_answered"),
                 encrypted == null ? 0 : encrypted.optLong("last_call_at_ms"),
                 encrypted != null && encrypted.optBoolean("last_video_call"));
+        String over = encrypted == null ? "" : encrypted.optString("call_over");
+        if (!over.equals(callOver)) {
+            callOver = over;
+            if (!over.isEmpty()) CallActivity.callOver(this, over);
+        }
         CallPlanner.Step step = calls.plan(snapshot, System.currentTimeMillis());
         if (step.idle()) return;
-        if (step.cancel) MessageNotifier.cancelCall(this);
+        if (step.cancel) {
+            MessageNotifier.cancelCall(this);
+            CallActivity.ringOver(this, step.over);
+        }
         if (step.missed != null && !MessengerSyncState.signingOut) {
             String[] named = lookup(step.missed.thread);
             if (!stopped && !MessengerSyncState.signingOut)
@@ -460,7 +480,7 @@ public final class MessengerSyncService extends Service {
             String[] named = lookup(step.ring.thread);
             synchronized (calls) {
                 if (!stopped && !MessengerSyncState.signingOut && calls.ringing(step.ring.token))
-                    MessageNotifier.ring(this, step.ring, shownCaller(named[1]), named[0]);
+                    MessageNotifier.ring(this, step.ring, shownCaller(named[1]), named[0], named[2] == null ? null : account);
             }
         }
     }
@@ -470,15 +490,15 @@ public final class MessengerSyncService extends Service {
         return LockGate.on(this) && !new ChatAlerts(this, account).previews() ? null : title;
     }
 
-    /** {peer, title} of the conversation, or nulls. Read from the saved inbox, used at once, never kept. */
+    /** {peer, title, "encrypted" or null} of the conversation, or nulls. Read from the saved inbox, used at once, never kept. */
     private String[] lookup(String thread) {
-        String[] none = {null, null};
+        String[] none = {null, null, null};
         if (thread == null || inboxPath == null || account == null) return none;
         try {
             JSONObject target = new JSONObject(NativeCalls.targetNative(inboxPath, account, thread));
             if (!target.optBoolean("ok")) return none;
             return new String[]{target.isNull("peer") ? null : target.optString("peer"),
-                    target.isNull("title") ? null : target.optString("title")};
+                    target.isNull("title") ? null : target.optString("title"), target.optBoolean("encrypted") ? "encrypted" : null};
         } catch (Exception | LinkageError unreadable) {
             return none;
         }

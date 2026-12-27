@@ -28,6 +28,11 @@ public final class CallPageTest {
             check((page.url + "&").contains(part + "&"), "address has " + part);
         check(page.before().contains("'isE2eeMandated',JSON.stringify({'abc':'true'})")
                 && page.before().indexOf("setItem") < page.before().indexOf(page.url), "marked encrypted before it opens");
+        check(CallPage.rings("2").equals("https://www.facebook.com/messages/e2ee/t/2/?locale=en_US"), "where a call rings");
+        CallPage.Reading ring = CallPage.read("{\"rings\":true}", CallPage.Phase.OPENING);
+        check(ring.rings && ring.phase == CallPage.Phase.OPENING && !ring.start, "a ringing page waits for the answer");
+        check(CallPage.tap(CallPage.Tap.ACCEPT).contains("r(/^accept$/i)") && CallPage.tap(CallPage.Tap.DECLINE).contains("r(/^decline$/i)"),
+                "answered and declined in a dialog only");
         CallPage one = new CallPage("2"), other = new CallPage("2");
         check(!one.nonce.equals(other.nonce) && !one.url.equals(other.url), "every call is its own");
         for (String bad : new String[]{null, "", "2&x=1", "2');alert('", "-2"}) {

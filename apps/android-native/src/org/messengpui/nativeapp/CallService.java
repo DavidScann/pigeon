@@ -25,6 +25,15 @@ public final class CallService extends Service {
         } catch (RuntimeException refused) { return false; }
     }
 
+    /** Whether a call is under way, asked from any process. */
+    static boolean busy(Context context) {
+        try {
+            for (android.service.notification.StatusBarNotification shown : context.getSystemService(NotificationManager.class).getActiveNotifications())
+                if (shown.getId() == ID && shown.getTag() == null) return true;
+        } catch (RuntimeException unavailable) { /* As if there were none. */ }
+        return false;
+    }
+
     static void stop(Context context) { context.stopService(new Intent(context, CallService.class)); }
 
     /** From now on it shows how long the call has lasted. */
@@ -56,6 +65,11 @@ public final class CallService extends Service {
         return START_NOT_STICKY;
     }
 
+    private static Person person(String name) {
+        android.graphics.Bitmap face = CallActivity.current == null ? null : CallActivity.current.picture;
+        return new Person.Builder().setName(name).setImportant(true).setIcon(face == null ? null : Icon.createWithBitmap(face)).build();
+    }
+
     private static Notification notice(Context context, String name, long since) {
         NotificationChannel channel = new NotificationChannel(CHANNEL, "Ongoing calls", NotificationManager.IMPORTANCE_DEFAULT);
         channel.setSound(null, null); // The call itself is heard.
@@ -73,7 +87,7 @@ public final class CallService extends Service {
         if (since != 0) notice.setWhen(since);
         if (Build.VERSION.SDK_INT >= 31) {
             notice.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
-            notice.setStyle(Notification.CallStyle.forOngoingCall(new Person.Builder().setName(name).setImportant(true).build(), end));
+            notice.setStyle(Notification.CallStyle.forOngoingCall(person(name), end));
         } else notice.addAction(new Notification.Action.Builder(
                 Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel), "End call", end).build());
         return notice.build();

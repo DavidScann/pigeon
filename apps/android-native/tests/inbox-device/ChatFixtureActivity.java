@@ -310,15 +310,20 @@ public final class ChatFixtureActivity extends Activity {
                 || !"New messages".contentEquals(summary.extras.getCharSequence(Notification.EXTRA_TEXT)))
             throw new IllegalStateException();
         CallPlanner.Ring sampleCall = new CallPlanner.Ring("sample-call", 0, true, "state-thread");
-        Notification ring = MessageNotifier.incomingCall(this,sampleCall,"Team","8",55000,true);
-        Notification absent = MessageNotifier.incomingCall(this,sampleCall,"Team","8",5000,false);
+        Notification ring = MessageNotifier.incomingCall(this,sampleCall,"Team","8",55000,null,false,true);
+        Notification absent = MessageNotifier.incomingCall(this,sampleCall,"Team","8",5000,null,false,false);
+        android.content.Intent own = CallActivity.incoming(this,"1","state-thread","8","Team","sample-call",0);
+        Notification here = MessageNotifier.incomingCall(this,sampleCall,"Team","8",5000,own,false,true);
+        Notification busy = MessageNotifier.incomingCall(this,sampleCall,"Team","8",5000,own,true,true);
+        if (here.fullScreenIntent == null || here.contentIntent == null
+                || busy.actions.length != 1 || busy.fullScreenIntent != null || busy.contentIntent != null) throw new IllegalStateException();
         Notification missed = MessageNotifier.missedCall(this,new CallPlanner.Missed("sample-call",true,"state-thread"),"Team");
         if (!Notification.CATEGORY_CALL.equals(ring.category) || ring.actions.length != 2 || ring.contentIntent == null
-                || ring.deleteIntent == null || ring.getTimeoutAfter()!=45000 || (ring.flags & Notification.FLAG_INSISTENT)==0
+                || ring.deleteIntent == null || ring.getTimeoutAfter()!=55000 || (ring.flags & Notification.FLAG_INSISTENT)==0
                 || absent.actions.length != 1 || absent.contentIntent != null || absent.getTimeoutAfter()!=5000
                 || !Notification.CATEGORY_MISSED_CALL.equals(missed.category) || missed.contentIntent == null
                 || missed.getChannelId().equals(ring.getChannelId())) throw new IllegalStateException();
-        for (Notification alert : new Notification[]{ring,absent,missed}) {
+        for (Notification alert : new Notification[]{ring,absent,here,busy,missed}) {
             if (alert.visibility!=Notification.VISIBILITY_PRIVATE || alert.publicVersion==null
                     || "Team".contentEquals(alert.publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE)))
                 throw new IllegalStateException();

@@ -35,6 +35,8 @@ public final class CallPlannerTest {
         check(p.plan(quiet("a", false), 21_000).idle(), "missed once");
         check(!p.ringing(), "nothing ringing after");
 
+        check("a".equals(ended.over), "says which call is over");
+
         // Offer, tap, then terminate: not missed.
         p = new CallPlanner();
         p.plan(ringing("b", 90_000, "t2"), 60_000);

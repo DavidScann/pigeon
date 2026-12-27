@@ -18,11 +18,13 @@ final class CallPage {
     enum Phase { OPENING, CALLING, TALKING, ENDED }
 
     /** Meta's page asks for a tap before it calls; the tap on the call button was that. */
-    enum Tap { START, END, MUTE, UNMUTE }
+    enum Tap { START, END, MUTE, UNMUTE, ACCEPT, DECLINE }
 
     static final class Reading {
         final Phase phase;
         final boolean start, muted;
+        /** Whether the page rings, with a button to accept. */
+        boolean rings;
         /** Why it ended, in the page's own words, or null. */
         final String reason;
         Reading(Phase phase, boolean start, boolean muted, String reason) {
@@ -47,6 +49,12 @@ final class CallPage {
     }
 
     /**
+     * Messenger's own page, where a call rings. It answers: it tells the caller so and opens the call page itself, to
+     * which it hands what the caller sent. A call page opened from here is alone, while the caller's phone waits.
+     */
+    static String rings(String peer) { return HOME + "messages/e2ee/t/" + peer + "/?locale=en_US"; }
+
+    /**
      * A page of our own at Meta's address, which goes on to the call. Messenger notes that a call is encrypted before
      * it opens one, and the server refuses a call where the page knows nothing of it.
      */
@@ -61,17 +69,22 @@ final class CallPage {
             + "Kept.prototype=Own.prototype;Object.setPrototypeOf(Kept,Own);window.RTCPeerConnection=Kept})()";
 
     private static final String BUTTONS = "var b=[].slice.call(document.querySelectorAll('[role=button],button')),"
-            + "f=function(r){return b.find(function(e){return r.test((e.getAttribute('aria-label')||e.innerText||'').trim())})};";
+            + "f=function(r){return b.find(function(e){return r.test((e.getAttribute('aria-label')||e.innerText||'').trim())})},"
+            // Only those of a dialog: a chat of its own can have "Accept" too.
+            + "r=function(x){return b.find(function(e){return e.closest('[role=dialog],[role=alertdialog]')"
+            + "&&x.test((e.getAttribute('aria-label')||e.innerText||'').trim())})};";
 
     /** What the page shows now, for {@link #read}. */
-    static final String LOOK = "(function(){" + BUTTONS + "return{start:!!f(/^start call$/i),end:!!f(/^(end|leave) call$/i),"
-            + "redial:!!f(/^redial$/i),muted:!!f(/^unmute mic/i),"
+    static final String LOOK = "(function(){" + BUTTONS + "return{start:!!f(/^(start|join) call$/i),end:!!f(/^(end|leave) call$/i),"
+            + "redial:!!f(/^redial$/i),muted:!!f(/^unmute mic/i),rings:!!r(/^accept$/i),"
             + "on:(window.pigeonCalls||[]).some(function(c){return c.connectionState==='connected'}),"
             + "text:document.body?document.body.innerText.slice(0,400):''}})()";
 
     static String tap(Tap what) {
-        String label = what == Tap.START ? "start call" : what == Tap.END ? "(end|leave) call" : what == Tap.MUTE ? "mute mic.*" : "unmute mic.*";
-        return "(function(){" + BUTTONS + "var e=f(/^" + label + "$/i);if(e)e.click();return !!e})()";
+        boolean ring = what == Tap.ACCEPT || what == Tap.DECLINE;
+        String label = what == Tap.START ? "(start|join) call" : what == Tap.END ? "(end|leave) call" : what == Tap.MUTE ? "mute mic.*"
+                : what == Tap.UNMUTE ? "unmute mic.*" : what == Tap.ACCEPT ? "accept" : "decline";
+        return "(function(){" + BUTTONS + "var e=" + (ring ? "r" : "f") + "(/^" + label + "$/i);if(e)e.click();return !!e})()";
     }
 
     /** @param was the phase so far: a call that has begun is never opening again */
@@ -86,7 +99,9 @@ final class CallPage {
         }
         if (page.optBoolean("end")) return new Reading(page.optBoolean("on") ? Phase.TALKING
                 : was == Phase.TALKING ? Phase.TALKING : Phase.CALLING, false, muted, null);
-        return new Reading(was, was == Phase.OPENING && page.optBoolean("start"), muted, null);
+        Reading waits = new Reading(was, was == Phase.OPENING && page.optBoolean("start"), muted, null);
+        waits.rings = page.optBoolean("rings");
+        return waits;
     }
 
     private static String reason(String text) {
