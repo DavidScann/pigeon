@@ -90,6 +90,12 @@ impl Media {
 
     pub fn of(&self, message: &str) -> Option<&Shown> { self.known.get(message) }
 
+    /// The first picture of a message.
+    pub fn still(&self, message: &str) -> Option<PathBuf> { self.of(message)?.stills.values().next().map(|still| still.file.clone()) }
+
+    /// One that `side_picture` fetched.
+    pub fn picture(&self, key: &str) -> Option<PathBuf> { self.pictures.get(key).cloned().flatten() }
+
     /// How tall a picture is for its width. Read once.
     pub fn shape(&mut self, file: &Path) -> f32 {
         if let Some(found) = self.shapes.get(file) { return *found; }

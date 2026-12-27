@@ -371,9 +371,13 @@ fn waiting(room: &Room, item: &Item, cx: &mut Context<Room>) -> AnyElement {
         What::File(file) => bubble(room, true, true, true, cx).child(div().relative().px(px(12.)).py(px(10.)).flex().items_center().gap(px(10.)).child(icon(if item.kind() == Kind::Video { "video" } else { "file" }, px(20.), solid(room.look.own.ink)))
             .child(file.text("name").to_owned()).when_some(item.part.filter(|part| *part < 1.), |this, part| this.child(format!("{:.0}%", part * 100.)))).into_any_element(),
         What::Sticker(_) | What::Copied(..) => {
-            let key = match &item.what { What::Sticker(sticker) => format!("listed/{sticker}"), What::Copied(_, message) => format!("sticker/{message}"), _ => String::new() };
-            let file = room.core.update(cx, |core, cx| core.side_picture(&key, "", |_| json!({}), cx));
-            div().size(px(140.)).when_some(file, |this, file| this.child(img(file).size_full().object_fit(ObjectFit::Contain))).into_any_element()
+            let media = &room.core.read(cx).media;
+            let file = match &item.what {
+                What::Sticker(sticker) => ["moving", "listed"].iter().find_map(|sort| media.picture(&format!("{sort}/{sticker}"))),
+                What::Copied(_, message) => media.still(message),
+                _ => None,
+            };
+            div().size(px(140.)).when_some(file, |this, file| this.child(sharp::fitting(file, px(140.), px(140.), |_| {}).size_full().object_fit(ObjectFit::Contain))).into_any_element()
         }
     };
     let stuck = matches!(item.way, Way::Failed | Way::Unsure);

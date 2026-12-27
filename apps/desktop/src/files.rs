@@ -4,7 +4,7 @@
 use crate::data::Kind;
 use image::{DynamicImage, RgbaImage, ImageDecoder, ImageFormat, ImageReader, metadata::Orientation};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{path::{Path, PathBuf}, time::Duration};
 
 /// No picture in a chat needs more than this many pixels on a side.
 const SHOWN: u32 = 1200;
@@ -149,10 +149,52 @@ pub fn whole(file: &Path) -> Option<Still> {
 pub fn shrunk(file: &Path, width: u32, height: u32, fills: bool) -> Option<RgbaImage> {
     let (ending, _) = known(&head(file))?;
     if ending == "gif" || ending == "webp" && moves(file) { return None; }
-    let picture = decode(file)?.0;
+    Some(shrink(decode(file)?.0, width, height, fills))
+}
+
+fn shrink(picture: DynamicImage, width: u32, height: u32, fills: bool) -> RgbaImage {
     let filter = image::imageops::FilterType::Lanczos3;
     let small = if fills { picture.width() <= width || picture.height() <= height } else { picture.width() <= width && picture.height() <= height };
-    Some(if small { picture } else if fills { picture.resize_to_fill(width, height, filter) } else { picture.resize(width, height, filter) }.into_rgba8())
+    if small { picture } else if fills { picture.resize_to_fill(width, height, filter) } else { picture.resize(width, height, filter) }.into_rgba8()
+}
+
+/// The most room that one moving picture takes in memory. Of a longer one some pictures are left out.
+const REEL: usize = 48_000_000;
+
+/// The pictures of one that moves, no larger than this, and how long each stays. Nothing for any other.
+pub fn reel(file: &Path, width: u32, height: u32, fills: bool) -> Option<Vec<(RgbaImage, Duration)>> {
+    use image::{AnimationDecoder, codecs::{gif::GifDecoder, webp::WebPDecoder}};
+    let (ending, _) = known(&head(file))?;
+    let open = || std::fs::File::open(file).ok().map(std::io::BufReader::new);
+    let frames = match ending {
+        "gif" => GifDecoder::new(open()?).ok().filter(|it| it.dimensions().0.max(it.dimensions().1) <= 4_096)?.into_frames(),
+        "webp" if moves(file) => {
+            let mut decoder = WebPDecoder::new(open()?).ok().filter(|it| it.dimensions().0.max(it.dimensions().1) <= 4_096)?;
+            let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
+            decoder.into_frames()
+        }
+        _ => return None,
+    };
+    // Of all pictures every `step`th is kept, and stays for the others too.
+    let (mut reel, mut step, mut count): (Vec<(RgbaImage, Duration)>, usize, usize) = (Vec::new(), 1, 0);
+    // What is broken further on still moves up to there.
+    for frame in frames.map_while(Result::ok) {
+        let time = Duration::from(frame.delay());
+        // Browsers take a time this short for one that was never set.
+        let time = if time <= Duration::from_millis(10) { Duration::from_millis(100) } else { time };
+        if count.is_multiple_of(step) {
+            reel.push((shrink(DynamicImage::ImageRgba8(frame.into_buffer()), width, height, fills), time));
+            if reel.len() > 1 && reel.iter().map(|one| one.0.as_raw().len()).sum::<usize>() > REEL {
+                step *= 2;
+                let mut at = 0;
+                let longer: Vec<Duration> = reel.chunks(2).map(|two| two.iter().map(|one| one.1).sum()).collect();
+                reel.retain(|_| { at += 1; at % 2 == 1 });
+                for (one, time) in reel.iter_mut().zip(longer) { one.1 = time; }
+            }
+        } else if let Some(last) = reel.last_mut() { last.1 += time; }
+        count += 1;
+    }
+    (!reel.is_empty()).then_some(reel)
 }
 
 /// The picture as a PNG, which every app can paste.
@@ -302,5 +344,17 @@ mod tests {
         let read = image::load_from_memory(&bytes).unwrap();
         assert_eq!((read.width(), read.height()), (3000, 1500));
         assert_eq!(png(&folder.0.join("gone.jpg")), None);
+    }
+
+    #[test]
+    fn a_picture_that_moves_keeps_its_time() {
+        let folder = Folder::new("reel");
+        let file = folder.0.join("moving");
+        let frame = |shade, time| image::Frame::from_parts(RgbaImage::from_pixel(64, 32, image::Rgba([shade, 0, 0, 255])), 0, 0, image::Delay::from_numer_denom_ms(time, 1));
+        image::codecs::gif::GifEncoder::new(std::fs::File::create(&file).unwrap()).encode_frames([frame(10, 100), frame(120, 200), frame(240, 0)]).unwrap();
+        let reel = reel(&file, 16, 16, false).unwrap();
+        assert_eq!(reel.iter().map(|one| (one.0.dimensions(), one.1.as_millis())).collect::<Vec<_>>(), [((16, 8), 100), ((16, 8), 200), ((16, 8), 100)]);
+        assert!(reel[0].0.get_pixel(3, 3).0[0] < reel[2].0.get_pixel(3, 3).0[0]);
+        assert!(shrunk(&file, 16, 16, false).is_none());
     }
 }

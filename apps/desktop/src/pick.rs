@@ -2,13 +2,13 @@
 
 use crate::{
     core::{Core, Item, What},
-    data::{Message, Quote, same_emoji},
-    emoji, engine::{self, Read}, files, input::{TextBox, Typed}, over, parts::{dots, paint, round},
+    data::{Kind, Message, Quote, same_emoji},
+    emoji, engine::{self, Read}, files, input::{TextBox, Typed}, over, parts::{dots, paint, round}, sharp,
 };
 use crate::reach::Reach;
 use crate::scale::px;
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, FontWeight, ObjectFit, ScrollStrategy, Subscription, Task, UniformListScrollHandle, Window, div, img, prelude::*,
+    AnyElement, App, Context, Entity, Focusable, FontWeight, ObjectFit, ScrollStrategy, Subscription, Task, UniformListScrollHandle, Window, div, prelude::*,
     uniform_list,
 };
 use serde_json::{Value, json};
@@ -264,14 +264,17 @@ impl Render for Tray {
         let (across, side) = if self.gifs { (2, 164.) } else { (4, 80.) };
         let cell = |file: Option<std::path::PathBuf>| div().w(px(side)).h(px(if across == 2 { 120. } else { side })).rounded(px(8.)).overflow_hidden().cursor_pointer()
             .hover(|s| s.bg(colors.hover)).map(|this| match file {
-                Some(file) => this.child(img(file).size_full().object_fit(if across == 2 { ObjectFit::Cover } else { ObjectFit::Contain })),
+                Some(file) if across == 2 => this.child(sharp::filling(file, px(side), px(120.)).size_full().object_fit(ObjectFit::Cover)),
+                Some(file) => this.child(sharp::fitting(file, px(side), px(side), |_| {}).size_full().object_fit(ObjectFit::Contain)),
                 None => this.bg(colors.field),
             });
         let mut cells: Vec<AnyElement> = Vec::new();
         if !self.gifs && !searching && self.pack.is_none() {
             for (thread, message) in self.recent.clone() {
-                let key = format!("sticker/{message}");
-                let file = self.core.update(cx, |core, cx| core.side_picture(&key, &thread, |to| json!({ "preview": { "message": message, "token": 0, "to": to } }), cx));
+                let file = self.core.update(cx, |core, cx| {
+                    core.want_media(&Message { id: message.clone(), thread: thread.clone(), kind: Kind::Sticker, ..Message::default() }, cx);
+                    core.media.still(&message)
+                });
                 let what = What::Copied(thread, message.clone());
                 cells.push(cell(file).id(message).reach_picture("Sticker", colors.ink).on_click(cx.listener(move |this, _, window, cx| this.send(what.clone(), window, cx))).into_any_element());
             }
@@ -279,8 +282,12 @@ impl Render for Tray {
         for one in self.found.clone() {
             let gifs = self.gifs;
             let key = format!("{}/{}", if gifs { "gif" } else { "listed" }, one.id);
-            let file = self.core.update(cx, |core, cx| core.side_picture(&key, "", |to| if gifs { json!({ "gif_preview": { "gif": one.id, "to": to } }) } else {
-                json!({ "sticker_picture": { "sticker": one.id, "to": to } }) }, cx));
+            let file = self.core.update(cx, |core, cx| {
+                if gifs { return core.side_picture(&key, "", |to| json!({ "gif_preview": { "gif": one.id, "to": to } }), cx); }
+                let still = core.side_picture(&key, "", |to| json!({ "sticker_picture": { "sticker": one.id, "to": to } }), cx)?;
+                // The one that moves takes its place once it is here.
+                core.side_picture(&format!("moving/{}", one.id), "", |to| json!({ "sticker_picture": { "sticker": one.id, "moving": true, "to": to } }), cx).or(Some(still))
+            });
             cells.push(cell(file).id(("thing", one.id as u64)).reach_picture(one.name.clone(), colors.ink)
                 .on_click(cx.listener(move |this, _, window, cx| if this.gifs { this.send_gif(one.id, window, cx) } else { this.send(What::Sticker(one.id), window, cx) })).into_any_element());
         }
