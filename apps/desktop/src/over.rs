@@ -93,6 +93,7 @@ pub fn close(window: &mut Window, cx: &mut App) -> bool {
         if gone.popup.is_none() { gone.question = over.open.question.take(); }
         if gone.popup.is_none() && gone.question.is_none() { gone.page = over.open.page.take(); }
         let closed = gone.popup.is_some() || gone.question.is_some() || gone.page.is_some();
+        if closed && !cx.reduce_motion() { over.gone = Some((gone, Instant::now())); }
         cx.notify();
         (closed, over.top().or_else(|| over.before.take()))
     });
