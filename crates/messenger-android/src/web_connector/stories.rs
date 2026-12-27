@@ -175,6 +175,7 @@ impl Shared {
     }
 
     /// The whole song of a listed note. One download.
+    #[cfg_attr(not(feature = "app-bridge"), allow(dead_code))]
     pub(super) fn story_song(&self, story: &str) -> Option<Vec<u8>> {
         let address = lock(&self.stories).files.get(story).filter(|kept| kept.note.is_some())?.file.clone()?;
         messenger_e2ee::media::plain_attachment(&address)
