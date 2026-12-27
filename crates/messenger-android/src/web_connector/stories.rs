@@ -150,7 +150,7 @@ impl Shared {
 
     /// The photo or video of a listed story, the still of a video, or the cover of a note's song. One download, and
     /// one request before it for a cover that was not stated.
-    fn story_file(&self, story: &str, still: bool) -> Option<Vec<u8>> {
+    pub(super) fn story_file(&self, story: &str, still: bool) -> Option<Vec<u8>> {
         let address = {
             let mut memory = lock(&self.stories);
             let kept = memory.files.get_mut(story)?;
@@ -175,7 +175,7 @@ impl Shared {
     }
 
     /// The picture of a person in the tray. One download.
-    fn story_face(&self, person: &str) -> Option<Vec<u8>> {
+    pub(super) fn story_face(&self, person: &str) -> Option<Vec<u8>> {
         let address = {
             let memory = lock(&self.stories);
             let tray = memory.tray.as_ref().and_then(|(_, tray)| tray.as_deref()).unwrap_or_default();

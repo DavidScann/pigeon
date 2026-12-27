@@ -168,6 +168,25 @@ pub(crate) enum Ask {
     GifFile { gif: i64, video: bool, to: PathBuf },
     Themes { refresh: bool },
     ThemePicture { address: String, to: PathBuf },
+    /// The kept themes that chats wear and the list does not hold, such as ones people made themselves.
+    WornThemes {},
+    OneTheme { theme: i64 },
+    // Notes and stories. The lines are those of `stories.rs`
+    StoryTray {},
+    StoryOwn {},
+    StoryCards { people: Vec<String> },
+    StoryFile { story: String, still: bool, to: PathBuf },
+    StoryFace { person: String, to: PathBuf },
+    /// Tells its owner, unless read receipts are off.
+    StorySeen { story: String },
+    // Changes the account or others see, each asked for once: `done` is 0 for done, 1 for not done, 2 for not known
+    StoryReact { story: String, emoji: String },
+    StoryReply { story: String, text: String, picture: Option<PathBuf>, #[serde(default)] width: u32, #[serde(default)] height: u32 },
+    NoteAudience {},
+    StoryAudience {},
+    NewNote { text: String, audience: String },
+    NewStoryPhoto { path: PathBuf },
+    DeleteStory { story: String },
     // Settings, presence and what goes on
     Activity { share: bool },
     ActiveStatus {},
@@ -186,6 +205,10 @@ pub(crate) enum Ask {
     /// Sends the request that got no answer once more.
     RestoreSettle {},
 }
+
+/// Longest answer to a story, and largest picture sent with one, in bytes.
+const MAX_ANSWER: usize = 8 * 1024;
+const MAX_PREVIEW: usize = 1024 * 1024;
 
 static READER: std::sync::LazyLock<Mutex<InboxReader>> = std::sync::LazyLock::new(Mutex::default);
 
@@ -512,6 +535,8 @@ impl Place<'_> {
 
 fn requested(request: Option<u64>) -> Answer { request.map(|request| json!({ "request": request })).ok_or("refused") }
 
+fn done(outcome: i32) -> Answer { Ok(json!({ "done": outcome })) }
+
 fn lines(found: Option<Vec<String>>) -> Answer { Ok(json!({ "lines": found.ok_or("fetch")? })) }
 
 fn pairs(found: Vec<(String, String)>) -> Answer {
@@ -779,6 +804,38 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
             lines(found)
         }
         Ask::ThemePicture { address, to } => write(&to, &messenger_e2ee::media::plain_attachment(&address).ok_or("fetch")?),
+
+        Ask::WornThemes {} => lines(Some(catalog::cached_unlisted(inbox, account))),
+        Ask::OneTheme { theme } => lines(place.shared()?.fetch_theme(theme).map(|line| vec![line])),
+
+        Ask::StoryTray {} => lines(place.shared()?.story_tray(Instant::now())),
+        Ask::StoryOwn {} => lines(place.shared()?.story_own().map(|line| vec![line])),
+        Ask::StoryCards { people } => lines(place.shared()?.story_cards(&people.iter().map(String::as_str).collect::<Vec<_>>())),
+        Ask::StoryFile { story, still, to } => write(&to, &place.shared()?.story_file(&story, still).ok_or("fetch")?),
+        Ask::StoryFace { person, to } => write(&to, &place.shared()?.story_face(&person).ok_or("fetch")?),
+        Ask::StorySeen { story } => Ok(json!({ "told": place.shared()?.story_seen(&story) })),
+        Ask::StoryReact { story, emoji } => done(place.shared()?.story_react(&story, &emoji)),
+        Ask::StoryReply { story, text, picture, width, height } => {
+            if text.len() > MAX_ANSWER { return Err("text"); }
+            let picture = picture.filter(|_| width > 0 && height > 0).and_then(|path| std::fs::read(path).ok())
+                .filter(|bytes| !bytes.is_empty() && bytes.len() <= MAX_PREVIEW).map(|bytes| messenger_e2ee::media::Upload {
+                    kind: messenger_protocol::e2ee_message::MediaKind::Image, mime: "image/jpeg".into(), name: String::new(), bytes: Zeroizing::new(bytes),
+                    width, height, thumbnail: Zeroizing::default(), gif: false, voice_note: false, seconds: 0, view_once: false, set: None,
+                });
+            done(place.shared()?.story_reply(&story, thread, &text, picture))
+        }
+        Ask::NoteAudience {} => Ok(json!({ "audience": place.shared()?.story_note_audience().ok_or("fetch")? })),
+        Ask::StoryAudience {} => {
+            let (name, about) = place.shared()?.story_audience().ok_or("fetch")?;
+            Ok(json!({ "name": name, "about": about }))
+        }
+        Ask::NewNote { text, audience } => done(place.shared()?.story_new_note(&text, &audience, None)),
+        Ask::NewStoryPhoto { path } => {
+            let limit = messenger_protocol::web_session::upload::MAX_UPLOAD_BYTES as u64;
+            if !std::fs::metadata(&path).is_ok_and(|data| (1..=limit).contains(&data.len())) { return Err("file"); }
+            done(place.shared()?.story_new_photo(Zeroizing::new(std::fs::read(path).map_err(|_| "file")?)))
+        }
+        Ask::DeleteStory { story } => done(place.shared()?.story_delete(&story)),
 
         Ask::Activity { share } => { place.shared()?.set_share_activity(share); Ok(json!({})) }
         Ask::ActiveStatus {} => Ok(json!({ "on": place.shared()?.fetch_active_status().ok_or("fetch")? })),
