@@ -388,54 +388,15 @@ final class NativeInbox {
         }
 
         /**
-         * The line shown for an attachment of this kind, or null for text. It lives here, not on the outer
-         * class, so showing a message never loads the native library.
+         * The line shown for an attachment of this kind, or null for text.
          */
         static String placeholder(int kind) {
-            switch (kind) {
-                case KIND_IMAGE: return "📷 Photo";
-                case KIND_VIDEO: return "🎥 Video";
-                case KIND_GIF: return "GIF";
-                case KIND_VOICE: return "🎤 Voice message";
-                case KIND_AUDIO: return "🎵 Audio";
-                case KIND_DOCUMENT: return "📄 File";
-                case KIND_STICKER: return "Sticker";
-                case KIND_OTHER: return "📎 Attachment";
-                // The same words as Rust's `unshown_line`: saved rows and notifications say one thing.
-                case KIND_VIEW_ONCE: return "Sent a view-once photo or video. Open Messenger to see it.";
-                case KIND_LOCATION: return "Shared a location. Open Messenger to see it.";
-                case KIND_LIVE_LOCATION: return "Shared a live location. Open Messenger to see it.";
-                case KIND_CONTACT: return "Shared contact details. Open Messenger to see them.";
-                case KIND_POLL: return "Created a poll. Open Messenger to see it.";
-                case KIND_INVITE: return "Sent a group invite. Open Messenger to see it.";
-                case KIND_CAMERA: return "Sent a photo or video. Open Messenger to see it.";
-                case KIND_BUMPED: return "Bumped a message.";
-                case KIND_ONCE_PHOTO: case KIND_REPLAY_PHOTO: return "▶\uFE0E View photo";
-                case KIND_ONCE_VIDEO: case KIND_REPLAY_VIDEO: return "▶\uFE0E View video";
-                case KIND_VIEWED_PHOTO: return "View once photo, viewed";
-                case KIND_VIEWED_VIDEO: return "View once video, viewed";
-                default: return null;
-            }
-        }
-
-        /** The line for a message of this kind whose content is saved and shown here, as Rust's `shown_line`. */
-        static String shownLine(int kind) {
-            switch (kind) {
-                case KIND_LOCATION: return "Shared a location.";
-                case KIND_LIVE_LOCATION: return "Shared a live location.";
-                case KIND_POLL: return "Created a poll.";
-                case KIND_CONTACT: return "Shared contact details.";
-                default: return null;
-            }
+            return NativeWords.labelNative(kind, false);
         }
 
         /** A notification's words for a saved message: {@code body} is what the native reader gave. */
         static String noticeText(int kind, String body) {
-            String label = placeholder(kind);
-            if (label == null) return body;
-            if (body == null || body.isEmpty()) return label;
-            // For a kind known only by a line, the reader's text already is that line, or the typed words.
-            return unshown(kind) ? body : label + " · " + body;
+            return body == null && placeholder(kind) == null ? null : NativeWords.noticeNative(kind, body);
         }
 
         /** Whether a row of this kind is only a line about what came: nothing in it to copy, send on or open. */
@@ -450,27 +411,12 @@ final class NativeInbox {
 
         /** The notice in place of a message unsent for everyone. Never names a sender by ID. */
         String unsentNotice(boolean mine) {
-            if (mine) return "You unsent a message";
-            String name = senderName == null ? "" : senderName.trim();
-            return name.isEmpty() ? UNSENT_TEXT : name + " unsent a message";
+            return NativeWords.unsentNative(senderName, mine);
         }
 
         /** "Reacted 😆 to your photo", for a notification and the chat list. */
         static String reactedWords(String emoji, int kind) {
-            return "Reacted " + emoji + " to your " + reactedTo(kind);
-        }
-
-        private static String reactedTo(int kind) {
-            switch (kind) {
-                case KIND_IMAGE: return "photo";
-                case KIND_VIDEO: return "video";
-                case KIND_GIF: return "GIF";
-                case KIND_VOICE:
-                case KIND_AUDIO: return "audio";
-                case KIND_DOCUMENT: return "file";
-                case KIND_STICKER: return "sticker";
-                default: return "message";
-            }
+            return NativeWords.reactedNative(emoji, kind);
         }
 
         /**
@@ -480,23 +426,7 @@ final class NativeInbox {
          * @param who "You", a sender's name, or null where the chat's own title already names them
          */
         static String sentLine(int kind, String who) {
-            String thing;
-            switch (kind) {
-                case KIND_ONCE_PHOTO: case KIND_REPLAY_PHOTO: case KIND_VIEWED_PHOTO:
-                case KIND_IMAGE: thing = "a photo"; break;
-                case KIND_ONCE_VIDEO: case KIND_REPLAY_VIDEO: case KIND_VIEWED_VIDEO:
-                case KIND_VIDEO: thing = "a video"; break;
-                case KIND_GIF: thing = "a GIF"; break;
-                case KIND_VOICE: thing = "a voice message"; break;
-                case KIND_DOCUMENT: thing = "a file"; break;
-                case KIND_STICKER: thing = "a sticker"; break;
-                case KIND_OTHER: thing = "an attachment"; break;
-                case KIND_LOCATION: thing = "a location"; break;
-                case KIND_LIVE_LOCATION: thing = "a live location"; break;
-                case KIND_BUMPED: return (who == null ? "Bumped" : who + " bumped") + " a message.";
-                default: return null;
-            }
-            return (who == null ? "Sent " : who + " sent ") + thing + ".";
+            return NativeWords.sentNative(kind, who);
         }
 
         /**
@@ -505,11 +435,13 @@ final class NativeInbox {
          */
         String display() {
             if (unsent) return UNSENT_TEXT;
-            String label = placeholder(wordKind());
-            if ((shownHere || place != null || pollText != null || contact != null) && shownLine(kind) != null) label = shownLine(kind);
-            if (label == null) return body.isEmpty() && card != null ? card.label() : body;
-            return body.isEmpty() ? label : label + "\n" + body;
+            // Most messages are words, which need no other.
+            if (kind == KIND_TEXT && !body.isEmpty()) return body;
+            return NativeWords.displayNative(wordKind(), body, here(), card == null ? null : card.label());
         }
+
+        /** Whether what it says is saved and shown here. */
+        boolean here() { return shownHere || place != null || pollText != null || contact != null; }
 
         /** The kind its words go by. */
         int wordKind() { return gif ? KIND_GIF : kind; }

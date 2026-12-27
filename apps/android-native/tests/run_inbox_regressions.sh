@@ -23,7 +23,7 @@ card_database="$inbox_tmp/cards/web-inbox-7.sqlite"
 mkdir -p "$inbox_tmp/cards"
 (cd "$inbox_root" && cargo run --locked --offline --target-dir "$inbox_target" -p messenger-android --features host-jni --example inbox_state_fixture -- "$card_database" --stickers)
 javac --release 8 -Xlint:-options -encoding UTF-8 -classpath "$inbox_json:$inbox_android" -d "$inbox_classes" \
-    "$inbox_source/StickerRecents.java" "$inbox_source/NativeInbox.java" "$inbox_source/LinkCard.java" "$inbox_source/NativeInboxRows.java" "$inbox_source/NativeInboxController.java" \
+    "$inbox_source/StickerRecents.java" "$inbox_source/NativeInbox.java" "$inbox_source/NativeWords.java" "$inbox_source/LinkCard.java" "$inbox_source/NativeInboxRows.java" "$inbox_source/NativeInboxController.java" \
     "$inbox_source/ServerSearch.java" "$inbox_source/NativeSearch.java" "$inbox_test/NativeSearchTest.java" \
     "$inbox_source/AttachmentInput.java" "$inbox_source/MediaData.java" "$inbox_source/MediaFiles.java" "$inbox_source/MediaCleaner.java" \
     "$inbox_source/LargeAttachment.java" "$inbox_source/MediaTransfer.java" "$inbox_source/NativeMedia.java" \
@@ -37,10 +37,10 @@ javac --release 8 -Xlint:-options -encoding UTF-8 -classpath "$inbox_json:$inbox
     "$inbox_test/android/os/Looper.java" \
     "$inbox_test/NativeInboxTest.java" "$inbox_test/NativeInboxControllerTest.java" \
     "$inbox_test/NativeInboxRowsTest.java" "$inbox_test/NativeInboxIntegrationTest.java" "$inbox_test/NativeInboxStateTest.java"
-java -cp "$inbox_classes:$inbox_android" org.messengpui.nativeapp.NativeInboxRowsTest
-java -cp "$inbox_classes:$inbox_android" org.messengpui.nativeapp.NativeInboxEditorTest
-java -cp "$inbox_classes:$inbox_json:$inbox_android" org.messengpui.nativeapp.NativeSendStatusTest
-java -cp "$inbox_classes:$inbox_json:$inbox_android" org.messengpui.nativeapp.NativeInboxControllerTest
+java -Djava.library.path="$inbox_target/debug" -cp "$inbox_classes:$inbox_android" org.messengpui.nativeapp.NativeInboxRowsTest
+java -Djava.library.path="$inbox_target/debug" -cp "$inbox_classes:$inbox_android" org.messengpui.nativeapp.NativeInboxEditorTest
+java -Djava.library.path="$inbox_target/debug" -cp "$inbox_classes:$inbox_json:$inbox_android" org.messengpui.nativeapp.NativeSendStatusTest
+java -Djava.library.path="$inbox_target/debug" -cp "$inbox_classes:$inbox_json:$inbox_android" org.messengpui.nativeapp.NativeInboxControllerTest
 java -Xcheck:jni -Djava.library.path="$inbox_target/debug" -cp "$inbox_classes:$inbox_android" \
     org.messengpui.nativeapp.NativeSearchTest
 java -Xcheck:jni -Djava.library.path="$inbox_target/debug" -cp "$inbox_classes:$inbox_json:$inbox_android" \

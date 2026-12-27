@@ -10,6 +10,10 @@ if [[ ! -f "$web_android_jar" ]]; then
 fi
 web_build=$(mktemp -d "${TMPDIR:-/tmp}/messengpui-web-session-host.XXXXXXXX")
 trap 'rm -rf -- "$web_build"' EXIT
+# Much of what the screens say is worked out in Rust.
+web_target=${CARGO_TARGET_DIR:-"$web_repo/target"}
+if [[ $web_target != /* ]]; then web_target="$PWD/$web_target"; fi
+(cd "$web_repo" && cargo build --locked --offline --quiet --target-dir "$web_target" -p messenger-android --features host-jni)
 web_src="$web_repo/apps/android-native/src/org/messengpui/nativeapp"
 # The activity compiles against the real API surface; only the pure validator and store run here.
 javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_repo/apps/android-native/src" -d "$web_build" \
@@ -119,7 +123,7 @@ web_queue="$web_build/queue"
 queue() { printf '%s\n' "$*" >> "$web_queue"; }
 run_one() {
     local name=$1 log="$web_build/$1.log"; shift
-    if java -ea "$@" -cp "$web_build:$web_json:$web_android_jar" "org.messengpui.nativeapp.$name" > "$log" 2>&1; then
+    if java -ea -Xcheck:jni --enable-native-access=ALL-UNNAMED -Djava.library.path="$web_target/debug" "$@" -cp "$web_build:$web_json:$web_android_jar" "org.messengpui.nativeapp.$name" > "$log" 2>&1; then
         cat -- "$log"
     else
         printf 'FAIL %s\n%s\n' "$name" "$(cat -- "$log")"
@@ -127,7 +131,7 @@ run_one() {
     fi
 }
 export -f run_one
-export web_build web_android_jar web_json
+export web_build web_android_jar web_json web_target
 queue WebSessionCookiesTest
 queue WebInboxTextTest
 queue E2eeKeyNamespaceTest

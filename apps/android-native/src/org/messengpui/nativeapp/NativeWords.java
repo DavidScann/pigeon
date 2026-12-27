@@ -1,0 +1,28 @@
+package org.messengpui.nativeapp;
+
+/**
+ * What a message is called in the list, in a quote and in a notice, worked out in Rust for every app of Pigeon
+ * ({@code messenger-app}, {@code words}). Kinds are the {@code KIND_} codes of {@link NativeInbox}. Reads nothing.
+ */
+final class NativeWords {
+    static { System.loadLibrary("messenger_android"); }
+
+    private NativeWords() {}
+
+    /** The line for an attachment, or null for text. With {@code here}, the one of a kind whose content is shown, or null. */
+    static native String labelNative(int kind, boolean here);
+    /** "Ada sent a photo.", or null where the label says it better. No {@code who} where the title names them. */
+    static native String sentNative(int kind, String who);
+    static native String reactedNative(String emoji, int kind);
+    static native String unsentNative(String name, boolean own);
+    static native String noticeNative(int kind, String body);
+    /** The words of a message, or what it is and its words. {@code card} is what its link is called, or null. */
+    static native String displayNative(int kind, String body, boolean here, String card);
+    /** Who writes in the open chat. */
+    static native String typingNative(String[] names);
+    /** Flags of {@link #previewNative}. */
+    static final int OURS = 1, HERE = 2, CARD_ONLY = 4, EDITED = 8, UNSENT = 16;
+    /** The line under a chat's name. {@code emoji}, {@code who} and {@code target} are the newest reaction, or null. */
+    static native String previewNative(String title, String sender, int kind, String body, String card, int flags, int unread,
+            String emoji, String who, int target);
+}

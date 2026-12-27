@@ -55,7 +55,7 @@ public final class ReadableContentTest {
                         "p", "55508", "p", "55509"}}) {
             check(ReadableContent.Contact.parse(bad) == null, "refused: " + java.util.Arrays.toString(bad));
         }
-        check("Shared contact details.".equals(NativeInbox.Message.shownLine(NativeInbox.KIND_CONTACT)), "its line");
+        check("Shared contact details.".equals(NativeWords.labelNative(NativeInbox.KIND_CONTACT, true)), "its line");
 
         ReadableContent.Poll poll = ReadableContent.Poll.parse(new String[] {"Which day?", "Friday", "Sunday"});
         check("Which day?".equals(poll.question) && poll.options.size() == 2 && "Sunday".equals(poll.options.get(1)),
@@ -78,7 +78,7 @@ public final class ReadableContentTest {
             NativeInbox.Message row = new NativeInbox.Message("m", "t", "s", "", 1, kind);
             check(row.display().endsWith("Open Messenger to see it."), row.display());
             row.shownHere = true;
-            check(row.display().equals(NativeInbox.Message.shownLine(kind)), row.display());
+            check(row.display().equals(NativeWords.labelNative(kind, true)), row.display());
         }
         NativeInbox.Message words = new NativeInbox.Message("m", "t", "s", "sample words", 1,
                 NativeInbox.KIND_LOCATION);

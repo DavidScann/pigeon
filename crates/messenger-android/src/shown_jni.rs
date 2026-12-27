@@ -4,9 +4,9 @@
 use jni::{
     JNIEnv,
     objects::{JClass, JIntArray, JLongArray, JObject, JObjectArray, JString, JValue},
-    sys::{jboolean, jint, jintArray, jobject},
+    sys::{jboolean, jint, jintArray, jobject, jstring},
 };
-use messenger_app::{look::{self, Theme, Usual, WHITE}, photos::{Photo, together}};
+use messenger_app::{data::Kind, look::{self, Theme, Usual, WHITE}, photos::{Photo, together}, words::{self, Newest}};
 use std::{panic::{AssertUnwindSafe, catch_unwind}, ptr};
 
 /// Colors are opaque in Java, and have no such part here.
@@ -130,4 +130,98 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeRows_togetherNative(
         let rows: Vec<jint> = together(&photos).into_iter().flat_map(|(_, row)| std::iter::once(row.len()).chain(row)).map(|n| n as jint).collect();
         Some(ints(&env, &rows)?.into_raw())
     }).unwrap_or(ptr::null_mut())
+}
+
+/// A text of Java's, empty for null.
+fn text(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Option<String> {
+    if value.is_null() { return Some(String::new()); }
+    Some(env.get_string(value).ok()?.into())
+}
+
+/// A text for Java, or null for none.
+fn said(env: JNIEnv<'_>, make: impl FnOnce(&mut JNIEnv<'_>) -> Option<String>) -> jstring {
+    let mut env = env;
+    made(|| { let words = make(&mut env)?; Some(env.new_string(words).ok()?.into_raw()) }).unwrap_or(ptr::null_mut())
+}
+
+/// The line that stands for an attachment, or null for text. `here` for one whose content is shown.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_labelNative(env: JNIEnv<'_>, _: JClass<'_>, kind: jint, here: jboolean) -> jstring {
+    let kind = Kind::coded(kind.into());
+    said(env, |_| if here != 0 { kind.shown_label() } else { kind.label() }.map(str::to_owned))
+}
+
+/// "Ada sent a photo.", or null where the label says it better. `who` is null where the title already names them.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_sentNative(env: JNIEnv<'_>, _: JClass<'_>, kind: jint, who: JString<'_>) -> jstring {
+    said(env, |env| {
+        let name = text(env, &who)?;
+        Kind::coded(kind.into()).sent((!who.is_null()).then_some(name.as_str()))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_reactedNative(env: JNIEnv<'_>, _: JClass<'_>, emoji: JString<'_>, kind: jint) -> jstring {
+    said(env, |env| Some(words::reacted(&text(env, &emoji)?, Kind::coded(kind.into()))))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_unsentNative(env: JNIEnv<'_>, _: JClass<'_>, name: JString<'_>, own: jboolean) -> jstring {
+    said(env, |env| Some(words::unsent(&text(env, &name)?, own != 0)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_noticeNative(env: JNIEnv<'_>, _: JClass<'_>, kind: jint, body: JString<'_>) -> jstring {
+    said(env, |env| Some(words::notice(Kind::coded(kind.into()), &text(env, &body)?)))
+}
+
+/// What the message says or is. `card` is what its link is called, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_displayNative(env: JNIEnv<'_>, _: JClass<'_>, kind: jint, body: JString<'_>, here: jboolean, card: JString<'_>) -> jstring {
+    said(env, |env| {
+        let (body, link) = (text(env, &body)?, text(env, &card)?);
+        Some(words::display(Kind::coded(kind.into()), &body, here != 0, (!card.is_null()).then_some(link.as_str())))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_typingNative(env: JNIEnv<'_>, _: JClass<'_>, names: JObjectArray<'_>) -> jstring {
+    said(env, |env| Some(words::typing(&strings(env, &names)?.into_iter().map(Option::unwrap_or_default).collect::<Vec<_>>())))
+}
+
+/// The line under a chat's name. `flags`, from the lowest bit: ours, content shown here, only a card, edited, unsent.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_previewNative(
+    env: JNIEnv<'_>, _: JClass<'_>, title: JString<'_>, sender: JString<'_>, kind: jint, body: JString<'_>, card: JString<'_>, flags: jint, unread: jint,
+    emoji: JString<'_>, who: JString<'_>, target: jint,
+) -> jstring {
+    said(env, |env| {
+        let [title, sender, body, link, face, name] = [&title, &sender, &body, &card, &emoji, &who].map(|value| text(env, value));
+        let (title, sender, body, link, face, name) = (title?, sender?, body?, link?, face?, name?);
+        let flag = |bit: u32| flags >> bit & 1 == 1;
+        Some(words::preview(&Newest {
+            title: &title, any: true, sender: &sender, own: flag(0), kind: Kind::coded(kind.into()), body: &body, here: flag(1), card: (!card.is_null()).then_some(link.as_str()),
+            card_only: flag(2), edited: flag(3), unsent: flag(4), unread: unread.into(),
+            reaction: (!emoji.is_null()).then(|| (face.as_str(), name.as_str(), Kind::coded(target.into()))),
+        }))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use messenger_core::sqlite::inbox::MessageKind;
+
+    /// The core and the apps each name what came; a saved row, a notice and a list say one thing.
+    #[test]
+    fn the_core_and_the_apps_call_a_message_the_same() {
+        for code in 0..64 {
+            let kind = Kind::coded(code);
+            let Some(saved) = MessageKind::from_code(code) else { assert!(matches!(kind, Kind::Text | Kind::Event), "{code}"); continue };
+            assert_eq!(Kind::named(&format!("{saved:?}")), kind, "{saved:?}");
+            assert_eq!(saved.unshown_line().is_some(), kind.unshown(), "{saved:?}");
+            if let Some(line) = saved.unshown_line() { assert_eq!(kind.label(), Some(line)); }
+            assert_eq!(saved.shown_line(), kind.shown_label(), "{saved:?}");
+        }
+    }
 }

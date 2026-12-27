@@ -2,13 +2,11 @@ package org.messengpui.nativeapp;
 
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
-import java.util.regex.Pattern;
 
 /** The signed-in inbox reads local snapshots. Only its separate sender can transmit text. */
 final class NativeWebInbox {
     static final String READ_ONLY_NOTICE = "Read-only";
     static final String EMPTY = "No messages yet";
-    private static final Pattern SPACING = Pattern.compile("[\\s\\p{Z}]+");
 
     private NativeWebInbox() {}
 
@@ -18,42 +16,22 @@ final class NativeWebInbox {
         return name.isEmpty() ? thread.threadId : name;
     }
 
-    /** Only the saved message can supply preview text. Never infer content from metadata. */
     /** For one person, and for any chat in the list. */
     static final String TYPING = "Typing…";
 
     /** What the open chat says while being typed to. Names are those of {@link NativeWebSession#typingNative}. */
     static String typing(String[] names) {
-        if (names.length == 0) return TYPING;
-        String first = names[0].trim(), second = names.length > 1 ? names[1].trim() : "";
-        if (names.length == 1) return (first.isEmpty() ? "Someone" : first) + " is typing…";
-        if (names.length > 2 || first.isEmpty() || second.isEmpty()) return names.length + " people are typing…";
-        return first + " and " + second + " are typing…";
+        return NativeWords.typingNative(names);
     }
 
-    /** Above this the list stops counting (implementation choice; Messenger was seen to state 83). */
-    private static final int MOST_NEW = 99;
-
+    /** The line under a chat's name. Only the saved message can supply it; never infer content from metadata. */
     static String preview(NativeInbox.Message row, boolean mine) {
         if (!row.hasMessages) return EMPTY;
-        if (row.unread > 1 && !mine) return row.unread > MOST_NEW ? MOST_NEW + "+ new messages" : row.unread + " new messages";
-        if (row.reacted != null) {
-            String who = row.reacted[1].trim();
-            String words = NativeInbox.Message.reactedWords(row.reacted[0], Integer.parseInt(row.reacted[2]));
-            return who.isEmpty() || who.equals(title(row)) ? words : who + " r" + words.substring(1);
-        }
-        if (row.unsent) return row.unsentNotice(mine);
-        String text = SPACING.matcher(row.display()).replaceAll(" ").trim();
-        if (text.isEmpty()) return "Message";
-        String name = row.senderName == null ? "" : row.senderName.trim();
-        boolean titled = name.isEmpty() || name.equals(title(row));
-        String sent = row.cardOnly || row.body.trim().isEmpty()
-                ? NativeInbox.Message.sentLine(row.cardOnly ? NativeInbox.KIND_OTHER : row.wordKind(), mine ? "You" : name.isEmpty() ? null : name) : null;
-        // There is no "Sent a file." in the reference.
-        if (sent != null && !mine && name.isEmpty() && row.kind == NativeInbox.KIND_DOCUMENT) sent = null;
-        if (sent != null) return sent + (row.edited ? " · Edited" : "");
-        String prefix = mine ? "You: " : titled ? "" : name + ": ";
-        return prefix + text + (row.edited ? " · Edited" : "");
+        int flags = (mine ? NativeWords.OURS : 0) | (row.here() ? NativeWords.HERE : 0) | (row.cardOnly ? NativeWords.CARD_ONLY : 0)
+                | (row.edited ? NativeWords.EDITED : 0) | (row.unsent ? NativeWords.UNSENT : 0);
+        String[] news = row.reacted;
+        return NativeWords.previewNative(title(row), row.senderName, row.wordKind(), row.body, row.card == null ? null : row.card.label(),
+                flags, row.unread, news == null ? null : news[0], news == null ? null : news[1], news == null ? 0 : Integer.parseInt(news[2]));
     }
 
     static final class Reader implements NativeInboxController.Reader {
