@@ -820,6 +820,7 @@ final class NativeInboxView {
         if (features != null && sender != null) adapter.showDrafts(features.drafts(), sender::allowed);
         int beforeBar = page.getChildCount();
         sendBar = sender == null ? null : new NativeSendBar(context, page, density, sender, () -> {
+            wearBars();
             showBanner();
             showWaiting();
         }, features);
