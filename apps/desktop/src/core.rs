@@ -364,6 +364,7 @@ impl Core {
         self.keep = Keep::open(&folder);
         crate::motion::person_asks(self.keep.saved.still, cx);
         crate::scale::set(self.keep.saved.zoom);
+        crate::film::set_volume(self.keep.saved.volume);
         self.faces.open(&folder);
         self.media.open(&folder);
         let old = folder.clone();

@@ -1,14 +1,35 @@
 //! A video that plays in the window. GStreamer reads it and hands over one picture at a time.
 
-use crate::{look::faded, parts::round, scale::px, reach::Reach};
+use crate::{look::faded, motion::firm, parts::round, scale::px, reach::Reach};
 use futures::{StreamExt, channel::mpsc};
-use gpui::{App, Bounds, Context, Entity, EventEmitter, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, RenderImage, Role, Window, canvas, div, prelude::*};
-use std::{cell::Cell, path::Path, rc::Rc, sync::{Arc, atomic::{AtomicBool, Ordering}}};
+use gpui::{AnimationExt, App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, RenderImage, Role, ScrollEvent, Task, Window, canvas, div, prelude::*};
+use std::{cell::Cell, path::Path, rc::Rc, sync::{Arc, atomic::{AtomicBool, AtomicU32, Ordering}}, time::Duration};
 
 /// Whether films play without sound. It stays for the next one.
 static MUTED: AtomicBool = AtomicBool::new(false);
+/// How loud films are, in percent. It is kept while they are muted, and is never nothing.
+static VOLUME: AtomicU32 = AtomicU32::new(100);
 /// How far the arrow keys go, in seconds.
 const STEP: f64 = 5.;
+/// How far they turn the sound, and one notch of the wheel does.
+const TURN: f32 = 5.;
+/// What is muted comes back at least this loud.
+const LEAST: u32 = 10;
+/// How wide the line of the volume is.
+const VOLUME_LINE: f32 = 88.;
+
+pub fn volume() -> u32 { VOLUME.load(Ordering::Relaxed) }
+pub fn set_volume(percent: u32) { VOLUME.store(percent.clamp(1, 100), Ordering::Relaxed); }
+
+/// What one hears, in percent.
+fn heard() -> u32 { if MUTED.load(Ordering::Relaxed) { 0 } else { volume() } }
+
+/// All the way down is muted.
+fn turned(to: f32) {
+    let to = to.round().clamp(0., 100.) as u32;
+    MUTED.store(to == 0, Ordering::Relaxed);
+    if to > 0 { set_volume(to); }
+}
 
 /// `Ready` is only said of a sound, once it can be moved within.
 pub enum Signal { Picture, Ready, Ended, Broken }
@@ -27,6 +48,16 @@ pub struct Film {
     pub long: f64,
     line: Rc<Cell<Bounds<Pixels>>>,
     dragged: bool,
+    volume_line: Rc<Cell<Bounds<Pixels>>>,
+    /// The volume before its line was dragged.
+    turning: Option<u32>,
+    /// Parts of a percent that a touchpad has moved.
+    rest: f32,
+    /// The pointer is over the sound.
+    near: bool,
+    /// The volume was changed by a key, and is shown for a moment.
+    told: Option<Task<()>>,
+    volume_focus: FocusHandle,
 }
 
 impl EventEmitter<Ended> for Film {}
@@ -42,8 +73,9 @@ impl Film {
                 while let Some(signal) = signals.next().await { if this.update(cx, |film: &mut Self, cx| film.hear(signal, cx)).is_err() { return; } }
             }).detach();
             cx.on_release(|film: &mut Self, cx| if let Some(last) = film.picture.take() { cx.drop_image(last, None); }).detach();
-            let film = Self { works: works.unwrap_or_default(), picture: None, playing: !broken, broken, ended: false, at: 0., long: 0., line: Rc::default(), dragged: false };
-            film.works.mute(MUTED.load(Ordering::Relaxed));
+            let film = Self { works: works.unwrap_or_default(), picture: None, playing: !broken, broken, ended: false, at: 0., long: 0., line: Rc::default(), dragged: false,
+                volume_line: Rc::default(), turning: None, rest: 0., near: false, told: None, volume_focus: cx.focus_handle().tab_index(0).tab_stop(true) };
+            film.works.loud(heard());
             film
         })
     }
@@ -76,9 +108,48 @@ impl Film {
 
     pub fn toggle(&mut self, cx: &mut Context<Self>) { self.play(!self.playing, cx); }
 
-    fn mute(&mut self, cx: &mut Context<Self>) {
-        self.works.mute(!MUTED.fetch_xor(true, Ordering::Relaxed));
+    pub fn mute(&mut self, cx: &mut Context<Self>) {
+        if MUTED.fetch_xor(true, Ordering::Relaxed) { set_volume(volume().max(LEAST)); }
+        self.sounds(cx);
+    }
+
+    fn sounds(&mut self, cx: &mut Context<Self>) {
+        self.works.loud(heard());
         cx.notify();
+    }
+
+    /// Louder or quieter by this many percent.
+    fn turn(&mut self, by: f32, cx: &mut Context<Self>) {
+        let to = (heard() as f32 + self.rest + by).clamp(0., 100.);
+        self.rest = to - to.round();
+        if to.round() as u32 == heard() { return; }
+        turned(to);
+        self.sounds(cx);
+    }
+
+    /// One step with a key.
+    pub fn louder(&mut self, up: bool, cx: &mut Context<Self>) {
+        self.turn(if up { TURN } else { -TURN }, cx);
+        self.told = Some(cx.spawn(async move |film, cx| {
+            cx.background_executor().timer(Duration::from_millis(1_200)).await;
+            let _ = film.update(cx, |film, cx| { film.told = None; cx.notify(); });
+        }));
+        cx.notify();
+    }
+
+    fn drag_volume(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let line = self.volume_line.get();
+        if line.size.width <= px(0.) { return; }
+        turned((x - line.left()) / line.size.width * 100.);
+        self.rest = 0.;
+        self.sounds(cx);
+    }
+
+    fn let_go_volume(&mut self, cx: &mut Context<Self>) {
+        let Some(before) = self.turning.take() else { return };
+        // Dragged all the way down, it comes back as loud as it was.
+        if heard() == 0 { set_volume(before); }
+        self.sounds(cx);
     }
 
     /// To this second. While the line is dragged, to the nearest picture that is quick to show.
@@ -96,16 +167,56 @@ impl Film {
         if line.size.width > px(0.) { self.go(f64::from(((x - line.left()) / line.size.width).clamp(0., 1.)) * self.long, exact, cx); }
     }
 
-    fn let_go(&mut self, x: Pixels, cx: &mut Context<Self>) { if std::mem::take(&mut self.dragged) { self.drag(x, true, cx); } }
+    fn let_go(&mut self, cx: &mut Context<Self>) { if std::mem::take(&mut self.dragged) { self.go(self.at, true, cx); } }
+}
+
+/// A line with a knob, filled up to this part. `moved` hears where the pointer is while its button is held, and of nothing once it is not.
+fn line(film: &gpui::WeakEntity<Film>, part: f32, place: Rc<Cell<Bounds<Pixels>>>, moved: impl Fn(&mut Film, Option<Pixels>, &mut Context<Film>) + Copy + 'static) -> Div {
+    let (white, film) = (gpui::white(), film.clone());
+    div().relative().w_full().h(px(4.)).rounded_full().bg(faded(white, 0.3))
+        .child(canvas(move |bounds, _, _| place.set(bounds), move |_, _, window, _| {
+            // The pointer may leave the line while the button is held.
+            let still = film.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| { let _ = still.update(cx, |film, cx| moved(film, (event.pressed_button == Some(MouseButton::Left)).then_some(event.position.x), cx)); });
+            window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| if phase == gpui::DispatchPhase::Capture { let _ = film.update(cx, |film, cx| moved(film, None, cx)); });
+        }).absolute().top_0().left_0().size_full())
+        .child(div().h_full().rounded_full().bg(white).w(gpui::relative(part)))
+        .child(div().absolute().top(px(-4.)).left(gpui::relative(part)).ml(px(-6.)).size(px(12.)).rounded_full().bg(white))
+}
+
+impl Film {
+    /// The sound: a button that mutes, and beside it a line for the volume while the pointer or the keys are there.
+    fn sound(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (white, heard) = (gpui::white(), heard());
+        let open = self.near || self.turning.is_some() || self.told.is_some() || self.volume_focus.is_focused(window);
+        let slider = div().id("film-volume").track_focus(&self.volume_focus).w(px(VOLUME_LINE)).h(px(24.)).px(px(10.)).flex_none().flex().items_center().cursor_pointer().rounded_full().reach(Role::Slider, "Volume", white)
+            .aria_numeric_value(f64::from(heard)).aria_min_numeric_value(0.).aria_max_numeric_value(100.).aria_value(format!("{heard}%"))
+            .on_key_down(cx.listener(|film, event: &gpui::KeyDownEvent, _, cx| {
+                let up = match event.keystroke.key.as_str() { "left" | "down" => false, "right" | "up" => true, _ => return };
+                cx.stop_propagation();
+                film.louder(up, cx);
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|film, event: &MouseDownEvent, _, cx| { film.turning = Some(volume()); film.drag_volume(event.position.x, cx); }))
+            .child(line(&cx.weak_entity(), heard as f32 / 100., self.volume_line.clone(), |film, x, cx| if film.turning.is_some() {
+                match x { Some(x) => film.drag_volume(x, cx), None => film.let_go_volume(cx) }
+            }));
+        div().id("film-sounds").flex_none().flex().items_center()
+            .on_hover(cx.listener(|film, near, _, cx| { film.near = *near; cx.notify(); }))
+            .on_scroll(cx.listener(|film, event: &ScrollEvent, _, cx| {
+                cx.stop_propagation();
+                film.turn(event.delta.pixel_delta(px(100. / 3.)).y / px(100.) * TURN, cx);
+            }))
+            .child(div().h(px(36.)).flex().items_center().overflow_hidden().child(slider)
+                .with_spring("film-volume-opens", firm(if open { 1. } else { 0. }), |this, part| { let part = part.clamp(0., 1.); this.w(px(VOLUME_LINE * part)).opacity(part) }))
+            .child(round("film-sound", if heard == 0 { "volume-off" } else { "volume" }, 36., white, None, if heard == 0 { "Unmute" } else { "Mute" }).on_click(cx.listener(|film, _, _, cx| film.mute(cx))))
+    }
 }
 
 /// The keys under the picture: play, where it is, and the sound.
 impl Render for Film {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let white = gpui::white();
         let part = if self.long > 0. { (self.at / self.long).clamp(0., 1.) as f32 } else { 0. };
-        let muted = MUTED.load(Ordering::Relaxed);
-        let line = self.line.clone();
         let time = |seconds: f64| div().flex_none().text_size(px(13.)).child(crate::when::clock(seconds));
         div().w_full().h(px(48.)).px(px(6.)).gap(px(10.)).flex().items_center().rounded_full().bg(gpui::rgba(0x00000099)).text_color(white)
             .child(round("film-play", if self.playing { "pause" } else { "play" }, 36., white, None, if self.playing { "Pause" } else { "Play" }).on_click(cx.listener(|film, _, _, cx| film.toggle(cx))))
@@ -118,22 +229,11 @@ impl Render for Film {
                     film.go(film.at + by, true, cx);
                 }))
                 .on_mouse_down(MouseButton::Left, cx.listener(|film, event: &MouseDownEvent, _, cx| { film.dragged = true; film.drag(event.position.x, false, cx); }))
-                .child(div().relative().w_full().h(px(4.)).rounded_full().bg(faded(white, 0.3))
-                    .child(canvas(move |bounds, _, _| line.set(bounds), {
-                        // The pointer may leave the line while the button is held.
-                        let film = cx.weak_entity();
-                        move |_, _, window, _| {
-                            let moved = film.clone();
-                            window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| { let _ = moved.update(cx, |film, cx| if film.dragged {
-                                if event.pressed_button == Some(MouseButton::Left) { film.drag(event.position.x, false, cx) } else { film.let_go(event.position.x, cx) }
-                            }); });
-                            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| if phase == gpui::DispatchPhase::Capture { let _ = film.update(cx, |film, cx| film.let_go(event.position.x, cx)); });
-                        }
-                    }).absolute().top_0().left_0().size_full())
-                    .child(div().h_full().rounded_full().bg(white).w(gpui::relative(part)))
-                    .child(div().absolute().top(px(-4.)).left(gpui::relative(part)).ml(px(-6.)).size(px(12.)).rounded_full().bg(white))))
+                .child(line(&cx.weak_entity(), part, self.line.clone(), |film, x, cx| if film.dragged {
+                    match x { Some(x) => film.drag(x, false, cx), None => film.let_go(cx) }
+                })))
             .child(time(self.long))
-            .child(round("film-sound", if muted { "volume-off" } else { "volume" }, 36., white, None, if muted { "Unmute" } else { "Mute" }).on_click(cx.listener(|film, _, _, cx| film.mute(cx))))
+            .child(self.sound(window, cx))
     }
 }
 
@@ -225,7 +325,12 @@ pub mod works {
         // A change that fails is told of on the bus, too.
         pub fn play(&self, on: bool) { if let Some(pipe) = &self.pipe { let _ = pipe.set_state(if on { gst::State::Playing } else { gst::State::Paused }); } }
 
-        pub fn mute(&self, on: bool) { if let Some(pipe) = &self.pipe { pipe.set_property("mute", on); } }
+        /// In percent. The ear hears steps by the cube.
+        pub fn loud(&self, percent: u32) {
+            let Some(pipe) = &self.pipe else { return };
+            pipe.set_property("volume", (f64::from(percent) / 100.).powi(3));
+            pipe.set_property("mute", percent == 0);
+        }
 
         pub fn go(&self, to: f64, exact: bool) {
             let how = gst::SeekFlags::FLUSH | if exact { gst::SeekFlags::ACCURATE } else { gst::SeekFlags::KEY_UNIT };
@@ -256,8 +361,23 @@ pub mod works {
         pub fn picture(&self) -> Option<Arc<RenderImage>> { None }
         pub fn place(&self) -> (Option<f64>, Option<f64>) { (None, None) }
         pub fn play(&self, _: bool) {}
-        pub fn mute(&self, _: bool) {}
+        pub fn loud(&self, _: u32) {}
         pub fn go(&self, _: f64, _: bool) {}
         pub fn rest(&self) {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_the_way_down_is_muted_and_keeps_the_volume() {
+        turned(42.4);
+        assert_eq!((heard(), volume()), (42, 42));
+        turned(-3.);
+        assert_eq!((heard(), volume()), (0, 42));
+        turned(140.);
+        assert_eq!((heard(), volume()), (100, 100));
     }
 }

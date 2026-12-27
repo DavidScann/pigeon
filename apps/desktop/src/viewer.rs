@@ -1,6 +1,6 @@
 //! The photos and videos of a chat, one at a time. A photo has room around it until it is clicked.
 
-use crate::{core::Core, data::{Kind, Message}, files::{self, Still}, film::Film, motion::firm, over::{self, item}, parts::{dots, round, wide}, room::{copy, save}, sharp::{Shrunk, fitting}};
+use crate::{core::Core, data::{Kind, Message}, files::{self, Still}, film::{self, Film}, motion::firm, over::{self, item}, parts::{dots, round, wide}, room::{copy, save}, sharp::{Shrunk, fitting}};
 use crate::reach::Reach;
 use crate::scale::px;
 use gpui::{
@@ -77,7 +77,10 @@ impl Viewer {
         let viewer = cx.new(|cx| {
             // Its file may be on the way already, asked for by something else. Then it is asked for once that is done.
             let changes = cx.observe(core, |viewer: &mut Self, _, cx| { viewer.load(cx); cx.notify(); });
-            cx.on_release(|viewer: &mut Self, cx| for copy in viewer.copies.take() { copy.forget(cx); }).detach();
+            cx.on_release(|viewer: &mut Self, cx| {
+                for copy in viewer.copies.take() { copy.forget(cx); }
+                viewer.core.update(cx, |core, _| core.keep.change(|saved| saved.volume = film::volume()));
+            }).detach();
             let mut viewer = Self { copies: Rc::default(), core: core.clone(), all, at, asked: HashSet::new(), photos: HashMap::new(), film: None, lie: Lie::USUAL, from: (Lie::USUAL, 0), held: None, focus: focus.clone(), _core: changes };
             viewer.load(cx);
             viewer
@@ -257,6 +260,8 @@ impl Render for Viewer {
                     "left" => this.turn(false, cx), "right" => this.turn(true, cx), "escape" => { over::close(window, cx); }
                     // On a button the space bar presses that button.
                     "space" if this.focus.is_focused(window) => if let Some(film) = film { film.update(cx, |film, cx| film.toggle(cx)); } else { this.click(None, window, cx); },
+                    key @ ("up" | "down") if film.is_some() => if let Some(film) = film { film.update(cx, |film, cx| film.louder(key == "up", cx)); },
+                    "m" if film.is_some() => if let Some(film) = film { film.update(cx, |film, cx| film.mute(cx)); },
                     "+" | "=" if film.is_none() => this.zoom(this.lie.times * 1.5, None, true, window, cx), "-" if film.is_none() => this.zoom(this.lie.times / 1.5, None, true, window, cx),
                     _ => return,
                 }
