@@ -139,6 +139,19 @@ impl Item {
     }
 }
 
+/// Where the older messages of encrypted chats stand: the core's own stages, 2 when it takes a PIN, 3 when
+/// this computer has joined the account's secure storage.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Restore { pub stage: i64, pub tries: Option<i64>, pub why: String }
+
+/// Why the page for the PIN is open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Asking {
+    /// By itself, before anything else. It goes away when there is nothing to enter.
+    First,
+    Wanted,
+}
+
 /// How a change on the account ended.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Outcome { Done, Not }
@@ -166,6 +179,10 @@ pub struct Core {
     pub faces: Faces,
     pub media: Media,
     pub themes: Vec<Theme>,
+    pub restore: Restore,
+    pub asking: Option<Asking>,
+    /// A PIN is being tried, not only looked whether one can be.
+    pub trying: bool,
     pub toast: Option<String>,
     pub in_front: bool,
     /// In a narrow window, the open chat's information has taken its place.
@@ -187,6 +204,8 @@ pub struct Core {
     /// What to say when one of these requests fails, and whose reaction it takes back.
     acts: HashMap<i64, (String, &'static str)>,
     themes_asked: bool,
+    /// Whether this connection asked how the secure storage stands.
+    restore_looked: bool,
     watching: Option<Task<()>>,
 }
 
@@ -203,9 +222,9 @@ impl Core {
         let mut core = Self {
             stage: Stage::Opening, place: Place::default(), me: String::new(), list: List::Chats, chats: Vec::new(), loaded: false, requests: 0,
             phase: "starting".into(), sealed: "off".into(), expired: false, typing: HashMap::new(), active: HashMap::new(), open: None, items: Vec::new(),
-            chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), toast: None,
+            chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), restore: Restore::default(), asking: None, trying: false, toast: None,
             in_front: true, covered: false, demo, folder: PathBuf::new(), secrets: None, cursor: None, signature: String::new(), appearance: -1, failures: 0, registered: false,
-            reading: None, pumping: false, changing: false, swept: 0, toasts: 0, acts: HashMap::new(), themes_asked: false, watching: None,
+            reading: None, pumping: false, changing: false, swept: 0, toasts: 0, acts: HashMap::new(), themes_asked: false, restore_looked: false, watching: None,
         };
         if demo { core.start_demo(cx); } else { core.read_vault(cx); }
         core
@@ -299,7 +318,11 @@ impl Core {
             let bytes = Zeroizing::new(serde_json::to_vec(&secrets).unwrap_or_default());
             let kept = cx.update(|cx| cx.write_credentials(VAULT, "session", &bytes)).await;
             let _ = this.update(cx, |core, cx| match kept {
-                Ok(()) => core.enter(secrets, cx),
+                Ok(()) => {
+                    core.enter(secrets, cx);
+                    // Asked for before the first chat is seen, as in Messenger.
+                    if core.stage == Stage::Inside && !core.keep.saved.asked { core.asking = Some(Asking::First); }
+                }
                 Err(_) => { core.stage = Stage::SignedOut; core.say(NO_VAULT, cx); }
             });
         }).detach();
@@ -321,6 +344,7 @@ impl Core {
     fn move_in(&mut self, folder: PathBuf, account: String, cx: &mut Context<Self>) {
         self.place = Place { session: 0, inbox: Arc::new(folder.join("inbox.sqlite")), account: account.into() };
         self.keep = Keep::open(&folder);
+        cx.set_reduce_motion(self.keep.saved.still);
         self.faces.open(&folder);
         self.media.open(&folder);
         let old = folder.clone();
@@ -344,7 +368,6 @@ impl Core {
             if session != 0 { let _ = engine::ask(&json!({ "op": "sign_out", "session": session })); }
             if folder.is_absolute() { let _ = std::fs::remove_dir_all(folder); }
         });
-        cx.set_reduce_motion(self.keep.saved.still);
         let vault = cx.delete_credentials(VAULT);
         cx.notify();
         cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
@@ -367,7 +390,7 @@ impl Core {
         let answer = engine::ask(&json!({ "op": "start", "cookies": secrets.cookies, "key": secrets.key, "inbox": *inbox, "send": true }));
         let Ok(answer) = answer else { self.phase = "failed".into(); return cx.notify() };
         self.place.session = answer["session"].as_u64().unwrap_or(0);
-        (self.registered, self.appearance, self.phase) = (false, -1, "starting".into());
+        (self.registered, self.restore_looked, self.appearance, self.phase) = (false, false, -1, "starting".into());
         let (place, receipts) = (self.place.clone(), self.keep.saved.receipts);
         self.ask(cx, move |place| { let _ = place.chat("", json!({ "activity": { "share": receipts } })); }).detach();
         let (tell, mut told) = mpsc::unbounded();
@@ -376,15 +399,16 @@ impl Core {
             while let Ok(news) = engine::ask(&json!({ "op": "news", "session": place.session, "seen": seen, "wait_ms": WAIT_MS })) {
                 seen = news["seen"].as_u64().unwrap_or(0);
                 let now = place.chat("", json!({ "now": {} })).unwrap_or_default();
-                if tell.unbounded_send((news["status"].clone(), now)).is_err() { break; }
+                let restore = place.chat("", json!({ "restore_state": {} })).unwrap_or_default();
+                if tell.unbounded_send((news["status"].clone(), now, restore)).is_err() { break; }
             }
         });
         let mine = self.place.session;
         self.watching = Some(cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
-            while let Some((mut status, mut now)) = told.next().await {
+            while let Some((mut status, mut now, mut restore)) = told.next().await {
                 // Only the newest counts when several came at once.
-                while let Ok(newer) = told.try_recv() { (status, now) = newer; }
-                if this.update(cx, |core, cx| core.heard(&status, &now, cx)).is_err() { return; }
+                while let Ok(newer) = told.try_recv() { (status, now, restore) = newer; }
+                if this.update(cx, |core, cx| { core.heard(&status, &now, cx); core.restores(&restore, cx); }).is_err() { return; }
             }
             let _ = this.update(cx, |core, cx| if core.place.session == mine { core.disconnect(cx); core.retry(cx); });
         }));
@@ -455,6 +479,66 @@ impl Core {
             self.disconnect(cx);
             if permanent { self.expired = true; } else { self.retry(cx); }
         }
+    }
+
+    fn restores(&mut self, state: &Value, cx: &mut Context<Self>) {
+        let Some(stage) = state["stage"].as_i64() else { return };
+        let next = Restore { stage, tries: state["tries"].as_i64(), why: state.text("why").to_owned() };
+        if self.online() && self.sealed == "online" && stage == 0 && !self.restore_looked {
+            self.restore_looked = true;
+            self.ask(cx, |place| { let _ = place.chat("", json!({ "restore_look": {} })); }).detach();
+        }
+        if next == self.restore { return; }
+        let before = std::mem::replace(&mut self.restore, next);
+        if stage != 1 && std::mem::take(&mut self.trying) && stage == 3 {
+            self.say("Your chat history is restored. Older messages load as you scroll up.", cx);
+            self.restore_later(cx);
+        }
+        match stage {
+            2 | 7 if before.stage != 7 && !self.keep.saved.asked && self.asking.is_none() => self.asking = Some(Asking::First),
+            3..=6 if self.asking == Some(Asking::First) && before.stage != 7 => self.restore_later(cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Opens the page for the PIN.
+    pub fn ask_restore(&mut self, cx: &mut Context<Self>) {
+        self.asking = Some(Asking::Wanted);
+        if self.restore.stage == 9 { self.restore_again(cx); }
+        cx.notify();
+    }
+
+    /// Closes it. It does not come up by itself again.
+    pub fn restore_later(&mut self, cx: &mut Context<Self>) {
+        self.asking = None;
+        self.keep.change(|saved| saved.asked = true);
+        cx.notify();
+    }
+
+    pub fn restore_with(&mut self, digits: Zeroizing<String>, cx: &mut Context<Self>) {
+        self.trying = true;
+        #[cfg(feature = "demo")]
+        if self.demo { return self.demo_pin(&digits, cx); }
+        self.start_restore(json!({ "restore_pin": { "pin": &*digits } }), cx);
+    }
+
+    /// Looks again, or sends the same request again where Messenger did not confirm it.
+    pub fn restore_again(&mut self, cx: &mut Context<Self>) {
+        self.trying = self.restore.stage == 8;
+        self.start_restore(if self.trying { json!({ "restore_settle": {} }) } else { json!({ "restore_look": {} }) }, cx);
+    }
+
+    fn start_restore(&mut self, what: Value, cx: &mut Context<Self>) {
+        let begun = self.ask(cx, move |place| (place.chat("", what).is_ok_and(|answer| answer.flag("started")), place.chat("", json!({ "restore_state": {} })).unwrap_or_default()));
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let (begun, state) = begun.await;
+            let _ = this.update(cx, |core, cx| {
+                if begun { return core.restores(&state, cx); }
+                core.trying = false;
+                core.say("That could not be started. Check the connection. A PIN that was just refused is not tried again.", cx);
+            });
+        }).detach();
     }
 
     /// Who types and who is active, and now and then what has run out.
@@ -953,6 +1037,18 @@ impl Core {
     #[cfg(not(feature = "demo"))]
     fn start_demo(&mut self, _: &mut Context<Self>) { self.stage = Stage::SignedOut; }
 
+    /// Takes 123456.
+    #[cfg(feature = "demo")]
+    fn demo_pin(&mut self, digits: &str, cx: &mut Context<Self>) {
+        let (stage, tries) = if digits == "123456" { (3, None) } else { (7, self.restore.tries.map(|tries| tries - 1)) };
+        self.restore.stage = 1;
+        cx.notify();
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            cx.background_executor().timer(Duration::from_millis(900)).await;
+            let _ = this.update(cx, |core, cx| core.restores(&json!({ "stage": stage, "tries": tries }), cx));
+        }).detach();
+    }
+
     #[cfg(feature = "demo")]
     fn start_demo(&mut self, cx: &mut Context<Self>) {
         const ME: &str = "100000000000001";
@@ -964,6 +1060,8 @@ impl Core {
         self.move_in(folder, ME.into(), cx);
         self.phase = "live".into();
         self.sealed = "online".into();
+        self.restore = Restore { stage: 2, tries: Some(5), why: String::new() };
+        if std::env::args().any(|word| word == "pin") { self.asking = Some(Asking::First); }
         self.typing = [("105".to_owned(), vec!["Sofia".to_owned()])].into();
         self.active = [("101".to_owned(), (i64::MAX, 0)), ("7".to_owned(), (i64::MAX, 0)), ("103".to_owned(), (0, now_ms() - 900_000))].into();
     }

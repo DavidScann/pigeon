@@ -749,10 +749,14 @@ impl Room {
         let base = div().w_full().flex().flex_col().items_center().text_color(ink);
         if !self.loaded || self.fetching || self.more { return base.h(px(56.)).justify_center().child(dots("older", ink, 7.)).into_any_element(); }
         let title = self.title();
+        // The stages in which a PIN, or another try, can bring back what is missing.
+        let missing = self.spot.encrypted && matches!(self.core.read(cx).restore.stage, 2 | 7 | 8 | 9);
         base.pt(px(32.)).pb(px(20.)).gap(px(8.)).px(px(24.)).text_center().child(chat_face(&self.core, &self.spot.id, self.peer(), &title, 72., colors.panel, cx))
             .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(if self.look.themed() { ink } else { colors.ink.into() }).child(title))
             .when(self.spot.encrypted, |this| this.child(div().max_w(px(420.)).text_size(px(12.))
                 .child("Messages and calls are secured with end-to-end encryption. Only people in this chat can read, listen to, or share them.")))
+            .when(missing, |this| this.child(div().pt(px(8.)).max_w(px(420.)).flex().flex_col().items_center().gap(px(10.)).text_size(px(13.)).child("To see missing messages, restore chat history on this device.")
+                .child(wide("restore", "Restore now", colors.button, colors.ink).on_click(cx.listener(|room, _, _, cx| room.core.update(cx, |core, cx| core.ask_restore(cx)))))))
             .into_any_element()
     }
 }

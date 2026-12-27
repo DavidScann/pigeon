@@ -2,7 +2,7 @@
 
 use crate::{
     chats::{Chats, Jump, go}, core::{Core, List, News, Stage}, details::Details, brand::Mark, icons::icon, look::palette, motion::{CALM, Comes, QUICK, eased}, over::{self, Front, Over, item}, parts::{Paint, dots, heading, paint, person_face, tip, wide},
-    room::Room, settings::Settings,
+    pin::PinPage, room::Room, settings::Settings,
 };
 use gpui::{
     Anchor, AnimationExt, AnyElement, ClickEvent, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Subscription, Window, WindowAppearance, actions, div, prelude::*, px,
@@ -18,6 +18,8 @@ pub struct Shell {
     over: Entity<Over>,
     focus: FocusHandle,
     mark: Entity<Mark>,
+    /// The page for the PIN, while it is asked for.
+    pin: Option<Entity<PinPage>>,
     /// A message to go to once its chat is open.
     aim: Option<(String, String)>,
     title: String,
@@ -52,7 +54,7 @@ impl Shell {
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { core, chats, room: None, details: None, over, focus, mark: cx.new(|_| Mark::new(88., true)), aim: None, title: String::new(), _subs: subs }
+        Self { core, chats, room: None, details: None, over, focus, mark: cx.new(|_| Mark::new(88., true)), pin: None, aim: None, title: String::new(), _subs: subs }
     }
 
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -162,7 +164,17 @@ impl Render for Shell {
         let dark = dark.unwrap_or(matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark));
         let colors = palette(dark);
         if paint(cx) != colors { cx.set_global(Paint(colors)); cx.refresh_windows(); }
-        let body = if stage == Stage::Inside { self.inside(window, cx) } else { self.welcome(stage, cx) };
+        let asking = stage == Stage::Inside && self.core.read(cx).asking.is_some();
+        if asking && self.pin.is_none() {
+            let page = cx.new(|cx| PinPage::new(&self.core, cx));
+            let focus = page.focus_handle(cx);
+            window.focus(&focus, cx);
+            self.pin = Some(page);
+        } else if !asking && self.pin.take().is_some() {
+            let focus = self.room.as_ref().map_or(self.focus.clone(), |room| room.focus_handle(cx));
+            window.focus(&focus, cx);
+        }
+        let body = if let Some(page) = &self.pin { page.clone().into_any_element() } else if stage == Stage::Inside { self.inside(window, cx) } else { self.welcome(stage, cx) };
         div().relative().size_full().flex().flex_col().bg(colors.window).text_color(colors.ink).text_size(px(15.)).line_height(px(20.)).font(crate::letters::font()).track_focus(&self.focus).key_context("Pigeon")
             .on_action(cx.listener(|this, _: &Find, window, cx| this.chats.update(cx, |chats, cx| chats.search(window, cx))))
             .on_action(cx.listener(|this, _: &Write, window, cx| if this.core.read(cx).stage == Stage::Inside { crate::people::People::open(&this.core, crate::people::Aim::Chat, "", window, cx) }))
