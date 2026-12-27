@@ -7,3 +7,6 @@ rust-version = "1.89"
 description = "Messenger calls without a browser: what is said to set one up, and who says it. No I/O."
 
 [dependencies]
+base64 = "=0.22.1"
+messenger-signal = { path = "../messenger-signal" }
+rand = "=0.8.8"

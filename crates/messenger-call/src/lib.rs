@@ -4,5 +4,7 @@
 //! here is Meta's code.
 //!
 //! - `thrift`: Thrift's compact protocol, in which the messages are written.
+//! - `proof`: the signature by which each side knows who the other is.
 
+pub mod proof;
 pub mod thrift;
