@@ -715,6 +715,7 @@ final class NativeSendBar {
         input.setTextColor(ink);
         input.setHintTextColor(next == null ? palette.muted : next.fieldHint);
         contextRow.setBackgroundColor(ground);
+        suggestions.setBackgroundColor(ground);
         contextText.setTextColor(ink);
         if (linkRow != null) linkRow.wear(ground, ink, next == null ? palette.muted : next.fieldHint);
         if (carried != null) carried.wear(ground, ink, next == null ? palette.muted : next.fieldHint);
@@ -1039,19 +1040,51 @@ final class NativeSendBar {
         suggestions.removeAllViews();
         if (query != null) {
             for (Mentions.Member member : Mentions.matching(members, query.text)) {
-                TextView row = tool(Mentions.label(member), "Mention " + member.name);
-                row.setTextSize(16);
-                row.setTextColor(palette.ink);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(16), 0, dp(16), 0);
-                row.setMaxLines(1);
-                row.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                row.setOnClickListener(v -> choose(member));
-                row.setMinHeight(dp(48));
+                View row = suggestion(member);
                 suggestions.addView(row, new LinearLayout.LayoutParams(-1, -2));
             }
         }
         suggestions.setVisibility(suggestions.getChildCount() == 0 ? View.GONE : View.VISIBLE);
+    }
+
+    private static final String EVERYONE = "Mention everyone in this chat";
+
+    /** One person with their picture, and their own name under a nickname. Everyone has the chat's picture. */
+    private View suggestion(Mentions.Member member) {
+        boolean everyone = member.id.equals(Mentions.EVERYONE_ID);
+        LinearLayout row = new LinearLayout(context) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+        };
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(48));
+        row.setPadding(dp(16), dp(4), dp(16), dp(4));
+        row.setFocusable(true);
+        row.setContentDescription(everyone ? EVERYONE : "Mention " + member.name);
+        ScreenParts.touchable(row);
+        row.setOnClickListener(v -> choose(member));
+        TextView picture = new TextView(context);
+        picture.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        InitialDrawable.fill(picture, everyone ? thread : member.id, member.name);
+        features.avatar(picture, everyone ? thread : NativeInboxAdapter.PERSON + member.id);
+        row.addView(picture, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        LinearLayout names = new LinearLayout(context);
+        names.setOrientation(LinearLayout.VERTICAL);
+        names.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        names.addView(suggested(everyone ? Mentions.label(member) : member.name, 16, look == null ? palette.ink : look.fieldInk));
+        String under = everyone ? EVERYONE : member.alias;
+        if (!under.isEmpty() && !under.equals(member.name))
+            names.addView(suggested(under, 12, look == null ? palette.muted : look.fieldHint));
+        LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(0, -2, 1);
+        beside.setMarginStart(dp(12));
+        row.addView(names, beside);
+        return row;
+    }
+
+    private TextView suggested(String name, int size, int color) {
+        TextView view = ScreenParts.text(context, name, size, color);
+        view.setMaxLines(1);
+        view.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        return view;
     }
 
     private void hideSuggestions() {

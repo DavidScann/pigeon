@@ -4346,9 +4346,10 @@ public final class NativeInboxViewTest {
         offered.add(java.util.Arrays.asList(new Mentions.Member("8", "Sammy", "Sam Sample"),
                 new Mentions.Member("", "everyone", "")));
         int[] asked = {0};
+        ArrayList<String> pictured = new ArrayList<>();
         senderForNext = session;
         featuresForNext = new NativeInboxView.Features() {
-            public void avatar(TextView view, String thread) {}
+            public void avatar(TextView view, String thread) { pictured.add(thread); }
             public void openMedia(NativeInbox.Message row) {}
             public void pick(String thread, NativeSendBar bar) {}
             public void pickEmoji(Consumer<String> accept) {}
@@ -4376,8 +4377,17 @@ public final class NativeInboxViewTest {
 
             input.typeForTest("hi");
             check(list.getVisibility() == View.GONE && asked[0] == 0, "nothing is read without an @");
+            pictured.clear();
             input.typeForTest("hi @");
             check(list.getVisibility() == View.VISIBLE && list.getChildCount() == 2 && asked[0] == 1, "members offered");
+            check(pictured.subList(pictured.size() - 2, pictured.size()).equals(
+                    java.util.Arrays.asList(NativeInboxAdapter.PERSON + "8", SECOND.threadId)), "each with a picture: " + pictured);
+            LinearLayout sam = (LinearLayout) ((LinearLayout) list.getChildAt(0)).getChildAt(1);
+            LinearLayout all = (LinearLayout) ((LinearLayout) list.getChildAt(1)).getChildAt(1);
+            check("Sammy".contentEquals(((TextView) sam.getChildAt(0)).getText())
+                    && "Sam Sample".contentEquals(((TextView) sam.getChildAt(1)).getText()), "a nickname over the name");
+            check("@everyone".contentEquals(((TextView) all.getChildAt(0)).getText())
+                    && "Mention everyone in this chat".contentEquals(((TextView) all.getChildAt(1)).getText()), "everyone");
             input.typeForTest("hi @sam");
             check(list.getChildCount() == 1 && asked[0] == 1, "filtered by the other name, read once");
             check("Mention Sammy".equals(list.getChildAt(0).getContentDescription().toString()), "labelled row");
