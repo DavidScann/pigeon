@@ -414,10 +414,16 @@ impl InboxStore {
     pub fn thread_with_peer(&self, account: &str, contact_id: &str) -> Result<Option<String>, StorageError> {
         if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
         valid_id(contact_id)?;
-        if contact_id == account { return Ok(None); }
         let tx = self.connection.unchecked_transaction()?;
-        read_progress(&tx, account)?;
-        if super::threads_schema(&tx)?.is_none() || !available(&tx)? { return Ok(None); }
+        let found = Self::pair_with(&tx, account, contact_id)?;
+        tx.commit()?;
+        Ok(found)
+    }
+
+    fn pair_with(tx: &Transaction<'_>, account: &str, contact_id: &str) -> Result<Option<String>, StorageError> {
+        if contact_id == account { return Ok(None); }
+        read_progress(tx, account)?;
+        if super::threads_schema(tx)?.is_none() || !available(tx)? { return Ok(None); }
         let mut statement = tx.prepare(
             "SELECT t.thread_id FROM inbox_threads t
              WHERE ((t.encrypted=1 AND t.kind=15) OR (t.encrypted=0 AND t.kind=1))
@@ -425,10 +431,7 @@ impl InboxStore {
                AND EXISTS(SELECT 1 FROM inbox_participants p WHERE p.thread_id=t.thread_id AND p.contact_id=?2)
                AND (SELECT COUNT(*) FROM inbox_participants p WHERE p.thread_id=t.thread_id)=2
              ORDER BY t.encrypted DESC, t.last_activity_ms DESC, t.thread_id LIMIT 1")?;
-        let found: Option<String> = statement.query_row(params![contact_id, account], |r| r.get(0)).optional()?;
-        drop(statement);
-        tx.commit()?;
-        Ok(found)
+        Ok(statement.query_row(params![contact_id, account], |r| r.get(0)).optional()?)
     }
 
     /// The known name of a contact, if any.
@@ -573,6 +576,16 @@ impl InboxReader {
                     else {Ok(None)};
             };
             InboxStore::thread_title(tx,account,thread,meta.kind,meta.name)
+        })
+    }
+
+    /// Where the messages of a chat that was opened before it had a row have gone: the chat with that person.
+    /// `None` for one that has a row, and while there is no such chat.
+    pub fn chat_home(&mut self,path:&std::path::Path,account:&str,thread:&str)->Result<Option<String>,StorageError>{
+        valid_id(thread)?;
+        self.read_checked(path,account,|tx|{
+            if super::threads_schema(tx)?.is_none() || super::read_thread(tx,thread)?.is_some() {return Ok(None);}
+            InboxStore::pair_with(tx,account,thread)
         })
     }
 }

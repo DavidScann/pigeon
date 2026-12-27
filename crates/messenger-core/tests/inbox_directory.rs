@@ -426,7 +426,7 @@ fn orphan_messages_move_into_the_one_encrypted_private_thread() {
 }
 
 #[test]
-fn a_chat_opened_before_it_has_a_row_is_named() {
+fn a_chat_opened_before_it_has_a_row_is_named_and_found_again() {
     let db = Database::new();
     let mut store = db.open();
     let mut reader = InboxReader::default();
@@ -435,6 +435,10 @@ fn a_chat_opened_before_it_has_a_row_is_named() {
     assert_eq!(reader.chat_heading(&db.path(), ME, peer).unwrap(), None);
     store.upsert_contacts(ME, &[ContactName { contact_id: peer.into(), name: Some("Ada".into()) }]).unwrap();
     assert_eq!(reader.chat_heading(&db.path(), ME, peer).unwrap().as_deref(), Some("Ada"));
+    assert_eq!(reader.chat_home(&db.path(), ME, peer).unwrap(), None);
+    chat(&mut store, "1234567890123456", true, &[ME, peer]);
+    assert_eq!(reader.chat_home(&db.path(), ME, peer).unwrap().as_deref(), Some("1234567890123456"));
+    assert_eq!(reader.chat_home(&db.path(), ME, "1234567890123456").unwrap(), None);
 }
 
 #[test]

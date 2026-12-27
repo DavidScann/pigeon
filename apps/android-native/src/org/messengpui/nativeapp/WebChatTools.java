@@ -2068,6 +2068,17 @@ final class WebChatTools implements NativeInboxView.Features {
         } catch (RejectedExecutionException busy) { /* Keep the current title. */ }
     }
 
+    @Override public void chatHome(String thread, java.util.function.Consumer<String> moved) {
+        if (disposed || MessengerSyncState.signingOut) return;
+        try {
+            NativeInbox.execute(() -> {
+                String path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
+                String home = NativeInbox.locked(() -> NativeInbox.chatHomeNative(path, account, thread), null, null);
+                if (home != null) activity.runOnUiThread(() -> { if (!disposed && !MessengerSyncState.signingOut) moved.accept(home); });
+            });
+        } catch (RejectedExecutionException busy) { /* Asked again with the next news. */ }
+    }
+
     @Override public void headerAvatar(TextView title, String thread) { media.headerAvatar(title, thread); }
     @Override public boolean retryPictures() { return media.retryPictures(); }
     @Override public void invalidateAvatars() { media.invalidateAvatars(); }

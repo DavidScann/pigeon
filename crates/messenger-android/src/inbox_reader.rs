@@ -710,6 +710,20 @@ mod android {
         })).ok().flatten().unwrap_or(ptr::null_mut())
     }
 
+    /// The chat that the messages of one opened before it had a row are in now, or null.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_chatHomeNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>, thread: JString<'_>,
+    ) -> jni::sys::jstring {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let thread = identifier(&mut env, &thread).ok()?;
+            let home = READER.with_borrow_mut(|reader| reader.chat_home(Path::new(&path), &account, &thread)).ok()??;
+            Some(env.new_string(home).ok()?.into_raw())
+        })).ok().flatten().unwrap_or(ptr::null_mut())
+    }
+
     /// The chat's pinned messages, latest pinned first. A pin whose message is not saved here has
     /// no sender. Null when the inbox cannot be read. Reads only what is saved on this device.
     #[unsafe(no_mangle)]

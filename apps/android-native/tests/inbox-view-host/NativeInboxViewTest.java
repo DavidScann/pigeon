@@ -5263,6 +5263,43 @@ public final class NativeInboxViewTest {
         };
     }
 
+    /** The first message of a new encrypted chat comes under the person's ID; the chat itself follows. */
+    private static void aChatOpenedBeforeItsRowFollowsIt() {
+        ArrayList<String> asked = new ArrayList<>();
+        ArrayDeque<Consumer<String>> pending = new ArrayDeque<>();
+        featuresForNext = new NativeInboxView.Features() {
+            public void avatar(TextView v, String id) {}
+            public void openMedia(NativeInbox.Message m) {}
+            public void pick(String thread, NativeSendBar bar) {}
+            public int accent(String thread) { return 0xff115588; }
+            public void details(String thread, Runnable refresh, Runnable search) {}
+            public void chatHome(String id, Consumer<String> moved) { asked.add(id); pending.add(moved); }
+            public void dispose() {}
+        };
+        senderForNext = new ScriptedSender();
+        try (Inbox h = new Inbox()) {
+            featuresForNext = null;
+            senderForNext = null;
+            h.complete(null,null,page(null,SECOND,FIRST));
+            h.row(0,null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId,null,page(null,SECOND));
+            check(asked.isEmpty(), "a listed chat is where it belongs");
+            h.controller.openThread("person");
+            h.drain();
+            h.complete("person",null,page(null));
+            h.view.refreshHeading();
+            check(asked.contains("person"), "one without a row is asked about");
+            pending.remove().accept(FIRST.threadId);
+            h.drain();
+            h.complete(FIRST.threadId,null,page(null,FIRST));
+            check(FIRST.threadId.equals(h.controller.state().selectedThreadId), "and the screen goes along with it");
+            while (!pending.isEmpty()) pending.remove().accept(SECOND.threadId);
+            h.drain();
+            check(FIRST.threadId.equals(h.controller.state().selectedThreadId), "an old answer moves nothing");
+        }
+    }
+
     private static void latestConversationHeadingWins() {
         ArrayDeque<Consumer<String>> pending = new ArrayDeque<>();
         featuresForNext = new NativeInboxView.Features() {
@@ -5506,6 +5543,7 @@ public final class NativeInboxViewTest {
         paletteFollowsTheFeatures();
         appearanceRefreshKeepsTheOpenEditor();
         latestConversationHeadingWins();
+        aChatOpenedBeforeItsRowFollowsIt();
         attachmentPreviews();
         signedInRows();
         howFarOurNewestMessageGot();

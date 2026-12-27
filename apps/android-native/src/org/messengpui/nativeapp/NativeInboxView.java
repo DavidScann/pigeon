@@ -109,6 +109,8 @@ final class NativeInboxView {
         /** Runs {@code yes} when this is the chat with yourself. */
         default void ownChat(String thread, Runnable yes) {}
         default void chatHeading(String thread, java.util.function.Consumer<String> ready) {}
+        /** Hands over the chat that this one, opened before the server told of it, has become. */
+        default void chatHome(String thread, java.util.function.Consumer<String> moved) {}
         default void invalidateAvatars() {}
         /** Encrypted chats are connected again. True when pictures that failed may now be had. */
         default boolean retryPictures() { return false; }
@@ -1920,6 +1922,9 @@ final class NativeInboxView {
         String thread = titledThread(displayed);
         if (thread == null) return;
         long generation = ++headingGeneration;
+        if (displayed.screen == Screen.HISTORY && threadRow(displayed) == null) features.chatHome(thread, home -> {
+            if (!disposed && displayed.screen == Screen.HISTORY && thread.equals(displayed.selectedThreadId)) controller.openThread(home);
+        });
         features.chatHeading(thread, title -> {
             if (!disposed && generation == headingGeneration && thread.equals(titledThread(displayed)) && title != null && !title.trim().isEmpty()
                     && !title.contentEquals(heading.getText())) {

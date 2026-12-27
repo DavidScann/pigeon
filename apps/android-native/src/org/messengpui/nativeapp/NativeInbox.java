@@ -691,6 +691,8 @@ final class NativeInbox {
 
     /** Worker-only title check. Null indicates a failed read. */
     static native String chatHeadingNative(String path, String account, String thread);
+    /** Worker-only. Where the messages of a chat opened before it had a row are now, or null. */
+    static native String chatHomeNative(String path, String account, String thread);
 
     static final class Reaction {
         final String sender, name, emoji;
