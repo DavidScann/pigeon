@@ -85,12 +85,13 @@ impl Render for Row {
         let at = self.scroll.offset().x;
         let more = -at + px(4.) < self.scroll.max_offset().x;
         let side = |id: &'static str, name: &'static str, says: &'static str| round(id, name, 30., colors.ink, Some(colors.popup), says).shadow_md();
+        // An arrow keeps the pointer from the picture under it, and so from the row: it stays by itself then.
         div().id("stories").group("stories").relative().w_full().h(px(TALL))
             .child(div().id("stories-row").size_full().px(px(4.)).flex().overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&self.scroll).follow(&self.scroll).children(tiles)
                 .when(!loaded, |this| this.children((0..3).map(|at| div().flex_none().w(px(TILE)).pt(px(38.)).flex().flex_col().items_center().gap(px(9.)).opacity(0.6 - 0.15 * at as f32)
                     .child(div().size(px(58.)).rounded_full().bg(colors.field)).child(div().w(px(46.)).h(px(9.)).rounded_full().bg(colors.field))))))
-            .when(at < px(-4.), |this| this.child(div().absolute().left(px(4.)).top(px(52.)).invisible().group_hover("stories", |s| s.visible()).child(side("stories-back", "chevron-left", "Previous").on_click(cx.listener(|this, _, _, cx| this.slide(false, cx))))))
-            .when(more, |this| this.child(div().absolute().right(px(4.)).top(px(52.)).invisible().group_hover("stories", |s| s.visible()).child(side("stories-on", "chevron-right", "Next").on_click(cx.listener(|this, _, _, cx| this.slide(true, cx))))))
+            .when(at < px(-4.), |this| this.child(div().absolute().left(px(4.)).top(px(52.)).block_mouse_except_scroll().invisible().group_hover("stories", |s| s.visible()).hover(|s| s.visible()).child(side("stories-back", "chevron-left", "Previous").on_click(cx.listener(|this, _, _, cx| this.slide(false, cx))))))
+            .when(more, |this| this.child(div().absolute().right(px(4.)).top(px(52.)).block_mouse_except_scroll().invisible().group_hover("stories", |s| s.visible()).hover(|s| s.visible()).child(side("stories-on", "chevron-right", "Next").on_click(cx.listener(|this, _, _, cx| this.slide(true, cx))))))
     }
 }
 
