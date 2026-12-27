@@ -1,6 +1,6 @@
 //! What the core answers, as a screen needs it. The rules are those of the Android app.
 
-use crate::{read::Read, words::{self, Newest}};
+use crate::{emoji, read::Read, words::{self, Newest}};
 use serde_json::Value;
 
 /// What a message is. The names are the core's.
@@ -277,7 +277,7 @@ impl Message {
     }
 
     /// One to three emoji and nothing else are shown large.
-    pub fn jumbo(&self) -> bool { self.kind == Kind::Text && self.card.is_none() && !self.unsent && only_emoji(&self.body) }
+    pub fn jumbo(&self) -> bool { self.kind == Kind::Text && self.card.is_none() && !self.unsent && emoji::large(&self.body) }
 
 }
 
@@ -289,20 +289,6 @@ fn from_utf16(text: &str, units: usize) -> Option<usize> {
         seen += sign.len_utf16();
     }
     (seen >= units).then_some(text.len())
-}
-
-pub fn only_emoji(text: &str) -> bool {
-    use unicode_segmentation::UnicodeSegmentation;
-    let text = text.trim();
-    let mut count = 0;
-    for sign in text.graphemes(true) {
-        let first = sign.chars().next().unwrap_or(' ') as u32;
-        let pictured = matches!(first, 0x1F000..=0x1FAFF) || matches!(first, 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0x2300..=0x23FF)
-            || sign.contains('\u{20e3}') || sign.contains('\u{fe0f}');
-        if !pictured { return false; }
-        count += 1;
-    }
-    (1..=3).contains(&count)
 }
 
 /// The same emoji, however its presentation was saved.
@@ -491,13 +477,6 @@ mod tests {
     fn mentions_are_counted_as_messenger_counts() {
         let message = Message::read(&json!({ "body": "🥐 @Ada Lin hi", "mentions": [[3, 8], [90, 2]] }), "1");
         assert_eq!(message.mentions.iter().map(|m| &message.body[m.clone()]).collect::<Vec<_>>(), ["@Ada Lin"]);
-    }
-
-    #[test]
-    fn a_few_emoji_alone_are_large() {
-        for (text, large) in [("🐮", true), ("❤️👍🏽👨‍👩‍👧", true), ("1️⃣", true), ("🐮🐮🐮🐮", false), ("ok 👍", false), ("12", false), ("", false), ("đồ", false)] {
-            assert_eq!(only_emoji(text), large, "{text}");
-        }
     }
 
     #[test]

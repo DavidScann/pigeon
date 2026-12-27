@@ -3,6 +3,7 @@
 //! of the network itself. An app draws what is here and adds only what its own system has.
 
 pub mod data;
+pub mod emoji;
 #[cfg(feature = "times")]
 pub mod lines;
 pub mod look;
