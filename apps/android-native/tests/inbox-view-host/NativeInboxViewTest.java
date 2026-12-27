@@ -3149,6 +3149,50 @@ public final class NativeInboxViewTest {
         } finally { senderForNext = null; featuresForNext = null; }
     }
 
+    /** A call that is over is a card on the caller's side, with a key that calls again. */
+    private static void callCards() {
+        ArrayDeque<String> calls = new ArrayDeque<>();
+        senderForNext = new ScriptedSender();
+        featuresForNext = new NativeInboxView.Features() {
+            public void avatar(TextView view, String thread) {}
+            public void openMedia(NativeInbox.Message row) {}
+            public void pick(String thread, NativeSendBar bar) {}
+            public int accent(String thread) { return Palette.LIGHT.outgoing; }
+            public void details(String thread, Runnable refresh, Runnable search) {}
+            public void dispose() {}
+            public void call(String thread, boolean video) { calls.add(thread + " " + video); }
+        };
+        NativeInbox.Message ended = new NativeInbox.Message("call:7", SECOND.threadId, "Ada", "Audio call · 2 min 50 sec", 12,
+                null, null, null, false, -1, null, false, NativeInbox.KIND_EVENT, false, false, null);
+        NativeInbox.Message missed = new NativeInbox.Message("call:8", SECOND.threadId, "Ada", "Missed video call", 13,
+                null, null, null, false, -1, null, false, NativeInbox.KIND_EVENT, false, false, null);
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null, SECOND));
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(HISTORY, missed, ended, OLDER));
+            LinearLayout row = h.row(1, null);
+            CallCard card = (CallCard) row.getChildAt(2);
+            String said = words(card);
+            check(row.getChildAt(1).getVisibility() == View.GONE && said.contains("Audio call") && said.contains("2 min 50 sec")
+                    && said.contains("Call back") && !said.contains("·"), "what it was and how long: " + said);
+            card.again.performClick();
+            CallCard second = (CallCard) h.row(2, row).getChildAt(2);
+            check(words(second).contains("Missed video call"), "a missed one says so");
+            second.again.performClick();
+            check((SECOND.threadId + " false").equals(calls.poll()) && (SECOND.threadId + " true").equals(calls.poll()), "it calls the same way again");
+        } finally { senderForNext = null; featuresForNext = null; }
+    }
+
+    private static String words(View view) {
+        if (view instanceof TextView) return ((TextView) view).getText() + "|";
+        StringBuilder all = new StringBuilder();
+        if (view instanceof android.view.ViewGroup) for (int i = 0; i < ((android.view.ViewGroup) view).getChildCount(); i++) {
+            all.append(words(((android.view.ViewGroup) view).getChildAt(i)));
+        }
+        return all.toString();
+    }
+
     private static void signedInReadActivity() {
         ScriptedSender sender = new ScriptedSender();
         senderForNext = sender;
@@ -5563,6 +5607,7 @@ public final class NativeInboxViewTest {
         quotedSend();
         savedReplyNavigation();
         eventLines();
+        callCards();
         signedInReadActivity();
         messageActions();
         backClosesThePanelFirst();

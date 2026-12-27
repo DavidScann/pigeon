@@ -1682,13 +1682,14 @@ final class NativeInboxAdapter extends BaseAdapter {
 
     /**
      * A centred grey line with no bubble, name or picture, and nothing to tap, hold or swipe. The text is
-     * the server's and is shown as plain text: no links are made of it.
+     * the server's and is shown as plain text: no links are made of it. A call that is over is a card instead.
      */
     private final class EventRow {
         final LinearLayout container = new LinearLayout(context);
         final TextView date = new TextView(context);
         final TextView line = new TextView(context);
         View card;
+        CallCard call;
 
         EventRow() {
             container.setOrientation(LinearLayout.VERTICAL);
@@ -1712,12 +1713,34 @@ final class NativeInboxAdapter extends BaseAdapter {
             date.setVisibility(stamp ? View.VISIBLE : View.GONE);
             date.setText(stamp ? headingTime(message.timestampMs) : "");
             line.setText(message.body);
+            boolean called = CallCard.shows(message);
+            line.setVisibility(called ? View.GONE : View.VISIBLE);
+            if (called) bindCall(message);
+            else if (call != null) call.setVisibility(View.GONE);
             if (card != null) container.removeView(card);
             card = features == null || message.poll == null ? null : features.pollCard(message.threadId, message.poll);
             // A wide screen leaves the card narrower than the row.
             container.setGravity(Gravity.CENTER_HORIZONTAL);
             if (card != null) container.addView(card, new LinearLayout.LayoutParams(-1, -2));
             line.setPadding(0, 0, 0, card == null ? 0 : dp(8));
+        }
+
+        private void bindCall(NativeInbox.Message message) {
+            boolean mine = mine(message);
+            if (call == null) {
+                container.addView(call = new CallCard(context), new LinearLayout.LayoutParams(dp(224), -2));
+                container.setClipToPadding(false);
+            }
+            LinearLayout.LayoutParams place = (LinearLayout.LayoutParams) call.getLayoutParams();
+            place.gravity = mine ? Gravity.END : Gravity.START;
+            // In line with the bubbles above and below: past the pictures on their side. The row itself has 24 already.
+            place.setMarginStart(mine ? 0 : dp(16 + GUTTER_DP - 24));
+            place.setMarginEnd(mine ? dp(16 - 24) : 0);
+            call.setLayoutParams(place);
+            call.setVisibility(View.VISIBLE);
+            call.bind(message, mine, headingTime(message.timestampMs), palette);
+            call.again.setVisibility(features == null ? View.GONE : View.VISIBLE);
+            call.again.setOnClickListener(view -> features.call(message.threadId, CallCard.video(message)));
         }
     }
 

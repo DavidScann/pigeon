@@ -14,7 +14,7 @@ import android.widget.TextView;
  * The accessible button label and click handling belong to the TextView. */
 final class ChatHeaderIcon extends Drawable {
     enum Icon { BACK, FIND, PHONE, VIDEO, MORE, ATTACH, FACE, MIC, SEND, BELL, BELL_OFF, COMPOSE, CHEVRON, KEYBOARD, CAMERA, PHOTOS, FILE, STICKER,
-            SETTINGS, REQUESTS, SPAM, ARCHIVE, MOON, PREVIEW, SEEN, SIGNAL, DATA, LOG_OUT, LOCK, PERSON, BLOCK, CODE, PIN, CHATS, MENU, MIC_OFF, SPEAKER, HANG_UP }
+            SETTINGS, REQUESTS, SPAM, ARCHIVE, MOON, PREVIEW, SEEN, SIGNAL, DATA, LOG_OUT, LOCK, PERSON, BLOCK, CODE, PIN, CHATS, MENU, MIC_OFF, SPEAKER, HANG_UP, CALL_MISSED }
     private final Icon icon;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -76,7 +76,7 @@ final class ChatHeaderIcon extends Drawable {
         } else if (icon == Icon.SPEAKER) {
             path.moveTo(3,9.5f); path.lineTo(6.5f,9.5f); path.lineTo(11.5f,5); path.lineTo(11.5f,19); path.lineTo(6.5f,14.5f); path.lineTo(3,14.5f);
             path.close();
-        } else if (icon == Icon.PHONE || icon == Icon.HANG_UP) {
+        } else if (icon == Icon.PHONE || icon == Icon.HANG_UP || icon == Icon.CALL_MISSED) {
             path.moveTo(7.1f,2.7f);
             path.quadTo(6.3f,1.6f,4.7f,2.6f);
             path.cubicTo(1.5f,4.6f,1.4f,8.9f,7.8f,15.6f);
@@ -252,6 +252,11 @@ final class ChatHeaderIcon extends Drawable {
             paint.setStyle(Paint.Style.STROKE);
             canvas.drawArc(10,8.5f,17,15.5f,-50,100,false,paint);
             canvas.drawArc(8,5,22,19,-50,100,false,paint);
+        } else if (icon == Icon.CALL_MISSED) {
+            canvas.drawPath(path,paint);
+            paint.setStyle(Paint.Style.STROKE);
+            canvas.drawLine(15,3.5f,21,9.5f,paint);
+            canvas.drawLine(21,3.5f,15,9.5f,paint);
         } else if (icon == Icon.HANG_UP) {
             canvas.rotate(135,12,12);
             canvas.drawPath(path,paint);

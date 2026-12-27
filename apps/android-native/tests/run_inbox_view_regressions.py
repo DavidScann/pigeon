@@ -52,7 +52,7 @@ def main():
         "EmojiCatalog", "EmojiSearch", "EmojiGlyphs", "EmojiGrid", "PanelKey", "HeldKey",
         "VoiceBubble", "VoicePlayer", "VoiceRows", "MediaFacts", "TypingDots","ChatMotion",
         "ScreenParts", "PinnedList", "ViewerAnswer", "ReactionSheet", "SettingsRows", "RestoreHistory", "RestoreView", "SettingsList", "DarkMode", "LogOutQuestion", "ActiveStatus", "ActiveStatusQuestion", "MessengerSyncState",
-        "ChatDetails", "CompareKeys", "ExpiryRules", "PersonPage", "DoubleTap", "PullRefresh", "RecentPanel", "SwipeRow", "DataSaver", "PhotoRuns", "QuotedPicture", "PhotoGridRow", "ReplySwipe", "Presence", "PresenceDot", "AgoBadge", "MuteSign", "ReachSign", "ChatStart", "ActiveRow", "ListStage", "Stories", "StoryRow", "TabRules", "MainTabs", "PigeonView", "PigeonName",
+        "ChatDetails", "CompareKeys", "ExpiryRules", "PersonPage", "DoubleTap", "PullRefresh", "RecentPanel", "SwipeRow", "DataSaver", "PhotoRuns", "QuotedPicture", "PhotoGridRow", "ReplySwipe", "Presence", "PresenceDot", "AgoBadge", "CallCard", "MuteSign", "ReachSign", "ChatStart", "ActiveRow", "ListStage", "Stories", "StoryRow", "TabRules", "MainTabs", "PigeonView", "PigeonName",
     )]
     sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
     android = Path(sdk or Path.home() / "Android/Sdk").resolve() / "platforms/android-35/android.jar"
@@ -82,7 +82,7 @@ def main():
             path.write_text(content + "\n", encoding="utf-8")
             doubles.append(path)
         stood_in = [host / path.name if (host / path.name).is_file() else path for path in production]
-        run(*javac, classes, *doubles, *stood_in, host / "NativeInboxViewTest.java", host / "ConversationLookTest.java",
+        run(*javac, classes, *doubles, *stood_in, host / "ChatHeaderIcon.java", host / "NativeInboxViewTest.java", host / "ConversationLookTest.java",
             host / "MessageOverlayViewTest.java", host / "ComposerTest.java", host / "SettingsViewTest.java",
             host / "PinsAndReactionsViewTest.java", host / "JumpInChatTest.java", host / "InConversationTest.java",
             host / "GesturesTest.java", host / "ReadableRowsViewTest.java", host / "PhotoGridTest.java",
