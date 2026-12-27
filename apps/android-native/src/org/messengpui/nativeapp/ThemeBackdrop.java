@@ -12,6 +12,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
+import android.view.View;
 
 /**
  * What lies behind a themed chat: the theme's background gradient and, once it has arrived, its picture,
@@ -19,8 +20,8 @@ import android.graphics.drawable.Drawable;
  *
  * <p>The picture is made once, at the screen's size, and drawing it makes nothing. It is given up on memory pressure.
  *
- * <p>Implementation choice: the picture stays where the screen is, fills it, and is cut at the sides or the
- * bottom.
+ * <p>The picture has the size of the whole window and lies in the middle of what is under the status bar, as in
+ * Messenger. It stays there: the header and the message box cover its ends, whose colors go over into theirs.
  */
 final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
     private final int[] stops;
@@ -28,6 +29,9 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private Shader gradient;
     private Bitmap picture;
+    /** Where the picture begins in the window, and where the view it is drawn in does. */
+    private int top;
+    private final int[] place = new int[2];
     /** Asks for the picture again, once, after the app was in the background and gave it up. */
     private Runnable reload, again;
 
@@ -70,9 +74,10 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
         return screen;
     }
 
-    /** Puts the composed picture up. */
-    void show(Bitmap next, Runnable load) {
+    /** Puts the composed picture up, this far down the window. */
+    void show(Bitmap next, int top, Runnable load) {
         picture = next;
+        this.top = top;
         reload = load;
         again = null;
         invalidateSelf();
@@ -88,7 +93,9 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
     @Override public void draw(Canvas canvas) {
         Rect bounds = getBounds();
         if (picture != null) {
-            canvas.drawBitmap(picture, bounds.left, bounds.top, paint);
+            Callback view = getCallback();
+            if (view instanceof View) ((View) view).getLocationInWindow(place);
+            canvas.drawBitmap(picture, bounds.left, bounds.top + top - place[1], paint);
             return;
         }
         paint.setShader(gradient);

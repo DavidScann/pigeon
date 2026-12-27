@@ -10,6 +10,8 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.util.DisplayMetrics;
+import android.view.View;
+import android.view.WindowInsets;
 import android.widget.ArrayAdapter;
 import java.io.File;
 import java.util.ArrayList;
@@ -158,8 +160,12 @@ final class ThemeScreen {
 
     private void load(ThemeLook look, ThemeBackdrop into, long id) {
         if (look.picture.isEmpty() || disposed) return;
+        View window = activity.getWindow().getDecorView();
         DisplayMetrics screen = activity.getResources().getDisplayMetrics();
-        int width = screen.widthPixels, height = screen.heightPixels;
+        int width = window.getWidth() > 0 ? window.getWidth() : screen.widthPixels;
+        int height = window.getHeight() > 0 ? window.getHeight() : screen.heightPixels;
+        WindowInsets insets = window.getRootWindowInsets();
+        int top = insets == null ? 0 : insets.getSystemWindowInsetTop() / 2;
         File directory = art(activity, account);
         boolean sparing = saver.sparing();
         String address = look.picture;
@@ -176,7 +182,7 @@ final class ThemeScreen {
                 if (gone) activity.runOnUiThread(() -> read(id));
                 Bitmap composed = made;
                 if (composed != null) activity.runOnUiThread(() -> {
-                    if (!disposed && into == backdrop) into.show(composed, () -> load(look, into, id));
+                    if (!disposed && into == backdrop) into.show(composed, top, () -> load(look, into, id));
                 });
             });
         } catch (RejectedExecutionException closing) { /* The screen is going away. */ }
