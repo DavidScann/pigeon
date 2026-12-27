@@ -69,8 +69,9 @@ class SourceIdentityTest(unittest.TestCase):
 class WaysIntoChatsTest(unittest.TestCase):
     """Every activity either passes app lock or can never show a chat. A source check, not a device one."""
 
-    # Sign-in, the offline demo and a call handoff that draws nothing.
-    NO_CHATS = {".MainActivity", ".WebSessionLoginActivity", ".CallOpenActivity"}
+    # Sign-in, the offline demo, a call handoff that draws nothing, and the call screen, which rings over
+    # the lock screen: it shows who the call is with and nothing they wrote.
+    NO_CHATS = {".MainActivity", ".WebSessionLoginActivity", ".CallOpenActivity", ".CallActivity"}
     GATED = {".WebSessionStatusActivity", ".ShareActivity", ".LinkActivity", ".BubbleActivity"}
 
     def test_every_activity_is_accounted_for(self):
