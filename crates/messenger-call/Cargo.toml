@@ -1,0 +1,9 @@
+[package]
+name = "messenger-call"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.89"
+description = "Messenger calls without a browser: what is said to set one up, and who says it. No I/O."
+
+[dependencies]

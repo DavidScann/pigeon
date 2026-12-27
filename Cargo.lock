@@ -1032,6 +1032,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "messenger-call"
+version = "0.1.1"
+
+[[package]]
 name = "messenger-core"
 version = "0.1.1"
 dependencies = [
