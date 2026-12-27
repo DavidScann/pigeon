@@ -16,8 +16,4 @@ final class NativeLook {
     static native int inkNative(int ground);
     /** {@code top} over {@code under}, this strong of 255. */
     static native int overNative(int top, int under, int strength);
-    /** The gradient under the veil that words of {@code ink} need on it. */
-    static native int[] veiledNative(int ink, int[] background);
-    /** The veil those words need on a picture, fully clear for none. Judged in blocks of this many pixels. */
-    static native int veilNative(int ink, int[] pixels, int width, int block);
 }

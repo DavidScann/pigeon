@@ -87,6 +87,6 @@ final class ThemeLook {
         return known;
     }
 
-    /** What a veil under words of this ink is made of. */
-    static int veilOf(int ink) { return ink == WHITE ? BLACK : WHITE; }
+    /** What words of this ink stand out from: the other of black and white. */
+    static int against(int ink) { return ink == WHITE ? BLACK : WHITE; }
 }

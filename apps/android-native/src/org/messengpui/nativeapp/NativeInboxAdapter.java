@@ -147,7 +147,7 @@ final class NativeInboxAdapter extends BaseAdapter {
     /** The ring of how far a message got, seen on the chat's ground. */
     private void showMark(StateMark mark, int state) {
         int ink = backdrop && look != null ? look.groundInk : accent;
-        mark.show(state, ink, backdrop && look != null ? ThemeLook.veilOf(ink) : palette.background);
+        mark.show(state, ink, backdrop && look != null ? ThemeLook.against(ink) : palette.background);
     }
 
     /** The place of the state under our bubble, at its end. */

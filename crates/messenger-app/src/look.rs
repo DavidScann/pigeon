@@ -150,21 +150,25 @@ pub struct Usual {
 const READABLE: f64 = 4.5;
 /// Buttons, and words straight on a picture.
 const VISIBLE: f64 = 3.;
+/// A color that the theme names itself is worn as it is from here on, as Messenger wears it. Many of its themes stay
+/// a little under the two above: white on a slate blue, light blue buttons on the same.
+const NAMED: f64 = 2.;
 const INK: u32 = 0x111111;
 
 /// Everything a theme colors in a chat, with text that stays readable.
 ///
 /// Every text on a bubble reaches 4.5:1 at every color its fill passes through. A gradient that no text color reads
 /// on all along is darkened or lightened, as a whole and as little as that needs. Where the theme names the text
-/// color of its bubbles itself, that one is used if it reads at 3:1. The words straight on the background are black
-/// or white, whichever reads better, and only where that stays under 3:1 is a [`veil`] of the opposite color laid
-/// over it.
+/// color of its bubbles itself, that one is used if it reads at 3:1.
 ///
-/// The header, the message box and its buttons wear the theme's own colors for them. A theme without them has them
-/// made from its background. An icon or a text that would not read is moved until it does.
+/// The background is shown as the theme has it, with nothing laid over it. The words straight on it are black or
+/// white, after the theme's own title, which is made for that background; without one, whichever reads better.
 ///
-/// Implementation choice: the gradient runs from the top of the screen down, the first color on top, and the veil and
-/// both rules are this client's own, not a capture of Messenger.
+/// The header, the message box and its buttons wear the theme's own colors for them, and only one that could hardly
+/// be seen is moved. A theme without them has them made from its background, and those always read.
+///
+/// Implementation choice: the gradient runs from the top of the screen down, the first color on top, and the rules
+/// are this client's own. That a picture lies bare and named colors are kept was seen side by side with Messenger.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Worn {
     /// The theme's plain color, for icons, voice messages and anything a gradient is not drawn on, and text on it.
@@ -202,6 +206,7 @@ pub const QUOTED: u32 = 0x99;
 impl Worn {
     fn new(colors: &Colors, usual: Usual) -> Self {
         let part = |at: usize, under: u32, usual: u32| match colors.parts[at] { 0 => usual, color => over(color, under, color >> 24) };
+        let named = |at: usize, under: u32, usual: u32, enough: f64| if colors.parts[at] == 0 { legible(usual, under, enough) } else { legible(part(at, under, usual), under, NAMED) };
         let side = |stops: &[u32], text: usize| {
             let wanted = colors.parts[text];
             if wanted >> 24 >= 0x80 && lowest(wanted & WHITE, stops) >= VISIBLE { Fill { stops: stops.to_vec(), ink: wanted & WHITE } } else { fill(stops) }
@@ -213,9 +218,12 @@ impl Worn {
         let accent_ink = if contrast(own.ink, accent) >= VISIBLE { own.ink } else { fill(&[accent]).ink };
         let behind = colors.back.first().copied().unwrap_or(usual.ground);
         let bar = part(BAR, behind, behind);
-        let bar_ink = legible(part(BAR_TEXT, bar, better(&[bar])), bar, READABLE);
-        let bar_line = legible(part(BAR_LINE, bar, over(bar_ink, bar, 180)), bar, READABLE);
-        let bar_keys = legible(part(BAR_KEYS, bar, accent), bar, VISIBLE);
+        let bar_ink = named(BAR_TEXT, bar, better(&[bar]), READABLE);
+        let bar_line = named(BAR_LINE, bar, over(bar_ink, bar, 180), READABLE);
+        let bar_keys = named(BAR_KEYS, bar, accent, VISIBLE);
+        // Its title says whether the theme is one of white or of black words, as long as those show on what is behind.
+        let title = (colors.parts[BAR_TEXT] >> 24 >= 0x80).then(|| if luminance(colors.parts[BAR_TEXT]) > 0.18 { WHITE } else { BLACK })
+            .filter(|ink| lowest(*ink, if colors.back.is_empty() { std::slice::from_ref(&bar) } else { &colors.back }) >= NAMED);
         let foot = part(BOX, behind, behind);
         let foot_ink = better(&[foot]);
         let field = part(FIELD, foot, over(foot_ink, foot, 20));
@@ -224,9 +232,9 @@ impl Worn {
         Self {
             accent, accent_ink, bar, bar_ink, bar_line, bar_keys, foot, foot_ink, field, field_ink, quote,
             foot_line: legible(over(foot_ink, foot, 160), foot, READABLE),
-            foot_keys: legible(part(BOX_KEYS, foot, bar_keys), foot, VISIBLE),
+            foot_keys: named(BOX_KEYS, foot, bar_keys, VISIBLE),
             field_hint: legible(over(field_ink, field, 160), field, READABLE),
-            ground_ink: if !colors.back.is_empty() { better(&colors.back) } else if usual.dark { WHITE } else { BLACK },
+            ground_ink: if let Some(title) = title { title } else if !colors.back.is_empty() { better(&colors.back) } else if usual.dark { WHITE } else { BLACK },
             // It lies over a background of any color, so its text goes by what the two make together.
             quote_ink: better(&[over(quote, behind, QUOTED)]),
             own, other, back: colors.back.clone(), picture: colors.picture.clone(),
@@ -307,49 +315,6 @@ fn lowest(ink: u32, stops: &[u32]) -> f64 {
 /// Of each channel the one of the two that this picks.
 fn corner(a: u32, b: u32, pick: fn(u32, u32) -> u32) -> u32 { SHIFTS.into_iter().fold(0, |out, shift| out | pick(a >> shift & 0xff, b >> shift & 0xff) << shift) }
 
-/// What a veil under words of this color is made of.
-pub fn veil_of(ink: u32) -> u32 { if ink & WHITE == WHITE { BLACK } else { WHITE } }
-
-/// How much of a veil to lay over a background, 0 to 255, so that words of this color on it are seen well. The two hold
-/// the least and the most of each channel found in it, so that every color of the background lies between them.
-pub fn veil(ink: u32, darkest: u32, lightest: u32) -> u32 {
-    let text = luminance(ink);
-    (0..255).find(|strength| {
-        let [low, high] = [darkest, lightest].map(|color| luminance(over(veil_of(ink), color, *strength)));
-        // A text within the range could sit on its own color.
-        text < low && (low + 0.05) / (text + 0.05) >= VISIBLE || text > high && (text + 0.05) / (high + 0.05) >= VISIBLE
-    }).unwrap_or(255)
-}
-
-/// A background gradient as it is seen through the veil that it needs.
-pub fn veiled(ink: u32, back: &[u32]) -> Vec<u32> {
-    let edge = |pick| back.iter().copied().reduce(|a, b| corner(a, b, pick)).unwrap_or(0);
-    let veil = veil(ink, edge(u32::min), edge(u32::max));
-    back.iter().map(|stop| over(veil_of(ink), *stop, veil)).collect()
-}
-
-/// The least and the most of each channel in a picture, judged by the average of each block, so that one stray pixel
-/// does not count for the ground of a word.
-pub fn extremes(pixels: &[u32], width: usize, block: usize) -> (u32, u32) {
-    let (mut least, mut most) = (WHITE, BLACK);
-    if width == 0 || block == 0 { return (least, most); }
-    for rows in pixels.chunks(width * block) {
-        for left in (0..width).step_by(block) {
-            let (mut sum, mut count) = ([0_u64; 3], 0);
-            for row in rows.chunks(width) {
-                for pixel in row.get(left..).unwrap_or_default().iter().take(block) {
-                    for (sum, shift) in sum.iter_mut().zip(SHIFTS) { *sum += u64::from(pixel >> shift & 0xff); }
-                    count += 1;
-                }
-            }
-            if count == 0 { continue; }
-            let average = sum.iter().zip(SHIFTS).fold(0, |out, (sum, shift)| out | ((sum / count) as u32) << shift);
-            (least, most) = (corner(least, average, u32::min), corner(most, average, u32::max));
-        }
-    }
-    (least, most)
-}
-
 /// How well one reads on the other: 4.5 is enough for text, 3 for a picture.
 pub fn contrast(a: u32, b: u32) -> f64 {
     let (one, two) = (luminance(a), luminance(b));
@@ -423,35 +388,19 @@ mod tests {
         for _ in 0..500 { let one = dice(0x100_0000); assert_eq!(super::fill(&[one]).stops, [one], "one color is never changed"); }
     }
 
+    /// A dark theme with a picture, as the server sent it: Messenger shows white words and light blue buttons.
     #[test]
-    fn a_background_is_veiled_only_until_the_words_on_it_are_seen() {
-        let mut dice = dice(11);
-        let mut clear = 0;
-        for ink in [WHITE, BLACK] {
-            for _ in 0..300 {
-                let (a, b) = (dice(0x100_0000), dice(0x100_0000));
-                let (low, high) = (corner(a, b, u32::min), corner(a, b, u32::max));
-                let veil = veil(ink, low, high);
-                if veil == 0 { clear += 1; }
-                for _ in 0..40 {
-                    let color = SHIFTS.into_iter().fold(0, |out, shift| { let (least, most) = (low >> shift & 0xff, high >> shift & 0xff); out | (least + dice(most - least + 1)) << shift });
-                    assert!(contrast(ink, over(veil_of(ink), color, veil)) >= VISIBLE);
-                }
-            }
+    fn a_themes_own_colors_are_kept_a_little_under_the_limits() {
+        let side = "-15238488\t-15238488\t-14601410\t-10323060\thttps://p.example/x\t-10323060,-1,-8336129,-8336129,-10326644,-8336129,-16777216,-1,-1";
+        let worn = |dark| Theme::read(&format!("42\tSlate\t{side}\t{side}")).unwrap().worn(Usual { dark, ground: 0, incoming: 0x333334 });
+        for worn in [worn(true), worn(false)] {
+            assert_eq!((worn.bar, worn.bar_ink, worn.bar_keys, worn.foot, worn.foot_keys), (0x627b8c, WHITE, 0x80ccff, 0x626d8c, 0x80ccff));
+            assert_eq!((worn.ground_ink, worn.back), (WHITE, vec![0x627b8c]));
         }
-        assert!(clear > 50, "a background that needs no veil has none: {clear}");
-        // A pale green with dark red in it, and a night blue with grey: both shown as they are.
-        assert_eq!((veil(BLACK, 0x9b6466, 0xebf0a8), veil(WHITE, 0x20303a, 0x728691)), (0, 0));
-        assert_eq!((veiled(WHITE, &[]), veiled(WHITE, &[0x111111, 0x222222])), (vec![], vec![0x111111, 0x222222]));
-    }
-
-    #[test]
-    fn a_picture_is_judged_by_its_blocks() {
-        let mut pixels = [0x808080; 64];
-        pixels[0] = WHITE;
-        assert_eq!(extremes(&pixels, 8, 4), (0x808080, 0x878787), "a stray pixel is averaged into its block");
-        assert_eq!(extremes(&std::array::from_fn::<_, 64, _>(|at| if at < 32 { BLACK } else { WHITE }), 8, 4), (BLACK, WHITE));
-        assert_eq!(extremes(&[0x102030, 0x405060, 0x708090], 3, 8), (0x405060, 0x405060), "narrower than a block");
+        // One that cannot be seen is still moved.
+        let lost = Theme::read(&format!("42\tLost\t{0}\t{0}", side.replace("-10323060,-1,", "-10323060,-10323061,"))).unwrap();
+        let worn = lost.worn(Usual { dark: true, ground: 0, incoming: 0x333334 });
+        assert!(contrast(worn.bar_ink, worn.bar) >= NAMED && contrast(worn.ground_ink, 0x627b8c) >= VISIBLE);
     }
 
     #[test]

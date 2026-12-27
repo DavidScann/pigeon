@@ -84,21 +84,6 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeLook_overNative(_: JN
     solid(look::over(color as u32, under as u32, strength.clamp(0, 255) as u32))
 }
 
-/// A background gradient under the veil that words of this color need on it.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_org_messengpui_nativeapp_NativeLook_veiledNative(env: JNIEnv<'_>, _: JClass<'_>, ink: jint, back: JIntArray<'_>) -> jintArray {
-    made(|| Some(stops(&env, &look::veiled(ink as u32, &numbers(&env, &back)?))?.into_raw())).unwrap_or(ptr::null_mut())
-}
-
-/// The veil, with its strength, that words of this color need on a picture. Judges it in blocks of this many pixels.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_org_messengpui_nativeapp_NativeLook_veilNative(env: JNIEnv<'_>, _: JClass<'_>, ink: jint, pixels: JIntArray<'_>, width: jint, block: jint) -> jint {
-    made(|| {
-        let (darkest, lightest) = look::extremes(&numbers(&env, &pixels)?, usize::try_from(width).ok()?, usize::try_from(block).ok()?);
-        Some((look::veil(ink as u32, darkest, lightest) << 24 | look::veil_of(ink as u32)) as jint)
-    }).unwrap_or(0)
-}
-
 /// The strings of an array, each with nothing for null.
 fn strings(env: &mut JNIEnv<'_>, array: &JObjectArray<'_>) -> Option<Vec<Option<String>>> {
     (0..env.get_array_length(array).ok()?).map(|at| {

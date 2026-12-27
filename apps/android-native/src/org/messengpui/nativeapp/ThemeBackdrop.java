@@ -15,18 +15,14 @@ import android.graphics.drawable.Drawable;
 
 /**
  * What lies behind a themed chat: the theme's background gradient and, once it has arrived, its picture,
- * at full strength; a thin veil only where the words on them would not be seen ({@link ThemeLook}).
+ * as they are, with nothing laid over them, as in Messenger.
  *
- * <p>The picture is made once, at the screen's size, with the veil already in it, and drawing it makes
- * nothing. It is given up on memory pressure.
+ * <p>The picture is made once, at the screen's size, and drawing it makes nothing. It is given up on memory pressure.
  *
  * <p>Implementation choice: the picture stays where the screen is, fills it, and is cut at the sides or the
  * bottom.
  */
 final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
-    /** How large a block of the picture is judged as one colour when the veil is chosen. */
-    private static final int BLOCK = 8;
-
     private final int[] stops;
     private final int plain;
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
@@ -38,12 +34,12 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
     /** {@code plain} is the screen's own colour, for a theme with only a picture. */
     ThemeBackdrop(ThemeLook look, int plain) {
         this.plain = plain;
-        stops = NativeLook.veiledNative(look.groundInk, look.background);
+        stops = look.background;
     }
 
     /**
-     * A screen-sized picture of this file over the theme's colours, under the veil it needs. Null when the
-     * file is not a picture. A worker's work.
+     * A screen-sized picture of this file over the theme's colours. Null when the file is not
+     * a picture. A worker's work.
      */
     static Bitmap compose(ThemeLook look, int plain, byte[] file, int width, int height) {
         int[] background = look.background;
@@ -71,9 +67,6 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
         int left = (width - across) / 2;
         canvas.drawBitmap(decoded, null, new Rect(left, 0, left + across, down), paint);
         decoded.recycle();
-        int[] pixels = new int[width * height];
-        screen.getPixels(pixels, 0, width, 0, 0, width, height);
-        canvas.drawColor(NativeLook.veilNative(look.groundInk, pixels, width, BLOCK));
         return screen;
     }
 
