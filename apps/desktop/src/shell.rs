@@ -29,6 +29,7 @@ pub struct Shell {
     framing: Task<()>,
     /// The column whose edge is held.
     pub drag: Option<Drag>,
+    glide: crate::glide::Glide,
     _subs: Vec<Subscription>,
 }
 
@@ -75,7 +76,7 @@ impl Shell {
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let mut shell = Self { core, chats, room: None, details: None, over, focus, mark: cx.new(|_| Mark::new(88., true)), pin: None, aim: None, title: String::new(), framing: Task::ready(()), drag: None, _subs: subs };
+        let mut shell = Self { core, chats, room: None, details: None, over, focus, mark: cx.new(|_| Mark::new(88., true)), pin: None, aim: None, title: String::new(), framing: Task::ready(()), drag: None, glide: Default::default(), _subs: subs };
         // The window was closed over this chat while the app went on.
         if shell.core.read(cx).open.is_some() { shell.opened(window, cx); }
         shell
@@ -229,7 +230,7 @@ impl Render for Shell {
                 field.update(cx, |field, cx| field.insert(typed, window, cx));
                 cx.stop_propagation();
             }))
-            .children(self.bar(window, cx)).child(div().flex_1().min_h_0().child(body))
+            .child(self.glide.hears()).children(self.bar(window, cx)).child(div().flex_1().min_h_0().child(body))
             .children(self.drag.is_some().then(|| self.dragging(cx)))
             .child(self.over.clone())
             .when_some(toast, |this, words| this.child(div().absolute().bottom(px(84.)).left_0().w_full().flex().justify_center()
