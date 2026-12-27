@@ -25,4 +25,6 @@ final class NativeWords {
     /** The line under a chat's name. {@code emoji}, {@code who} and {@code target} are the newest reaction, or null. */
     static native String previewNative(String title, String sender, int kind, String body, String card, int flags, int unread,
             String emoji, String who, int target);
+    /** An audience of a note as Messenger names it. */
+    static native String audienceNative(String code);
 }

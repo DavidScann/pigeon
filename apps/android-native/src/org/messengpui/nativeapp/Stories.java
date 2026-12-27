@@ -3,8 +3,6 @@ package org.messengpui.nativeapp;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -227,8 +225,7 @@ final class Stories {
     }
 
     /**
-     * The row, in the order Messenger's own formula gives: closeness, being active, a fresh note and a story not seen
-     * yet lift someone; a note answered already puts them last. The account itself is first.
+     * The row, in Messenger's order, which is Rust's to know ({@link NativeRows}). The account itself is first.
      *
      * @param people as the server lists them, the closest first
      * @param names of each one-to-one chat whose person is active or was within the hour
@@ -236,48 +233,42 @@ final class Stories {
      * @param now Unix seconds
      */
     static List<Person> row(List<Person> people, Map<String, String> names, Map<String, Integer> minutes, long now) {
-        List<Person> row = new ArrayList<>(), others = new ArrayList<>();
-        Set<String> named = new HashSet<>();
-        Map<Person, Double> scores = new IdentityHashMap<>();
-        for (Person person : people) if (person.own && named.add(person.id)) row.add(person);
-        int place = 0;
+        int count = people.size(), at = 0;
+        String[] ids = new String[count], threads = new String[count];
+        int[] flags = new int[count], since = new int[count];
+        long[] notes = new long[count];
         for (Person person : people) {
-            if (person.own) continue;
-            int at = place++;
-            Integer since = minutes.get(person.id);
-            if (since == null && person.thread != null) since = minutes.get(person.thread);
-            person.minutes = since == null ? -1 : since;
-            boolean shown = person.up && (person.cards == null || !person.cards.isEmpty());
-            if (!shown && since == null || !named.add(person.id)) continue;
-            if (person.thread != null) named.add(person.thread);
-            scores.put(person, score(person, at, now));
-            others.add(person);
+            Integer known = minutes.get(person.id);
+            if (known == null && person.thread != null) known = minutes.get(person.thread);
+            if (!person.own) person.minutes = known == null ? -1 : known;
+            Card note = person.noteCard();
+            ids[at] = person.id;
+            threads[at] = person.thread;
+            since[at] = person.minutes;
+            notes[at] = note == null ? 0 : note.at;
+            flags[at++] = (person.own ? NativeRows.OWN : 0) | (person.unseenStory() ? NativeRows.UNSEEN : 0)
+                    | (person.up && (person.cards == null || !person.cards.isEmpty()) ? NativeRows.SHOWN : 0)
+                    | (note != null ? NativeRows.NOTE : 0) | (note != null && note.answered ? NativeRows.ANSWERED : 0);
         }
-        for (Map.Entry<String, String> one : names.entrySet()) {
-            if (!named.add(one.getKey())) continue;
-            Person chat = new Person(one.getKey(), one.getValue(), false, false);
-            chat.thread = one.getKey();
-            Integer since = minutes.get(one.getKey());
-            chat.minutes = since == null ? -1 : since;
-            scores.put(chat, score(chat, Integer.MAX_VALUE, now));
-            others.add(chat);
+        String[] chats = names.keySet().toArray(new String[0]);
+        int[] chatted = new int[chats.length];
+        for (int i = 0; i < chats.length; i++) {
+            Integer known = minutes.get(chats[i]);
+            chatted[i] = known == null ? -1 : known;
         }
-        Collections.sort(others, (a, b) -> Double.compare(scores.get(b), scores.get(a)));
-        row.addAll(others);
-        return row.size() > MOST ? new ArrayList<>(row.subList(0, MOST)) : row;
-    }
-
-    /**
-     * Comes close to the order of Messenger's own row: closeness, who was active lately, a new note and a story not
-     * seen yet. The web list gives the order of closeness but no number, so that is a curve over the places.
-     */
-    static double score(Person person, int place, long now) {
-        double score = .034 + .589 * Math.exp(-place / 22d);
-        if (person.minutes >= 0) score += .416 * (1 - person.minutes / 60d);
-        Card note = person.noteCard();
-        if (note != null) score += note.answered ? -500 : .4 * Math.max(0, Math.min(1, 1 - (now - note.at) / 86_400d));
-        if (person.unseenStory()) score += .2 * .7;
-        return score;
+        List<Person> row = new ArrayList<>();
+        for (int spot : NativeRows.storiesNative(ids, threads, flags, since, notes, chats, chatted, now)) {
+            if (spot >= 0) {
+                row.add(people.get(spot));
+                continue;
+            }
+            String chat = chats[-1 - spot];
+            Person person = new Person(chat, names.get(chat), false, false);
+            person.thread = chat;
+            person.minutes = chatted[-1 - spot];
+            row.add(person);
+        }
+        return row;
     }
 
     /** Those of the row the viewer goes through, which has the own ones by themselves. */
@@ -296,8 +287,7 @@ final class Stories {
 
     /** An audience of a note as Messenger names it. */
     static String audience(String code) {
-        return code.equals("CONTACTS") ? "Friends and connections" : code.equals("FRIENDS") ? "Friends"
-                : code.equals("PUBLIC") ? "Public" : "Custom";
+        return NativeWords.audienceNative(code);
     }
 
     /** "5m", "3h": how long ago, as the viewer says it. */

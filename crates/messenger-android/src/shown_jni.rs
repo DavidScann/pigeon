@@ -4,16 +4,16 @@
 use jni::{
     JNIEnv,
     objects::{JClass, JIntArray, JLongArray, JObject, JObjectArray, JString, JValue},
-    sys::{jboolean, jint, jintArray, jobject, jstring},
+    sys::{jboolean, jint, jintArray, jlong, jobject, jstring},
 };
-use messenger_app::{data::Kind, look::{self, Theme, Usual, WHITE}, photos::{Photo, together}, words::{self, Newest}};
+use messenger_app::{data::Kind, look::{self, Theme, Usual, WHITE}, photos::{Photo, together}, stories::{self, Place, Spot}, words::{self, Newest}};
 use std::{panic::{AssertUnwindSafe, catch_unwind}, ptr};
 
 /// Colors are opaque in Java, and have no such part here.
 fn solid(color: u32) -> jint { (color & WHITE | 0xff00_0000) as jint }
 
 /// The numbers of an array, as their bits.
-fn colors(env: &JNIEnv<'_>, array: &JIntArray<'_>) -> Option<Vec<u32>> {
+fn numbers(env: &JNIEnv<'_>, array: &JIntArray<'_>) -> Option<Vec<u32>> {
     let mut read = vec![0; env.get_array_length(array).ok()? as usize];
     env.get_int_array_region(array, 0, &mut read).ok()?;
     Some(read.into_iter().map(|color| color as u32).collect())
@@ -71,7 +71,7 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeLook_wornNative(mut e
 /// Whether words of this color read on all of a background gradient.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_messengpui_nativeapp_NativeLook_readsNative(env: JNIEnv<'_>, _: JClass<'_>, ink: jint, back: JIntArray<'_>) -> jboolean {
-    made(|| Some(look::reads_on(ink as u32, &colors(&env, &back)?))).unwrap_or(false).into()
+    made(|| Some(look::reads_on(ink as u32, &numbers(&env, &back)?))).unwrap_or(false).into()
 }
 
 /// White or black, whichever reads better on this color.
@@ -87,14 +87,14 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeLook_overNative(_: JN
 /// A background gradient under the veil that words of this color need on it.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_messengpui_nativeapp_NativeLook_veiledNative(env: JNIEnv<'_>, _: JClass<'_>, ink: jint, back: JIntArray<'_>) -> jintArray {
-    made(|| Some(stops(&env, &look::veiled(ink as u32, &colors(&env, &back)?))?.into_raw())).unwrap_or(ptr::null_mut())
+    made(|| Some(stops(&env, &look::veiled(ink as u32, &numbers(&env, &back)?))?.into_raw())).unwrap_or(ptr::null_mut())
 }
 
 /// The veil, with its strength, that words of this color need on a picture. Judges it in blocks of this many pixels.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_messengpui_nativeapp_NativeLook_veilNative(env: JNIEnv<'_>, _: JClass<'_>, ink: jint, pixels: JIntArray<'_>, width: jint, block: jint) -> jint {
     made(|| {
-        let (darkest, lightest) = look::extremes(&colors(&env, &pixels)?, usize::try_from(width).ok()?, usize::try_from(block).ok()?);
+        let (darkest, lightest) = look::extremes(&numbers(&env, &pixels)?, usize::try_from(width).ok()?, usize::try_from(block).ok()?);
         Some((look::veil(ink as u32, darkest, lightest) << 24 | look::veil_of(ink as u32)) as jint)
     }).unwrap_or(0)
 }
@@ -119,7 +119,7 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeRows_togetherNative(
     mut env: JNIEnv<'_>, _: JClass<'_>, senders: JObjectArray<'_>, sets: JObjectArray<'_>, places: JIntArray<'_>, times: JLongArray<'_>, starts: jint,
 ) -> jintArray {
     made(|| {
-        let (senders, sets, places) = (strings(&mut env, &senders)?, strings(&mut env, &sets)?, colors(&env, &places)?);
+        let (senders, sets, places) = (strings(&mut env, &senders)?, strings(&mut env, &sets)?, numbers(&env, &places)?);
         let mut at = vec![0; senders.len()];
         env.get_long_array_region(&times, 0, &mut at).ok()?;
         if sets.len() != at.len() || places.len() != at.len() { return None; }
@@ -130,6 +130,38 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeRows_togetherNative(
         let rows: Vec<jint> = together(&photos).into_iter().flat_map(|(_, row)| std::iter::once(row.len()).chain(row)).map(|n| n as jint).collect();
         Some(ints(&env, &rows)?.into_raw())
     }).unwrap_or(ptr::null_mut())
+}
+
+/// Who stands in the row over the chats, and where. The people have one place in each array, the closest first: `flags`
+/// from the lowest bit are the account itself, something up, a story not seen, a note, that note answered; `minutes` is
+/// since when they are active or -1, and `notes` when the note came, in Unix seconds. Then the chats whose person is
+/// active. Gives a person as their place, and a chat as -1 less its own.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeRows_storiesNative(
+    mut env: JNIEnv<'_>, _: JClass<'_>, ids: JObjectArray<'_>, threads: JObjectArray<'_>, flags: JIntArray<'_>, minutes: JIntArray<'_>, notes: JLongArray<'_>,
+    chats: JObjectArray<'_>, since: JIntArray<'_>, now: jlong,
+) -> jintArray {
+    made(|| {
+        let (ids, threads, chats) = (strings(&mut env, &ids)?, strings(&mut env, &threads)?, strings(&mut env, &chats)?);
+        let (flags, minutes, since) = (numbers(&env, &flags)?, numbers(&env, &minutes)?, numbers(&env, &since)?);
+        let mut at = vec![0; ids.len()];
+        env.get_long_array_region(&notes, 0, &mut at).ok()?;
+        if [threads.len(), flags.len(), minutes.len()] != [at.len(); 3] || since.len() != chats.len() { return None; }
+        let known = |minutes: u32| Some(i64::from(minutes as jint)).filter(|minutes| *minutes >= 0);
+        let people: Vec<Place> = (0..at.len()).map(|n| {
+            let flag = |bit: u32| flags[n] >> bit & 1 == 1;
+            Place { id: ids[n].as_deref().unwrap_or_default(), thread: threads[n].as_deref(), own: flag(0), shown: flag(1), unseen: flag(2), note: flag(3).then_some((at[n], flag(4))), minutes: known(minutes[n]) }
+        }).collect();
+        let chats: Vec<_> = chats.iter().zip(since).map(|(chat, since)| (chat.as_deref().unwrap_or_default(), known(since))).collect();
+        let row: Vec<jint> = stories::order(&people, &chats, now).into_iter().map(|spot| match spot { Spot::Person(at) => at as jint, Spot::Chat(at) => -1 - at as jint }).collect();
+        Some(ints(&env, &row)?.into_raw())
+    }).unwrap_or(ptr::null_mut())
+}
+
+/// An audience of a note as Messenger names it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_audienceNative(env: JNIEnv<'_>, _: JClass<'_>, code: JString<'_>) -> jstring {
+    said(env, |env| Some(stories::audience(&text(env, &code)?).into()))
 }
 
 /// A text of Java's, empty for null.
