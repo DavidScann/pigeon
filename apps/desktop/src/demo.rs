@@ -1,8 +1,8 @@
 //! Pictures and a theme for the made-up inbox. Only in builds for screenshots.
 
-use crate::{data::{Kind, Message}, files::{self, hashed}, look::Theme, shelf::Shown};
+use crate::{data::{Kind, Message}, files::{self, hashed}, look::Theme, shelf::Shown, stories::{Card, Person, Sort}};
 use image::{Rgb, RgbImage};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A theme from its own bubbles and its ground, in the light and in the dark.
 fn theme(id: i64, name: &str, own: &str, light: &str, dark: &str) -> Theme {
@@ -26,20 +26,42 @@ pub fn shown(message: &Message, media: &Path) -> Shown {
     let mut shown = Shown { encrypted: true, parts: vec![(0, String::new())], settled: true, seconds: 14., ..Shown::default() };
     if message.kind == Kind::Voice { shown.bars = (0..40).map(|at| (20 + at * 37 % 75) as u8).collect(); }
     if !message.kind.pictured() { return shown; }
-    let seed = message.id.bytes().map(u32::from).sum::<u32>();
-    let (width, height) = [(900, 640), (640, 860), (800, 800)][seed as usize % 3];
-    let picture = RgbImage::from_fn(width, height, |x, y| {
-        let (x, y) = (x as f32 / width as f32, y as f32 / height as f32);
-        let hill = |at: f32, tall: f32| y > at + tall * ((x * 5. + seed as f32).sin() * 0.5 + (x * 11.).sin() * 0.2);
-        if hill(0.78, 0.09) { Rgb([32, 52, 74]) } else if hill(0.62, 0.12) { Rgb([72, 92, 126]) } else {
-            let sun = ((x - 0.66).powi(2) + (y - 0.36).powi(2)).sqrt();
-            if sun < 0.07 { Rgb([255, 244, 214]) } else { Rgb([(250. - 60. * y) as u8, (150. + 60. * y) as u8, (120. + 110. * (1. - y)) as u8]) }
-        }
-    });
+    let picture = sunset(message.id.bytes().map(u32::from).sum(), None);
     let home = media.join(hashed(&format!("{}/0", message.id)));
     let file = home.join("Photo.jpg");
     let _ = std::fs::create_dir_all(&home);
     let _ = picture.save(&file);
     if let Some(still) = files::still(&file) { shown.stills.insert(0, still); }
     shown
+}
+
+fn sunset(seed: u32, size: Option<(u32, u32)>) -> RgbImage {
+    let (width, height) = size.unwrap_or([(900, 640), (640, 860), (800, 800)][seed as usize % 3]);
+    RgbImage::from_fn(width, height, |x, y| {
+        let (x, y) = (x as f32 / width as f32, y as f32 / height as f32);
+        let hill = |at: f32, tall: f32| y > at + tall * ((x * 5. + seed as f32).sin() * 0.5 + (x * 11.).sin() * 0.2);
+        if hill(0.78, 0.09) { Rgb([32, 52, 74]) } else if hill(0.62, 0.12) { Rgb([72, 92, 126]) } else {
+            let sun = ((x - 0.66).powi(2) + (y - 0.36).powi(2)).sqrt();
+            if sun < 0.07 { Rgb([255, 244, 214]) } else { Rgb([(250. - 60. * y) as u8, (150. + 60. * y) as u8, (120. + 110. * (1. - y)) as u8]) }
+        }
+    })
+}
+
+/// Who has a note or a story up.
+pub fn people(me: &str) -> Vec<Person> {
+    let one = |id: &str, name: &str, thread: Option<&str>, cards: Vec<Card>| Person { id: id.into(), name: name.into(), up: true, seen: false, own: id == me, thread: thread.map(str::to_owned), cards: Some(cards) };
+    vec![
+        one(me, "Robin Hale", None, Vec::new()),
+        one("7", "Maya Chen", Some("101"), vec![Card::made_up("m1", 34, Sort::Note, "Fresh croissants!", "", false), Card::made_up("m2", 90, Sort::Photo, "", "", false), Card::made_up("m3", 80, Sort::Photo, "", "", false)]),
+        one("8", "Noah Kim", None, vec![Card::made_up("n1", 200, Sort::Note, "", "Ridgeline · The Lanterns", false)]),
+        one("11", "Jordan Lee", Some("104"), vec![Card::made_up("j1", 300, Sort::Photo, "", "", false), Card::made_up("j2", 280, Sort::Video, "", "", false)]),
+        one("12", "Priya Shah", None, vec![Card::made_up("p1", 700, Sort::Note, "Who has a tent I could borrow this weekend?", "", false)]),
+        one("13", "Liam Ortiz", None, vec![Card::made_up("l1", 900, Sort::Photo, "", "", true)]),
+    ]
+}
+
+pub fn story(id: &str) -> PathBuf {
+    let file = std::env::temp_dir().join(format!("pigeon-story-{}-{id}.jpg", std::process::id()));
+    if !file.exists() { let _ = sunset(id.bytes().map(u32::from).sum(), Some((900, 1600))).save(&file); }
+    file
 }

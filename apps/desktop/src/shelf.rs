@@ -92,7 +92,12 @@ impl Media {
     pub fn is_lost(&self, key: &str) -> bool { self.lost.contains(key) }
 
     /// A folder of its own for each file, so that it can keep its name.
-    pub fn home(&self, key: &str) -> PathBuf { self.folder.join(hashed(key)) }
+    pub fn home(&self, key: &str) -> PathBuf {
+        if key.starts_with("story/") { self.stories().join(hashed(key)) } else { self.folder.join(hashed(key)) }
+    }
+
+    /// Stories lie by themselves, as they go away after a day.
+    pub fn stories(&self) -> PathBuf { self.folder.with_file_name("stories") }
 }
 
 enum Heard {

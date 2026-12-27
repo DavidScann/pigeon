@@ -5,11 +5,10 @@ use crate::{
     core::{Core, List, read_list},
     data::{Chat, Message, NOBODY},
     engine::Read, icons::icon, input::{TextBox, Typed}, over::{self, Question, item}, parts::{chat_face, dots, heading, paint, person_face, round}, people::People,
-    room::Room, when::{ago, now_ms},
+    room::Room, story, when::{ago, now_ms},
 };
 use gpui::{
-    Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable, FontWeight, Point, Pixels, Subscription, Task, UniformListScrollHandle, Window, div, prelude::*, px,
-    uniform_list,
+    Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable, FontWeight, ListAlignment, ListState, Point, Pixels, Subscription, Task, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::{collections::HashMap, time::Duration};
@@ -22,7 +21,11 @@ pub struct Chats {
     said: Vec<Message>,
     names: HashMap<String, String>,
     looked: bool,
-    scroll: UniformListScrollHandle,
+    /// The notes and stories first, then the chats.
+    rows: ListState,
+    /// What the rows were made for: which list, and whether the first one shows anything.
+    shape: (List, bool),
+    stories: Entity<story::Row>,
     work: Option<Task<()>>,
     brand: Entity<Mark>,
     _subs: [Subscription; 2],
@@ -43,7 +46,7 @@ impl Chats {
         });
         Self {
             core: core.clone(), field, query: String::new(), found: Vec::new(), said: Vec::new(), names: HashMap::new(), looked: false,
-            scroll: UniformListScrollHandle::new(), work: None, brand: cx.new(|_| Mark::new(40., false)), _subs: [typed, cx.observe(core, |_, _, cx| cx.notify())],
+            rows: ListState::new(1, ListAlignment::Top, px(400.)), shape: (List::Chats, false), stories: cx.new(|cx| story::Row::new(core, cx)), work: None, brand: cx.new(|_| Mark::new(40., false)), _subs: [typed, cx.observe(core, |_, _, cx| cx.notify())],
         }
     }
 
@@ -190,16 +193,19 @@ impl Render for Chats {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = paint(cx);
         self.field.update(cx, |field, _| field.colors(colors.ink, colors.quiet, colors.accent));
-        let (list, count, loaded, folded, notice) = { let core = self.core.read(cx); (core.list, core.chats.len(), core.loaded, core.keep.saved.folded, core.notice()) };
+        let (list, count, loaded, folded, stories, notice) = { let core = self.core.read(cx); (core.list, core.chats.len(), core.loaded, core.keep.saved.folded, core.keep.saved.stories, core.notice()) };
+        let stories = stories && list == List::Chats && !folded;
         let this = cx.entity();
-        let rows = uniform_list("chats", count, move |range, _, cx| {
-            let this = this.clone();
-            this.update(cx, |this, cx| {
-                let chats: Vec<Chat> = this.core.read(cx).chats.get(range.clone()).unwrap_or_default().to_vec();
-                if range.end + 5 >= count && count >= 20 { this.core.update(cx, |core, cx| core.more_chats(cx)); }
-                chats.iter().map(|chat| this.row(chat, folded, cx)).collect()
-            })
-        }).track_scroll(&self.scroll).flex_1().px(px(8.));
+        // All chats are as tall as each other, so only their number matters to the list.
+        if self.shape != (list, stories) { self.shape = (list, stories); self.rows.reset(count + 1); }
+        let held = self.rows.item_count();
+        if held != count + 1 { let from = held.min(count + 1); self.rows.splice(from..held, count + 1 - from); }
+        let rows = gpui::list(self.rows.clone(), move |at, _, cx| this.update(cx, |this, cx| {
+            let Some(at) = at.checked_sub(1) else { return div().when(stories, |div| div.pb(px(6.)).child(this.stories.clone())).into_any_element() };
+            if at + 5 >= count && count >= 20 { this.core.update(cx, |core, cx| core.more_chats(cx)); }
+            let chat = this.core.read(cx).chats.get(at).cloned();
+            div().px(px(8.)).children(chat.map(|chat| this.row(&chat, folded, cx))).into_any_element()
+        })).flex_1();
         let title = if list == List::Chats { div().ml(px(-4.)).child(self.brand.clone()).into_any_element() } else { heading(list.title(), px(24.)).truncate().into_any_element() };
         let write = |size| round("write", "square-pen", size, colors.ink, Some(colors.button), "New message")
             .on_click(cx.listener(|this, _, window, cx| People::open(&this.core, crate::people::Aim::Chat, "", window, cx)));

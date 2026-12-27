@@ -32,6 +32,8 @@ mod row;
 mod settings;
 mod shelf;
 mod shell;
+mod stories;
+mod story;
 mod viewer;
 mod when;
 

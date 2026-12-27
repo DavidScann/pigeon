@@ -30,6 +30,8 @@ pub struct Saved {
     /// The chat list is folded to its pictures.
     pub folded: bool,
     pub details: bool,
+    /// Notes and stories stand over the chats.
+    pub stories: bool,
     /// The PIN of the older encrypted messages was asked for once.
     pub asked: bool,
     /// Nothing moves by itself.
@@ -40,7 +42,7 @@ impl Default for Saved {
     fn default() -> Self {
         Self {
             drafts: BTreeMap::new(), muted: BTreeMap::new(), looks: BTreeMap::new(), emoji: Vec::new(), told: None, dark: None, notices: true, previews: true,
-            receipts: true, active: true, folded: false, details: false, asked: false, still: false,
+            receipts: true, active: true, folded: false, details: false, stories: true, asked: false, still: false,
         }
     }
 }
@@ -95,7 +97,7 @@ pub fn folder(account: &str) -> std::io::Result<PathBuf> {
     maker.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut maker, 0o700);
-    for part in ["", "faces", "media", "outbox", "looks"] { maker.create(folder.join(part))?; }
+    for part in ["", "faces", "media", "outbox", "looks", "stories"] { maker.create(folder.join(part))?; }
     Ok(folder)
 }
 

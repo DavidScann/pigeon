@@ -36,6 +36,7 @@ impl Render for Settings {
                 let still = this.core.read(cx).keep.saved.still;
                 cx.set_reduce_motion(still);
             }))))
+            .child(row("Notes and stories", "Show them over the chats").child(switch("stories", saved.stories, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.stories = !saved.stories, cx)))))
             .child(part("Notifications"))
             .child(row("Notifications", "While Pigeon is open").child(switch("notices", saved.notices, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.notices = !saved.notices, cx)))))
             .child(row("Message previews", "Show who wrote and what").child(switch("previews", saved.previews, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.previews = !saved.previews, cx)))))

@@ -7,6 +7,7 @@ use crate::{
     files, keep::{self, Keep},
     look::{Look, Own, Theme},
     shelf::{Faces, Media},
+    stories::Stories,
     when::now_ms,
 };
 use futures::{StreamExt, channel::mpsc};
@@ -184,6 +185,7 @@ pub struct Core {
     /// By number, those in no list among them.
     pub worn: HashMap<i64, Theme>,
     theme_asked: HashMap<i64, i64>,
+    pub stories: Stories,
     pub restore: Restore,
     pub asking: Option<Asking>,
     /// A PIN is being tried, not only looked whether one can be.
@@ -227,7 +229,7 @@ impl Core {
         let mut core = Self {
             stage: Stage::Opening, place: Place::default(), me: String::new(), list: List::Chats, chats: Vec::new(), loaded: false, requests: 0,
             phase: "starting".into(), sealed: "off".into(), expired: false, typing: HashMap::new(), active: HashMap::new(), open: None, items: Vec::new(),
-            chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), worn: HashMap::new(), theme_asked: HashMap::new(), restore: Restore::default(), asking: None, trying: false, toast: None,
+            chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), worn: HashMap::new(), theme_asked: HashMap::new(), stories: Stories::default(), restore: Restore::default(), asking: None, trying: false, toast: None,
             in_front: true, covered: false, demo, folder: PathBuf::new(), secrets: None, cursor: None, signature: String::new(), appearance: -1, failures: 0, registered: false,
             reading: None, pumping: false, changing: false, swept: 0, toasts: 0, acts: HashMap::new(), themes_asked: false, restore_looked: false, watching: None,
         };
@@ -478,6 +480,7 @@ impl Core {
             cx.notify();
         }
         self.around(now, cx);
+        self.read_stories(cx);
         self.pump(cx);
         if matches!(self.phase.as_str(), "failed" | "disconnected" | "stopped") {
             let permanent = status.flag("permanent");
@@ -1126,11 +1129,13 @@ impl Core {
     fn start_demo(&mut self, cx: &mut Context<Self>) {
         const ME: &str = "100000000000001";
         let folder = std::env::temp_dir().join(format!("pigeon-demo-{}", std::process::id()));
-        for part in ["faces", "media", "outbox", "looks"] { let _ = std::fs::create_dir_all(folder.join(part)); }
+        for part in ["faces", "media", "outbox", "looks", "stories"] { let _ = std::fs::create_dir_all(folder.join(part)); }
         let _ = engine::ask(&json!({ "op": "demo", "inbox": folder.join("inbox.sqlite"), "account": ME }));
         self.media.demo = true;
         self.themes = crate::demo::themes();
         self.worn = [(10, crate::demo::custom())].into();
+        self.stories.people = crate::demo::people(ME);
+        self.stories.loaded = true;
         self.move_in(folder, ME.into(), cx);
         self.phase = "live".into();
         self.sealed = "online".into();
