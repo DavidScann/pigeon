@@ -21,10 +21,13 @@ fn factor() -> f32 { percent() as f32 / 100. }
 
 pub fn px(size: f32) -> Pixels { gpui::px(size * factor()) }
 
+/// The size that `px` made this from.
+pub fn sized(size: Pixels) -> f32 { f32::from(size) / factor() }
+
 /// The window's width and height in the sizes that `px` takes.
 pub fn room(window: &Window) -> (f32, f32) {
     let size = window.viewport_size();
-    (f32::from(size.width) / factor(), f32::from(size.height) / factor())
+    (sized(size.width), sized(size.height))
 }
 
 #[cfg(test)]

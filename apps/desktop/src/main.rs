@@ -8,6 +8,7 @@ macro_rules! main_key {
 mod brand;
 mod chats;
 mod clip;
+mod columns;
 mod core;
 mod data;
 #[cfg(feature = "demo")]

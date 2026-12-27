@@ -42,13 +42,16 @@ pub struct Saved {
     pub still: bool,
     /// How large everything is, in percent.
     pub zoom: u32,
+    /// How wide the chat list and the chat's information were dragged.
+    pub list: Option<f32>,
+    pub side: Option<f32>,
 }
 
 impl Default for Saved {
     fn default() -> Self {
         Self {
             drafts: BTreeMap::new(), muted: BTreeMap::new(), looks: BTreeMap::new(), whole: BTreeSet::new(), emoji: Vec::new(), told: None, dark: None, notices: true, previews: true,
-            receipts: true, active: true, folded: false, details: false, stays: false, stories: true, asked: false, still: false, zoom: 100,
+            receipts: true, active: true, folded: false, details: false, stays: false, stories: true, asked: false, still: false, zoom: 100, list: None, side: None,
         }
     }
 }
@@ -72,7 +75,7 @@ impl Keep {
         if before != self.saved { self.write(); }
     }
 
-    fn write(&self) {
+    pub fn write(&self) {
         let Some(file) = &self.file else { return };
         let next = file.with_extension("next");
         let _ = serde_json::to_vec(&self.saved).map_err(std::io::Error::from)

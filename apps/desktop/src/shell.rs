@@ -1,7 +1,7 @@
 //! The window: the rail, the list of chats, the open chat and its panel beside each other.
 
 use crate::{
-    chats::{Chats, Jump, go}, core::{Core, List, News, Stage}, details::Details, brand::Mark, frame::Frame, icons::icon, look::palette, motion::{CALM, Comes, QUICK, eased}, over::{self, Front, Over, item}, parts::{Paint, dots, heading, paint, person_face, tip, wide},
+    chats::{Chats, Jump, go}, columns::{self, Column, Drag}, core::{Core, List, News, Stage}, details::Details, brand::Mark, frame::Frame, icons::icon, look::palette, motion::{CALM, Comes, QUICK, eased}, over::{self, Front, Over, item}, parts::{Paint, dots, heading, paint, person_face, tip, wide},
     pin::PinPage, room::Room, settings::Settings,
 };
 use crate::reach::Reach;
@@ -14,7 +14,7 @@ use std::time::Duration;
 actions!(pigeon, [Find, Write, NextChat, PreviousChat, NextKey, PreviousKey, Larger, Smaller, Usual, Close, Preferences, Quit]);
 
 pub struct Shell {
-    core: Entity<Core>,
+    pub core: Entity<Core>,
     chats: Entity<Chats>,
     room: Option<Entity<Room>>,
     details: Option<Entity<Details>>,
@@ -27,6 +27,8 @@ pub struct Shell {
     aim: Option<(String, String)>,
     title: String,
     framing: Task<()>,
+    /// The column whose edge is held.
+    pub drag: Option<Drag>,
     _subs: Vec<Subscription>,
 }
 
@@ -73,7 +75,7 @@ impl Shell {
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let mut shell = Self { core, chats, room: None, details: None, over, focus, mark: cx.new(|_| Mark::new(88., true)), pin: None, aim: None, title: String::new(), framing: Task::ready(()), _subs: subs };
+        let mut shell = Self { core, chats, room: None, details: None, over, focus, mark: cx.new(|_| Mark::new(88., true)), pin: None, aim: None, title: String::new(), framing: Task::ready(()), drag: None, _subs: subs };
         // The window was closed over this chat while the app went on.
         if shell.core.read(cx).open.is_some() { shell.opened(window, cx); }
         shell
@@ -134,21 +136,23 @@ impl Shell {
         let beside = details && self.room.is_some() && !small;
         let instead = small && self.room.is_some() && self.core.read(cx).covered;
         if !beside && !instead { self.details = None; } else if self.details.is_none() && let Some(room) = &self.room { self.details = Some(cx.new(|cx| Details::new(room, window, cx))); }
-        let list = if folded { 78. } else if beside || wide < 1_100. { (wide * 0.28).clamp(240., 328.) } else { (wide * 0.31).clamp(328., 440.) };
-        let side = if !beside { 0. } else if wide < 1_100. { 270. } else { 328. };
-        if let Some(room) = &self.room { room.update(cx, |room, _| room.pane = wide - 92. - list - if beside { side + 12. } else { 0. }); }
+        let (list, side) = { let saved = &self.core.read(cx).keep.saved; columns::widths(wide, folded, beside, saved.list, saved.side) };
+        // Too small a window folds the list whatever one drags.
+        let edge = (!folds(false, window)).then(|| self.edge(Column::List, list, side, wide, cx));
+        let side_edge = beside.then(|| self.edge(Column::Side, list, side, wide, cx));
+        if let Some(room) = &self.room { room.update(cx, |room, _| room.pane = columns::chat(wide, list, side)); }
         let empty = || div().size_full().rounded(px(12.)).bg(colors.panel).flex().flex_col().items_center().justify_center().gap(px(10.)).text_color(colors.quiet)
             .child(icon("chats", px(48.), colors.quiet)).child(heading("No chat selected", px(18.)).text_color(colors.ink)).child("Select a chat or start a new one.");
         div().size_full().p(px(12.)).pl(px(4.)).flex().gap(px(4.)).child(self.rail(cx))
             .child(div().flex_1().min_w_0().flex().gap(px(12.))
-                .child(div().w(px(list)).flex_none().h_full().child(self.chats.clone()))
+                .child(div().relative().w(px(list)).flex_none().h_full().child(self.chats.clone()).children(edge))
                 .child(div().flex_1().min_w_0().h_full().map(|this| match (&self.room, &self.details) {
                     (Some(_), Some(details)) if instead => this.child(div().size_full().child(details.clone()).comes("details-instead", CALM, 24., 0.)),
                     // Only its light changes: a chat that also moved would tire whoever goes through many.
                     (Some(room), _) => this.child(div().size_full().child(room.clone()).with_animation(("room", room.entity_id()), eased(QUICK), |this, part| this.opacity(part))),
                     (None, _) => this.child(empty()),
                 }))
-                .when_some(self.details.clone().filter(|_| beside), |this, details| this.child(div().w(px(side)).flex_none().h_full().child(details).comes("details-beside", CALM, 24., 0.))))
+                .when_some(self.details.clone().filter(|_| beside), |this, details| this.child(div().w(px(side)).flex_none().h_full().child(details).children(side_edge).comes("details-beside", CALM, 24., 0.))))
             .into_any_element()
     }
 
@@ -226,6 +230,7 @@ impl Render for Shell {
                 cx.stop_propagation();
             }))
             .children(self.bar(window, cx)).child(div().flex_1().min_h_0().child(body))
+            .children(self.drag.is_some().then(|| self.dragging(cx)))
             .child(self.over.clone())
             .when_some(toast, |this, words| this.child(div().absolute().bottom(px(84.)).left_0().w_full().flex().justify_center()
                 .child(div().max_w(px(520.)).px(px(16.)).py(px(10.)).rounded(px(10.)).bg(colors.ink).text_color(colors.panel).shadow_lg().child(words).comes("toast", CALM, 0., 12.))))
