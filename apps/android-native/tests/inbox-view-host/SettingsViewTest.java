@@ -42,7 +42,7 @@ public final class SettingsViewTest {
         theAccountsActiveStatus();
         turningActiveStatusOffAsksFirst();
         restoreShowsEachStage();
-        thePinIsAskedAboutAndCleared();
+        thePinIsSentOnceAndCleared();
         darkModeIsPutOverTheActivity();
         wiring(Paths.get(args[0]));
         System.out.println("PASS " + assertions + " settings view assertions.");
@@ -264,18 +264,12 @@ public final class SettingsViewTest {
         boolean starts = true;
         final List<String> events = new ArrayList<>();
         byte[] given;
-        Runnable confirmed;
-        String message;
         @Override public String[] state() { return state; }
         @Override public boolean start(int step, byte[] pin) {
             events.add(step + ":" + new String(pin, StandardCharsets.US_ASCII));
             given = pin;
             if (starts) state = new String[] {"1", "", ""};
             return starts;
-        }
-        @Override public void ask(String title, String message, Runnable confirmed) {
-            this.message = title + " " + message;
-            this.confirmed = confirmed;
         }
         void is(int stage, String tries, String why) { state = new String[] {"" + stage, tries, why}; }
     }
@@ -297,12 +291,14 @@ public final class SettingsViewTest {
             check(!view.refresh(), "no step is running");
             check(view.line.getText().toString().startsWith(stage[2]), stage[0] + ": " + view.line.getText());
             check(stage[3].contentEquals(view.button.getText()), "its button");
-            check((view.pin.getVisibility() == View.VISIBLE) == (stage[0].equals("2") || stage[0].equals("7")), "the PIN");
+            boolean asks = stage[0].equals("2") || stage[0].equals("7");
+            check((view.pin.getVisibility() == View.VISIBLE) == asks && (view.cost.getVisibility() == View.VISIBLE) == asks,
+                    "the PIN, with what it does");
         }
         storage.is(8, "", "no answer");
         view.refresh();
         view.button.performClick();
-        check(storage.events.get(1).equals("2:") && storage.confirmed == null, "a kept request is sent again as it was");
+        check(storage.events.get(1).equals("2:"), "a kept request is sent again as it was");
         check(view.refresh() && view.line.getText().toString().startsWith("Restoring"), "a change is running");
         storage.state = null;
         view.refresh();
@@ -311,7 +307,7 @@ public final class SettingsViewTest {
                 "an unknown stage offers nothing");
     }
 
-    private static void thePinIsAskedAboutAndCleared() {
+    private static void thePinIsSentOnceAndCleared() {
         Storage storage = new Storage();
         storage.is(2, "9", "");
         RestoreView view = new RestoreView(new LinearLayout(new Context()), Palette.LIGHT, storage);
@@ -324,20 +320,16 @@ public final class SettingsViewTest {
         view.pin.setText("123457");
         check(view.button.isEnabled(), "six digits");
         view.button.performClick();
-        check(storage.events.isEmpty() && storage.message.contains("one of your 9 PIN tries")
-                && storage.message.contains("remove it again"), "it asks and names both costs");
-        storage.confirmed.run();
         check(storage.events.equals(Arrays.asList("1:123457")), "sent once");
         check(view.pin.getText().length() == 0 && Arrays.equals(storage.given, new byte[6]), "and cleared");
-        storage.confirmed.run();
-        check(storage.events.size() == 1, "an old answer sends nothing");
+        view.button.performClick();
+        check(storage.events.size() == 1, "a second press sends nothing");
 
         storage.is(7, "8", "");
         view.refresh();
         view.pin.setText("123457");
         storage.starts = false;
         view.button.performClick();
-        storage.confirmed.run();
         check(RestoreHistory.NOT_STARTED.contentEquals(view.line.getText()), "a refused PIN is not tried twice");
         view.pin.setText("765432");
         view.clear();

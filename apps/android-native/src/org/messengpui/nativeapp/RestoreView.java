@@ -21,13 +21,11 @@ final class RestoreView {
         String[] state();
         /** As {@link NativeRestore#startNative}. The PIN is cleared after the call. */
         boolean start(int step, byte[] pin);
-        /** Asks before the PIN is used; {@code confirmed} runs only when the person agrees. */
-        void ask(String title, String message, Runnable confirmed);
     }
 
     private final Host host;
     private final Palette palette;
-    final TextView line, button;
+    final TextView heading, line, button, cost;
     final EditText pin;
     private RestoreHistory now;
     private int doing = RestoreHistory.LOOK;
@@ -38,6 +36,10 @@ final class RestoreView {
         this.palette = palette;
         Context context = content.getContext();
         int side = ScreenParts.dp(context, 16);
+        heading = ScreenParts.text(context, RestoreHistory.PROMPT, 20, palette.ink);
+        heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        heading.setPadding(side, side, side, 0);
+        content.addView(heading, new LinearLayout.LayoutParams(-1, -2));
         TextView explain = ScreenParts.text(context, RestoreHistory.EXPLAIN, 14, palette.muted);
         explain.setPadding(side, side, side, 0);
         content.addView(explain, new LinearLayout.LayoutParams(-1, -2));
@@ -51,6 +53,8 @@ final class RestoreView {
         pin.setHintTextColor(palette.muted);
         pin.setSingleLine(true);
         pin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        // A password field turns to a typewriter face by itself, its hint too.
+        pin.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         pin.setFilters(new InputFilter[] {new InputFilter.LengthFilter(RestoreHistory.DIGITS)});
         // The PIN goes nowhere but into the request: not to autofill, nor into a saved screen.
         pin.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
@@ -71,6 +75,9 @@ final class RestoreView {
         button.setFocusable(true);
         button.setOnClickListener(v -> pressed());
         content.addView(button, inset(side));
+        cost = ScreenParts.text(context, RestoreHistory.COST, 12, palette.muted);
+        cost.setPadding(side, side, side, 0);
+        content.addView(cost, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private static LinearLayout.LayoutParams inset(int side) {
@@ -91,7 +98,7 @@ final class RestoreView {
         line.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
         boolean asks = now != null && now.asksPin();
         if (!asks && pin.getText().length() > 0) pin.setText("");
-        pin.setVisibility(asks ? View.VISIBLE : View.GONE);
+        for (View part : new View[] {heading, pin, cost}) part.setVisibility(asks ? View.VISIBLE : View.GONE);
         String action = now == null ? "" : now.action();
         if (!action.contentEquals(button.getText())) button.setText(action);
         button.setVisibility(action.isEmpty() ? View.GONE : View.VISIBLE);
@@ -123,12 +130,9 @@ final class RestoreView {
             start(step, new byte[0]);
             return;
         }
-        host.ask(RestoreHistory.QUESTION_TITLE, now.question(), () -> {
-            if (now == null || !now.asksPin() || !RestoreHistory.complete(pin.getText())) return;
-            byte[] digits = RestoreHistory.bytes(pin.getText());
-            pin.setText("");
-            start(RestoreHistory.PIN, digits);
-        });
+        byte[] digits = RestoreHistory.bytes(pin.getText());
+        pin.setText("");
+        start(RestoreHistory.PIN, digits);
     }
 
     private void start(int step, byte[] digits) {

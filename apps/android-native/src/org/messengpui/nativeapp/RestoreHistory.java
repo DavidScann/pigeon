@@ -19,7 +19,10 @@ final class RestoreHistory {
     static final String OFFLINE = "Connect to Messenger, with encrypted chats turned on, to restore.";
     static final String NOT_STARTED = "That could not be started. Check the connection. A PIN that was just "
             + "refused is not tried again.";
-    static final String QUESTION_TITLE = "Add this phone to your secure storage?";
+    static final String PROMPT = "Enter your PIN to restore your chat history";
+    /** Stands by the button, as a right PIN cannot be taken back here. */
+    static final String COST = "Restoring adds this phone to the devices of your secure storage. "
+            + "Pigeon can\u2019t remove it again.";
 
     final int stage;
     /** The PIN tries left, or -1 when not known. */
@@ -83,12 +86,6 @@ final class RestoreHistory {
     /** What the button starts. */
     int step() {
         return asksPin() ? PIN : stage == UNSETTLED ? SETTLE : stage == UNKNOWN || stage == FAILED ? LOOK : NONE;
-    }
-
-    /** What is asked before a PIN leaves this phone. */
-    String question() {
-        return "This uses one of your " + (tries < 0 ? "" : tries + " ") + "PIN tries. If the PIN is right, this phone "
-                + "is added to the devices of your secure storage. This app can\u2019t remove it again.";
     }
 
     static boolean complete(CharSequence pin) {

@@ -1,7 +1,6 @@
 package org.messengpui.nativeapp;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.graphics.Typeface;
 import android.os.Handler;
@@ -20,7 +19,6 @@ final class RestoreScreen {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable look = this::look;
     private Dialog dialog;
-    private AlertDialog question;
     private RestoreView view;
     private boolean done;
 
@@ -54,13 +52,6 @@ final class RestoreScreen {
                 main.postDelayed(look, LOOK_AGAIN_MS);
                 return started;
             }
-
-            @Override public void ask(String title, String message, Runnable confirmed) {
-                if (done || question != null && question.isShowing()) return;
-                question = new ChatQuestion(activity).setTitle(title).setMessage(message)
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton("Restore now", (d, which) -> { if (!done) confirmed.run(); }).show();
-            }
         });
         dialog.setOnDismissListener(d -> finished());
         FullScreen.show(dialog);
@@ -84,7 +75,6 @@ final class RestoreScreen {
         done = true;
         main.removeCallbacks(look);
         if (view != null) view.clear();
-        if (question != null) question.dismiss();
         closed.run();
     }
 }
