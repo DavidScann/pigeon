@@ -1,7 +1,7 @@
 //! Notes and stories, drawn: the row over the chats, the sheet of one note, and the page a story fills.
 
 use crate::{
-    core::Core, engine::Read, files, icons::icon, input::{TextBox, Typed}, look::faded, motion::{CALM, eased}, over,
+    core::Core, engine::Read, files, film::{Ended, Film}, icons::icon, input::{TextBox, Typed}, look::faded, motion::{CALM, eased}, over,
     parts::{chat_face, dots, face, paint, person_face, round, wide}, people::line,
     stories::{Card, NOTE_LIMIT, Person, REACTIONS, Sort, audience}, when::{ago, now_ms},
 };
@@ -11,7 +11,7 @@ use gpui::{
     Anchor, AnimationExt, AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, ObjectFit, ScrollHandle, Subscription, Task, Window, div, img, point,
     prelude::*, };
 use serde_json::json;
-use std::{path::PathBuf, time::{Duration, Instant}};
+use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
 
 /// How wide one person is in the row.
 const TILE: f32 = 84.;
@@ -293,7 +293,7 @@ impl Render for Sheet {
     }
 }
 
-/// The stories of one person after another. A photo stays a few seconds, unless one writes or holds it.
+/// The stories of one person after another. A photo stays a few seconds and a video to its end, unless one writes or holds it.
 pub struct Page {
     core: Entity<Core>,
     /// Who can be gone through, by number.
@@ -307,7 +307,11 @@ pub struct Page {
     held: bool,
     asking: bool,
     answers: Option<Entity<Answers>>,
-    playing: bool,
+    film: Option<(Entity<Film>, [Subscription; 2])>,
+    /// The video shown was asked for.
+    asked: bool,
+    /// It cannot play here, so it is offered to another app.
+    outside: bool,
     focus: FocusHandle,
     _clock: Task<()>,
 }
@@ -324,7 +328,7 @@ impl Page {
                 cx.background_executor().timer(BEAT).await;
                 if this.update_in(cx, |page: &mut Self, window, cx| page.tick(window, cx)).is_err() { return; }
             });
-            let mut page = Self { core, people, who, at: 0, cards: Vec::new(), past: 0., beat: Instant::now(), held: false, asking: false, answers: None, playing: false, focus: focus.clone(), _clock: clock };
+            let mut page = Self { core, people, who, at: 0, cards: Vec::new(), past: 0., beat: Instant::now(), held: false, asking: false, answers: None, film: None, asked: false, outside: false, focus: focus.clone(), _clock: clock };
             page.enter(true, window, cx);
             page
         });
@@ -342,7 +346,7 @@ impl Page {
     }
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        (self.past, self.asking, self.playing) = (0., false, false);
+        (self.past, self.asking, self.film, self.asked, self.outside) = (0., false, None, false, false);
         let person = self.person(cx);
         self.answers = match (person, self.cards.get(self.at)) { (Some(person), Some(card)) if !person.own => Some(Answers::new(&self.core, &person, card, Some(self.focus.clone()), window, cx)), _ => None };
         window.focus(&self.focus, cx);
@@ -373,25 +377,49 @@ impl Page {
         if self.past == 0. { self.core.update(cx, |core, cx| core.saw_story(&card.id, cx)); }
         if let Some(answers) = &self.answers { answers.update(cx, |answers, _| if answers.picture.is_none() { answers.picture = Some(file); }); }
         let writes = self.answers.as_ref().is_some_and(|answers| answers.read(cx).writing(window, cx));
-        if self.held || self.asking || self.playing || writes || !window.is_window_active() && self.past > 0. { return; }
+        let waits = self.held || self.asking || writes || !window.is_window_active() && self.past > 0.;
+        if card.sort == Sort::Video {
+            if !self.asked { self.asked = true; self.play(&card, false, window, cx); }
+            if let Some((film, _)) = &self.film { film.update(cx, |film, cx| film.play(!waits, cx)); }
+            return;
+        }
+        if waits { return; }
         self.past += since;
         if self.past >= STAYS { self.turn(true, window, cx); }
         cx.notify();
     }
 
-    /// Films play in the system's own player, as those in chats do.
-    fn play(&mut self, card: &Card, cx: &mut Context<Self>) {
-        if self.playing { return; }
-        self.playing = true;
-        cx.notify();
+    /// Fetches a video and plays it, here or in another app.
+    fn play(&mut self, card: &Card, outside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "demo")]
+        if let Some(film) = crate::demo::film() { return self.start(&film, window, cx); }
+        let id = card.id.clone();
         let core = self.core.read(cx);
         let file = core.media.home(&format!("story/{}", card.id)).join("film.mp4");
         let known = file.exists();
         let fetched = core.ask_far("", json!({ "story_file": { "story": card.id, "still": false, "to": file } }));
         let core = self.core.clone();
-        cx.spawn(async move |_, cx| {
-            if known || fetched.await.is_ok() { cx.update(|cx| cx.open_with_system(&file)); } else { core.update(cx, |core, cx| core.say("Couldn’t load story", cx)); }
+        cx.spawn_in(window, async move |this, cx| {
+            let here = known || fetched.await.is_ok();
+            let _ = this.update_in(cx, |page, window, cx| {
+                if page.cards.get(page.at).is_none_or(|card| card.id != id) { return; }
+                if !here { core.update(cx, |core, cx| core.say("Couldn’t load story", cx)); page.outside = true; cx.notify(); }
+                else if outside { cx.open_with_system(&file); } else { page.start(&file, window, cx); }
+            });
         }).detach();
+    }
+
+    fn start(&mut self, file: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let film = Film::open(file, cx);
+        let changes = cx.observe(&film, |page: &mut Self, film, cx| {
+            let film = film.read(cx);
+            if film.broken { (page.outside, page.film) = (true, None); } else if film.long > 0. { page.past = (film.at / film.long) as f32 * STAYS; }
+            cx.notify();
+        });
+        let ends = cx.subscribe_in(&film, window, |page, _, _: &Ended, window, cx| page.turn(true, window, cx));
+        // One that broke at once told nobody.
+        if film.read(cx).broken { self.outside = true; } else { self.film = Some((film, [changes, ends])); }
+        cx.notify();
     }
 }
 
@@ -418,7 +446,7 @@ impl Render for Page {
         let (count, at, past) = (self.cards.len(), self.at, self.past / STAYS);
         let bars = div().flex().gap(px(4.)).children((0..count).map(|one| div().flex_1().h(px(3.)).rounded_full().bg(white.opacity(0.35)).child(
             div().h_full().rounded_full().bg(white).w(gpui::relative(if one < at { 1. } else if one == at { past.clamp(0., 1.) } else { 0. })))));
-        let video = card.sort == Sort::Video;
+        let film = self.film.as_ref().and_then(|film| film.0.read(cx).picture());
         let (own_card, played) = (card.clone(), card.clone());
         let head = div().absolute().top_0().left_0().w_full().p(px(12.)).flex().flex_col().gap(px(10.)).bg(gpui::linear_gradient(180., gpui::linear_color_stop(gpui::black().opacity(0.6), 0.), gpui::linear_color_stop(gpui::black().opacity(0.), 1.)))
             .child(bars)
@@ -433,10 +461,13 @@ impl Render for Page {
                 Some(file) => this.child(div().size_full().child(img(file).size_full().rounded(px(16.)).object_fit(ObjectFit::Contain)).with_animation(gpui::ElementId::Name(format!("shown-{}", card.id).into()), eased(CALM), |this, part| this.opacity(part))),
                 None => this.child(dots("story", white, 9.)),
             })
+            .when_some(film, |this, film| this.child(div().absolute().top_0().left_0().size_full().bg(gpui::rgb(0x111111)).child(img(film).size_full().rounded(px(16.)).object_fit(ObjectFit::Contain))))
+            // Until it is here, its still.
+            .when(card.sort == Sort::Video && self.film.is_none() && !self.outside, |this| this.child(div().absolute().px(px(14.)).py(px(10.)).rounded_full().bg(gpui::rgba(0x00000099)).child(dots("story-film", white, 8.))))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| { this.held = true; cx.notify(); }))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| { this.held = false; cx.notify(); }))
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| { this.held = false; cx.notify(); }))
-            .when(video, |this| this.child(div().absolute().child(round("play-story", "play", 72., white, Some(gpui::rgba(0x00000099)), "Play").on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.play(&played, cx) })))))
+            .when(self.outside, |this| this.child(div().absolute().child(round("play-story", "play", 72., white, Some(gpui::rgba(0x00000099)), "Open in another app").on_click(cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.play(&played, true, window, cx) })))))
             .when(!words.is_empty(), |this| this.child(div().absolute().bottom_0().left_0().w_full().px(px(16.)).py(px(14.)).bg(gpui::black().opacity(0.5)).text_center().child(words)))
             .child(head)
             .when(self.asking, |this| this.child(div().absolute().bottom_0().left_0().w_full().p(px(16.)).bg(gpui::black().opacity(0.8)).flex().flex_col().gap(px(12.)).child("Delete this photo from your story?").child(div().flex().gap(px(8.))
