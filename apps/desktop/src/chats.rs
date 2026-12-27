@@ -40,7 +40,7 @@ impl EventEmitter<Jump> for Chats {}
 
 impl Chats {
     pub fn new(core: &Entity<Core>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| TextBox::new("Search Messenger", 1, cx));
+        let field = cx.new(|cx| TextBox::new("Search", 1, cx));
         let typed = cx.subscribe_in(&field, window, |this, field, typed, window, cx| match typed {
             Typed::Changed => this.look(cx),
             Typed::Leave => { field.update(cx, |field, cx| field.set("", window, cx)); this.look(cx); window.blur(cx); }
