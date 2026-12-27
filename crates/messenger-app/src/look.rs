@@ -151,8 +151,8 @@ const READABLE: f64 = 4.5;
 /// Buttons, and words straight on a picture.
 const VISIBLE: f64 = 3.;
 /// A color that the theme names itself is worn as it is from here on, as Messenger wears it. Many of its themes stay
-/// a little under the two above: white on a slate blue, light blue buttons on the same.
-const NAMED: f64 = 2.;
+/// under the two above, the palest buttons of its own list at 1.66.
+const NAMED: f64 = 1.5;
 const INK: u32 = 0x111111;
 
 /// Everything a theme colors in a chat, with text that stays readable.

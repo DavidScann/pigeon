@@ -100,7 +100,7 @@ public final class ThemeViewTest {
                 list(bar, 0xff112211, line, keys, box, boxKeys, 0x0d000000, 0xffffffff, 0)),
                 colors(BLUE, "", "", "", "")), false);
         check(own.bar == bar && own.barInk == 0xff112211, "the header's own ground and name");
-        check(own.barLine != line && Palette.contrast(own.barLine, bar) >= 2, "a line that could not be seen is moved until it can");
+        check(own.barLine != line && Palette.contrast(own.barLine, bar) >= 1.5, "a line that could not be seen is moved until it can");
         check(own.barKeys == keys, "a button that is seen well enough is left as the theme has it");
         check(own.box == box && own.boxKeys == boxKeys, "the message box and its buttons");
         check(own.field == 0xfff2f2f2, "a see-through field is seen over the box: " + Integer.toHexString(own.field));
@@ -119,10 +119,10 @@ public final class ThemeViewTest {
             ThemeLook any = ThemeLook.of(theme(colors(RED, list(random.nextInt() | 0xff000000), "", "", "", list(parts)),
                     colors(BLUE, "", "", "", "")), trial % 2 == 0);
             check(any.bar >>> 24 == 255 && any.box >>> 24 == 255 && any.field >>> 24 == 255, "grounds hide what is behind");
-            check(Palette.contrast(any.barInk, any.bar) >= (parts[1] == 0 ? 4.5 : 2) && Palette.contrast(any.barLine, any.bar) >= (parts[2] == 0 ? 4.5 : 2)
+            check(Palette.contrast(any.barInk, any.bar) >= (parts[1] == 0 ? 4.5 : 1.5) && Palette.contrast(any.barLine, any.bar) >= (parts[2] == 0 ? 4.5 : 1.5)
                     && Palette.contrast(any.boxInk, any.box) >= 4.5 && Palette.contrast(any.fieldInk, any.field) >= 4.5
                     && Palette.contrast(any.fieldHint, any.field) >= 4.5, "every word reads, trial " + trial);
-            check(Palette.contrast(any.barKeys, any.bar) >= (parts[3] == 0 ? 3 : 2) && Palette.contrast(any.boxKeys, any.box) >= (parts[5] == 0 ? 3 : 2),
+            check(Palette.contrast(any.barKeys, any.bar) >= (parts[3] == 0 ? 3 : 1.5) && Palette.contrast(any.boxKeys, any.box) >= (parts[5] == 0 ? 3 : 1.5),
                     "every button is seen, trial " + trial);
             check(Palette.contrast(any.own.ink, any.own.colors[0]) >= 3, "and so is a message, trial " + trial);
         }
