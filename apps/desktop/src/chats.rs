@@ -7,6 +7,7 @@ use crate::{
     engine::Read, icons::icon, input::{TextBox, Typed}, over::{self, Question, item}, parts::{chat_face, dots, heading, paint, person_face, round}, people::People,
     room::Room, story, when::{ago, now_ms},
 };
+use crate::reach::{Follow, Reach};
 use gpui::{
     Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable, FontWeight, ListAlignment, ListState, Point, Pixels, ScrollHandle, Subscription, Task, Window, div, prelude::*, px,
 };
@@ -100,7 +101,7 @@ impl Chats {
         let (spot, id) = (chat.into(), chat.id.clone());
         let body = div().id(gpui::ElementId::Name(chat.id.clone().into())).group(group.clone()).relative().h(px(70.)).w_full().px(px(8.)).flex().items_center().gap(px(12.))
             .rounded(px(8.)).cursor_pointer().when(open, |this| this.bg(colors.chosen)).when(!open, |this| this.hover(|s| s.bg(colors.hover)))
-            .role(gpui::Role::Button).aria_label(chat.name.clone())
+            .reach(gpui::Role::Button, if unread { format!("{}, unread", chat.name) } else { chat.name.clone() }, colors.ink)
             .on_click(cx.listener(move |this, _, _, cx| { let spot = crate::core::Spot::clone(&spot); this.core.update(cx, |core, cx| core.show(spot, cx)); }))
             .on_mouse_down(gpui::MouseButton::Right, { let chat = chat.clone(); cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| this.menu(&chat, event.position, window, cx)) })
             .child(picture);
@@ -123,8 +124,8 @@ impl Chats {
                 div().size(px(15.)).rounded_full().flex().items_center().justify_center()
                     .map(|this| if chat.delivered { this.bg(colors.quiet).child(icon("check", px(10.), colors.panel)) } else { this.border_1().border_color(colors.quiet).child(icon("check", px(10.), colors.quiet)) }).into_any_element()
             } else { div().into_any_element() };
-        let options = { let chat = chat.clone(); div().absolute().right(px(38.)).top(px(17.)).invisible().group_hover(group, |s| s.visible())
-            .child(round(gpui::ElementId::Name(format!("options-{id}").into()), "ellipsis", 36., colors.ink, Some(colors.button), "Menu")
+        let options = { let chat = chat.clone(); div().absolute().right(px(38.)).top(px(17.))
+            .child(round(gpui::ElementId::Name(format!("options-{id}").into()), "ellipsis", 36., colors.ink, Some(colors.button), "Menu").shown_over(group)
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| { cx.stop_propagation(); this.menu(&chat, event.position(), window, cx) }))) };
         div().py(px(1.)).child(body
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
@@ -169,22 +170,22 @@ impl Chats {
             let name = self.names.get(&message.thread).cloned().or(message.sender_name.clone()).unwrap_or_else(|| NOBODY.into());
             let (thread, id) = (message.thread.clone(), message.id.clone());
             let line = if message.own { format!("You: {}", message.short()) } else { message.short() };
-            let on = self.found.len() + at == self.pick;
+            let (on, said) = (self.found.len() + at == self.pick, format!("{name}: {line}"));
             rows.push(framed(div().id(gpui::ElementId::Name(format!("said-{id}").into())).h(px(64.)).px(px(8.)).flex().items_center().gap(px(12.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover))
                 .child(chat_face(&self.core, &thread, None, &name, 44., colors.panel, cx))
                 .child(div().flex_1().min_w_0().child(div().truncate().child(name))
                     .child(div().flex().text_size(px(13.)).text_color(colors.quiet).child(div().truncate().child(line)).child(div().flex_none().child(format!(" · {}", ago(message.at, now_ms()))))))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Jump(thread.clone(), id.clone())))).into_any_element(), on));
+                .reach(gpui::Role::Button, said, colors.ink).on_click(cx.listener(move |_, _, _, cx| cx.emit(Jump(thread.clone(), id.clone())))).into_any_element(), on));
         }
         let query = self.query.clone();
         rows.push(div().id("people").h(px(56.)).px(px(8.)).flex().items_center().gap(px(12.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover))
             .child(div().size(px(44.)).rounded_full().bg(colors.button).flex().items_center().justify_center().child(icon("search", px(20.), colors.ink)))
             .child(div().flex_1().min_w_0().truncate().child(format!("Find people named “{query}”")))
-            .on_click(cx.listener(move |this, _, window, cx| People::open(&this.core, crate::people::Aim::Chat, &query, window, cx))).into_any_element());
+            .reach(gpui::Role::Button, "Find people", colors.ink).on_click(cx.listener(move |this, _, window, cx| People::open(&this.core, crate::people::Aim::Chat, &query, window, cx))).into_any_element());
         if self.looked && self.found.is_empty() && self.said.is_empty() {
             rows.push(div().p(px(8.)).text_color(colors.quiet).child("No results found").into_any_element());
         }
-        div().id("results").track_scroll(&self.hits).flex_1().min_h_0().overflow_y_scroll().px(px(8.)).pb(px(8.)).children(rows).into_any_element()
+        div().id("results").track_scroll(&self.hits).follow(&self.hits).flex_1().min_h_0().overflow_y_scroll().px(px(8.)).pb(px(8.)).children(rows).into_any_element()
     }
 }
 
@@ -235,14 +236,14 @@ impl Render for Chats {
                         .child(icon("search", px(18.), colors.quiet)).child(self.field.clone()))
             })
             .when_some(notice.filter(|_| !folded), |this, notice| this.child(div().flex_none().mx(px(16.)).mb(px(8.)).px(px(12.)).py(px(8.)).rounded(px(8.)).bg(colors.field)
-                .text_size(px(13.)).text_color(colors.quiet).id("notice").cursor_pointer().child(notice).on_click(cx.listener(|this, _, _, cx| this.core.update(cx, |core, cx| core.hurry(cx))))))
+                .text_size(px(13.)).text_color(colors.quiet).id("notice").cursor_pointer().reach(gpui::Role::Button, notice, colors.quiet).child(notice).on_click(cx.listener(|this, _, _, cx| this.core.update(cx, |core, cx| core.hurry(cx))))))
             .map(|this| if !self.query.is_empty() && !folded { this.child(self.results(cx)) }
                 else if count == 0 {
                     this.child(div().flex_1().flex().items_center().justify_center().p(px(24.)).text_center().text_color(colors.quiet).map(|this| {
                         if !loaded || list == List::Chats && notice.is_some() { this.child(dots("chats-wait", colors.quiet, 7.)) }
                         else { this.child(match list { List::Requests => "No message requests", List::Spam => "No spam", List::Archived => "No archived chats", List::Chats => "No chats yet" }) }
                     }))
-                } else { this.child(rows) })
+                } else { this.child(div().flex_1().min_h_0().flex().flex_col().follow_list(&self.rows).child(rows)) })
     }
 }
 

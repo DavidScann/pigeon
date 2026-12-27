@@ -5,6 +5,7 @@ use crate::{
     data::{Message, Quote, same_emoji},
     emoji, engine::{self, Read}, files, input::{TextBox, Typed}, over, parts::{dots, paint, round},
 };
+use crate::reach::Reach;
 use gpui::{
     AnyElement, App, Context, Entity, Focusable, FontWeight, ObjectFit, ScrollStrategy, Subscription, Task, UniformListScrollHandle, Window, div, img, prelude::*,
     px, uniform_list,
@@ -88,7 +89,7 @@ impl Render for EmojiPicker {
                     Line::Signs(signs) => div().h(px(38.)).px(px(8.)).flex().children(signs.iter().enumerate().map(|(place, sign)| {
                         let (this, chosen) = (this.clone(), sign.clone());
                         div().id(("sign", at * ACROSS + place)).size(px(37.)).flex().items_center().justify_center().text_size(px(23.)).rounded(px(8.)).cursor_pointer()
-                            .hover(|s| s.bg(colors.hover)).child(sign.clone()).on_click(move |_, window, cx| {
+                            .hover(|s| s.bg(colors.hover)).reach(gpui::Role::Button, sign.clone(), colors.ink).child(sign.clone()).on_click(move |_, window, cx| {
                                 let (act, stay) = this.update(cx, |this, cx| { this.core.update(cx, |core, _| core.keep.used_emoji(&chosen)); (this.chosen.clone(), this.stay) });
                                 if !stay { over::close(window, cx); }
                                 act(&chosen, window, cx);
@@ -97,7 +98,7 @@ impl Render for EmojiPicker {
                 }).collect()
             }).track_scroll(&self.scroll).flex_1())
             .child(div().h(px(42.)).px(px(8.)).flex().items_center().justify_between().border_t_1().border_color(colors.line).children(places.into_iter().map(|(sign, at)| {
-                div().id(("section", at)).size(px(34.)).flex().items_center().justify_center().text_size(px(19.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover)).child(sign)
+                div().id(("section", at)).size(px(34.)).flex().items_center().justify_center().text_size(px(19.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover)).reach(gpui::Role::Button, sign, colors.ink).child(sign)
                     .on_click(cx.listener(move |this, _, _, cx| { this.scroll.scroll_to_item_strict(at, ScrollStrategy::Top); cx.notify(); }))
             })))
     }
@@ -117,7 +118,7 @@ impl Render for Reactions {
         div().px(px(8.)).py(px(6.)).flex().items_center().gap(px(2.)).children(signs.into_iter().map(|sign| {
             let chosen = sign.clone();
             div().id(sign.clone()).size(px(42.)).flex().items_center().justify_center().rounded_full().text_size(px(27.)).cursor_pointer().hover(|s| s.bg(colors.hover))
-                .when(same_emoji(&sign, &mine), |this| this.bg(colors.button)).child(sign)
+                .when(same_emoji(&sign, &mine), |this| this.bg(colors.button)).reach(gpui::Role::Button, format!("React with {sign}"), colors.ink).child(sign)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.core.update(cx, |core, cx| core.react(&this.message, &chosen, cx));
                     over::close(window, cx);
@@ -271,7 +272,7 @@ impl Render for Tray {
                 let key = format!("sticker/{message}");
                 let file = self.core.update(cx, |core, cx| core.side_picture(&key, &thread, |to| json!({ "preview": { "message": message, "token": 0, "to": to } }), cx));
                 let what = What::Copied(thread, message.clone());
-                cells.push(cell(file).id(message).on_click(cx.listener(move |this, _, window, cx| this.send(what.clone(), window, cx))).into_any_element());
+                cells.push(cell(file).id(message).reach_picture("Sticker", colors.ink).on_click(cx.listener(move |this, _, window, cx| this.send(what.clone(), window, cx))).into_any_element());
             }
         }
         for one in self.found.clone() {
@@ -279,12 +280,12 @@ impl Render for Tray {
             let key = format!("{}/{}", if gifs { "gif" } else { "listed" }, one.id);
             let file = self.core.update(cx, |core, cx| core.side_picture(&key, "", |to| if gifs { json!({ "gif_preview": { "gif": one.id, "to": to } }) } else {
                 json!({ "sticker_picture": { "sticker": one.id, "to": to } }) }, cx));
-            cells.push(cell(file).id(("thing", one.id as u64)).aria_label(one.name.clone())
+            cells.push(cell(file).id(("thing", one.id as u64)).reach_picture(one.name.clone(), colors.ink)
                 .on_click(cx.listener(move |this, _, window, cx| if this.gifs { this.send_gif(one.id, window, cx) } else { this.send(What::Sticker(one.id), window, cx) })).into_any_element());
         }
         let nothing = cells.is_empty() && !self.busy;
         let tab = |id: usize, words: String, on: bool| div().id(("pack", id)).flex_none().px(px(12.)).py(px(6.)).rounded_full().cursor_pointer().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD)
-            .when(on, |this| this.bg(colors.button)).hover(|s| s.bg(colors.hover)).child(words);
+            .when(on, |this| this.bg(colors.button)).hover(|s| s.bg(colors.hover)).reach(gpui::Role::Button, words.clone(), colors.ink).aria_selected(on).child(words);
         div().w(px(364.)).h(px(400.)).flex().flex_col().child(search_row(&self.field, cx))
             .when(!self.gifs && !searching && !self.packs.is_empty(), |this| this.child(
                 div().id("packs").flex_none().flex().gap(px(4.)).px(px(10.)).pb(px(8.)).overflow_x_scroll()
@@ -297,7 +298,7 @@ impl Render for Tray {
                 .when(self.busy, |this| this.child(div().py(px(20.)).flex().justify_center().child(dots("tray", colors.quiet, 7.))))
                 .when(nothing, |this| this.child(div().py(px(40.)).text_center().text_color(colors.quiet).child(
                     if self.failed { if self.gifs { "Couldn’t load the GIFs." } else { "Couldn’t load the stickers." } } else { "Nothing found" })))
-                .when(self.more && !self.busy, |this| this.child(div().id("more").py(px(8.)).text_center().text_color(colors.accent).cursor_pointer().child("See more")
+                .when(self.more && !self.busy, |this| this.child(div().id("more").py(px(8.)).text_center().text_color(colors.accent).cursor_pointer().reach(gpui::Role::Button, "See more", colors.accent).child("See more")
                     .on_click(cx.listener(|this, _, _, cx| this.look(true, cx))))))
     }
 }

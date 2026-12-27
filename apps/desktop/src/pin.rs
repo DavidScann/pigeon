@@ -34,7 +34,7 @@ fn put(digits: &mut String, typed: &str) {
 }
 
 impl PinBox {
-    pub fn new(cx: &mut Context<Self>) -> Self { Self { focus: cx.focus_handle(), digits: empty(), refused: 0, busy: false } }
+    pub fn new(cx: &mut Context<Self>) -> Self { Self { focus: cx.focus_handle().tab_index(0).tab_stop(true), digits: empty(), refused: 0, busy: false } }
 
     pub fn full(&self) -> bool { self.digits.len() == LONG }
 

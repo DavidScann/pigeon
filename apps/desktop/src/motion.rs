@@ -8,6 +8,8 @@ use std::time::Duration;
 pub const QUICK: Duration = Duration::from_millis(140);
 /// For a whole panel or page.
 pub const CALM: Duration = Duration::from_millis(220);
+/// For what goes away: shorter than coming, since nobody waits to look at it.
+pub const LEAVES: Duration = Duration::from_millis(100);
 
 pub fn eased(time: Duration) -> Animation { Animation::new(time).with_easing(gpui::ease_out_quint()) }
 

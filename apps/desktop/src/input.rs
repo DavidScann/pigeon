@@ -64,7 +64,7 @@ impl TextBox {
     pub fn new(hint: &str, rows: usize, cx: &mut Context<Self>) -> Self {
         let ink = gpui::black();
         Self {
-            focus: cx.focus_handle(), text: String::new(), hint: hint.to_owned().into(), selected: 0..0, reversed: false, marked: None,
+            focus: cx.focus_handle().tab_index(0).tab_stop(true), text: String::new(), hint: hint.to_owned().into(), selected: 0..0, reversed: false, marked: None,
             lines: Vec::new(), bounds: Bounds::default(), row: px(20.), scroll: Point::default(), selecting: false, rows,
             ink, quiet: ink, caret: ink, past: Vec::new(), follow: true,
         }

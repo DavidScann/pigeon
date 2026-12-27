@@ -1,6 +1,7 @@
 //! Small pieces that all views are made of.
 
 use crate::{core::Core, icons::icon, look::{Palette, faded, solid}};
+use crate::reach::Reach;
 use gpui::{
     Animation, AnimationExt, AnyView, App, Div, ElementId, Entity, FontWeight, Global, Hsla, ObjectFit, Pixels, Rgba, SharedString, Stateful, Window,
     div, img, prelude::*, px,
@@ -63,7 +64,7 @@ pub fn person_face(core: &Entity<Core>, person: &str, name: &str, size: f32, cx:
 pub fn round(id: impl Into<ElementId>, name: &'static str, size: f32, color: impl Into<Hsla>, ground: Option<Rgba>, says: &'static str) -> Stateful<Div> {
     let color = color.into();
     div().id(id).size(px(size)).flex_none().flex().items_center().justify_center().rounded_full().cursor_pointer()
-        .role(gpui::Role::Button).aria_label(says)
+        .reach(gpui::Role::Button, says, color)
         .map(|this| match ground { Some(ground) => this.bg(ground).hover(move |s| s.opacity(0.85)), None => this.hover(move |s| s.bg(faded(color, 0.12))) })
         .active(|s| s.opacity(0.7))
         .child(icon(name, px(size * 0.56), color)).tooltip(tip(says))
@@ -71,14 +72,16 @@ pub fn round(id: impl Into<ElementId>, name: &'static str, size: f32, color: imp
 
 /// A wide button with words.
 pub fn wide(id: impl Into<ElementId>, words: impl Into<SharedString>, ground: impl Into<Hsla>, ink: impl Into<Hsla>) -> Stateful<Div> {
-    div().id(id).h(px(36.)).px(px(16.)).flex().flex_none().items_center().justify_center().rounded(px(8.)).bg(ground.into()).text_color(ink.into())
-        .font_weight(FontWeight::SEMIBOLD).cursor_pointer().hover(|s| s.opacity(0.9)).active(|s| s.opacity(0.75)).child(words.into())
+    let (words, ink) = (words.into(), ink.into());
+    div().id(id).reach(gpui::Role::Button, words.clone(), ink).h(px(36.)).px(px(16.)).flex().flex_none().items_center().justify_center().rounded(px(8.)).bg(ground.into()).text_color(ink)
+        .font_weight(FontWeight::SEMIBOLD).cursor_pointer().hover(|s| s.opacity(0.9)).active(|s| s.opacity(0.75)).child(words)
 }
 
-pub fn switch(id: impl Into<ElementId>, on: bool, cx: &App) -> Stateful<Div> {
+pub fn switch(id: impl Into<ElementId>, name: &'static str, on: bool, cx: &App) -> Stateful<Div> {
     let colors = paint(cx);
     let ground = |color: Rgba, shown: f32| div().absolute().top_0().left_0().size_full().rounded_full().bg(color).opacity(shown);
-    div().id(id).relative().w(px(44.)).h(px(26.)).flex_none().rounded_full().cursor_pointer().bg(colors.button).role(gpui::Role::Switch)
+    div().id(id).relative().w(px(44.)).h(px(26.)).flex_none().rounded_full().cursor_pointer().bg(colors.button)
+        .reach_picture(name, colors.ink).role(gpui::Role::Switch).aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
         .child(div().absolute().top_0().left_0().size_full().with_spring("knob", crate::motion::firm(if on { 1. } else { 0. }), move |this, part| {
             this.child(ground(colors.accent, part.clamp(0., 1.))).child(div().absolute().top(px(3.)).left(px(3. + 18. * part)).size(px(20.)).rounded_full().bg(gpui::white()))
         }))

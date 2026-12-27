@@ -4,13 +4,14 @@ use crate::{
     chats::{Chats, Jump, go}, core::{Core, List, News, Stage}, details::Details, brand::Mark, frame::Frame, icons::icon, look::palette, motion::{CALM, Comes, QUICK, eased}, over::{self, Front, Over, item}, parts::{Paint, dots, heading, paint, person_face, tip, wide},
     pin::PinPage, room::Room, settings::Settings,
 };
+use crate::reach::Reach;
 use gpui::{
     Anchor, AnimationExt, AnyElement, ClickEvent, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Subscription, Task, Window, WindowAppearance, actions, div, prelude::*, px,
 };
 
 use std::time::Duration;
 
-actions!(pigeon, [Find, Write, NextChat, PreviousChat, Close, Preferences, Quit]);
+actions!(pigeon, [Find, Write, NextChat, PreviousChat, NextKey, PreviousKey, Close, Preferences, Quit]);
 
 pub struct Shell {
     core: Entity<Core>,
@@ -96,7 +97,7 @@ impl Shell {
         let (list, requests, me, account, folded) = { let core = self.core.read(cx); (core.list, core.requests, core.me.clone(), core.place.account.to_string(), core.keep.saved.folded) };
         let place = |id: &'static str, name: &'static str, to: List, count: usize| {
             let on = list == to || to == List::Requests && list == List::Spam;
-            div().id(id).relative().w(px(44.)).h(px(44.)).flex().items_center().justify_center().rounded(px(8.)).cursor_pointer().role(gpui::Role::Button).aria_label(id).when(on, |this| this.bg(colors.chosen)).when(!on, |this| this.hover(|s| s.bg(colors.hover)))
+            div().id(id).relative().w(px(44.)).h(px(44.)).flex().items_center().justify_center().rounded(px(8.)).cursor_pointer().reach(gpui::Role::Button, id, colors.ink).when(on, |this| this.bg(colors.chosen)).when(!on, |this| this.hover(|s| s.bg(colors.hover)))
                 .child(icon(name, px(22.), if on { colors.ink } else { colors.quiet })).tooltip(tip(id))
                 .when(count > 0, |this| this.child(div().absolute().top(px(3.)).right(px(3.)).min_w(px(16.)).h(px(16.)).px(px(4.)).rounded_full().bg(gpui::rgb(0xe41e3f)).text_color(gpui::white()).text_size(px(10.)).line_height(px(16.)).text_center().font_weight(FontWeight::BOLD).child(count.to_string())))
                 .on_click(cx.listener(move |this, _, _, cx| this.core.update(cx, |core, cx| core.show_list(to, cx))))
@@ -105,7 +106,7 @@ impl Shell {
             .child(div().flex().flex_col().gap(px(6.)).child(place("Chats", "chats", List::Chats, 0)).child(place("Message requests", "requests", List::Requests, requests)).child(place("Archived chats", "archive", List::Archived, 0))
                 .when(matches!(list, List::Requests | List::Spam), |this| this.child(place("Spam", "triangle-alert", List::Spam, 0))))
             .child(div().flex().flex_col().items_center().gap(px(12.))
-                .child(div().id("me").cursor_pointer().rounded_full().hover(|s| s.opacity(0.85)).tooltip(tip("Settings and more")).child(person_face(&self.core, &account, &me, 32., cx))
+                .child(div().id("me").cursor_pointer().rounded_full().reach_picture("Settings and more", colors.ink).hover(|s| s.opacity(0.85)).tooltip(tip("Settings and more")).child(person_face(&self.core, &account, &me, 32., cx))
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                         let (one, two) = (this.core.clone(), this.core.clone());
                         over::menu(vec![
@@ -198,6 +199,8 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Preferences, window, cx| if this.core.read(cx).stage == Stage::Inside { Settings::open(&this.core, window, cx) }))
             .on_action(cx.listener(|this, _: &NextChat, _, cx| this.core.update(cx, |core, cx| core.step(1, cx))))
             .on_action(cx.listener(|this, _: &PreviousChat, _, cx| this.core.update(cx, |core, cx| core.step(-1, cx))))
+            .on_action(|_: &NextKey, window, cx| over::turn(false, window, cx))
+            .on_action(|_: &PreviousKey, window, cx| over::turn(true, window, cx))
             .on_action(|_: &Close, window, cx| { over::close(window, cx); })
             // Typing goes to the message box, wherever one clicked last.
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {

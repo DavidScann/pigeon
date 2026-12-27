@@ -8,6 +8,7 @@ use crate::{
     parts::{chat_face, dots, paint, person_face, round},
     pick::Reactions, room::{Entry, Line, Room, way_words}, when,
 };
+use crate::reach::Reach;
 use gpui::{
     Anchor, AnyElement, BorderStyle, ClickEvent, Context, Corners, Div, FontWeight, HighlightStyle, InteractiveText, MouseButton, MouseDownEvent, ObjectFit, Pixels, SharedString,
     StyledText, UnderlineStyle, Window, canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px, quad,
@@ -108,7 +109,7 @@ fn picture(room: &Room, message: &Message, token: i64, name: &str, square: Optio
     let (clicked, id) = (message.clone(), format!("picture-{}-{token}", message.id));
     let corner = px(if square.is_some() { 6. } else { ROUND });
     div().id(gpui::ElementId::Name(id.into())).relative().w(px(size.0)).h(px(size.1)).rounded(corner).overflow_hidden().aria_label(message.kind.words())
-        .when(!sticker, |this| this.cursor_pointer().on_click(cx.listener(move |room, _, window, cx| room.open(&clicked, token, window, cx))))
+        .when(!sticker, |this| this.cursor_pointer().reach_picture(message.kind.words(), colors.accent).on_click(cx.listener(move |room, _, window, cx| room.open(&clicked, token, window, cx))))
         .map(|this| match still {
             Some(still) => this.child(img(still.file).size_full().rounded(corner).object_fit(if sticker { ObjectFit::Contain } else { ObjectFit::Cover })),
             None => this.bg(colors.field).flex().items_center().justify_center().text_color(colors.quiet).text_size(px(13.))
@@ -130,6 +131,7 @@ fn file(room: &Room, line: &Line, message: &Message, cx: &mut Context<Room>) -> 
         let clicked = message.clone();
         let part = shown.fetching.get(&token).copied();
         bubble(room, message.own, line.first, line.last, cx).id(gpui::ElementId::Name(format!("file-{}-{token}", message.id).into())).cursor_pointer()
+            .reach(gpui::Role::Button, if name.is_empty() { message.kind.words().to_owned() } else { name.clone() }, ink)
             .on_click(cx.listener(move |room, _, window, cx| room.open(&clicked, token, window, cx)))
             .child(div().relative().px(px(12.)).py(px(9.)).flex().items_center().gap(px(10.))
                 .child(div().size(px(34.)).flex_none().rounded_full().bg(faded(ink, 0.15)).flex().items_center().justify_center().map(|this| match part {
@@ -153,7 +155,7 @@ fn card(room: &Room, message: &Message, wide: f32, cx: &mut Context<Room>) -> Op
         room.core.update(cx, |core, cx| core.side_picture(&format!("card/{id}"), &message.thread, |to| json!({ "card_picture": { "message": id, "to": to } }), cx)) }).flatten();
     let url = card.url.clone();
     Some(div().id(gpui::ElementId::Name(format!("card-{id}").into())).w(px(wide.min(320.))).rounded(px(ROUND)).overflow_hidden().bg(colors.incoming).text_color(colors.ink).cursor_pointer()
-        .when(url.starts_with("https://") || url.starts_with("http://"), |this| this.on_click(move |_, _, cx| cx.open_url(&url)))
+        .when(url.starts_with("https://") || url.starts_with("http://"), |this| this.reach(gpui::Role::Link, card.title.clone(), colors.ink).on_click(move |_, _, cx| cx.open_url(&url)))
         .when_some(file, |this, file| this.child(img(file).w_full().h(px(168.)).object_fit(ObjectFit::Cover)))
         .child(div().px(px(12.)).py(px(10.)).flex().flex_col().gap(px(2.))
             .child(div().font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(card.title))
@@ -168,7 +170,7 @@ fn poll(poll: &Poll, cx: &mut Context<Room>) -> AnyElement {
         .child(div().font_weight(FontWeight::SEMIBOLD).child(poll.question.clone()))
         .children(poll.choices.iter().map(|choice| {
             let (whole, id) = (poll.clone(), choice.id);
-            div().id(("choice", choice.id as u64)).flex().flex_col().gap(px(5.)).when(poll.open, |this| this.cursor_pointer().on_click(cx.listener(move |room, _, _, cx| room.vote(&whole, id, cx))))
+            div().id(("choice", choice.id as u64)).flex().flex_col().gap(px(5.)).when(poll.open, |this| this.cursor_pointer().reach(gpui::Role::Button, choice.text.clone(), colors.accent).on_click(cx.listener(move |room, _, _, cx| room.vote(&whole, id, cx))))
                 .child(div().flex().items_center().gap(px(8.))
                     .child(div().size(px(18.)).flex_none().rounded_full().border_2().border_color(if choice.mine { colors.accent } else { colors.quiet }).flex().items_center().justify_center()
                         .when(choice.mine, |this| this.bg(colors.accent).child(icon("check", px(11.), gpui::white()))))
@@ -181,7 +183,7 @@ fn quote(room: &Room, id: &str, to: Option<&str>, own: bool, by: &str, text: &st
     let colors = paint(cx);
     let ink = room.look.ground_ink(colors.quiet);
     let target = to.unwrap_or_default().to_owned();
-    div().id(gpui::ElementId::Name(format!("quote-{id}").into())).flex().flex_col().gap(px(3.)).when(own, |this| this.items_end()).cursor_pointer().max_w_full()
+    div().id(gpui::ElementId::Name(format!("quote-{id}").into())).flex().flex_col().gap(px(3.)).when(own, |this| this.items_end()).cursor_pointer().max_w_full().rounded(px(8.)).reach(gpui::Role::Button, format!("{by}: {text}"), ink)
         .on_click(cx.listener(move |room, _, _, cx| if !target.is_empty() { room.jump(target.clone(), cx) }))
         .child(div().px(px(12.)).flex().items_center().gap(px(5.)).text_size(px(12.)).text_color(ink).child(icon("reply", px(12.), ink)).child(by.to_owned()))
         .child(div().max_w_full().px(px(12.)).pt(px(7.)).pb(px(20.)).mb(px(-16.)).rounded(px(ROUND)).bg(faded(colors.incoming, if room.look.themed() { 0.75 } else { 0.55 })).text_size(px(13.)).text_color(colors.quiet)
@@ -247,7 +249,7 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
         match (&message.place, &message.contact) {
             (Some((latitude, longitude, name)), _) => {
                 let url = format!("https://www.openstreetmap.org/?mlat={latitude}&mlon={longitude}#map=16/{latitude}/{longitude}");
-                parts.push(plain("map-pin", if name.is_empty() { "Location".into() } else { name.clone() }).id(gpui::ElementId::Name(format!("place-{}", message.id).into())).cursor_pointer().on_click(move |_, _, cx| cx.open_url(&url)).into_any_element());
+                parts.push(plain("map-pin", if name.is_empty() { "Location".into() } else { name.clone() }).id(gpui::ElementId::Name(format!("place-{}", message.id).into())).cursor_pointer().reach(gpui::Role::Link, "Location", colors.accent).on_click(move |_, _, cx| cx.open_url(&url)).into_any_element());
             }
             (_, Some(name)) => parts.push(plain("users", name.clone()).into_any_element()),
             _ if parts.is_empty() => {
@@ -267,7 +269,7 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
         div().id(gpui::ElementId::Name(format!("reactions-{}", message.id).into())).absolute().bottom(px(-15.)).map(|this| if own { this.right(px(6.)) } else { this.left(px(6.)) })
             .h(px(22.)).px(px(6.)).flex().items_center().gap(px(3.)).rounded_full().bg(colors.incoming).border_1().border_color(colors.panel).text_color(colors.ink).text_size(px(12.)).cursor_pointer()
             .child(reactions).when(count > 1, |this| this.child(count.to_string()))
-            .on_click(cx.listener(move |room, event: &ClickEvent, window, cx| reacted_by(room, &shown, event.position(), window, cx)))
+            .reach(gpui::Role::Button, "Reactions", colors.ink).on_click(cx.listener(move |room, event: &ClickEvent, window, cx| reacted_by(room, &shown, event.position(), window, cx)))
     });
     let acts = (!message.unsent).then(|| {
         let (one, two, three) = (message.clone(), message.clone(), message.clone());
@@ -281,8 +283,8 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
             can.then(|| round(id("reply"), "reply", 28., ink, None, "Reply").on_click(cx.listener(move |room, _, window, cx| room.reply(&two, window, cx)))),
             Some(round(id("more"), "ellipsis", 28., ink, None, "More").on_click(cx.listener(move |room, event: &ClickEvent, window, cx| room.message_menu(&three, event.position(), window, cx)))),
         ];
-        let keys: Vec<_> = keys.into_iter().flatten().collect();
-        div().flex_none().flex().items_center().invisible().group_hover(group.clone(), |s| s.visible())
+        let keys: Vec<_> = keys.into_iter().flatten().map(|key| key.shown_over(group.clone())).collect();
+        div().flex_none().flex().items_center()
             // The one used most is next to the message.
             .children(if own { keys.into_iter().rev().collect::<Vec<_>>() } else { keys })
     });
@@ -334,7 +336,7 @@ impl Render for People {
             div().id(at).h(px(46.)).px(px(8.)).flex().items_center().gap(px(10.)).rounded(px(8.)).child(person_face(&self.core, id, name, 32., cx))
                 .child(div().flex_1().min_w_0().child(div().truncate().child(name.clone())).when(mine, |this| this.child(div().text_size(px(12.)).text_color(colors.quiet).child("Click to remove"))))
                 .child(div().text_size(px(20.)).child(emoji.clone()))
-                .when(mine, |this| this.cursor_pointer().hover(|s| s.bg(colors.hover)).on_click(cx.listener({ let emoji = emoji.clone(); move |this, _, window, cx| {
+                .when(mine, |this| this.cursor_pointer().hover(|s| s.bg(colors.hover)).reach(gpui::Role::Button, "Remove reaction", colors.ink).on_click(cx.listener({ let emoji = emoji.clone(); move |this, _, window, cx| {
                     this.core.update(cx, |core, cx| core.react(&this.message, &emoji, cx));
                     over::close(window, cx);
                 } })))
@@ -366,7 +368,7 @@ fn waiting(room: &Room, item: &Item, cx: &mut Context<Room>) -> AnyElement {
         }
     };
     let stuck = matches!(item.way, Way::Failed | Way::Unsure);
-    let act = |name: &'static str, words: &'static str| div().id((name, id)).text_color(solid(room.look.keys)).font_weight(FontWeight::SEMIBOLD).cursor_pointer().child(words);
+    let act = |name: &'static str, words: &'static str| div().id((name, id)).text_color(solid(room.look.keys)).font_weight(FontWeight::SEMIBOLD).cursor_pointer().reach(gpui::Role::Button, words, solid(room.look.keys)).child(words);
     div().w_full().pt(px(3.)).px(px(14.)).flex().flex_col().items_end().gap(px(3.))
         .when_some(item.reply.as_ref(), |this, reply| this.child(quote(room, &id.to_string(), Some(&reply.id), true, &format!("You replied to {}", if reply.own { "yourself" } else { reply.name.as_deref().unwrap_or("a message") }), &reply.text, cx)))
         .child(div().max_w(px(564.)).when(!stuck && item.way != Way::Sent, |this| this.opacity(0.75)).child(body))

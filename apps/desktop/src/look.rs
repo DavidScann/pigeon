@@ -252,7 +252,9 @@ mod tests {
         let number = |color: Rgba| u32::from(color) >> 8;
         for colors in [palette(true), palette(false)] {
             for ground in [colors.window, colors.panel, colors.chosen, colors.popup, colors.incoming] {
-                for ink in [colors.ink, colors.quiet] { assert!(contrast(number(ink), number(ground)) >= 4.5, "{ink:?} on {ground:?}"); }
+                for ink in [colors.ink, colors.quiet, colors.danger, colors.accent] {
+                    // Nothing blue is written on a message.
+                    if ink == colors.accent && ground == colors.incoming { continue; } assert!(contrast(number(ink), number(ground)) >= 4.5, "{ink:?} on {ground:?}"); }
             }
         }
     }

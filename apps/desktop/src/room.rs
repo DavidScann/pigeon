@@ -11,6 +11,7 @@ use crate::{
     pick::{EmojiPicker, Tray},
     viewer::Viewer, when,
 };
+use crate::reach::{Follow, Reach};
 use gpui::{
     Anchor, AnyElement, App, ClipboardEntry, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, ListAlignment, ListOffset, ListState, MouseButton,
     ObjectFit, Point, Pixels, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, list, prelude::*, px,
@@ -610,7 +611,7 @@ impl Room {
         } });
         let details = self.core.read(cx).keep.saved.details && !crate::shell::narrow(window);
         div().flex_none().h(px(64.)).rounded_t(px(12.)).px(px(12.)).gap(px(10.)).flex().items_center().bg(ground).text_color(ink)
-            .child(div().id("who").flex_1().min_w_0().flex().items_center().gap(px(10.)).cursor_pointer().on_click(cx.listener(|room, _, window, cx| room.toggle_details(window, cx)))
+            .child(div().id("who").flex_1().min_w_0().flex().items_center().gap(px(10.)).cursor_pointer().rounded(px(8.)).reach(gpui::Role::Button, "Chat information", ink).on_click(cx.listener(|room, _, window, cx| room.toggle_details(window, cx)))
                 .child(chat_face(&self.core, &self.spot.id, self.peer(), &title, 40., ground, cx))
                 .child(div().min_w_0().flex_1().child(div().truncate().text_size(px(16.)).font_weight(FontWeight::BOLD).child(title))
                     .child(div().flex().items_center().gap(px(4.)).text_size(px(12.)).text_color(faded(ink, 0.75))
@@ -632,7 +633,7 @@ impl Room {
         let colors = paint(cx);
         let ground = self.look.bar.map_or(colors.panel, solid);
         let ink = self.look.bar.map_or(colors.ink, |bar| solid(better(&[bar])));
-        let row = |at: usize, pin: &(String, String, String)| { let id = pin.0.clone(); div().id(("pin", at)).flex_1().min_w_0().cursor_pointer().text_size(px(13.))
+        let row = |at: usize, pin: &(String, String, String)| { let id = pin.0.clone(); div().id(("pin", at)).flex_1().min_w_0().cursor_pointer().text_size(px(13.)).reach(gpui::Role::Button, format!("Pinned: {}", pin.2), ink)
             .child(div().truncate().text_color(faded(ink, 0.7)).child(pin.1.clone())).child(div().truncate().child(pin.2.clone()))
             .on_click(cx.listener(move |room, _, _, cx| { room.pins_open = false; room.jump(id.clone(), cx); })) };
         let first = self.pins.first()?;
@@ -690,7 +691,7 @@ impl Room {
         let offered = self.offered(cx);
         let names: Vec<AnyElement> = offered.into_iter().map(|(id, name)| {
             let picture = if id.is_empty() { div().size(px(28.)).rounded_full().bg(colors.button).flex().items_center().justify_center().child("@") } else { person_face(&self.core, &id, &name, 28., cx) };
-            div().id(gpui::ElementId::Name(format!("name-{id}").into())).h(px(40.)).px(px(16.)).flex().items_center().gap(px(10.)).cursor_pointer().hover(|s| s.bg(colors.hover)).child(picture).child(name.clone())
+            div().id(gpui::ElementId::Name(format!("name-{id}").into())).h(px(40.)).px(px(16.)).flex().items_center().gap(px(10.)).cursor_pointer().hover(|s| s.bg(colors.hover)).reach(gpui::Role::Button, name.clone(), colors.ink).child(picture).child(name.clone())
                 .on_click(cx.listener(move |room, _, window, cx| room.name(&id, &name, window, cx))).into_any_element()
         }).collect();
         let polls = info.can_poll();
@@ -816,7 +817,7 @@ impl Render for Room {
             .on_drop(cx.listener(|room, paths: &ExternalPaths, _, cx| room.pick(paths.paths().to_vec(), cx)))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_2().border_color(colors.accent))
             .child(self.header(window, cx)).children(self.pinned(cx))
-            .child(div().relative().flex_1().min_h_0().children(self.backdrop(cx)).child(rows)
+            .child(div().relative().flex_1().min_h_0().follow_list(&self.list).children(self.backdrop(cx)).child(rows)
                 .when(self.away, |this| this.child(div().absolute().bottom(px(14.)).left_0().w_full().flex().justify_center()
                     .child(round("end", "arrow-down", 38., solid(self.look.keys), Some(colors.popup), "Go to the newest message").shadow_md().on_click(cx.listener(|room, _, _, cx| room.to_end(cx)))))))
             .child(composer)

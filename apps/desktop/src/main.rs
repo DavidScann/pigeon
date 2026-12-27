@@ -28,6 +28,7 @@ mod parts;
 mod people;
 mod pick;
 mod pin;
+mod reach;
 mod recent;
 mod room;
 mod row;
@@ -39,7 +40,7 @@ mod story;
 mod viewer;
 mod when;
 
-use crate::{core::{Core, Shared}, shell::{Find, NextChat, Preferences, PreviousChat, Quit, Write}};
+use crate::{core::{Core, Shared}, shell::{Find, NextChat, NextKey, Preferences, PreviousChat, PreviousKey, Quit, Write}};
 use gpui::{App, AppContext, KeyBinding, QuitMode};
 
 const ID: &str = "moe.saltcute.pigeon";
@@ -68,6 +69,7 @@ fn open(demo: bool, cx: &mut App) {
         KeyBinding::new(main_key!("k"), Find, None), KeyBinding::new(main_key!("f"), Find, None), KeyBinding::new(main_key!("n"), Write, None), KeyBinding::new(main_key!(","), Preferences, None),
         KeyBinding::new(main_key!("q"), Quit, None), KeyBinding::new("escape", shell::Close, Some("Pigeon")),
         KeyBinding::new("alt-down", NextChat, None), KeyBinding::new("alt-up", PreviousChat, None), KeyBinding::new("ctrl-tab", NextChat, None), KeyBinding::new("ctrl-shift-tab", PreviousChat, None),
+        KeyBinding::new("tab", NextKey, None), KeyBinding::new("shift-tab", PreviousKey, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_window_closed(|cx, _| {

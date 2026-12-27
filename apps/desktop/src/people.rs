@@ -4,6 +4,7 @@ use crate::{
     core::{Core, Item, List, What, read_list}, data::{Chat, Kind, Message, NOBODY}, engine::{self, Read}, files, icons::icon, input::{TextBox, Typed},
     over::{self, Question}, parts::{chat_face, dots, heading, paint, person_face, round, wide},
 };
+use crate::reach::{Follow, Reach};
 use gpui::{AnyElement, App, Context, Entity, Focusable, FontWeight, Subscription, Task, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 use std::{collections::HashSet, time::Duration};
@@ -23,6 +24,7 @@ impl Person {
 
 pub struct People {
     core: Entity<Core>,
+    scroll: gpui::ScrollHandle,
     aim: Aim,
     field: Entity<TextBox>,
     offered: Vec<Person>,
@@ -56,7 +58,7 @@ impl People {
                 Typed::Pasted(_) | Typed::Step(_) => {}
             });
             let mut this = Self {
-                core: core.clone(), aim, field: field.clone(), offered: Vec::new(), known: Vec::new(), near: Vec::new(), far: Vec::new(), search: None, chats: Vec::new(),
+                core: core.clone(), scroll: gpui::ScrollHandle::new(), aim, field: field.clone(), offered: Vec::new(), known: Vec::new(), near: Vec::new(), far: Vec::new(), search: None, chats: Vec::new(),
                 all_chats: Vec::new(), sent: HashSet::new(), chosen: Vec::new(), note: "", busy: false, work: None, _typed: typed,
             };
             this.load(cx);
@@ -230,7 +232,7 @@ impl People {
         let mark = (!matches!(self.aim, Aim::Chat)).then(|| self.chosen.iter().any(|one| one.id == person.id));
         let chosen = person.clone();
         div().id(gpui::ElementId::Name(format!("person-{}", person.id).into())).h(px(56.)).px(px(8.)).flex().items_center().gap(px(12.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover))
-            .child(person_face(&self.core, &person.id, &person.name, 40., cx))
+            .reach(gpui::Role::Button, person.name.clone(), colors.ink).when_some(mark, |this, on| this.aria_selected(on)).child(person_face(&self.core, &person.id, &person.name, 40., cx))
             .child(div().flex_1().min_w_0().child(div().truncate().child(person.name.clone())).when(!person.context.is_empty(), |this| this.child(div().truncate().text_size(px(13.)).text_color(colors.quiet).child(person.context.clone()))))
             .when_some(mark, |this, on| this.child(div().size(px(22.)).rounded_full().border_2().border_color(if on { colors.accent } else { colors.quiet }).flex().items_center().justify_center()
                 .when(on, |this| this.bg(colors.accent).child(icon("check", px(14.), gpui::white())))))
@@ -255,7 +257,7 @@ impl Render for People {
         } else {
             let empty = self.field.read(cx).text().trim().is_empty();
             if matches!(self.aim, Aim::Chat) && empty {
-                rows.push(div().id("group").h(px(56.)).px(px(8.)).flex().items_center().gap(px(12.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover))
+                rows.push(div().id("group").reach(gpui::Role::Button, "New group", colors.ink).h(px(56.)).px(px(8.)).flex().items_center().gap(px(12.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover))
                     .child(div().size(px(40.)).rounded_full().bg(colors.button).flex().items_center().justify_center().child(icon("users", px(20.), colors.ink))).child("New group")
                     .on_click(cx.listener(|this, _, _, cx| { this.aim = Aim::Group; cx.notify(); })).into_any_element());
             }
@@ -271,9 +273,9 @@ impl Render for People {
                 .child(round("close", "x", 34., colors.ink, Some(colors.button), "Close").on_click(|_, window, cx| { over::close(window, cx); })))
             .child(div().flex_none().mx(px(16.)).mb(px(8.)).h(px(38.)).px(px(12.)).gap(px(8.)).flex().items_center().rounded_full().bg(colors.field).child(icon("search", px(18.), colors.quiet)).child(self.field.clone()))
             .when(!self.chosen.is_empty(), |this| this.child(div().flex_none().px(px(16.)).pb(px(8.)).flex().flex_wrap().gap(px(6.)).children(self.chosen.iter().map(|person| { let one = person.clone();
-                div().id(gpui::ElementId::Name(format!("chosen-{}", person.id).into())).px(px(10.)).py(px(4.)).flex().items_center().gap(px(6.)).rounded_full().bg(colors.chosen).text_color(colors.accent).cursor_pointer().child(person.name.clone()).child(icon("x", px(14.), colors.accent))
+                div().id(gpui::ElementId::Name(format!("chosen-{}", person.id).into())).px(px(10.)).py(px(4.)).flex().items_center().gap(px(6.)).rounded_full().bg(colors.chosen).text_color(colors.accent).cursor_pointer().reach(gpui::Role::Button, format!("Remove {}", person.name), colors.accent).child(person.name.clone()).child(icon("x", px(14.), colors.accent))
                     .on_click(cx.listener(move |this, _, window, cx| this.choose(one.clone(), window, cx))) }))))
-            .child(div().id("found").flex_1().min_h_0().overflow_y_scroll().px(px(8.)).pb(px(8.)).children(rows).when(self.busy, |this| this.child(div().py(px(16.)).flex().justify_center().child(dots("people", colors.quiet, 7.)))))
+            .child(div().id("found").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).follow(&self.scroll).px(px(8.)).pb(px(8.)).children(rows).when(self.busy, |this| this.child(div().py(px(16.)).flex().justify_center().child(dots("people", colors.quiet, 7.)))))
             .when(picking, |this| this.child(div().flex_none().p(px(12.)).border_t_1().border_color(colors.line).child(
                 wide("finish", if matches!(self.aim, Aim::Group) { "Create" } else { "Add" }, colors.fill, gpui::white()).when(self.chosen.is_empty(), |this| this.opacity(0.5))
                     .on_click(cx.listener(|this, _, window, cx| if !this.chosen.is_empty() { this.finish(window, cx) })))))

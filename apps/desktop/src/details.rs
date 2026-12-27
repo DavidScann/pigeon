@@ -5,9 +5,10 @@ use crate::{
     over::{self, Question, item}, parts::{chat_face, dots, heading, paint, person_face, round, wide}, people::{Aim, People, line}, pick::EmojiPicker, room::Room,
     when::{ago, divider, now_ms},
 };
-use gpui::{Anchor, AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, ObjectFit, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px};
+use crate::reach::{Follow, Reach};
+use gpui::{Anchor, AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, ObjectFit, ScrollHandle, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{cell::RefCell, collections::HashMap, time::Duration};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Part { Info, Look, Members, Shared, Privacy }
@@ -17,6 +18,8 @@ enum Page { Main, Search, Themes, Names, Pins, Shared(i32) }
 
 pub struct Details {
     core: Entity<Core>,
+    /// How far each page is scrolled.
+    scrolls: RefCell<HashMap<&'static str, ScrollHandle>>,
     room: Entity<Room>,
     open: Vec<Part>,
     page: Page,
@@ -40,7 +43,7 @@ impl Details {
         let typed = cx.subscribe_in(&field, window, |this, _, typed, _, cx| match typed { Typed::Changed => this.search(cx), Typed::Leave => { this.page = Page::Main; cx.notify(); } _ => {} });
         let heard = cx.subscribe(&core, |_, _, news, cx| if matches!(news, News::Media(_)) { cx.notify(); });
         Self {
-            core, room: room.clone(), open: vec![Part::Info, Part::Look, Part::Members], page: Page::Main, here: false, field, found: Vec::new(), shared: Vec::new(), cursor: None, busy: false, work: None,
+            core, scrolls: RefCell::default(), room: room.clone(), open: vec![Part::Info, Part::Look, Part::Members], page: Page::Main, here: false, field, found: Vec::new(), shared: Vec::new(), cursor: None, busy: false, work: None,
             _subs: [typed, heard, cx.observe(room, |_, _, cx| cx.notify())],
         }
     }
@@ -88,10 +91,12 @@ impl Details {
         cx.notify();
     }
 
+    fn scroll(&self, page: &'static str) -> ScrollHandle { self.scrolls.borrow_mut().entry(page).or_default().clone() }
+
     fn section(&self, part: Part, title: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let colors = paint(cx);
         let open = self.open.contains(&part);
-        div().id(title).h(px(44.)).px(px(10.)).flex().flex_none().items_center().justify_between().rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover)).font_weight(FontWeight::SEMIBOLD).child(title)
+        div().id(title).h(px(44.)).px(px(10.)).flex().flex_none().items_center().justify_between().rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover)).font_weight(FontWeight::SEMIBOLD).reach(gpui::Role::Button, title, colors.ink).aria_expanded(open).child(title)
             .child(icon(if open { "chevron-up" } else { "chevron-down" }, px(18.), colors.ink))
             .on_click(cx.listener(move |this, _, _, cx| { if let Some(at) = this.open.iter().position(|one| *one == part) { this.open.remove(at); } else { this.open.push(part); } cx.notify(); })).into_any_element()
     }
@@ -99,7 +104,7 @@ impl Details {
     fn row(&self, name: &'static str, words: &'static str, danger: bool, act: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> AnyElement {
         let colors = paint(cx);
         let ink = if danger { colors.danger } else { colors.ink };
-        div().id(words).h(px(44.)).px(px(10.)).gap(px(12.)).flex().flex_none().items_center().rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover)).text_color(ink).child(icon(name, px(20.), ink)).child(words)
+        div().id(words).h(px(44.)).px(px(10.)).gap(px(12.)).flex().flex_none().items_center().rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover)).text_color(ink).reach(gpui::Role::Button, words, ink).child(icon(name, px(20.), ink)).child(words)
             .on_click(cx.listener(move |this, event, window, cx| act(this, event, window, cx))).into_any_element()
     }
 
@@ -223,7 +228,7 @@ impl Details {
             }, cx)); }
             if info.can_delete() { rows.push(self.row("trash", "Delete chat", true, move |this, _, window, cx| ask_delete(&this.core, &spot.id, &spot.name, spot.encrypted, window, cx), cx)); }
         }
-        div().id("details").size_full().overflow_y_scroll().p(px(6.)).pb(px(20.)).flex().flex_col().children(rows).into_any_element()
+        div().id("details").size_full().overflow_y_scroll().track_scroll(&self.scroll("details")).follow(&self.scroll("details")).p(px(6.)).pb(px(20.)).flex().flex_col().children(rows).into_any_element()
     }
 
     fn photo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -254,7 +259,7 @@ impl Details {
         let chosen = if here { own.theme.filter(|_| own.color.is_none()) } else { Some(now) };
         let part = |words: &'static str| div().w_full().pt(px(6.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(colors.quiet).child(words);
         let tab = |id: &'static str, to: bool, cx: &mut Context<Self>| div().id(id).flex_1().py(px(7.)).rounded(px(8.)).cursor_pointer().text_center().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD)
-            .when(here == to, |this| this.bg(colors.panel).shadow_sm()).child(id).on_click(cx.listener(move |this, _, _, cx| { this.here = to; cx.notify(); }));
+            .when(here == to, |this| this.bg(colors.panel).shadow_sm()).child(id).reach(gpui::Role::Button, id, colors.ink).aria_selected(here == to).on_click(cx.listener(move |this, _, _, cx| { this.here = to; cx.notify(); }));
         let tabs = info.can_theme().then(|| div().w_full().p(px(3.)).flex().rounded(px(10.)).bg(colors.field).child(tab("For everyone", false, cx)).child(tab("On this device only", true, cx)));
         let mut all: Vec<AnyElement> = Vec::new();
         if here {
@@ -263,7 +268,7 @@ impl Details {
             all.push(div().w_full().flex().flex_wrap().gap(px(8.)).children(COLORS.map(|(color, name)| {
                 let on = own.color == Some(color);
                 div().id(name).size(px(36.)).rounded_full().p(px(3.)).border_2().border_color(if on { colors.accent.into() } else { gpui::transparent_black() }).cursor_pointer().hover(|s| s.opacity(0.85))
-                    .role(gpui::Role::Button).aria_label(name).tooltip(crate::parts::tip(name)).child(div().size_full().rounded_full().bg(solid(color)))
+                    .reach(gpui::Role::Button, name, colors.ink).tooltip(crate::parts::tip(name)).child(div().size_full().rounded_full().bg(solid(color)))
                     .on_click(cx.listener(move |this, _, _, cx| change(this, Box::new(move |own| own.color = Some(color)), cx)))
             })).into_any_element());
             all.push(part("Background").into_any_element());
@@ -281,7 +286,7 @@ impl Details {
         for theme in made { all.push(self.sample(&theme, chosen, here, cx)); }
         all.push(part("Themes").into_any_element());
         for theme in listed { all.push(self.sample(&theme, chosen, here, cx)); }
-        div().id("themes").flex_1().min_h_0().overflow_y_scroll().p(px(12.)).pt_0().flex().flex_wrap().content_start().gap(px(10.)).children(tabs).children(all)
+        div().id("themes").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll("themes")).follow(&self.scroll("themes")).p(px(12.)).pt_0().flex().flex_wrap().content_start().gap(px(10.)).children(tabs).children(all)
             .when(waits, |this| this.child(div().w_full().py(px(24.)).flex().justify_center().map(|this| if self.core.read(cx).online() { this.child(dots("themes", colors.quiet, 7.)) } else { this.text_color(colors.quiet).child("Connect to see more themes.") })))
             .into_any_element()
     }
@@ -313,9 +318,9 @@ impl Details {
 
     fn names(&mut self, info: &Info, cx: &mut Context<Self>) -> AnyElement {
         let colors = paint(cx);
-        div().id("names").flex_1().min_h_0().overflow_y_scroll().p(px(6.)).children(info.members.iter().map(|member| {
+        div().id("names").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll("names")).follow(&self.scroll("names")).p(px(6.)).children(info.members.iter().map(|member| {
             let one = member.clone();
-            div().id(gpui::ElementId::Name(format!("name-{}", member.id).into())).h(px(56.)).px(px(10.)).gap(px(12.)).flex().items_center().rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover)).child(person_face(&self.core, &member.id, member.shown(), 36., cx))
+            div().id(gpui::ElementId::Name(format!("name-{}", member.id).into())).h(px(56.)).px(px(10.)).gap(px(12.)).flex().items_center().rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover)).reach(gpui::Role::Button, member.shown().to_owned(), colors.ink).child(person_face(&self.core, &member.id, member.shown(), 36., cx))
                 .child(div().flex_1().min_w_0().child(div().truncate().child(member.shown().to_owned())).child(div().truncate().text_size(px(13.)).text_color(colors.quiet).child(if member.nickname.is_empty() { "Set nickname".to_owned() } else { member.name.clone() })))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let Ok(person) = one.id.parse::<i64>() else { return };
@@ -332,7 +337,7 @@ impl Details {
         let colors = paint(cx);
         let id = message.id.clone();
         let name = if message.own { "You".to_owned() } else { message.sender_name.clone().or_else(|| self.room.read(cx).member(&message.sender).map(|member| member.shown().to_owned())).unwrap_or_else(|| crate::data::NOBODY.into()) };
-        div().id(gpui::ElementId::Name(format!("found-{id}").into())).px(px(10.)).py(px(8.)).flex().gap(px(10.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover)).child(person_face(&self.core, &message.sender, &name, 36., cx))
+        div().id(gpui::ElementId::Name(format!("found-{id}").into())).px(px(10.)).py(px(8.)).flex().gap(px(10.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover)).reach(gpui::Role::Button, format!("{name}: {}", message.short()), colors.ink).child(person_face(&self.core, &message.sender, &name, 36., cx))
             .child(div().flex_1().min_w_0().child(div().flex().gap(px(6.)).child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name)).child(div().flex_none().text_color(colors.quiet).text_size(px(13.)).child(ago(message.at, now_ms()))))
                 .child(div().line_clamp(3).text_size(px(13.)).child(message.short())))
             .on_click(cx.listener(move |this, _, _, cx| this.room.update(cx, |room, cx| room.jump(id.clone(), cx)))).into_any_element()
@@ -344,7 +349,7 @@ impl Details {
         for one in all.iter().filter(|_| tab < 2) { self.core.update(cx, |core, cx| core.want_media(one, cx)); }
         let _ = window;
         let tabs = div().flex_none().px(px(12.)).pb(px(8.)).flex().gap(px(6.)).children([(0, "Media"), (1, "Files"), (2, "Links")].map(|(at, words)| {
-            div().id(words).px(px(14.)).py(px(7.)).rounded_full().cursor_pointer().font_weight(FontWeight::SEMIBOLD).text_size(px(13.)).when(at == tab, |this| this.bg(colors.chosen).text_color(colors.accent)).hover(|s| s.bg(colors.hover)).child(words)
+            div().id(words).px(px(14.)).py(px(7.)).rounded_full().cursor_pointer().font_weight(FontWeight::SEMIBOLD).text_size(px(13.)).when(at == tab, |this| this.bg(colors.chosen).text_color(colors.accent)).hover(|s| s.bg(colors.hover)).reach(gpui::Role::Button, words, colors.ink).aria_selected(at == tab).child(words)
                 .on_click(cx.listener(move |this, _, _, cx| this.show_shared(at, false, cx)))
         }));
         let empty = all.is_empty() && !self.busy;
@@ -352,7 +357,7 @@ impl Details {
             0 => div().flex().flex_wrap().gap(px(4.)).children(all.iter().map(|message| {
                 let (still, token) = { let core = self.core.read(cx); let shown = core.media.of(&message.id); (shown.and_then(|shown| shown.stills.values().next().cloned()), shown.and_then(|shown| shown.parts.first()).map_or(0, |part| part.0)) };
                 let (one, video) = (message.clone(), message.kind == crate::data::Kind::Video);
-                div().id(gpui::ElementId::Name(format!("tile-{}", message.id).into())).relative().size(px(96.)).rounded(px(6.)).overflow_hidden().bg(colors.field).cursor_pointer().hover(|s| s.opacity(0.85))
+                div().id(gpui::ElementId::Name(format!("tile-{}", message.id).into())).relative().size(px(96.)).rounded(px(6.)).overflow_hidden().bg(colors.field).cursor_pointer().hover(|s| s.opacity(0.85)).reach_picture(message.kind.words(), colors.ink)
                     .when_some(still, |this, still| this.child(img(still.file).size_full().object_fit(ObjectFit::Cover)))
                     .when(video, |this| this.child(div().absolute().left(px(6.)).bottom(px(6.)).child(icon("play", px(18.), gpui::white()))))
                     .on_click(cx.listener(move |this, _, window, cx| this.room.update(cx, |room, cx| room.open(&one, token, window, cx))))
@@ -362,7 +367,7 @@ impl Details {
                     (part.map(|part| part.1.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| message.kind.words().into()), shown.map_or(0, |shown| shown.size), part.map_or(0, |part| part.0)) };
                 let one = message.clone();
                 div().id(gpui::ElementId::Name(format!("shared-{}", message.id).into())).h(px(56.)).px(px(8.)).gap(px(12.)).flex().items_center().rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover))
-                    .child(div().size(px(36.)).flex_none().rounded(px(8.)).bg(colors.button).flex().items_center().justify_center().child(icon("file", px(18.), colors.ink)))
+                    .reach(gpui::Role::Button, name.clone(), colors.ink).child(div().size(px(36.)).flex_none().rounded(px(8.)).bg(colors.button).flex().items_center().justify_center().child(icon("file", px(18.), colors.ink)))
                     .child(div().flex_1().min_w_0().child(div().truncate().child(name)).child(div().text_size(px(13.)).text_color(colors.quiet).child(if size > 0 { crate::files::size_words(size) } else { divider(message.at, now_ms()) })))
                     .on_click(cx.listener(move |this, _, _, cx| this.room.update(cx, |room, cx| room.save(&one, token, cx))))
             })),
@@ -370,12 +375,12 @@ impl Details {
                 let link = crate::data::links(&message.body).first().map(|at| message.body[at.clone()].to_owned()).unwrap_or_default();
                 let shown = if link.is_empty() { message.short() } else { link.clone() };
                 div().id(gpui::ElementId::Name(format!("link-{}", message.id).into())).h(px(56.)).px(px(8.)).gap(px(12.)).flex().items_center().rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover))
-                    .child(div().size(px(36.)).flex_none().rounded(px(8.)).bg(colors.button).flex().items_center().justify_center().child(icon("link", px(18.), colors.ink)))
+                    .reach(gpui::Role::Link, shown.clone(), colors.ink).child(div().size(px(36.)).flex_none().rounded(px(8.)).bg(colors.button).flex().items_center().justify_center().child(icon("link", px(18.), colors.ink)))
                     .child(div().flex_1().min_w_0().child(div().truncate().child(shown)).child(div().text_size(px(13.)).text_color(colors.quiet).child(divider(message.at, now_ms()))))
                     .on_click(move |_, _, cx| if !link.is_empty() { cx.open_url(&link) })
             })),
         };
-        div().flex_1().min_h_0().flex().flex_col().child(tabs).child(div().id("shared").flex_1().min_h_0().overflow_y_scroll().px(px(12.)).pb(px(12.)).child(list)
+        div().flex_1().min_h_0().flex().flex_col().child(tabs).child(div().id("shared").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll("shared")).follow(&self.scroll("shared")).px(px(12.)).pb(px(12.)).child(list)
             .when(empty, |this| this.child(div().py(px(32.)).text_center().text_color(colors.quiet).child(["No media yet", "No files yet", "No links yet"][tab.clamp(0, 2) as usize])))
             .when(self.busy, |this| this.child(div().py(px(16.)).flex().justify_center().child(dots("shared", colors.quiet, 7.))))
             .when(self.cursor.is_some() && !self.busy, |this| this.child(div().pt(px(12.)).flex().justify_center().child(wide("more", "See more", colors.button, colors.ink).on_click(cx.listener(move |this, _, _, cx| this.show_shared(tab, true, cx)))))))
@@ -394,15 +399,15 @@ impl Render for Details {
             Page::Themes => self.themes(&info, cx),
             Page::Names => self.names(&info, cx),
             Page::Shared(tab) => self.shared(tab, window, cx),
-            Page::Pins => { let pins = self.room.read(cx).pins.clone(); div().id("pins").flex_1().min_h_0().overflow_y_scroll().p(px(6.)).children(pins.into_iter().map(|(id, who, text)| {
-                div().id(gpui::ElementId::Name(format!("pinned-{id}").into())).px(px(10.)).py(px(8.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover)).child(div().text_size(px(13.)).text_color(colors.quiet).child(who)).child(div().line_clamp(3).child(text))
+            Page::Pins => { let pins = self.room.read(cx).pins.clone(); div().id("pins").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll("pins")).follow(&self.scroll("pins")).p(px(6.)).children(pins.into_iter().map(|(id, who, text)| {
+                div().id(gpui::ElementId::Name(format!("pinned-{id}").into())).px(px(10.)).py(px(8.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover)).reach(gpui::Role::Button, format!("{who}: {text}"), colors.ink).child(div().text_size(px(13.)).text_color(colors.quiet).child(who)).child(div().line_clamp(3).child(text))
                     .on_click(cx.listener(move |this, _, _, cx| this.room.update(cx, |room, cx| room.jump(id.clone(), cx))))
             })).into_any_element() }
             _ => {
                 self.field.update(cx, |field, _| field.colors(colors.ink, colors.quiet, colors.accent));
                 let (found, words) = (self.found.clone(), self.field.read(cx).text().trim().to_owned());
                 div().flex_1().min_h_0().flex().flex_col().child(div().flex_none().mx(px(12.)).mb(px(8.)).h(px(36.)).px(px(12.)).gap(px(8.)).flex().items_center().rounded_full().bg(colors.field).child(icon("search", px(18.), colors.quiet)).child(self.field.clone()))
-                    .child(div().id("found").flex_1().min_h_0().overflow_y_scroll().px(px(6.)).children(found.iter().map(|message| self.message_row(message, cx)))
+                    .child(div().id("found").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll("found")).follow(&self.scroll("found")).px(px(6.)).children(found.iter().map(|message| self.message_row(message, cx)))
                         .when(found.is_empty() && !words.is_empty() && !self.busy, |this| this.child(div().p(px(16.)).text_center().text_color(colors.quiet).child("Nothing found on this computer")))).into_any_element()
             }
         };

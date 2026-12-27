@@ -5,6 +5,7 @@ use crate::{
     parts::{chat_face, dots, face, paint, person_face, round, wide}, people::line,
     stories::{Card, NOTE_LIMIT, Person, REACTIONS, Sort, audience}, when::{ago, now_ms},
 };
+use crate::reach::{Follow, Reach};
 use gpui::{
     Anchor, AnimationExt, AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, ObjectFit, ScrollHandle, Subscription, Task, Window, div, img, point,
     prelude::*, px,
@@ -62,7 +63,7 @@ impl Row {
         let name = if person.own { "Your note".to_owned() } else { person.name.split_whitespace().next().unwrap_or(&person.name).to_owned() };
         let one = person.clone();
         div().id(gpui::ElementId::Name(format!("story-{}", person.id).into())).relative().flex_none().w(px(TILE)).h(px(TALL)).pt(px(34.)).flex().flex_col().items_center().rounded(px(12.)).cursor_pointer().hover(|s| s.bg(colors.hover))
-            .role(gpui::Role::Button).aria_label(match &bubble { Some(words) if !quiet => format!("{name}: {words}"), _ if story => format!("{name}, story"), _ => name.clone() })
+            .reach(gpui::Role::Button, match &bubble { Some(words) if !quiet => format!("{name}: {words}"), _ if story => format!("{name}, story"), _ => name.clone() }, colors.ink)
             .child(div().size(px(66.)).flex_none().rounded_full().border_2().border_color(if story { ring.into() } else { gpui::transparent_black() }).flex().items_center().justify_center().child(picture(&self.core, person, 58., colors.panel, cx)))
             .when(person.own && !story, |this| this.child(div().absolute().top(px(78.)).right(px(12.)).size(px(22.)).rounded_full().bg(colors.accent).border_2().border_color(colors.panel).flex().items_center().justify_center().child(icon("plus", px(14.), gpui::white()))))
             .when_some(bubble, |this, words| this.child(div().absolute().top(px(4.)).left_0().w_full().flex().justify_center().child(
@@ -85,7 +86,7 @@ impl Render for Row {
         let more = -at + px(4.) < self.scroll.max_offset().x;
         let side = |id: &'static str, name: &'static str, says: &'static str| round(id, name, 30., colors.ink, Some(colors.popup), says).shadow_md();
         div().id("stories").group("stories").relative().w_full().h(px(TALL))
-            .child(div().id("stories-row").size_full().px(px(4.)).flex().overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&self.scroll).children(tiles)
+            .child(div().id("stories-row").size_full().px(px(4.)).flex().overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&self.scroll).follow(&self.scroll).children(tiles)
                 .when(!loaded, |this| this.children((0..3).map(|at| div().flex_none().w(px(TILE)).pt(px(38.)).flex().flex_col().items_center().gap(px(9.)).opacity(0.6 - 0.15 * at as f32)
                     .child(div().size(px(58.)).rounded_full().bg(colors.field)).child(div().w(px(46.)).h(px(9.)).rounded_full().bg(colors.field))))))
             .when(at < px(-4.), |this| this.child(div().absolute().left(px(4.)).top(px(52.)).invisible().group_hover("stories", |s| s.visible()).child(side("stories-back", "chevron-left", "Previous").on_click(cx.listener(|this, _, _, cx| this.slide(false, cx))))))
@@ -160,7 +161,7 @@ impl Render for Answers {
         let empty = self.field.read(cx).text().trim().is_empty();
         div().w_full().flex().flex_col().gap(px(10.)).when(self.busy, |this| this.opacity(0.6))
             .child(div().flex().justify_between().children(REACTIONS.map(|emoji| div().id(emoji).size(px(38.)).flex().items_center().justify_center().rounded_full().cursor_pointer().text_size(px(24.)).line_height(px(32.)).hover(move |s| s.bg(faded(ink, 0.14))).active(|s| s.opacity(0.6))
-                .role(gpui::Role::Button).aria_label(format!("React with {emoji}")).child(emoji).on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.react(emoji, cx) })))))
+                .reach(gpui::Role::Button, format!("React with {emoji}"), ink).child(emoji).on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.react(emoji, cx) })))))
             .when(self.thread.is_some() && self.card.answerable, |this| this.child(div().h(px(40.)).pl(px(14.)).pr(px(4.)).flex().items_center().gap(px(6.)).rounded_full().bg(ground).text_color(ink).child(self.field.clone())
                 .when(!empty, |this| this.child(round("answer", "send", 32., ink, None, "Send").on_click(cx.listener(|this, _, window, cx| { cx.stop_propagation(); this.send(window, cx) }))))))
     }
@@ -279,7 +280,7 @@ impl Render for Sheet {
         let who: Vec<AnyElement> = codes.into_iter().map(|code| {
             let on = self.audience.as_deref() == Some(code);
             let to = code.to_owned();
-            div().id(gpui::ElementId::Name(code.to_owned().into())).h(px(34.)).px(px(8.)).flex().items_center().justify_between().rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover)).child(audience(code))
+            div().id(gpui::ElementId::Name(code.to_owned().into())).h(px(34.)).px(px(8.)).flex().items_center().justify_between().rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover)).reach(gpui::Role::Button, audience(code), colors.ink).aria_selected(on).child(audience(code))
                 .when(on, |this| this.child(icon("check", px(18.), colors.accent))).on_click(cx.listener(move |this, _, _, cx| { this.audience = Some(to.clone()); cx.notify(); })).into_any_element()
         }).collect();
         let _ = window;

@@ -1,14 +1,16 @@
 //! What lies over the window: menus and pickers beside what was clicked, questions before something that
 //! cannot be undone, whole pages like the settings, and one picture shown large.
 
-use crate::{icons::icon, input::TextBox, motion::{CALM, Comes, QUICK, eased}, parts::{heading, paint, wide}, look::faded};
+use crate::{icons::icon, input::TextBox, motion::{CALM, Comes, LEAVES, QUICK, eased}, parts::{heading, paint, wide}, look::faded};
+use crate::reach::Reach;
 use gpui::{
     Anchor, AnimationExt, AnyView, App, Context, Entity, FocusHandle, Focusable, Global, Pixels, Point, SharedString, Window, anchored, deferred, div, point, prelude::*, px,
 };
-use std::{rc::Rc, sync::atomic::{AtomicUsize, Ordering}};
+use std::{rc::Rc, sync::atomic::{AtomicUsize, Ordering}, time::Instant};
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 
+#[derive(Clone)]
 pub struct Popup { at: Point<Pixels>, anchor: Anchor, view: AnyView, turn: usize }
 
 pub struct Question {
@@ -21,23 +23,34 @@ pub struct Question {
     pub act: Box<dyn Fn(String, &mut Window, &mut App)>,
 }
 
+/// What is open, one thing of each kind.
+#[derive(Clone, Default)]
+struct Open { popup: Option<Popup>, question: Option<Rc<Question>>, page: Option<AnyView> }
+
 pub struct Over {
-    /// Has the keys while something is open, unless that has a field of its own. Else they would reach the message box.
-    focus: FocusHandle,
-    popup: Option<Popup>,
-    question: Option<Rc<Question>>,
-    page: Option<AnyView>,
+    /// Of the page, the question and the menu. Each has the keys while it is on top, unless a field in it does. Else
+    /// they would reach the message box.
+    keys: [FocusHandle; 3],
+    open: Open,
+    /// What was closed a moment ago and still fades.
+    gone: Option<(Open, Instant)>,
     /// Where one typed before.
     before: Option<FocusHandle>,
 }
 
 impl Over {
-    pub fn new(cx: &mut Context<Self>) -> Self { Self { focus: cx.focus_handle(), popup: None, question: None, page: None, before: None } }
+    pub fn new(cx: &mut Context<Self>) -> Self { Self { keys: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()], open: Open::default(), gone: None, before: None } }
+
+    /// The keys of what lies on top.
+    fn top(&self) -> Option<FocusHandle> {
+        let at = if self.open.popup.is_some() { 2 } else if self.open.question.is_some() { 1 } else if self.open.page.is_some() { 0 } else { return None };
+        Some(self.keys[at].clone())
+    }
 
     fn take_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let before = window.focused(cx);
         if self.before.is_none() { self.before = before; }
-        window.focus(&self.focus, cx);
+        if let Some(top) = self.top() { window.focus(&top, cx); }
         cx.notify();
     }
 }
@@ -53,17 +66,17 @@ fn front(cx: &App) -> Entity<Over> {
 
 pub fn popup(view: impl Into<AnyView>, at: Point<Pixels>, anchor: Anchor, window: &mut Window, cx: &mut App) {
     let view = view.into();
-    front(cx).update(cx, |over, cx| { over.popup = Some(Popup { at, anchor, view, turn: depth() }); over.take_keys(window, cx); });
+    front(cx).update(cx, |over, cx| { over.open.popup = Some(Popup { at, anchor, view, turn: depth() }); over.take_keys(window, cx); });
 }
 
 pub fn page(view: impl Into<AnyView>, window: &mut Window, cx: &mut App) {
     let view = view.into();
-    front(cx).update(cx, |over, cx| { over.popup = None; over.page = Some(view); over.take_keys(window, cx); });
+    front(cx).update(cx, |over, cx| { over.open.popup = None; over.open.page = Some(view); over.take_keys(window, cx); });
 }
 
 pub fn ask(question: Question, window: &mut Window, cx: &mut App) {
     let field = question.field.as_ref().map(|field| field.focus_handle(cx));
-    front(cx).update(cx, |over, cx| { over.popup = None; over.question = Some(Rc::new(question)); over.take_keys(window, cx); });
+    front(cx).update(cx, |over, cx| { over.open.popup = None; over.open.question = Some(Rc::new(question)); over.take_keys(window, cx); });
     if let Some(field) = field { window.focus(&field, cx); }
 }
 
@@ -75,17 +88,31 @@ pub fn depth() -> usize { DEPTH.load(Ordering::Relaxed) }
 /// Closes the topmost thing. False when there was none.
 pub fn close(window: &mut Window, cx: &mut App) -> bool {
     let (closed, back) = front(cx).update(cx, |over, cx| {
-        let closed = over.popup.take().is_some() || over.question.take().is_some() || over.page.take().is_some();
+        let mut gone = Open::default();
+        gone.popup = over.open.popup.take();
+        if gone.popup.is_none() { gone.question = over.open.question.take(); }
+        if gone.popup.is_none() && gone.question.is_none() { gone.page = over.open.page.take(); }
+        let closed = gone.popup.is_some() || gone.question.is_some() || gone.page.is_some();
         cx.notify();
-        let empty = over.popup.is_none() && over.question.is_none() && over.page.is_none();
-        (closed, if empty { over.before.take() } else { Some(over.focus.clone()) })
+        (closed, over.top().or_else(|| over.before.take()))
     });
-    if let Some(back) = back { window.focus(&back, cx); }
+    if closed && let Some(back) = back { window.focus(&back, cx); }
     closed
 }
 
+/// To the next control with Tab, or the one before. What lies on top keeps the keys to itself.
+pub fn turn(back: bool, window: &mut Window, cx: &mut App) {
+    let step = |window: &mut Window, cx: &mut App| if back { window.focus_prev(cx) } else { window.focus_next(cx) };
+    let Some(top) = cx.global::<Front>().0.read(cx).top() else { return step(window, cx) };
+    for _ in 0..2_000 {
+        step(window, cx);
+        if window.focused(cx).is_some_and(|now| now != top && top.contains(&now, window)) { return; }
+    }
+    window.focus(&top, cx);
+}
+
 fn answer(window: &mut Window, cx: &mut App) {
-    let Some(question) = front(cx).read(cx).question.clone() else { return };
+    let Some(question) = cx.global::<Front>().0.read(cx).open.question.clone() else { return };
     let words = question.field.as_ref().map(|field| field.read(cx).text().trim().to_owned()).unwrap_or_default();
     close(window, cx);
     (question.act)(words, window, cx);
@@ -98,35 +125,51 @@ impl Render for Over {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = paint(cx);
         let size = window.viewport_size();
-        let shade = |dark: f32| div().absolute().top_0().left_0().size_full().occlude().bg(gpui::black().opacity(dark));
-        div().track_focus(&self.focus).absolute().top_0().left_0().when(self.popup.is_some() || self.question.is_some() || self.page.is_some(), |this| this.size_full())
-            .when_some(self.page.clone(), |this, page| {
-                this.child(shade(0.55).flex().items_center().justify_center().id("page-shade").on_click(|_, window, cx| { close(window, cx); })
-                    .child(div().id("page").occlude().on_click(|_, _, cx| cx.stop_propagation()).max_w(size.width - px(32.)).max_h(size.height - px(32.)).flex().child(page).comes("page-in", CALM, 0., 14.))
-                    .with_animation("page-shade-in", eased(QUICK), |this, part| this.opacity(part)))
+        let left = self.gone.as_ref().map_or(0., |gone| 1. - gone.1.elapsed().as_secs_f32() / LEAVES.as_secs_f32());
+        if left <= 0. { self.gone = None; } else { window.request_animation_frame(); }
+        let gone = self.gone.as_ref().map(|gone| gone.0.clone()).unwrap_or_default();
+        // What fades takes no more clicks, neither for itself nor from what is under its shade.
+        let cover = |fades: bool| fades.then(|| div().absolute().top_0().left_0().size_full().occlude());
+        let shade = |fades: bool| div().absolute().top_0().left_0().size_full().bg(gpui::black().opacity(0.55)).flex().items_center().justify_center().when(!fades, |this| this.occlude());
+        let layer = |fades: bool| div().absolute().top_0().left_0().size_full().when(fades, |this| this.opacity(left));
+        let [page_keys, question_keys, popup_keys] = self.keys.clone();
+        let some = self.open.page.is_some() || self.open.question.is_some() || self.open.popup.is_some() || self.gone.is_some();
+        div().absolute().top_0().left_0().when(some, |this| this.size_full())
+            .when_some(self.open.page.clone().map(|page| (page, false)).or(gone.page.map(|page| (page, true))), |this, (page, fades)| {
+                this.child(layer(fades).track_focus(&page_keys).child(shade(fades).id("page-shade").when(!fades, |this| this.on_click(|_, window, cx| { close(window, cx); }))
+                    .child(div().id("page").role(gpui::Role::Dialog).occlude().on_click(|_, _, cx| cx.stop_propagation()).max_w(size.width - px(32.)).max_h(size.height - px(32.)).flex().child(page).children(cover(fades)).comes("page-in", CALM, 0., 14.))
+                    .with_animation("page-shade-in", eased(QUICK), |this, part| this.opacity(part))))
             })
-            .when_some(self.question.clone(), |this, question| {
+            .when_some(self.open.question.clone().map(|question| (question, false)).or(gone.question.map(|question| (question, true))), |this, (question, fades)| {
                 let ground = if question.danger { gpui::rgb(0xd0353f) } else { gpui::rgb(0x0064e0) };
-                this.child(shade(0.55).flex().items_center().justify_center().child(
-                    div().w(px(420.)).p(px(20.)).rounded(px(16.)).bg(colors.popup).text_color(colors.ink).shadow_lg().flex().flex_col().gap(px(12.))
+                let sure = !question.danger;
+                this.child(layer(fades).track_focus(&question_keys)
+                    // Enter takes the main button, but never one that destroys something.
+                    .on_key_down({ let keys = question_keys.clone(); move |event, window, cx| if sure && event.keystroke.key == "enter" && keys.is_focused(window) { cx.stop_propagation(); answer(window, cx); } })
+                    .child(shade(fades).child(
+                    div().id("question").role(gpui::Role::AlertDialog).aria_label(question.title.clone()).w(px(420.)).p(px(20.)).rounded(px(16.)).bg(colors.popup).text_color(colors.ink).shadow_lg().flex().flex_col().gap(px(12.))
                         .child(heading(question.title.clone(), px(18.)))
                         .when(!question.text.is_empty(), |this| this.child(div().text_color(colors.quiet).child(question.text.clone())))
                         .when_some(question.field.clone(), |this, field| this.child(div().px(px(12.)).py(px(8.)).rounded(px(8.)).bg(colors.field).child(field)))
                         .child(div().flex().justify_end().gap(px(8.)).pt(px(4.))
                             .child(wide("cancel", "Cancel", colors.button, colors.ink).on_click(|_, window, cx| { close(window, cx); }))
                             .child(wide("agree", question.button, ground, gpui::white()).on_click(|_, window, cx| answer(window, cx))))
+                        .children(cover(fades))
                         .comes("question-in", CALM, 0., 14.))
-                    .with_animation("question-shade", eased(QUICK), |this, part| this.opacity(part)))
+                    .with_animation("question-shade", eased(QUICK), |this, part| this.opacity(part))))
             })
-            .when_some(self.popup.as_ref().map(|popup| (popup.at, popup.anchor, popup.view.clone(), popup.turn)), |this, (at, anchor, view, turn)| {
-                this.child(div().absolute().top_0().left_0().size_full().occlude()
+            .when_some(self.open.popup.clone().map(|popup| (popup, false)).or(gone.popup.map(|popup| (popup, true))), |this, (Popup { at, anchor, view, turn: count }, fades)| {
+                this.when(!fades, |this| this.child(div().absolute().top_0().left_0().size_full().occlude()
                     .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| { close(window, cx); })
                     .on_mouse_down(gpui::MouseButton::Right, |_, window, cx| { close(window, cx); })
-                    .on_scroll(|_, window, cx| { close(window, cx); }))
+                    .on_scroll(|_, window, cx| { close(window, cx); })))
                     .child(deferred(anchored().anchor(anchor).position(at).snap_to_window_with_margin(px(8.))
                         // Drawn after the rest of the window, so it does not take over how the window writes.
-                        .child(div().text_size(px(15.)).line_height(px(20.)).font(crate::letters::font()).occlude().rounded(px(12.)).bg(colors.popup).text_color(colors.ink).border_1().border_color(colors.line).shadow_lg().child(view)
-                            .comes(("popup", turn), QUICK, 0., if matches!(anchor, Anchor::BottomLeft | Anchor::BottomRight) { 8. } else { -8. }))).with_priority(3))
+                        .child(div().track_focus(&popup_keys)
+                            .on_key_down(|event, window, cx| match event.keystroke.key.as_str() { "down" => turn(false, window, cx), "up" => turn(true, window, cx), _ => {} })
+                            .when(fades, |this| this.opacity(left)).text_size(px(15.)).line_height(px(20.)).font(crate::letters::font())
+                            .child(div().occlude().rounded(px(12.)).bg(colors.popup).text_color(colors.ink).border_1().border_color(colors.line).shadow_lg().child(view).children(cover(fades))
+                            .comes(("popup", count), QUICK, 0., if matches!(anchor, Anchor::BottomLeft | Anchor::BottomRight) { 8. } else { -8. })))).with_priority(3))
             })
     }
 }
@@ -150,10 +193,10 @@ pub fn menu(items: Vec<Item>, at: Point<Pixels>, anchor: Anchor, window: &mut Wi
 impl Render for Menu {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = paint(cx);
-        div().p(px(6.)).min_w(px(220.)).flex().flex_col().children(self.0.iter().enumerate().map(|(at, item)| {
+        div().id("menu").role(gpui::Role::Menu).p(px(6.)).min_w(px(220.)).flex().flex_col().children(self.0.iter().enumerate().map(|(at, item)| {
             let (act, ink) = (item.act.clone(), if item.danger { colors.danger } else { colors.ink });
             div().id(at).h(px(38.)).px(px(10.)).gap(px(12.)).flex().items_center().rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover))
-                .role(gpui::Role::MenuItem).aria_label(item.words.clone())
+                .reach(gpui::Role::MenuItem, item.words.clone(), ink)
                 .text_color(ink).child(icon(item.icon, px(20.), faded(ink, 0.9))).child(item.words.clone())
                 .on_click(move |_, window, cx| { close(window, cx); act(window, cx); })
         }))
