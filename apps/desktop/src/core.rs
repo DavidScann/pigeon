@@ -663,6 +663,13 @@ impl Core {
         }).detach();
     }
 
+    /// The window is gone. True when the app goes on without it.
+    pub fn closed(&mut self, cx: &mut Context<Self>) -> bool {
+        self.in_front = false;
+        self.tell_presence(cx);
+        self.keep.saved.stays && self.stage == Stage::Inside && !self.demo
+    }
+
     /// Opens the chat this far down the list from the open one.
     pub fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let at = self.open.as_ref().and_then(|spot| self.chats.iter().position(|chat| chat.id == spot.id));

@@ -43,8 +43,9 @@ impl Render for Settings {
             }))))
             .child(row("Notes and stories", "Show them over the chats").child(switch("stories", saved.stories, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.stories = !saved.stories, cx)))))
             .child(part("Notifications"))
-            .child(row("Notifications", "While Pigeon is open").child(switch("notices", saved.notices, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.notices = !saved.notices, cx)))))
+            .child(row("Notifications", "While Pigeon is running").child(switch("notices", saved.notices, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.notices = !saved.notices, cx)))))
             .child(row("Message previews", "Show who wrote and what").child(switch("previews", saved.previews, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.previews = !saved.previews, cx)))))
+            .child(row("Keep running when closed", "Messages still arrive. Open Pigeon again to bring its window back").child(switch("stays", saved.stays, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.stays = !saved.stays, cx)))))
             .child(part("Privacy"))
             .child(row("Active Status", "Show when you’re active, and see when others are").child(switch("active", saved.active, cx).on_click(cx.listener(|this, _, _, cx| { this.keep(|saved| saved.active = !saved.active, cx); this.core.update(cx, |core, cx| core.tell_presence(cx)); }))))
             .child(row("Read receipts and typing", "Others see when you have read a message or are typing").child(switch("receipts", saved.receipts, cx).on_click(cx.listener(|this, _, _, cx| {

@@ -32,6 +32,8 @@ pub struct Saved {
     /// The chat list is folded to its pictures.
     pub folded: bool,
     pub details: bool,
+    /// Goes on without its window, so that messages are still told of.
+    pub stays: bool,
     /// Notes and stories stand over the chats.
     pub stories: bool,
     /// The PIN of the older encrypted messages was asked for once.
@@ -44,7 +46,7 @@ impl Default for Saved {
     fn default() -> Self {
         Self {
             drafts: BTreeMap::new(), muted: BTreeMap::new(), looks: BTreeMap::new(), whole: BTreeSet::new(), emoji: Vec::new(), told: None, dark: None, notices: true, previews: true,
-            receipts: true, active: true, folded: false, details: false, stories: true, asked: false, still: false,
+            receipts: true, active: true, folded: false, details: false, stays: false, stories: true, asked: false, still: false,
         }
     }
 }
@@ -108,7 +110,7 @@ pub fn any() -> bool {
     base().and_then(std::fs::read_dir).is_ok_and(|mut found| found.any(|file| file.is_ok_and(|file| file.file_name().to_string_lossy().starts_with("account-"))))
 }
 
-fn base() -> std::io::Result<PathBuf> {
+pub fn base() -> std::io::Result<PathBuf> {
     let home = || std::env::var_os("HOME").map(PathBuf::from).ok_or(std::io::ErrorKind::NotFound);
     if cfg!(target_os = "macos") { return Ok(home()?.join("Library/Application Support/Pigeon")); }
     match std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|path| path.is_absolute()) {

@@ -1,12 +1,14 @@
 //! The window: the rail, the list of chats, the open chat and its panel beside each other.
 
 use crate::{
-    chats::{Chats, Jump, go}, core::{Core, List, News, Stage}, details::Details, brand::Mark, icons::icon, look::palette, motion::{CALM, Comes, QUICK, eased}, over::{self, Front, Over, item}, parts::{Paint, dots, heading, paint, person_face, tip, wide},
+    chats::{Chats, Jump, go}, core::{Core, List, News, Stage}, details::Details, brand::Mark, frame::Frame, icons::icon, look::palette, motion::{CALM, Comes, QUICK, eased}, over::{self, Front, Over, item}, parts::{Paint, dots, heading, paint, person_face, tip, wide},
     pin::PinPage, room::Room, settings::Settings,
 };
 use gpui::{
-    Anchor, AnimationExt, AnyElement, ClickEvent, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Subscription, Window, WindowAppearance, actions, div, prelude::*, px,
+    Anchor, AnimationExt, AnyElement, ClickEvent, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Subscription, Task, Window, WindowAppearance, actions, div, prelude::*, px,
 };
+
+use std::time::Duration;
 
 actions!(pigeon, [Find, Write, NextChat, PreviousChat, Close, Preferences, Quit]);
 
@@ -23,6 +25,7 @@ pub struct Shell {
     /// A message to go to once its chat is open.
     aim: Option<(String, String)>,
     title: String,
+    framing: Task<()>,
     _subs: Vec<Subscription>,
 }
 
@@ -53,10 +56,19 @@ impl Shell {
             cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
             // Keys always go somewhere, or the shortcuts would be dead after a search was left.
             cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                if this.core.read(cx).demo { return; }
+                let frame = Frame::of(window);
+                // Written once it stands still.
+                this.framing = cx.background_executor().spawn({ let wait = cx.background_executor().timer(Duration::from_millis(400)); async move { wait.await; frame.keep(); } });
+            }),
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { core, chats, room: None, details: None, over, focus, mark: cx.new(|_| Mark::new(88., true)), pin: None, aim: None, title: String::new(), _subs: subs }
+        let mut shell = Self { core, chats, room: None, details: None, over, focus, mark: cx.new(|_| Mark::new(88., true)), pin: None, aim: None, title: String::new(), framing: Task::ready(()), _subs: subs };
+        // The window was closed over this chat while the app went on.
+        if shell.core.read(cx).open.is_some() { shell.opened(window, cx); }
+        shell
     }
 
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {

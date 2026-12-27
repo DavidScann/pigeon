@@ -15,6 +15,7 @@ mod details;
 mod emoji;
 mod engine;
 mod files;
+mod frame;
 mod icons;
 mod input;
 mod keep;
@@ -38,8 +39,8 @@ mod story;
 mod viewer;
 mod when;
 
-use crate::{core::{Core, Shared}, shell::{Find, NextChat, Preferences, PreviousChat, Quit, Shell, Write}};
-use gpui::{App, AppContext, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, px, size};
+use crate::{core::{Core, Shared}, shell::{Find, NextChat, Preferences, PreviousChat, Quit, Write}};
+use gpui::{App, AppContext, KeyBinding, QuitMode};
 
 const ID: &str = "moe.saltcute.pigeon";
 
@@ -49,7 +50,11 @@ fn main() -> anyhow::Result<()> {
     // Facebook's page runs in a process of its own, which ends with everything it holds.
     if first.as_deref() == Some(login::ARGUMENT) { return login::run(); }
     let demo = cfg!(feature = "demo") && first.as_deref() == Some("--demo");
-    gpui_platform::application().with_assets(icons::Icons).run(move |cx| open(demo, cx));
+    #[cfg(unix)]
+    if !demo && frame::runs_already() { return Ok(()); }
+    let app = gpui_platform::application().with_assets(icons::Icons).with_quit_mode(QuitMode::Explicit);
+    app.on_reopen(frame::show);
+    app.run(move |cx| open(demo, cx));
     Ok(())
 }
 
@@ -63,25 +68,21 @@ fn open(demo: bool, cx: &mut App) {
         KeyBinding::new("alt-down", NextChat, None), KeyBinding::new("alt-up", PreviousChat, None), KeyBinding::new("ctrl-tab", NextChat, None), KeyBinding::new("ctrl-shift-tab", PreviousChat, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit(); }).detach();
+    cx.on_window_closed(|cx, _| {
+        if !cx.windows().is_empty() { return; }
+        let core = cx.global::<Shared>().0.clone();
+        if !core.update(cx, |core, cx| core.closed(cx)) { cx.quit(); }
+    }).detach();
     let core = cx.new(|cx| Core::new(demo, cx));
     cx.set_global(Shared(core.clone()));
     cx.on_system_notification_response(|response, cx| {
         let core = cx.global::<Shared>().0.clone();
         let thread = response.tag.to_string();
         if response.action_id.as_deref() == Some("read") { return core.update(cx, |core, cx| core.mark_read(&thread, cx)); }
-        cx.activate(true);
-        if let Some(window) = cx.windows().first() { let _ = window.update(cx, |_, window, _| window.activate_window()); }
+        frame::show(cx);
         core.update(cx, |core, cx| core.show_thread(&thread, cx));
     });
-    let bounds = Bounds::centered(None, size(px(1_280.), px(800.)), cx);
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)), window_min_size: Some(size(px(680.), px(460.))), app_id: Some(ID.into()), window_decorations: Some(WindowDecorations::Server),
-        titlebar: Some(TitlebarOptions { title: Some("Pigeon".into()), ..TitlebarOptions::default() }), ..WindowOptions::default()
-    };
-    let opened = cx.open_window(options, move |window, cx| cx.new(|cx| Shell::new(core, window, cx)));
-    cx.spawn(async move |cx| {
-        if let Err(why) = opened.await { eprintln!("Pigeon could not open its window: {why:#}"); cx.update(|cx| cx.quit()); }
-    }).detach();
-    cx.activate(true);
+    #[cfg(unix)]
+    if !demo { frame::listen(cx); }
+    frame::show(cx);
 }
