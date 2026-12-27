@@ -174,6 +174,12 @@ impl Shared {
         messenger_e2ee::media::story_file(&address)
     }
 
+    /// The whole song of a listed note. One download.
+    pub(super) fn story_song(&self, story: &str) -> Option<Vec<u8>> {
+        let address = lock(&self.stories).files.get(story).filter(|kept| kept.note.is_some())?.file.clone()?;
+        messenger_e2ee::media::plain_attachment(&address)
+    }
+
     /// The picture of a person in the tray. One download.
     pub(super) fn story_face(&self, person: &str) -> Option<Vec<u8>> {
         let address = {
@@ -576,6 +582,7 @@ mod tests {
                 {"id": "77", "unified_stories_with_notes": {"edges": []}}]}));
             assert_eq!(shared.story_cards(&["1", "2"]).unwrap(), ["1\tYQ==\t7\t0\t0\tnote\t\t\t\thi", "1\tYg==\t8\t0\t0\tphoto\t\t\t\t"]);
             assert!(shared.story_file("YQ==", false).is_none() && shared.story_file("Yg==", false).is_none(), "no picture, and no strange host");
+            assert!(shared.story_song("YQ==").is_none() && shared.story_song("Yg==").is_none(), "no song");
             // Not live, not shared: its owner is told nothing.
             assert!(!shared.story_seen("Yg=="));
             assert_eq!(server.asked().len(), 2);

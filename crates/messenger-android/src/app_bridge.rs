@@ -281,7 +281,7 @@ mod tests {
         // Whatever sends or changes something for others needs a session, and says so.
         for what in [json!({"text":{"text":"x"}}), json!({"react":{"message":"m1","emoji":"👍"}}), json!({"leave":{}}), json!({"restore_pin":{"pin":"000000"}}),
             json!({"file":{"file":{"path":"/x","name":"x","mime":"image/jpeg"}}}), json!({"picture":{"key":"c:7","to":"/x"}}), json!({"now":{}}),
-            json!({"story_tray":{}}), json!({"new_note":{"text":"x","audience":"FRIENDS"}}), json!({"story_reply":{"story":"1","text":"x"}}), json!({"one_theme":{"theme":7}})] {
+            json!({"story_tray":{}}), json!({"story_song":{"story":"1","to":"/x"}}), json!({"new_note":{"text":"x","audience":"FRIENDS"}}), json!({"story_reply":{"story":"1","text":"x"}}), json!({"one_theme":{"theme":7}})] {
             assert_eq!(chat("101", what.clone()), json!({"ok":false,"error":"no_session"}), "{what}");
         }
         for what in [json!({"erase":{}}), json!({"react":{"message":"m1"}}), json!({"leave":{"now":true}}), json!("leave")] {

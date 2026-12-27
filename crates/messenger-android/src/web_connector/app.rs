@@ -176,6 +176,8 @@ pub(crate) enum Ask {
     StoryOwn {},
     StoryCards { people: Vec<String> },
     StoryFile { story: String, still: bool, to: PathBuf },
+    /// The song of a note.
+    StorySong { story: String, to: PathBuf },
     StoryFace { person: String, to: PathBuf },
     /// Tells its owner, unless read receipts are off.
     StorySeen { story: String },
@@ -812,6 +814,7 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
         Ask::StoryOwn {} => lines(place.shared()?.story_own().map(|line| vec![line])),
         Ask::StoryCards { people } => lines(place.shared()?.story_cards(&people.iter().map(String::as_str).collect::<Vec<_>>())),
         Ask::StoryFile { story, still, to } => write(&to, &place.shared()?.story_file(&story, still).ok_or("fetch")?),
+        Ask::StorySong { story, to } => write(&to, &place.shared()?.story_song(&story).ok_or("fetch")?),
         Ask::StoryFace { person, to } => write(&to, &place.shared()?.story_face(&person).ok_or("fetch")?),
         Ask::StorySeen { story } => Ok(json!({ "told": place.shared()?.story_seen(&story) })),
         Ask::StoryReact { story, emoji } => done(place.shared()?.story_react(&story, &emoji)),
