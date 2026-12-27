@@ -115,7 +115,27 @@ pub(super) fn answered(conn: &Connection, thread: &str, id: Option<&str>) -> Res
     Ok(())
 }
 
+/// How far a chat is read once its newest message, at `head_ms`, was seen. A reaction and a line such as
+/// "Ada named the group" move the activity of a plain chat past that message, and the server counts them
+/// as unread. A saved reaction carries the time of its message, not its own, so that there is one has to
+/// do. Later activity that nothing saved here explains may be a message still to come: it stays unread.
+fn seen_through(conn: &Connection, account: &str, thread: &str, head_ms: i64) -> Result<i64, StorageError> {
+    let activity: Option<i64> = conn.query_row(
+        "SELECT last_activity_ms FROM inbox_threads WHERE thread_id=?1 AND encrypted=0 AND last_activity_ms>?2",
+        params![thread, head_ms], |r| r.get(0)).optional()?;
+    let Some(activity) = activity else { return Ok(head_ms) };
+    let explained = super::events::available(conn)? && conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inbox_events WHERE thread_id=?1 AND timestamp_ms=?2)",
+            params![thread, activity], |r| r.get(0))?
+        || super::state::available(conn)? && conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inbox_reactions r JOIN inbox_messages m ON m.id=r.message_id
+             WHERE m.thread_id=?1 AND m.sender_id=?2 AND r.sender_id<>?2 AND r.emoji<>'')",
+            params![thread, account], |r| r.get(0))?;
+    Ok(if explained { activity } else { head_ms })
+}
+
 pub struct VisibleHead {
+    /// What was seen reaches to here: the message's time, or later. See [`seen_through`].
     pub timestamp_ms: i64,
     pub changed: bool,
     pub incoming: bool,
@@ -184,12 +204,13 @@ impl InboxStore {
         if head != id || timestamp_ms <= 0 {
             return Ok(None);
         }
-        let changed = advance(&tx, thread, timestamp_ms)?;
+        let through = seen_through(&tx, account, thread, timestamp_ms)?;
+        let changed = advance(&tx, thread, through)?;
         let started = super::expiry::read_through(&tx, thread, timestamp_ms, super::expiry::now_ms())?;
         let changed = changed || started > 0;
         tx.commit()?;
         Ok(Some(VisibleHead {
-            timestamp_ms,
+            timestamp_ms: through,
             changed,
             incoming: sender != account,
         }))

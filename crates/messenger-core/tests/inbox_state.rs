@@ -467,6 +467,36 @@ fn visible_heads_and_receipts_are_monotonic_account_bound_and_scoped_to_the_peer
 }
 
 #[test]
+fn seeing_a_chat_also_reads_the_reaction_or_event_after_its_newest_message() {
+    use messenger_core::sqlite::inbox::ThreadMeta;
+    for case in ["reaction", "event", "own reaction", "nothing", "encrypted"] {
+        let db = Database::new();
+        let mut store = db.open();
+        let encrypted = case == "encrypted";
+        let row = ThreadMeta { thread_id: THREAD.into(), kind: if encrypted { 16 } else { 2 }, encrypted, name: None,
+            last_activity_ms: 1500, unread_count: Some(1), has_messages: false };
+        store.upsert_threads(ME, std::slice::from_ref(&row)).unwrap();
+        add(&mut store, &[message("theirs", "alice", "one", 1000), message("mine", ME, "two", 1200)]);
+        match case {
+            // Its time is that of the message.
+            "reaction" | "encrypted" => { store.apply_reaction(ME, "mine", "alice", "\u{1f49b}", 1200).unwrap(); }
+            "own reaction" => { store.apply_reaction(ME, "theirs", ME, "\u{1f49b}", 1000).unwrap(); }
+            "event" => { store.store_events(ME, &[message("event", "alice", "Alice named the group", 1500)]).unwrap(); }
+            _ => {}
+        }
+        let read = matches!(case, "reaction" | "event");
+        let seen = store.view_head(ME, THREAD, "mine").unwrap().unwrap();
+        assert_eq!(seen.timestamp_ms, if read { 1500 } else { 1200 }, "{case}: what the server is told");
+        let unread = |store: &InboxStore| store.thread_meta(THREAD).unwrap().unwrap().unread_count;
+        assert_eq!(unread(&store), Some(u32::from(!read)), "{case}");
+        store.upsert_threads(ME, &[row]).unwrap();
+        assert_eq!(unread(&store), Some(u32::from(!read)), "{case}: the same row again brings nothing back");
+        add(&mut store, &[message("next", "alice", "three", 1600)]);
+        assert!(store.view_head(ME, THREAD, "mine").unwrap().is_none(), "{case}: a newer message was not seen");
+    }
+}
+
+#[test]
 fn legacy_inbox_migrates_before_receipts_and_preserves_original_rows() {
     use messenger_core::sqlite::inbox::ThreadMeta;
     let db=Database::new();
