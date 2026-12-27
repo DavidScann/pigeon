@@ -7,6 +7,7 @@ pub mod emoji;
 #[cfg(feature = "times")]
 pub mod lines;
 pub mod look;
+pub mod names;
 pub mod photos;
 pub mod read;
 pub mod recent;

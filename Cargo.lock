@@ -1025,6 +1025,8 @@ name = "messenger-app"
 version = "0.1.1"
 dependencies = [
  "chrono",
+ "icu_normalizer",
+ "icu_properties",
  "serde",
  "serde_json",
 ]
