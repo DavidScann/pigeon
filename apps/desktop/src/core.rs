@@ -344,6 +344,7 @@ impl Core {
             if session != 0 { let _ = engine::ask(&json!({ "op": "sign_out", "session": session })); }
             if folder.is_absolute() { let _ = std::fs::remove_dir_all(folder); }
         });
+        cx.set_reduce_motion(self.keep.saved.still);
         let vault = cx.delete_credentials(VAULT);
         cx.notify();
         cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {

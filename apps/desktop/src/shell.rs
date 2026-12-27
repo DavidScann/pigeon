@@ -1,11 +1,11 @@
 //! The window: the rail, the list of chats, the open chat and its panel beside each other.
 
 use crate::{
-    chats::{Chats, Jump, go}, core::{Core, List, News, Stage}, details::Details, brand::Mark, icons::icon, look::palette, over::{self, Front, Over, item}, parts::{Paint, dots, heading, paint, person_face, tip, wide},
+    chats::{Chats, Jump, go}, core::{Core, List, News, Stage}, details::Details, brand::Mark, icons::icon, look::palette, motion::{CALM, Comes, QUICK, eased}, over::{self, Front, Over, item}, parts::{Paint, dots, heading, paint, person_face, tip, wide},
     room::Room, settings::Settings,
 };
 use gpui::{
-    Anchor, AnyElement, ClickEvent, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Subscription, Window, WindowAppearance, actions, div, prelude::*, px,
+    Anchor, AnimationExt, AnyElement, ClickEvent, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Subscription, Window, WindowAppearance, actions, div, prelude::*, px,
 };
 
 actions!(pigeon, [Find, Write, Close, Preferences, Quit]);
@@ -115,11 +115,12 @@ impl Shell {
             .child(div().flex_1().min_w_0().flex().gap(px(12.))
                 .child(div().w(px(list)).flex_none().h_full().child(self.chats.clone()))
                 .child(div().flex_1().min_w_0().h_full().map(|this| match (&self.room, &self.details) {
-                    (Some(_), Some(details)) if instead => this.child(details.clone()),
-                    (Some(room), _) => this.child(room.clone()),
+                    (Some(_), Some(details)) if instead => this.child(div().size_full().child(details.clone()).comes("details-instead", CALM, 24., 0.)),
+                    // Only its light changes: a chat that also moved would tire whoever goes through many.
+                    (Some(room), _) => this.child(div().size_full().child(room.clone()).with_animation(("room", room.entity_id()), eased(QUICK), |this, part| this.opacity(part))),
                     (None, _) => this.child(empty()),
                 }))
-                .when_some(self.details.clone().filter(|_| beside), |this, details| this.child(div().w(px(side)).flex_none().h_full().child(details))))
+                .when_some(self.details.clone().filter(|_| beside), |this, details| this.child(div().w(px(side)).flex_none().h_full().child(details).comes("details-beside", CALM, 24., 0.))))
             .into_any_element()
     }
 
@@ -181,6 +182,6 @@ impl Render for Shell {
             .children(self.bar(window, cx)).child(div().flex_1().min_h_0().child(body))
             .child(self.over.clone())
             .when_some(toast, |this, words| this.child(div().absolute().bottom(px(84.)).left_0().w_full().flex().justify_center()
-                .child(div().max_w(px(520.)).px(px(16.)).py(px(10.)).rounded(px(10.)).bg(colors.ink).text_color(colors.panel).shadow_lg().child(words))))
+                .child(div().max_w(px(520.)).px(px(16.)).py(px(10.)).rounded(px(10.)).bg(colors.ink).text_color(colors.panel).shadow_lg().child(words).comes("toast", CALM, 0., 12.))))
     }
 }

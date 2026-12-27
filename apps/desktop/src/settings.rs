@@ -110,6 +110,11 @@ impl Render for Settings {
             .child(div().py(px(8.)).flex().items_center().gap(px(14.)).child(mine).child(heading(me.clone(), px(18.))))
             .child(part("Appearance"))
             .child(row("Dark mode", "").child(shades))
+            .child(row("Reduce motion", "Pages, menus and messages come up without moving").child(switch("still", saved.still, cx).on_click(cx.listener(|this, _, _, cx| {
+                this.keep(|saved| saved.still = !saved.still, cx);
+                let still = this.core.read(cx).keep.saved.still;
+                cx.set_reduce_motion(still);
+            }))))
             .child(part("Notifications"))
             .child(row("Notifications", "While Pigeon is open").child(switch("notices", saved.notices, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.notices = !saved.notices, cx)))))
             .child(row("Message previews", "Show who wrote and what").child(switch("previews", saved.previews, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.previews = !saved.previews, cx)))))

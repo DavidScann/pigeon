@@ -28,13 +28,15 @@ pub struct Saved {
     /// The chat list is folded to its pictures.
     pub folded: bool,
     pub details: bool,
+    /// Nothing moves by itself.
+    pub still: bool,
 }
 
 impl Default for Saved {
     fn default() -> Self {
         Self {
             drafts: BTreeMap::new(), muted: BTreeMap::new(), emoji: Vec::new(), told: None, dark: None, notices: true, previews: true,
-            receipts: true, active: true, folded: false, details: false,
+            receipts: true, active: true, folded: false, details: false, still: false,
         }
     }
 }

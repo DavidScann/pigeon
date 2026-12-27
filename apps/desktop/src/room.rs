@@ -16,7 +16,7 @@ use gpui::{
     ObjectFit, Point, Pixels, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, list, prelude::*, px,
 };
 use serde_json::{Value, json};
-use std::{path::PathBuf, rc::Rc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, rc::Rc, time::{Duration, Instant}};
 
 /// A message, or photos sent together.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,7 +44,20 @@ impl Line {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry { Top, Line(Rc<Line>), Item(Rc<Item>), Typing }
 
+impl Entry {
+    fn key(&self) -> Option<String> {
+        match self {
+            Self::Top => None,
+            Self::Line(line) => Some(format!("came-{}", line.message.id)),
+            Self::Item(item) => Some(format!("came-item-{}", item.id)),
+            Self::Typing => Some("came-typing".into()),
+        }
+    }
+}
+
 const HOUR: i64 = 3_600_000;
+/// A little longer than a row takes to move in, so that it is never cut short.
+const MOVES: Duration = Duration::from_millis(300);
 
 fn tiled(message: &Message) -> bool {
     matches!(message.kind, Kind::Image | Kind::Video) && message.body.is_empty() && message.reply.is_none() && !message.unsent && !message.event && message.reactions.is_none()
@@ -83,6 +96,8 @@ pub struct Room {
     pub rows: Vec<Message>,
     pub entries: Vec<Entry>,
     pub list: ListState,
+    /// What just came at the end of the chat, by its key, and until when it moves in.
+    came: HashMap<String, Instant>,
     /// How wide the window made this chat.
     pub pane: f32,
     pub look: Look,
@@ -90,6 +105,7 @@ pub struct Room {
     pub pins: Vec<(String, String, String)>,
     pins_open: bool,
     pub loaded: bool,
+    arranged: bool,
     more: bool,
     pub complete: bool,
     pub fetching: bool,
@@ -143,8 +159,8 @@ impl Room {
             cx.observe(core, |room, _, cx| { room.arrange(cx); cx.notify(); }),
         ];
         let mut room = Self {
-            core: core.clone(), spot, info: None, rows: Vec::new(), entries: vec![Entry::Top], list, pane: 700., look: Look::plain(None, paint(cx).dark), pins: Vec::new(), pins_open: false,
-            loaded: false, more: false, complete: false, fetching: false, count: 60, asked_at: String::new(), reading: None, seek: None, marked: None, marking: None, away: false,
+            core: core.clone(), spot, info: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., look: Look::plain(None, paint(cx).dark), pins: Vec::new(), pins_open: false,
+            loaded: false, arranged: false, more: false, complete: false, fetching: false, count: 60, asked_at: String::new(), reading: None, seek: None, marked: None, marking: None, away: false,
             field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, grown: 0, growing: None, _subs: subs,
         };
         room.read(cx);
@@ -225,10 +241,26 @@ impl Room {
         // Rows put in above must not move those one looks at.
         let hold = self.list.is_scrolled_to_end() == Some(false) && top.item_ix < out.end && same <= 1 && tail > 0;
         let kept = self.entries.len() - top.item_ix.max(out.end);
+        // Own messages moved in when they were sent, and a chat that opens is there at once.
+        if self.arranged && came <= 4 && (tail == 0 || tail == 1 && next.last() == Some(&Entry::Typing)) {
+            let now = Instant::now();
+            self.came.retain(|_, until| *until > now);
+            for entry in &next[same..next.len() - tail] {
+                if matches!(entry, Entry::Line(line) if line.message.own) || self.entries[same..].iter().any(|old| old.key() == entry.key()) { continue; }
+                if let Some(key) = entry.key() { self.came.insert(key, now + MOVES); }
+            }
+        }
+        self.arranged = self.loaded;
         self.list.splice(out, came);
         self.entries = next;
         if hold { self.list.scroll_to(ListOffset { item_ix: self.entries.len() - kept, offset_in_item: px(0.) }); }
         cx.notify();
+    }
+
+    /// The key of an entry that still moves in.
+    pub fn fresh(&self, entry: &Entry) -> Option<gpui::ElementId> {
+        let key = entry.key()?;
+        self.came.get(&key).filter(|until| **until > Instant::now()).map(|_| gpui::ElementId::Name(key.into()))
     }
 
     fn measure(&self, id: &str) {

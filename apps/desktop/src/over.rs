@@ -1,15 +1,15 @@
 //! What lies over the window: menus and pickers beside what was clicked, questions before something that
 //! cannot be undone, whole pages like the settings, and one picture shown large.
 
-use crate::{icons::icon, input::TextBox, parts::{heading, paint, wide}, look::faded};
+use crate::{icons::icon, input::TextBox, motion::{CALM, Comes, QUICK, eased}, parts::{heading, paint, wide}, look::faded};
 use gpui::{
-    Anchor, AnyView, App, Context, Entity, FocusHandle, Focusable, Global, Pixels, Point, SharedString, Window, anchored, deferred, div, point, prelude::*, px,
+    Anchor, AnimationExt, AnyView, App, Context, Entity, FocusHandle, Focusable, Global, Pixels, Point, SharedString, Window, anchored, deferred, div, point, prelude::*, px,
 };
 use std::{rc::Rc, sync::atomic::{AtomicUsize, Ordering}};
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 
-pub struct Popup { at: Point<Pixels>, anchor: Anchor, view: AnyView }
+pub struct Popup { at: Point<Pixels>, anchor: Anchor, view: AnyView, turn: usize }
 
 pub struct Question {
     pub title: String,
@@ -53,7 +53,7 @@ fn front(cx: &App) -> Entity<Over> {
 
 pub fn popup(view: impl Into<AnyView>, at: Point<Pixels>, anchor: Anchor, window: &mut Window, cx: &mut App) {
     let view = view.into();
-    front(cx).update(cx, |over, cx| { over.popup = Some(Popup { at, anchor, view }); over.take_keys(window, cx); });
+    front(cx).update(cx, |over, cx| { over.popup = Some(Popup { at, anchor, view, turn: depth() }); over.take_keys(window, cx); });
 }
 
 pub fn page(view: impl Into<AnyView>, window: &mut Window, cx: &mut App) {
@@ -102,7 +102,8 @@ impl Render for Over {
         div().track_focus(&self.focus).absolute().top_0().left_0().when(self.popup.is_some() || self.question.is_some() || self.page.is_some(), |this| this.size_full())
             .when_some(self.page.clone(), |this, page| {
                 this.child(shade(0.55).flex().items_center().justify_center().id("page-shade").on_click(|_, window, cx| { close(window, cx); })
-                    .child(div().id("page").occlude().on_click(|_, _, cx| cx.stop_propagation()).max_w(size.width - px(32.)).max_h(size.height - px(32.)).flex().child(page)))
+                    .child(div().id("page").occlude().on_click(|_, _, cx| cx.stop_propagation()).max_w(size.width - px(32.)).max_h(size.height - px(32.)).flex().child(page).comes("page-in", CALM, 0., 14.))
+                    .with_animation("page-shade-in", eased(QUICK), |this, part| this.opacity(part)))
             })
             .when_some(self.question.clone(), |this, question| {
                 let ground = if question.danger { gpui::rgb(0xd0353f) } else { gpui::rgb(0x0064e0) };
@@ -113,15 +114,18 @@ impl Render for Over {
                         .when_some(question.field.clone(), |this, field| this.child(div().px(px(12.)).py(px(8.)).rounded(px(8.)).bg(colors.field).child(field)))
                         .child(div().flex().justify_end().gap(px(8.)).pt(px(4.))
                             .child(wide("cancel", "Cancel", colors.button, colors.ink).on_click(|_, window, cx| { close(window, cx); }))
-                            .child(wide("agree", question.button, ground, gpui::white()).on_click(|_, window, cx| answer(window, cx))))))
+                            .child(wide("agree", question.button, ground, gpui::white()).on_click(|_, window, cx| answer(window, cx))))
+                        .comes("question-in", CALM, 0., 14.))
+                    .with_animation("question-shade", eased(QUICK), |this, part| this.opacity(part)))
             })
-            .when_some(self.popup.as_ref().map(|popup| (popup.at, popup.anchor, popup.view.clone())), |this, (at, anchor, view)| {
+            .when_some(self.popup.as_ref().map(|popup| (popup.at, popup.anchor, popup.view.clone(), popup.turn)), |this, (at, anchor, view, turn)| {
                 this.child(div().absolute().top_0().left_0().size_full().occlude()
                     .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| { close(window, cx); })
                     .on_mouse_down(gpui::MouseButton::Right, |_, window, cx| { close(window, cx); })
                     .on_scroll(|_, window, cx| { close(window, cx); }))
                     .child(deferred(anchored().anchor(anchor).position(at).snap_to_window_with_margin(px(8.))
-                        .child(div().occlude().rounded(px(12.)).bg(colors.popup).text_color(colors.ink).border_1().border_color(colors.line).shadow_lg().child(view))).with_priority(3))
+                        .child(div().occlude().rounded(px(12.)).bg(colors.popup).text_color(colors.ink).border_1().border_color(colors.line).shadow_lg().child(view)
+                            .comes(("popup", turn), QUICK, 0., if matches!(anchor, Anchor::BottomLeft | Anchor::BottomRight) { 8. } else { -8. }))).with_priority(3))
             })
     }
 }

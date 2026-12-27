@@ -77,8 +77,11 @@ pub fn wide(id: impl Into<ElementId>, words: impl Into<SharedString>, ground: im
 
 pub fn switch(id: impl Into<ElementId>, on: bool, cx: &App) -> Stateful<Div> {
     let colors = paint(cx);
-    div().id(id).w(px(44.)).h(px(26.)).flex_none().rounded_full().p(px(3.)).cursor_pointer().flex().bg(if on { colors.accent } else { colors.button })
-        .when(on, |this| this.justify_end()).child(div().size(px(20.)).rounded_full().bg(gpui::white()))
+    let ground = |color: Rgba, shown: f32| div().absolute().top_0().left_0().size_full().rounded_full().bg(color).opacity(shown);
+    div().id(id).relative().w(px(44.)).h(px(26.)).flex_none().rounded_full().cursor_pointer().bg(colors.button).role(gpui::Role::Switch)
+        .child(div().absolute().top_0().left_0().size_full().with_spring("knob", crate::motion::firm(if on { 1. } else { 0. }), move |this, part| {
+            this.child(ground(colors.accent, part.clamp(0., 1.))).child(div().absolute().top(px(3.)).left(px(3. + 18. * part)).size(px(20.)).rounded_full().bg(gpui::white()))
+        }))
 }
 
 /// Three dots that breathe, while something loads or someone types.

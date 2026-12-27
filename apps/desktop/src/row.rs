@@ -1,6 +1,7 @@
 //! One row of an open chat, drawn.
 
 use crate::{
+    motion::{CALM, Comes},
     core::{Item, Way, What},
     data::{Kind, Message, Poll, links, reaction_line},
     engine::Read, files::{Still, size_words}, icons::icon, look::{Fill, along, faded, solid}, over,
@@ -21,12 +22,14 @@ const SHARP: f32 = 4.;
 pub fn draw(room: &mut Room, at: usize, window: &mut Window, cx: &mut Context<Room>) -> AnyElement {
     let Some(entry) = room.entries.get(at).cloned() else { return div().into_any_element() };
     let last = at + 1 == room.entries.len();
-    div().w_full().when(last, |this| this.pb(px(12.))).child(match entry {
+    let fresh = room.fresh(&entry);
+    let drawn = div().w_full().when(last, |this| this.pb(px(12.))).child(match entry {
         Entry::Top => room.top(cx),
         Entry::Line(line) => row(room, &line, window, cx),
         Entry::Item(item) => waiting(room, &item, cx),
         Entry::Typing => typing(room, cx),
-    }).into_any_element()
+    });
+    match fresh { Some(id) => drawn.comes(id, CALM, 0., 18.).into_any_element(), None => drawn.into_any_element() }
 }
 
 fn corners(own: bool, first: bool, last: bool) -> Corners<Pixels> {
