@@ -157,9 +157,10 @@ const INK: u32 = 0x111111;
 
 /// Everything a theme colors in a chat, with text that stays readable.
 ///
-/// Every text on a bubble reaches 4.5:1 at every color its fill passes through. A gradient that no text color reads
-/// on all along is darkened or lightened, as a whole and as little as that needs. Where the theme names the text
-/// color of its bubbles itself, that one is used on the fill as it is, unless it could hardly be seen.
+/// Text on a bubble has the color that the theme names, and our own is white where it names none, on the fill as it
+/// is. Only where that could hardly be seen, and for received ones without a named color, the text is one that
+/// reaches 4.5:1 at every color the fill passes through; a gradient that none reads on all along is darkened or
+/// lightened, as a whole and as little as that needs.
 ///
 /// The background is shown as the theme has it, with nothing laid over it. The words straight on it are black or
 /// white, after the theme's own title, which is made for that background; without one, whichever reads better.
@@ -208,14 +209,15 @@ impl Worn {
         let part = |at: usize, under: u32, usual: u32| match colors.parts[at] { 0 => usual, color => over(color, under, color >> 24) };
         let named = |at: usize, under: u32, usual: u32, enough: f64| if colors.parts[at] == 0 { legible(usual, under, enough) } else { legible(part(at, under, usual), under, NAMED) };
         let side = |stops: &[u32], text: usize| {
-            let wanted = colors.parts[text];
+            // Where a theme does not say, Messenger writes our own messages in white, on bright cyan too.
+            let wanted = if colors.parts[text] == 0 && text == OWN_TEXT { 0xff << 24 | WHITE } else { colors.parts[text] };
             if wanted >> 24 >= 0x80 && lowest(wanted & WHITE, stops) >= NAMED { Fill { stops: stops.to_vec(), ink: wanted & WHITE } } else { fill(stops) }
         };
         let own = side(if colors.own.is_empty() { std::slice::from_ref(&colors.plain) } else { &colors.own }, OWN_TEXT);
         let other = (!colors.other.is_empty()).then(|| side(&colors.other, OTHER_TEXT));
         // The plain color of a theme can be another one than its bubbles are.
         let accent = if colors.own.is_empty() { colors.plain } else { own.stops[0] };
-        let accent_ink = if contrast(own.ink, accent) >= if colors.parts[OWN_TEXT] == 0 { VISIBLE } else { NAMED } { own.ink } else { fill(&[accent]).ink };
+        let accent_ink = if contrast(own.ink, accent) >= NAMED { own.ink } else { fill(&[accent]).ink };
         let behind = colors.back.first().copied().unwrap_or(usual.ground);
         let bar = part(BAR, behind, behind);
         let bar_ink = named(BAR_TEXT, bar, better(&[bar]), READABLE);
@@ -397,6 +399,10 @@ mod tests {
             assert_eq!((worn.bar, worn.bar_ink, worn.bar_keys, worn.foot, worn.foot_keys), (0x627b8c, WHITE, 0x80ccff, 0x626d8c, 0x80ccff));
             assert_eq!((worn.ground_ink, worn.back), (WHITE, vec![0x627b8c]));
         }
+        // Our own messages are white where no color is named, here on the dark side of "Love"; on white they cannot be.
+        let own = |fill: &str| { let side = format!("-57745\t{fill}\t-10213531\t\t\t"); Theme::read(&format!("42\tLove\t{side}\t{side}")).unwrap().worn(Usual { dark: true, ground: 0, incoming: 0x333334 }).own };
+        assert_eq!(own("-55383,-57745"), Fill { stops: vec![0xff27a9, 0xff1e6f], ink: WHITE });
+        assert_eq!(own("-1"), Fill { stops: vec![WHITE], ink: INK });
         // One that cannot be seen is still moved.
         let lost = Theme::read(&format!("42\tLost\t{0}\t{0}", side.replace("-10323060,-1,", "-10323060,-10323061,"))).unwrap();
         let worn = lost.worn(Usual { dark: true, ground: 0, incoming: 0x333334 });

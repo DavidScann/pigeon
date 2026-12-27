@@ -76,18 +76,12 @@ public final class ThemeViewTest {
         check(ThemeLook.of(long_, false).own.colors.length == 16, "a gradient is bounded");
     }
 
-    private static void aGradientNothingReadsOnIsMovedAsLittleAsItNeeds() {
+    private static void ourMessagesAreWhiteWhereAThemeDoesNotSay() {
         ThemeLook look = ThemeLook.of(theme(
                 colors(RED, list(0xff7b2ff7, 0xfff107a3), list(0xff222222, 0xffffffff, 0xfff4f4f4, 0xffffffff), "", ""),
                 colors(PALE, "", "", "", "")), false);
         check(look.own.colors.length == 2 && look.own.ink == 0xffffffff, "our gradient stays, under white text");
-        for (int i = 0; i < 2; i++) {
-            int was = i == 0 ? 0xff7b2ff7 : 0xfff107a3;
-            for (int shift = 0; shift <= 16; shift += 8) {
-                int gone = (was >> shift & 0xff) - (look.own.colors[i] >> shift & 0xff);
-                check(gone >= 0 && gone <= 24, "a little darker, by " + gone);
-            }
-        }
+        check(look.own.colors[0] == 0xff7b2ff7 && look.own.colors[1] == 0xfff107a3, "as the theme has it");
         check(look.other.colors.length == 4 && NativeLook.readsNative(look.other.ink, look.other.colors),
                 "their gradient stays too");
         ThemeLook dark = ThemeLook.of(theme(colors(RED, "", "", "", ""), colors(PALE, "", "", "", "")), true);
@@ -124,7 +118,7 @@ public final class ThemeViewTest {
                     && Palette.contrast(any.fieldHint, any.field) >= 4.5, "every word reads, trial " + trial);
             check(Palette.contrast(any.barKeys, any.bar) >= (parts[3] == 0 ? 3 : 1.5) && Palette.contrast(any.boxKeys, any.box) >= (parts[5] == 0 ? 3 : 1.5),
                     "every button is seen, trial " + trial);
-            check(Palette.contrast(any.own.ink, any.own.colors[0]) >= (parts[7] == 0 ? 3 : 1.5), "and so is a message, trial " + trial);
+            check(Palette.contrast(any.own.ink, any.own.colors[0]) >= 1.5, "and so is a message, trial " + trial);
         }
     }
 
@@ -409,7 +403,7 @@ public final class ThemeViewTest {
 
     public static void main(String[] args) {
         linesThatDoNotReadAreLeftOut();
-        aGradientNothingReadsOnIsMovedAsLittleAsItNeeds();
+        ourMessagesAreWhiteWhereAThemeDoesNotSay();
         theHeaderAndTheMessageBoxWearTheThemesOwnColors();
         wordsOnABackdropTakeItsInk();
         theListIsKeptAndAFailedAnswerChangesNothing();
