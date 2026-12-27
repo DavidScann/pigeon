@@ -45,9 +45,9 @@ pub fn together(messages: &[Photo]) -> Vec<(usize, Vec<usize>)> {
 }
 
 /// Makes the photos and videos among these files, as they are handed to the core, one set of this name. Where that
-/// is `alone`, the first stays out: in an encrypted chat it carries the answer.
+/// is `alone`, the first stays out: in an encrypted chat it carries the answer. So does a GIF, also one that is a film.
 pub fn join(files: &mut [Value], id: &str, alone: bool) {
-    let seen: Vec<usize> = (usize::from(alone)..files.len()).filter(|at| { let mime = files[*at].text("mime"); mime == "video/mp4" || matches!(mime, "image/jpeg" | "image/png" | "image/webp") }).collect();
+    let seen: Vec<usize> = (usize::from(alone)..files.len()).filter(|at| { let mime = files[*at].text("mime"); mime == "video/mp4" && !files[*at].flag("gif") || matches!(mime, "image/jpeg" | "image/png" | "image/webp") }).collect();
     if seen.len() < 2 { return; }
     for (index, at) in seen.iter().enumerate() { files[*at]["set"] = json!({ "id": id, "size": seen.len(), "index": index }); }
 }
@@ -93,6 +93,9 @@ mod tests {
         assert_eq!(sets(true, &["image/jpeg", "image/png"]), [None, None]);
         assert_eq!(sets(true, &["image/jpeg", "image/png", "image/webp"]), [None, Some(0), Some(1)]);
         assert_eq!(sets(false, &["image/png"]), [None]);
+        let mut files = [file("image/png"), json!({ "mime": "video/mp4", "gif": true }), file("image/png")];
+        join(&mut files, "S", false);
+        assert_eq!(files.map(|file| file["set"]["index"].as_i64()), [Some(0), None, Some(1)]);
     }
 
     #[test]
