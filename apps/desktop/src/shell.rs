@@ -55,7 +55,11 @@ impl Shell {
             }),
             cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
             // Keys always go somewhere, or the shortcuts would be dead after a search was left.
-            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
+            cx.on_focus_lost(window, |this, window, cx| {
+                // A chat that was just opened has them already, though it is not drawn yet.
+                let coming = !this.core.read(cx).covered && this.room.as_ref().is_some_and(|room| window.focused(cx) == Some(room.focus_handle(cx)));
+                if !coming { window.focus(&this.focus, cx); }
+            }),
             cx.observe_window_bounds(window, |this, window, cx| {
                 if this.core.read(cx).demo { return; }
                 let frame = Frame::of(window);
