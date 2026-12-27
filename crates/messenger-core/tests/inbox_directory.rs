@@ -426,6 +426,18 @@ fn orphan_messages_move_into_the_one_encrypted_private_thread() {
 }
 
 #[test]
+fn a_chat_opened_before_it_has_a_row_is_named() {
+    let db = Database::new();
+    let mut store = db.open();
+    let mut reader = InboxReader::default();
+    let peer = "100000000000001";
+    say(&db, "m1", peer, 10);
+    assert_eq!(reader.chat_heading(&db.path(), ME, peer).unwrap(), None);
+    store.upsert_contacts(ME, &[ContactName { contact_id: peer.into(), name: Some("Ada".into()) }]).unwrap();
+    assert_eq!(reader.chat_heading(&db.path(), ME, peer).unwrap().as_deref(), Some("Ada"));
+}
+
+#[test]
 fn messages_filed_under_our_own_id_move_into_the_one_chat_with_ourselves() {
     let db = Database::new();
     let mut store = db.open();

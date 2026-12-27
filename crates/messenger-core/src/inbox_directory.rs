@@ -566,8 +566,11 @@ impl InboxReader {
             read_progress(tx,account)?;
             if super::threads_schema(tx)?.is_none() {return Ok(None);}
             let Some(meta)=super::read_thread(tx,thread)? else {
-                // Messages of the chat with yourself can arrive before any row for it.
-                return if thread==account {InboxStore::thread_title(tx,account,thread,0,None)} else {Ok(None)};
+                // The first messages of an encrypted chat can arrive before any row for it, under the other
+                // person's ID, or our own for the chat with yourself.
+                return if thread==account {InboxStore::thread_title(tx,account,thread,0,None)}
+                    else if available(tx)? && tx.query_row("SELECT EXISTS(SELECT 1 FROM inbox_messages WHERE thread_id=?1)",[thread],|r|r.get(0))? {name_of(tx,thread)}
+                    else {Ok(None)};
             };
             InboxStore::thread_title(tx,account,thread,meta.kind,meta.name)
         })
