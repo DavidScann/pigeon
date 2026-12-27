@@ -114,6 +114,8 @@ pub struct Room {
     pub fetching: bool,
     count: usize,
     asked_at: String,
+    /// When older messages could not be had last.
+    refused: i64,
     reading: Option<bool>,
     seek: Option<String>,
     pub marked: Option<String>,
@@ -136,6 +138,9 @@ pub struct Room {
 impl Focusable for Room {
     fn focus_handle(&self, cx: &App) -> FocusHandle { self.field.focus_handle(cx) }
 }
+
+/// How long older messages are left alone after they could not be had.
+const REST_MS: i64 = 15_000;
 
 impl Room {
     pub fn new(core: &Entity<Core>, spot: Spot, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -163,7 +168,7 @@ impl Room {
         ];
         let mut room = Self {
             core: core.clone(), spot, info: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), pins: Vec::new(), pins_open: false,
-            loaded: false, arranged: false, more: false, complete: false, fetching: false, count: 60, asked_at: String::new(), reading: None, seek: None, marked: None, marking: None, away: false,
+            loaded: false, arranged: false, more: false, complete: false, fetching: false, count: 60, asked_at: String::new(), refused: 0, reading: None, seek: None, marked: None, marking: None, away: false,
             field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, grown: 0, growing: None, _subs: subs,
         };
         room.read(cx);
@@ -281,7 +286,7 @@ impl Room {
         if !self.loaded || self.reading.is_some() || self.fetching { return; }
         if self.more { self.count += 80; return self.read(cx); }
         let Some((id, at)) = self.rows.last().map(|oldest| (oldest.id.clone(), oldest.at)) else { return };
-        if self.complete || self.asked_at == id || !self.core.read(cx).online() { return; }
+        if self.complete || self.asked_at == id || when::now_ms() - self.refused < REST_MS || !self.core.read(cx).online() { return; }
         self.asked_at = id;
         self.fetching = true;
         cx.notify();
@@ -296,7 +301,7 @@ impl Room {
             }
             let _ = this.update(cx, |room, cx| {
                 (room.fetching, room.complete) = (false, state == 3);
-                if state == 4 { room.asked_at.clear(); }
+                if state == 4 { room.asked_at.clear(); room.refused = when::now_ms(); }
                 if matches!(state, 2 | 5) { room.count += 60; }
                 room.read(cx);
                 cx.notify();
