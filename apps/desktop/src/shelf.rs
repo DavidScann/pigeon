@@ -187,7 +187,10 @@ impl Core {
             let _ = this.update(cx, |core, cx| {
                 core.faces.loading.remove(&key);
                 if !fetched { core.faces.failed.insert(tried, now_ms()); return; }
-                if let Some((_, old)) = core.faces.held.insert(key, (version, to.clone())) && old != to { let _ = std::fs::remove_file(old); }
+                if let Some((_, old)) = core.faces.held.insert(key, (version, to.clone())) && old != to {
+                    crate::sharp::replaced(&old, &to, cx);
+                    let _ = std::fs::remove_file(old);
+                }
                 cx.notify();
             });
         }).detach();

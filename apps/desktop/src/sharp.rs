@@ -3,7 +3,7 @@
 
 use crate::files;
 use gpui::{App, Asset, Global, ImageCacheError, ImageSource, Img, ImgResourceLoader, Pixels, RenderImage, Resource, Window, img};
-use std::{collections::HashMap, future::Future, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, future::Future, path::{Path, PathBuf}, sync::Arc};
 
 /// From this many pixels on, pictures come in steps, so that not every size of the window makes a new one.
 const LARGE: u32 = 128;
@@ -48,6 +48,14 @@ impl Asset for Shrunk {
             for pixel in picture.pixels_mut() { pixel.0.swap(0, 2); }
             Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
         }
+    }
+}
+
+/// `new` takes the place of `old`, which stays on show until the new one is ready.
+pub fn replaced(old: &Path, new: &Path, cx: &mut App) {
+    let last = &mut cx.default_global::<Last>().0;
+    for fills in [true, false] {
+        if let Some(shown) = last.remove(&(old.to_owned(), fills)) { last.entry((new.to_owned(), fills)).or_insert(shown); }
     }
 }
 
