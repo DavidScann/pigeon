@@ -33,6 +33,9 @@ final class NativeRows {
     static native int[] storiesNative(String[] ids, String[] threads, int[] flags, int[] minutes, long[] notes,
             String[] chats, int[] since, long now);
 
+    /** The places of the people meant by the start of a name, each by two names; no more than are offered at once. */
+    static native int[] meantNative(String[] shown, String[] others, String typed);
+
     /** Flags of {@link #offersNative}. */
     static final int ENCRYPTED = 1, MEMBER = 2, LISTED = 4, ADMIN = 8, PEER = 16, BLOCKED = 32, RESTRICTED = 64, APPROVAL = 128, INVITE = 256;
 

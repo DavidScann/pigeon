@@ -6,7 +6,7 @@ use jni::{
     objects::{JClass, JIntArray, JLongArray, JObject, JObjectArray, JString, JValue},
     sys::{jboolean, jint, jintArray, jlong, jobject, jstring},
 };
-use messenger_app::{data::Kind, emoji, look::{self, Theme, Usual, WHITE}, photos::{Photo, together}, rights::{Folder, Standing}, stories::{self, Place, Spot}, words::{self, Newest}};
+use messenger_app::{data::Kind, emoji, look::{self, Theme, Usual, WHITE}, names, photos::{Photo, together}, rights::{Folder, Standing}, stories::{self, Place, Spot}, words::{self, Newest}};
 use std::{panic::{AssertUnwindSafe, catch_unwind}, ptr};
 
 /// Colors are opaque in Java, and have no such part here.
@@ -155,6 +155,17 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeRows_storiesNative(
         let chats: Vec<_> = chats.iter().zip(since).map(|(chat, since)| (chat.as_deref().unwrap_or_default(), known(since))).collect();
         let row: Vec<jint> = stories::order(&people, &chats, now).into_iter().map(|spot| match spot { Spot::Person(at) => at as jint, Spot::Chat(at) => -1 - at as jint }).collect();
         Some(ints(&env, &row)?.into_raw())
+    }).unwrap_or(ptr::null_mut())
+}
+
+/// The places of the people meant by the start of a name, each of whom has two.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeRows_meantNative(mut env: JNIEnv<'_>, _: JClass<'_>, shown: JObjectArray<'_>, others: JObjectArray<'_>, typed: JString<'_>) -> jintArray {
+    made(|| {
+        let (shown, others, typed) = (strings(&mut env, &shown)?, strings(&mut env, &others)?, text(&mut env, &typed)?);
+        let people = shown.iter().zip(&others).map(|(shown, other)| [shown, other].map(|name| name.as_deref().unwrap_or_default()));
+        let meant: Vec<jint> = names::meant(people, &typed).into_iter().map(|at| at as jint).collect();
+        Some(ints(&env, &meant)?.into_raw())
     }).unwrap_or(ptr::null_mut())
 }
 

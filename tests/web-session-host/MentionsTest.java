@@ -20,6 +20,11 @@ public final class MentionsTest {
         if (!result) throw new AssertionError(name);
     }
 
+    /** Whether someone of this name is meant, which the core says. */
+    private static boolean matches(String name, String typed) {
+        return !Mentions.matching(java.util.Collections.singletonList(new Mentions.Member("1", name, "")), typed).isEmpty();
+    }
+
     public static void main(String[] args) {
         matching();
         queries();
@@ -31,16 +36,16 @@ public final class MentionsTest {
     }
 
     private static void matching() {
-        check(Mentions.matches("Ana Maria Lopez", "ma"), "a later word");
-        check(Mentions.matches("Ana Maria Lopez", "maria lo"), "across words");
-        check(Mentions.matches("\u00C9lodie \u0110\u1ED7", "elo") && Mentions.matches("\u00C9lodie \u0110\u1ED7", "DO"), "accents and case");
-        check(Mentions.matches("Jos\u00E9", "jos\u00E9") && Mentions.matches("Jose\u0301", "jos\u00E9"), "either normal form");
-        check(!Mentions.matches("Ana Maria", "ria") && !Mentions.matches("Ana", "anaa"), "only from a word start");
-        check(Mentions.matches("Anne-Marie", "mar"), "after a hyphen");
-        check(Mentions.matches("\u0633\u0627\u0631\u0629 \u0639\u0644\u064A", "\u0639\u0644"), "right to left");
+        check(matches("Ana Maria Lopez", "ma"), "a later word");
+        check(matches("Ana Maria Lopez", "maria lo"), "across words");
+        check(matches("\u00C9lodie \u0110\u1ED7", "elo") && matches("\u00C9lodie \u0110\u1ED7", "DO"), "accents and case");
+        check(matches("Jos\u00E9", "jos\u00E9") && matches("Jose\u0301", "jos\u00E9"), "either normal form");
+        check(!matches("Ana Maria", "ria") && !matches("Ana", "anaa"), "only from a word start");
+        check(matches("Anne-Marie", "mar"), "after a hyphen");
+        check(matches("\u0633\u0627\u0631\u0629 \u0639\u0644\u064A", "\u0639\u0644"), "right to left");
         List<Member> many = new ArrayList<>();
         for (int i = 0; i < 9; i++) many.add(new Member("" + (i + 1), "Sam " + i, ""));
-        check(Mentions.matching(many, "").size() == Mentions.MAX_SHOWN, "a short list");
+        check(Mentions.matching(many, "").size() == 5, "a short list");
         many.add(new Member("20", "Robin", "Alexandra"));
         check(Mentions.matching(many, "alex").get(0).id.equals("20"), "the other name matches too");
     }

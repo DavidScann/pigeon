@@ -1,10 +1,8 @@
 package org.messengpui.nativeapp;
 
-import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * Matching names for "@" and keeping mention spans in step with the text, with no Android types so
@@ -12,7 +10,7 @@ import java.util.Locale;
  * strings and the wire do. Nothing here changes what text is sent.
  */
 final class Mentions {
-    static final int MAX = 50, MAX_QUERY = 40, MAX_SHOWN = 5;
+    static final int MAX = 50, MAX_QUERY = 40;
     /** The ID and name that stand for everyone in the chat. */
     static final String EVERYONE_ID = "", EVERYONE = "everyone";
 
@@ -81,36 +79,15 @@ final class Mentions {
         return Character.isWhitespace(before) || "([{\"'\u201C\u2018".indexOf(before) >= 0;
     }
 
-    /** Lower case with accents removed. */
-    static String fold(String value) {
-        String split = Normalizer.normalize(value, Normalizer.Form.NFD).toLowerCase(Locale.ROOT);
-        StringBuilder plain = new StringBuilder(split.length());
-        for (int i = 0; i < split.length(); i++) {
-            char c = split.charAt(i);
-            int type = Character.getType(c);
-            if (type == Character.NON_SPACING_MARK || type == Character.ENCLOSING_MARK) continue;
-            plain.append(c == '\u0111' ? 'd' : c);
-        }
-        return plain.toString();
-    }
-
-    /** Whether any word of the name starts with what was typed. */
-    static boolean matches(String name, String typed) {
-        String all = fold(name), wanted = fold(typed);
-        if (wanted.isEmpty()) return true;
-        for (int i = 0; i < all.length(); i++) {
-            boolean wordStart = i == 0 || !Character.isLetterOrDigit(all.charAt(i - 1));
-            if (wordStart && all.startsWith(wanted, i)) return true;
-        }
-        return false;
-    }
-
+    /** Those who may be meant, which is Rust's to know ({@link NativeRows}). */
     static List<Member> matching(List<Member> members, String typed) {
-        List<Member> found = new ArrayList<>();
-        for (Member member : members) {
-            if (found.size() == MAX_SHOWN) break;
-            if (matches(member.name, typed) || matches(member.alias, typed)) found.add(member);
+        String[] names = new String[members.size()], aliases = new String[names.length];
+        for (int i = 0; i < names.length; i++) {
+            names[i] = members.get(i).name;
+            aliases[i] = members.get(i).alias;
         }
+        List<Member> found = new ArrayList<>();
+        for (int at : NativeRows.meantNative(names, aliases, typed)) found.add(members.get(at));
         return found;
     }
 
