@@ -43,6 +43,8 @@ final class WebChatTools implements NativeInboxView.Features {
     private final ThemeScreen looks;
     /** What the system bars wear while nothing is held, and whether something is. */
     private int statusColor, footColor;
+    /** The icons over the header are white or dark as its title is. */
+    private boolean statusWhite;
     private boolean dimmed;
     private android.animation.ValueAnimator statusFade;
     /** Draws the open chat's look again. */
@@ -267,6 +269,7 @@ final class WebChatTools implements NativeInboxView.Features {
         media.strangers(stories::face);
         location = new LocationPrompt(activity, this::chatHeading, this::note);
         statusColor = footColor = palette.background;
+        statusWhite = palette.dark;
         looks = new ThemeScreen(activity, account, palette, themes, this::handle);
         looks.changed = () -> { if (!disposed && appearance != null) appearance.run(); };
         sounds.allowCoreThreadTimeOut(true);
@@ -1889,7 +1892,9 @@ final class WebChatTools implements NativeInboxView.Features {
         int top = look == null ? palette.background : look.bar;
         int foot = look == null ? palette.background : box || look.background.length == 0 ? look.box
                 : look.background[look.background.length - 1];
-        if (top == statusColor && foot == footColor) return;
+        boolean white = look == null ? palette.dark : NativeLook.inkNative(look.barInk) != Color.WHITE;
+        if (top == statusColor && foot == footColor && white == statusWhite) return;
+        statusWhite = white;
         statusColor = top;
         footColor = foot;
         if (!dimmed) colorBars();
@@ -1915,7 +1920,7 @@ final class WebChatTools implements NativeInboxView.Features {
         android.view.Window window = activity.getWindow();
         fadeStatus(statusColor);
         window.setNavigationBarColor(footColor);
-        FullScreen.statusIcons(window, NativeLook.inkNative(statusColor) == Color.WHITE);
+        FullScreen.statusIcons(window, statusWhite);
         FullScreen.footIcons(window, NativeLook.inkNative(footColor) == Color.WHITE);
     }
 
