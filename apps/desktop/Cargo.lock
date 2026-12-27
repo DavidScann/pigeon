@@ -5244,6 +5244,7 @@ name = "pigeon-desktop"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "ashpd 0.14.3",
  "chrono",
  "futures",
  "gpui",

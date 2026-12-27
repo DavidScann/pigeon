@@ -39,7 +39,7 @@ impl Render for Settings {
             .child(row("Reduce motion", "Turn off most animations").child(switch("still", saved.still, cx).on_click(cx.listener(|this, _, _, cx| {
                 this.keep(|saved| saved.still = !saved.still, cx);
                 let still = this.core.read(cx).keep.saved.still;
-                cx.set_reduce_motion(still);
+                crate::motion::person_asks(still, cx);
             }))))
             .child(row("Notes and stories", "Show above your chats").child(switch("stories", saved.stories, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.stories = !saved.stories, cx)))))
             .child(part("Notifications"))

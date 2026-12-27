@@ -354,7 +354,7 @@ impl Core {
     fn move_in(&mut self, folder: PathBuf, account: String, cx: &mut Context<Self>) {
         self.place = Place { session: 0, inbox: Arc::new(folder.join("inbox.sqlite")), account: account.into() };
         self.keep = Keep::open(&folder);
-        cx.set_reduce_motion(self.keep.saved.still);
+        crate::motion::person_asks(self.keep.saved.still, cx);
         self.faces.open(&folder);
         self.media.open(&folder);
         let old = folder.clone();

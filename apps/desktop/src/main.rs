@@ -62,6 +62,8 @@ fn open(demo: bool, cx: &mut App) {
     cx.set_app_identity(ID, "Pigeon");
     letters::load(cx);
     input::bind_keys(cx);
+    #[cfg(target_os = "linux")]
+    motion::follow_system(cx);
     cx.bind_keys([
         KeyBinding::new(main_key!("k"), Find, None), KeyBinding::new(main_key!("f"), Find, None), KeyBinding::new(main_key!("n"), Write, None), KeyBinding::new(main_key!(","), Preferences, None),
         KeyBinding::new(main_key!("q"), Quit, None), KeyBinding::new("escape", shell::Close, Some("Pigeon")),
