@@ -2,11 +2,12 @@
 //! picture, so that hair and letters fray. Here every pixel counts, once for each size that is shown.
 
 use crate::files;
-use gpui::{App, Asset, ImageCacheError, ImageSource, Img, ImgResourceLoader, Pixels, RenderImage, Resource, Window, img};
-use std::{future::Future, path::PathBuf, sync::Arc};
+use gpui::{App, Asset, Global, ImageCacheError, ImageSource, Img, ImgResourceLoader, Pixels, RenderImage, Resource, Window, img};
+use std::{collections::HashMap, future::Future, path::PathBuf, sync::Arc};
 
-/// Large pictures come in steps of this many pixels, so that not every size of the window makes a new one.
-const STEP: u32 = 128;
+/// From this many pixels on, pictures come in steps, so that not every size of the window makes a new one.
+const LARGE: u32 = 128;
+const STEP: u32 = 32;
 
 /// A file, and the room for it on the screen in real pixels. It fills that room, or fits into it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -15,15 +16,23 @@ pub struct Shrunk { file: PathBuf, width: u32, height: u32, fills: bool }
 /// The picture, or nothing for one that moves: GPUI shows that by itself.
 type Made = Option<Arc<RenderImage>>;
 
+/// The copy of each file that was shown last, by whether it fills its room. It stays until one of the next size is made.
+#[derive(Default)]
+struct Last(HashMap<(PathBuf, bool), Arc<RenderImage>>);
+impl Global for Last {}
+
 impl Shrunk {
     fn new(file: PathBuf, (width, height): (Pixels, Pixels), fills: bool, window: &Window) -> Self {
-        let real = |side: Pixels| { let side = (f32::from(side) * window.scale_factor()).round().max(1.) as u32; if fills || side < STEP * 3 { side } else { side.next_multiple_of(STEP) } };
+        let real = |side: Pixels| { let side = (f32::from(side) * window.scale_factor()).round().max(1.) as u32; if side < LARGE { side } else { side.next_multiple_of(STEP) } };
         Self { file, width: real(width), height: real(height), fills }
     }
 
     /// Lets go of it, for one that was shown large.
     pub fn forget(&self, cx: &mut App) {
-        if let Some(Some(made)) = cx.fetch_asset::<Self>(self) { cx.drop_image(made, None); }
+        if let Some(Some(made)) = cx.fetch_asset::<Self>(self) {
+            cx.default_global::<Last>().0.retain(|_, last| !Arc::ptr_eq(last, &made));
+            cx.drop_image(made, None);
+        }
         cx.remove_asset::<Self>(self);
     }
 }
@@ -47,8 +56,10 @@ fn made(file: PathBuf, size: (Pixels, Pixels), fills: bool, kept: impl Fn(Shrunk
     let load = move |window: &mut Window, cx: &mut App| -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         let shrunk = Shrunk::new(file.clone(), size, fills, window);
         kept(shrunk.clone());
-        match window.use_asset::<Shrunk>(&shrunk, cx)? {
-            Some(made) => Some(Ok(made)),
+        let key = (file.clone(), fills);
+        let Some(made) = window.use_asset::<Shrunk>(&shrunk, cx) else { return cx.default_global::<Last>().0.get(&key).cloned().map(Ok) };
+        match made {
+            Some(made) => { cx.default_global::<Last>().0.insert(key, made.clone()); Some(Ok(made)) }
             None => window.use_asset::<ImgResourceLoader>(&Resource::Path(file.clone().into()), cx),
         }
     };
