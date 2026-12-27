@@ -466,6 +466,7 @@ public final class WebSessionStatusActivity extends Activity {
                 // under them stays only for someone who came to it from Settings.
                 if (pendingThread == null && (!backToSettings || openChatsWhenReady || reopenInbox)) showInbox();
                 openPendingPlace();
+                offerRestore(snapshot);
                 break;
         }
         if (snapshot.phase != MessengerSyncState.Phase.RUNNING) dropRetainedViewer();
@@ -722,10 +723,32 @@ public final class WebSessionStatusActivity extends Activity {
         @Override public void dark(DarkMode.Choice choice) { DarkMode.apply(WebSessionStatusActivity.this, choice); }
     }
 
-    private void openRestore() {
+    private void openRestore() { openRestore(null); }
+
+    private void openRestore(Runnable chose) {
         if (restoring != null || signedOut || accountId == null || MessengerSyncState.signingOut) return;
-        restoring = new RestoreScreen(this, palette, () -> restoring = null);
+        restoring = new RestoreScreen(this, palette, chose, () -> restoring = null);
         restoring.show();
+    }
+
+    /** The session whose secure storage was looked up for {@link #offerRestore}. */
+    private static long restoreLookedUp;
+
+    /**
+     * Once after logging in, over the chat list: older encrypted messages come only with the account's PIN, and
+     * few would look for that in Settings.
+     */
+    private void offerRestore(MessengerSyncState.Snapshot snapshot) {
+        if (!snapshot.sealedOnline() || !snapshot.live() || inboxView == null) return;
+        RestoreHistory now = RestoreHistory.read(NativeRestore.stateNative(snapshot.handle));
+        if (now != null && now.stage == RestoreHistory.UNKNOWN && restoreLookedUp != snapshot.handle
+                && NativeRestore.startNative(snapshot.handle, RestoreHistory.LOOK, new byte[0]))
+            restoreLookedUp = snapshot.handle;
+        if (!RestoreHistory.offers(now) || !hasWindowFocus() || gate.locked() || settings != null || restoring != null
+                || pendingThread != null || !inboxView.onChatList()) return;
+        SharedPreferences kept = getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE);
+        String asked = RestoreHistory.askedKey(accountId);
+        if (!kept.getBoolean(asked, false)) openRestore(() -> kept.edit().putBoolean(asked, true).apply());
     }
 
     /** Settings can be over the connection page, where no chat list is up: these rows need its tools. */
@@ -941,7 +964,7 @@ public final class WebSessionStatusActivity extends Activity {
                     // The choice to send belongs to the account that is leaving; the next one starts afresh.
                     String sendKey = NativeSendSetting.key(owner);
                     if (sendKey != null) forget.remove(sendKey).remove(NativeSendSetting.activityKey(owner))
-                            .remove(NativeE2eeText.triesKey(owner));
+                            .remove(NativeE2eeText.triesKey(owner)).remove(RestoreHistory.askedKey(owner));
                     forget.apply();
                     if (!NativeChatDrafts.eraseStateFiles(dir, owner)) removal |= 16;
                     if (!NativeInbox.forgetEarlier(dir, owner)) removal |= 16;

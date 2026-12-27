@@ -294,6 +294,7 @@ public final class SettingsViewTest {
             boolean asks = stage[0].equals("2") || stage[0].equals("7");
             check((view.pin.getVisibility() == View.VISIBLE) == asks && (view.cost.getVisibility() == View.VISIBLE) == asks,
                     "the PIN, with what it does");
+            check(RestoreHistory.offers(RestoreHistory.read(storage.state)) == asks, "brought up only when a PIN can be entered");
         }
         storage.is(8, "", "no answer");
         view.refresh();

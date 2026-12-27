@@ -93,6 +93,9 @@ final class MessengerSyncState {
             return "Connecting…";
         }
 
+        /** This phone is a device for encrypted chats, and connected. */
+        boolean sealedOnline() { return phase == Phase.RUNNING && handle != 0 && !permanent && encryptedOnline && !e2eeKeyUnavailable; }
+
         boolean canSend(NativeSendFlow.Kind kind) {
             return phase == Phase.RUNNING && handle != 0 && !permanent &&
                     (kind == NativeSendFlow.Kind.PLAIN && gatewayLive

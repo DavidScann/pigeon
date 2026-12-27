@@ -106,6 +106,8 @@ final class RestoreView {
         return now != null && now.stage == RestoreHistory.WORKING;
     }
 
+    boolean joined() { return now != null && now.stage == RestoreHistory.JOINED; }
+
     private void enable() {
         boolean ready = now != null && (!now.asksPin() || RestoreHistory.complete(pin.getText()));
         button.setEnabled(ready);

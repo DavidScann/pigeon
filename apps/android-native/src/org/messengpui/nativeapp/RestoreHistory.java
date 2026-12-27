@@ -20,6 +20,7 @@ final class RestoreHistory {
     static final String NOT_STARTED = "That could not be started. Check the connection. A PIN that was just "
             + "refused is not tried again.";
     static final String PROMPT = "Enter your PIN to restore your chat history";
+    static final String LATER = "Not now", DONE = "Done";
     /** Stands by the button, as a right PIN cannot be taken back here. */
     static final String COST = "Restoring adds this phone to the devices of your secure storage. "
             + "Pigeon can\u2019t remove it again.";
@@ -87,6 +88,15 @@ final class RestoreHistory {
     int step() {
         return asksPin() ? PIN : stage == UNSETTLED ? SETTLE : stage == UNKNOWN || stage == FAILED ? LOOK : NONE;
     }
+
+    /**
+     * Whether to bring this up by itself: the account has a PIN that can be entered here, and this phone does
+     * not read the older messages yet. An account without one is never asked.
+     */
+    static boolean offers(RestoreHistory now) { return now != null && now.asksPin(); }
+
+    /** Where it is kept that the person was asked after logging in, and chose. */
+    static String askedKey(String account) { return "restore_asked." + account; }
 
     static boolean complete(CharSequence pin) {
         if (pin.length() != DIGITS) return false;

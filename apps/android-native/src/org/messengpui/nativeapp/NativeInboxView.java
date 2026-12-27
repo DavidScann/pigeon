@@ -1827,7 +1827,7 @@ final class NativeInboxView {
         }
     }
 
-    private boolean onChatList() {
+    boolean onChatList() {
         return displayed != null && displayed.screen == Screen.THREADS && displayed.list == ThreadList.CHATS;
     }
 
