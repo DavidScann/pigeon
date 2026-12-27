@@ -21,6 +21,9 @@ final class RestoreHistory {
             + "refused is not tried again.";
     static final String PROMPT = "Enter your PIN to restore your chat history";
     static final String LATER = "Not now", DONE = "Done";
+    /** In an encrypted chat, over its first saved message. */
+    static final String MISSING = "To see missing messages, restore chat history on this device.";
+    static final String RESTORE = "Restore now";
     /** Stands by the button, as a right PIN cannot be taken back here. */
     static final String COST = "Restoring adds this phone to the devices of your secure storage. "
             + "Pigeon can\u2019t remove it again.";
@@ -78,7 +81,7 @@ final class RestoreHistory {
     String action() {
         switch (stage) {
             case UNKNOWN: return "Continue";
-            case READY: case WRONG_PIN: return "Restore now";
+            case READY: case WRONG_PIN: return RESTORE;
             case UNSETTLED: case FAILED: return "Try again";
             default: return "";
         }

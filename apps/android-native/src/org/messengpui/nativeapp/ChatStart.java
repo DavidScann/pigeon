@@ -20,7 +20,7 @@ final class ChatStart {
 
     final String thread;
     final LinearLayout view;
-    final TextView picture, name, profile, note;
+    final TextView picture, name, profile, note, missing, restore;
 
     ChatStart(Context context, float density, Palette palette, String thread) {
         this.thread = thread;
@@ -52,12 +52,27 @@ final class ChatStart {
         note.setText(ENCRYPTED);
         note.setVisibility(View.GONE);
         view.addView(note, below(12, density));
+        missing = line(context, 14, palette.ink, Typeface.NORMAL);
+        missing.setText(RestoreHistory.MISSING);
+        view.addView(missing, below(24, density));
+        restore = line(context, 14, Color.WHITE, Typeface.BOLD);
+        restore.setText(RestoreHistory.RESTORE);
+        restore.setPadding(Math.round(24 * density), 0, Math.round(24 * density), 0);
+        restore.setMinHeight(Math.round(48 * density));
+        restore.setFocusable(true);
+        GradientDrawable filled = new GradientDrawable();
+        filled.setColor(palette.outgoing);
+        filled.setCornerRadius(24 * density);
+        restore.setBackground(filled);
+        view.addView(restore, below(12, density));
+        offer(null);
     }
 
     /** Over a theme's background its words take this ink; 0 for the usual ones. */
     void ink(int color, Palette palette) {
         name.setTextColor(color == 0 ? palette.ink : color);
         note.setTextColor(color == 0 ? palette.subtle : color);
+        missing.setTextColor(color == 0 ? palette.ink : color);
     }
 
     private static TextView line(Context context, int size, int color, int style) {
@@ -82,6 +97,13 @@ final class ChatStart {
         circle.setColor(NativeInboxAdapter.avatarColor(thread));
         picture.setBackground(circle);
         picture.setText(NativeInboxAdapter.initial(title));
+    }
+
+    /** Older messages can be restored by {@code open}; null when they cannot, or are read already. */
+    void offer(Runnable open) {
+        restore.setOnClickListener(open == null ? null : tapped -> open.run());
+        missing.setVisibility(open == null ? View.GONE : View.VISIBLE);
+        restore.setVisibility(open == null ? View.GONE : View.VISIBLE);
     }
 
     /** The chat is with one person, whose page {@code open} shows. */

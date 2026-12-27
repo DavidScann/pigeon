@@ -736,7 +736,7 @@ public final class WebSessionStatusActivity extends Activity {
 
     /**
      * Once after logging in, over the chat list: older encrypted messages come only with the account's PIN, and
-     * few would look for that in Settings.
+     * few would look for that in Settings. The chats themselves offer it from then on.
      */
     private void offerRestore(MessengerSyncState.Snapshot snapshot) {
         if (!snapshot.sealedOnline() || !snapshot.live() || inboxView == null) return;
@@ -1039,6 +1039,7 @@ public final class WebSessionStatusActivity extends Activity {
                 NativeSendSetting.of(getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), owner,
                 new File(saved), worker, task -> main.post(task), new NativeSendFlow.Tracking()));
         chatTools.settings = this::openSettings;
+        chatTools.restore = this::openRestore;
         chatTools.screen = seen;
         inboxView = new NativeInboxView(this, root, controller, density, this::leaveChats, chatTools);
         chatTools.appearance = inboxView::refreshAppearance;

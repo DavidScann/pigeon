@@ -418,6 +418,15 @@ final class WebChatTools implements NativeInboxView.Features {
         if (reminders()) new ReminderPicker(activity, this::show, account, row).open();
     }
 
+    /** Set by the screen that can show "Restore chat history". */
+    Runnable restore;
+
+    @Override public Runnable restoring() {
+        long session = handle();
+        return restore != null && session != 0
+                && RestoreHistory.offers(RestoreHistory.read(NativeRestore.stateNative(session))) ? restore : null;
+    }
+
     @Override public void openSettings() {
         if (settings != null && !disposed && !MessengerSyncState.signingOut) settings.run();
     }

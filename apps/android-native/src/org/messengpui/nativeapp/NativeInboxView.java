@@ -267,6 +267,8 @@ final class NativeInboxView {
         default long[] around(String thread, long topMs, long atMs, long bottomMs) { return null; }
         /** Looks up one message that is not saved. See {@link NativeHistory#messageNative}. */
         default int findMessage(String thread, String id, boolean ask) { return NativeHistory.GONE; }
+        /** Opens "Restore chat history", or null while the account has nothing to restore with a PIN here. */
+        default Runnable restoring() { return null; }
         /** As the two above, for an encrypted chat, whose older messages are in the account's secure storage. */
         default long askSealed(String thread, long shownMs) { return NativeHistory.UNAVAILABLE; }
         default long sealedState(String thread) { return NativeHistory.UNAVAILABLE; }
@@ -1620,6 +1622,7 @@ final class NativeInboxView {
             made.ink(startInk(), palette);
             chatStart = made;
         }
+        chatStart.offer(row.encrypted ? features.restoring() : null);
         adapter.start(chatStart);
     }
 

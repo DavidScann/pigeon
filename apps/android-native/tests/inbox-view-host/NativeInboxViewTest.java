@@ -2510,7 +2510,9 @@ public final class NativeInboxViewTest {
     private static void aChatOpensWithItsHead() {
         ArrayList<String> pages = new ArrayList<>();
         ArrayList<Runnable> own = new ArrayList<>();
+        Runnable[] restoring = {null};
         featuresForNext = new NativeInboxView.Features() {
+            public Runnable restoring() { return restoring[0]; }
             public void avatar(TextView view, String thread) {}
             public void openMedia(NativeInbox.Message row) {}
             public void pick(String thread, NativeSendBar bar) {}
@@ -2542,6 +2544,17 @@ public final class NativeInboxViewTest {
                     && head.getChildAt(3).getVisibility() == View.VISIBLE && both.getChildCount() == 2, "name and encryption");
             head.getChildAt(2).performClick();
             check(pages.equals(java.util.Collections.singletonList("9")), "View profile opens the page");
+            check(head.getChildAt(4).getVisibility() == View.GONE && head.getChildAt(5).getVisibility() == View.GONE,
+                    "nothing to restore, nothing said of it");
+            restoring[0] = () -> pages.add("restore");
+            h.view.refreshOlder(false);
+            check("Restore now".contentEquals(((TextView) head.getChildAt(5)).getText())
+                    && head.getChildAt(4).getVisibility() == View.VISIBLE, "messages before the saved ones can be had");
+            head.getChildAt(5).performClick();
+            check(pages.contains("restore"), "with the PIN");
+            restoring[0] = null;
+            h.view.refreshOlder(false);
+            check(head.getChildAt(5).getVisibility() == View.GONE, "and once they are, it goes");
         } finally { senderForNext = null; featuresForNext = null; }
     }
 
