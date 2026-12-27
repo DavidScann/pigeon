@@ -102,6 +102,12 @@ fn decode(file: &Path) -> Option<(DynamicImage, bool)> {
     Some((picture, turn != Orientation::NoTransforms))
 }
 
+/// How tall a picture is for its width.
+pub fn shape(file: &Path) -> Option<f32> {
+    let (width, height) = ImageReader::open(file).ok()?.with_guessed_format().ok()?.into_dimensions().ok()?;
+    (width > 0).then(|| height as f32 / width as f32)
+}
+
 /// The picture as it is when it moves or is small enough, else a smaller copy beside it.
 pub fn still(file: &Path) -> Option<Still> {
     let (ending, _) = known(&head(file))?;

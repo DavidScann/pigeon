@@ -154,14 +154,18 @@ fn card(room: &Room, message: &Message, wide: f32, cx: &mut Context<Room>) -> Op
     let card = message.card.clone()?;
     let colors = paint(cx);
     let id = message.id.clone();
-    let file: Option<PathBuf> = card.picture.then(|| { let id = id.clone();
+    let file: Option<PathBuf> = (card.picture || room.core.read(cx).demo).then(|| { let id = id.clone();
         room.core.update(cx, |core, cx| core.side_picture(&format!("card/{id}"), &message.thread, |to| json!({ "card_picture": { "message": id, "to": to } }), cx)) }).flatten();
     let url = card.url.clone();
-    Some(div().id(gpui::ElementId::Name(format!("card-{id}").into())).w(px(wide.min(320.))).rounded(px(ROUND)).overflow_hidden().bg(colors.incoming).text_color(colors.ink).cursor_pointer()
+    let wide = wide.min(320.);
+    // One that stands upright, like a reel's, is cut less than a page's.
+    let tall = file.as_ref().map_or(0., |file| (wide * room.core.update(cx, |core, _| core.media.shape(file))).clamp(100., 400.));
+    Some(div().id(gpui::ElementId::Name(format!("card-{id}").into())).w(px(wide)).rounded(px(ROUND)).overflow_hidden().bg(colors.incoming).text_color(colors.ink).cursor_pointer()
         .when(url.starts_with("https://") || url.starts_with("http://"), |this| this.reach(gpui::Role::Link, card.title.clone(), colors.ink).on_click(move |_, _, cx| cx.open_url(&url)))
-        .when_some(file, |this, file| this.child(img(file).w_full().h(px(168.)).object_fit(ObjectFit::Cover)))
+        .when_some(file, |this, file| this.child(div().w_full().h(px(tall)).flex_none().overflow_hidden()
+            .child(img(file).size_full().rounded_t(px(ROUND)).object_fit(ObjectFit::Cover))))
         .child(div().px(px(12.)).py(px(10.)).flex().flex_col().gap(px(2.))
-            .child(div().font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(card.title))
+            .when(!card.title.is_empty(), |this| this.child(div().font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(card.title)))
             .when(!card.subtitle.is_empty(), |this| this.child(div().text_size(px(13.)).text_color(colors.quiet).line_clamp(2).child(card.subtitle)))
             .when(!card.host.is_empty(), |this| this.child(div().text_size(px(12.)).text_color(colors.quiet).child(card.host)))).into_any_element())
 }

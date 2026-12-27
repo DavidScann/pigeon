@@ -73,6 +73,7 @@ pub struct Media {
     folder: PathBuf,
     known: HashMap<String, Shown>,
     pictures: HashMap<String, Option<PathBuf>>,
+    shapes: HashMap<PathBuf, f32>,
     /// Pictures that could not be fetched: their address no longer works.
     lost: HashSet<String>,
 }
@@ -88,6 +89,12 @@ impl Media {
     }
 
     pub fn of(&self, message: &str) -> Option<&Shown> { self.known.get(message) }
+
+    /// How tall a picture is for its width. Read once.
+    pub fn shape(&mut self, file: &Path) -> f32 {
+        if let Some(found) = self.shapes.get(file) { return *found; }
+        *self.shapes.entry(file.into()).or_insert(files::shape(file).unwrap_or(0.5))
+    }
 
     pub fn is_lost(&self, key: &str) -> bool { self.lost.contains(key) }
 
@@ -280,6 +287,8 @@ impl Core {
     /// place where it is to be written.
     pub fn side_picture(&mut self, key: &str, thread: &str, ask: impl FnOnce(&Path) -> serde_json::Value, cx: &mut Context<Self>) -> Option<PathBuf> {
         if let Some(found) = self.media.pictures.get(key) { return found.clone(); }
+        #[cfg(feature = "demo")]
+        if self.media.demo && key.starts_with("card/") { return Some(crate::demo::story(&key[5..])); }
         let home = self.media.home(key);
         let file = home.join("still");
         self.media.pictures.insert(key.to_owned(), file.exists().then(|| file.clone()));
