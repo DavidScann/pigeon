@@ -1216,6 +1216,7 @@ impl Core {
 
     #[cfg(feature = "demo")]
     fn start_demo(&mut self, cx: &mut Context<Self>) {
+        if std::env::args().any(|word| word == "welcome") { self.stage = Stage::SignedOut; return; }
         const ME: &str = "100000000000001";
         let folder = std::env::temp_dir().join(format!("pigeon-demo-{}", std::process::id()));
         for part in ["faces", "media", "outbox", "looks", "stories"] { let _ = std::fs::create_dir_all(folder.join(part)); }

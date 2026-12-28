@@ -20,6 +20,7 @@ mod engine;
 mod files;
 mod glide;
 mod film;
+mod fold;
 mod frame;
 mod icons;
 mod input;
