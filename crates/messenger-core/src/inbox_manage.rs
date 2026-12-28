@@ -33,6 +33,9 @@ pub struct ChatMember {
 /// One saved chat, as chat management needs it. `Debug` shows no names or IDs.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ChatInfo {
+    /// The server described the chat. One known by its messages alone goes by its person's number,
+    /// so nothing that names the chat itself may be asked of the server.
+    pub described: bool,
     pub kind: i64,
     pub encrypted: bool,
     /// The account is listed among the participants.
@@ -65,6 +68,7 @@ pub struct ChatInfo {
 impl fmt::Debug for ChatInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ChatInfo")
+            .field("described", &self.described)
             .field("kind", &self.kind)
             .field("encrypted", &self.encrypted)
             .field("member", &self.member)
@@ -99,6 +103,35 @@ pub(super) fn mute_of(tx: &Transaction<'_>, thread: &str) -> Result<i64, Storage
         .unwrap_or(0))
 }
 
+/// An encrypted chat with one person that has no row yet, see [`directory::waiting`].
+fn undescribed(tx: &Transaction<'_>, account: &str, person: &str) -> Result<ChatInfo, StorageError> {
+    let restricted = restrictions::is_shown(tx, person)?;
+    let member = |id: &str| -> Result<ChatMember, StorageError> {
+        Ok(ChatMember { contact_id: id.to_owned(), name: directory::name_of(tx, id)?, nickname: None, admin: false })
+    };
+    Ok(ChatInfo {
+        described: false,
+        kind: 15,
+        encrypted: true,
+        member: true,
+        listed: false,
+        admin: false,
+        name: None,
+        members: vec![member(person)?, member(account)?],
+        mute_until_ms: mute_of(tx, person)?,
+        folder: match folders::read(tx, person)? {
+            ThreadFolder::Hidden if restricted => ThreadFolder::Inbox,
+            folder => folder,
+        },
+        peer: Some(person.to_owned()),
+        blocked: blocks::contains(tx, person)?,
+        restricted,
+        invite: String::new(),
+        approval: None,
+        disappearing: false,
+    })
+}
+
 fn info_in_transaction(
     tx: &Transaction<'_>,
     account: &str,
@@ -108,6 +141,9 @@ fn info_in_transaction(
     read_progress(tx, account)?;
     if threads_schema(tx)?.is_none() || !directory::available(tx)? {
         return Ok(None);
+    }
+    if directory::waiting(tx, account, thread)?.is_some() {
+        return undescribed(tx, account, thread).map(Some);
     }
     let Some(meta) = read_thread(tx, thread)? else {
         return Ok(None);
@@ -154,6 +190,7 @@ fn info_in_transaction(
         folder => folder,
     };
     Ok(Some(ChatInfo {
+        described: true,
         invite: facts.invite,
         approval: facts.approval,
         disappearing: facts.disappearing,

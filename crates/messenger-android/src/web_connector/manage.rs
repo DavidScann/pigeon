@@ -387,6 +387,10 @@ impl ManageGateway for Connector {
 /// Deleting does not require membership, so a group can be deleted after it
 /// was left.
 fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
+    // These two name the person. Everything else names the chat, whose number is not known yet.
+    if !info.described && !matches!(action, Action::Block { .. } | Action::Restrict { .. }) {
+        return false;
+    }
     match action {
         Action::Accept => {
             return matches!(info.folder, ThreadFolder::Requests | ThreadFolder::Spam)
@@ -440,6 +444,11 @@ fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
 /// turn one of them off** after a live check: the screens are told this list with each chat.
 /// Delete is not among them and must not be.
 pub(super) const SEALED_SETTINGS: &[i32] = &[13, 14, 16, 19, 20];
+
+/// The [`SEALED_SETTINGS`] this chat has.
+pub(super) fn sealed_settings(info: &ChatInfo) -> &'static [i32] {
+    if info.described { SEALED_SETTINGS } else { &[] }
+}
 
 /// The number of a setting [`SEALED_SETTINGS`] can name.
 fn offered_code(action: &Action) -> Option<i32> {
@@ -1965,6 +1974,7 @@ mod jni_boundary {
                     .ok()??
             };
             let flag = |on: bool| if on { "1" } else { "0" }.to_owned();
+            let settings = super::sealed_settings(&info).iter().map(i32::to_string).collect::<Vec<_>>().join(" ");
             let mut values = vec![
                 flag(info.encrypted),
                 info.kind.to_string(),
@@ -1979,7 +1989,7 @@ mod jni_boundary {
                 info.invite,
                 info.approval.map(flag).unwrap_or_default(),
                 flag(info.disappearing),
-                super::SEALED_SETTINGS.iter().map(i32::to_string).collect::<Vec<_>>().join(" "),
+                settings,
                 flag(info.restricted),
             ];
             for member in info.members {

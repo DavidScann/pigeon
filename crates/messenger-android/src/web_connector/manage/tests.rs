@@ -1639,3 +1639,25 @@ fn a_person_on_the_blocked_list_is_unblocked_once_and_only_by_the_servers_status
     f.dispatch(0);
     assert_eq!((f.state(request), f.gateway.sent.len()), ("failed", 1));
 }
+
+/// A chat known by its messages alone goes by its person's number, which can be another chat's.
+#[test]
+fn a_chat_without_a_row_takes_only_what_names_its_person() {
+    let mut f = Fixture::new();
+    let message = messenger_core::sqlite::inbox::InboxMessage {
+        id: "7000000000000000001".into(),
+        thread_id: "77".into(),
+        sender_id: "77".into(),
+        body: "synthetic".into(),
+        timestamp_ms: 1,
+    };
+    crate::web_connector::persist(&mut f.store, OWN, &[], &[message], &mut 0).unwrap();
+    let info = f.store.chat_info(OWN, "77").unwrap().unwrap();
+    assert!(sealed_settings(&info).is_empty());
+    for action in [Action::Block { block: true, contact: 77 }, Action::Restrict { restrict: true, contact: 77 }] {
+        assert!(permitted(&info, OWN, &action));
+    }
+    for action in [Action::Archive, Action::MarkUnread, Action::Delete, Action::Mute(-1), Action::QuickEmoji("👍".into()), name("x")] {
+        assert!(!permitted(&info, OWN, &action));
+    }
+}
