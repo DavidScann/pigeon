@@ -110,6 +110,36 @@ pub struct ThreadRoute {
     pub blocked: bool,
 }
 
+/// An encrypted chat with one person that the server has not described yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Waiting {
+    /// The account wrote in it. Until then it may be a request.
+    pub answered: bool,
+}
+
+/// Whether `id` is a person whose encrypted chat is known by its messages alone. A chat started on
+/// another device can stay like this: its messages come, and no row for it. They are filed under
+/// the person's ID, which is also the address an answer goes to. `None` for a chat with a row of
+/// its own (a bare cutover marker is none), for a group, and when anyone else wrote in it.
+pub(super) fn waiting(tx: &Connection, account: &str, id: &str) -> Result<Option<Waiting>, StorageError> {
+    if id == account || id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) { return Ok(None); }
+    if super::threads_schema(tx)?.is_none() || !available(tx)? { return Ok(None); }
+    let marker = if folders::available(tx)? { CUTOVER } else { "0" };
+    let described: bool = tx.prepare_cached(&format!(
+        "SELECT EXISTS(SELECT 1 FROM inbox_threads known WHERE known.thread_id=?1 AND NOT ({marker}))"))?
+        .query_row([id], |r| r.get(0))?;
+    if described { return Ok(None); }
+    // The encrypted socket's own messages; a plain one is a `mid.`.
+    let (theirs, ours, others): (bool, bool, bool) = tx.prepare_cached(
+        "SELECT coalesce(max(sender_id=?1),0),coalesce(max(sender_id=?2),0),coalesce(max(sender_id NOT IN (?1,?2)),0)
+           FROM inbox_messages WHERE thread_id=?1 AND id NOT GLOB 'mid.*'")?
+        .query_row([id, account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    // A group's ID is nobody's, so our own messages alone need a saved person to go with them.
+    let person = theirs || ours && tx.prepare_cached("SELECT EXISTS(SELECT 1 FROM inbox_contacts WHERE contact_id=?1)")?
+        .query_row([id], |r| r.get::<_, bool>(0))?;
+    Ok((person && !others).then_some(Waiting { answered: ours }))
+}
+
 fn route_in_transaction(tx: &Transaction<'_>, account: &str, id: &str) -> Result<ThreadRoute, StorageError> {
     valid_id(id)?;
     read_progress(tx, account)?;
@@ -123,7 +153,11 @@ fn route_in_transaction(tx: &Transaction<'_>, account: &str, id: &str) -> Result
     let held = (!folder.reachable()).then_some(folder);
     let unknown = ThreadRoute { kind: 0, peer: ThreadPeer::Unknown, held, blocked: false };
     if super::threads_schema(tx)?.is_none() || !available(tx)? { return Ok(unknown); }
-    let Some(meta) = super::read_thread(tx, id)? else { return Ok(unknown) };
+    let meta = super::read_thread(tx, id)?;
+    if waiting(tx, account, id)?.is_some() {
+        return Ok(ThreadRoute { kind: 15, peer: ThreadPeer::Peer(id.to_owned()), held, blocked: blocks::contains(tx, id)? });
+    }
+    let Some(meta) = meta else { return Ok(unknown) };
     let peer = match (meta.encrypted, meta.kind) {
         (false, _) => ThreadPeer::NotEncrypted,
         (true, 15) => {
@@ -393,6 +427,11 @@ impl InboxStore {
         let tx = self.connection.unchecked_transaction()?;
         read_progress(&tx, account)?;
         if super::threads_schema(&tx)?.is_none() || !available(&tx)? { return Ok(None); }
+        if waiting(&tx, account, thread_id)?.is_some() {
+            let title = Self::thread_title(&tx, account, thread_id, 15, None)?;
+            tx.commit()?;
+            return Ok(Some(CallTarget { peer: thread_id.to_owned(), encrypted: true, title }));
+        }
         let Some(meta) = super::read_thread(&tx, thread_id)? else { return Ok(None) };
         // A group can temporarily have just two known participants during sync.
         if !matches!((meta.encrypted, meta.kind), (true,15) | (false,1)) { return Ok(None); }
@@ -415,7 +454,10 @@ impl InboxStore {
         if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
         valid_id(contact_id)?;
         let tx = self.connection.unchecked_transaction()?;
-        let found = Self::pair_with(&tx, account, contact_id)?;
+        let found = match Self::pair_with(&tx, account, contact_id)? {
+            None if waiting(&tx, account, contact_id)?.is_some() => Some(contact_id.to_owned()),
+            found => found,
+        };
         tx.commit()?;
         Ok(found)
     }

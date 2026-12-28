@@ -374,8 +374,9 @@ impl InboxStore {
                 None => {
                     let thread = row.thread_id.clone();
                     let meta = if has_threads { read_thread(tx, &thread)? } else { None };
-                    let encrypted = meta.as_ref().is_some_and(|m| m.encrypted);
-                    let kind = meta.as_ref().map_or(0, |m| m.kind);
+                    let waiting = super::directory::waiting(tx, account, &thread)?.is_some();
+                    let encrypted = waiting || meta.as_ref().is_some_and(|m| m.encrypted);
+                    let kind = if waiting { 15 } else { meta.as_ref().map_or(0, |m| m.kind) };
                     let title = Self::thread_title(tx, account, &thread, kind, meta.and_then(|m| m.name))?;
                     titles.entry(thread).or_insert((title, encrypted))
                 }

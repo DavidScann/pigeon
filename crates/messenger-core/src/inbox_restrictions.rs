@@ -282,6 +282,10 @@ impl InboxStore {
         if route.held.is_some() || route.blocked || holds(&self.connection, thread)? {
             return Ok(false);
         }
+        // Nothing says yet that this is no request, so a person is told nothing before an answer.
+        if directory::waiting(&self.connection, account, thread)?.is_some_and(|chat| !chat.answered) {
+            return Ok(false);
+        }
         let doubts = doubts(&self.connection)?;
         let held = |person: &str| pending.contains(person) || doubts.iter().any(|doubt| doubt == person);
         if pending.is_empty() && doubts.is_empty() {

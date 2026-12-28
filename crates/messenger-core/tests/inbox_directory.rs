@@ -2,7 +2,7 @@
 //! Contact names and participants in the web inbox store. All data is synthetic.
 
 use messenger_core::sqlite::inbox::{
-    ContactName, InboxReader, InboxStore, ParticipantChange, ThreadMeta, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPDATES,
+    ContactName, InboxReader, InboxStore, ParticipantChange, ThreadMeta, ThreadPeer, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPDATES,
 };
 use rusqlite::Connection;
 use std::{
@@ -439,6 +439,59 @@ fn a_chat_opened_before_it_has_a_row_is_named_and_found_again() {
     chat(&mut store, "1234567890123456", true, &[ME, peer]);
     assert_eq!(reader.chat_home(&db.path(), ME, peer).unwrap().as_deref(), Some("1234567890123456"));
     assert_eq!(reader.chat_home(&db.path(), ME, "1234567890123456").unwrap(), None);
+}
+
+/// The messages of a chat started on another device can come without any row for it.
+#[test]
+fn a_chat_known_by_its_messages_alone_can_be_answered() {
+    let db = Database::new();
+    let mut store = db.open();
+    let peer = "100000000000001";
+    store.upsert_contacts(ME, &[ContactName { contact_id: peer.into(), name: Some("Ada".into()) }]).unwrap();
+    let from = |id: &str, thread: &str, who: &str| {
+        Connection::open(db.path()).unwrap()
+            .execute("INSERT INTO inbox_messages VALUES(?1,?2,?3,'hello',10)", (id, thread, who)).unwrap();
+    };
+    let route = |store: &InboxStore, id: &str| store.thread_route(ME, id).unwrap().peer;
+    let shares = |store: &InboxStore| store.may_share_activity(ME, peer, &Default::default()).unwrap();
+    assert_eq!(route(&store, peer), ThreadPeer::Unknown, "a person alone is no chat");
+    assert_eq!(store.thread_with_peer(ME, peer).unwrap(), None);
+
+    from("1", peer, peer);
+    assert_eq!(route(&store, peer), ThreadPeer::Peer(peer.into()));
+    assert!(!shares(&store), "it may be a request until it is answered");
+    from("2", peer, ME);
+    assert!(shares(&store));
+    assert_eq!(store.thread_with_peer(ME, peer).unwrap().as_deref(), Some(peer));
+    let call = store.call_target(ME, peer).unwrap().unwrap();
+    assert_eq!((call.peer.as_str(), call.encrypted, call.title.as_deref()), (peer, true, Some("Ada")));
+    let page = InboxReader::default().thread_metas_page(&db.path(), ME, None, 10).unwrap();
+    assert_eq!((page.threads[0].kind, page.threads[0].encrypted, page.threads[0].name.as_deref()), (15, true, Some("Ada")));
+
+    // A plain chat, a group and a chat someone else wrote in are not taken for one.
+    from("mid.1", "100000000000002", "100000000000002");
+    from("3", "100000000000003", ME);
+    from("4", "100000000000004", "100000000000004");
+    from("5", "100000000000004", "100000000000005");
+    for id in ["100000000000002", "100000000000003", "100000000000004", ME] {
+        assert_eq!(route(&store, id), ThreadPeer::Unknown, "{id}");
+    }
+
+    // Its row decides once it is there, and what was written before moves along.
+    chat(&mut store, "1234567890123456", true, &[ME, peer]);
+    assert_eq!(store.thread_with_peer(ME, peer).unwrap().as_deref(), Some("1234567890123456"));
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 2);
+    assert_eq!(route(&store, peer), ThreadPeer::Unknown);
+}
+
+#[test]
+fn a_blocked_person_is_not_written_to_in_a_chat_without_a_row() {
+    let db = Database::new();
+    let mut store = db.open();
+    let peer = "100000000000001";
+    Connection::open(db.path()).unwrap().execute("INSERT INTO inbox_messages VALUES('1',?1,?1,'hello',10)", [peer]).unwrap();
+    store.set_blocked(ME, &[(peer.into(), true)]).unwrap();
+    assert!(store.thread_route(ME, peer).unwrap().blocked);
 }
 
 #[test]
