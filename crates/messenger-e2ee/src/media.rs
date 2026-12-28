@@ -258,9 +258,11 @@ pub fn kept_file(payload: &[u8]) -> Option<Vec<u8>> {
 /// Opens what was fetched, and keeps it as it came for the next time.
 fn open_and_keep(info: &str, d: &Descriptor<'_>, data: Vec<u8>) -> Option<Vec<u8>> {
     // Opening is done in place, and only what opens is worth keeping.
-    let came = data.clone();
+    let came = kept::fits(data.len()).then(|| data.clone());
     let out = open(info, d, data, MAX_BYTES)?;
-    kept::keep_sealed(d, &came);
+    if let Some(came) = came {
+        kept::keep_sealed(d, &came);
+    }
     Some(out)
 }
 
