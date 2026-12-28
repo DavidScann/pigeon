@@ -373,7 +373,7 @@ impl Asked {
         if !proven(answer, callee, known) {
             return Err(Fault::Unproven);
         }
-        let answer = SdpAnswer::from_sdp_string(answer).map_err(|_| Fault::Offer)?;
+        let answer = SdpAnswer::from_sdp_string(&answer.replace(FORM.0, FORM.1)).map_err(|_| Fault::Offer)?;
         self.rtc.sdp_api().accept_answer(self.pending, answer).map_err(|_| Fault::Offer)?;
         Talk::begun(self.rtc, (self.sound, Some(self.pictures)), self.names, self.name, &self.addresses, now, rng)
     }
@@ -394,8 +394,11 @@ impl Talk {
             return Err(Fault::Unproven);
         }
         let mut rtc = connection(addresses, now)?;
+        // The answer names the form as the offer does: another Pigeon does not name it as a phone does.
+        let form = offer.contains(FORM.0);
         let offer = SdpOffer::from_sdp_string(&offer.replace(FORM.0, FORM.1).replace(EITHER.0, EITHER.1)).map_err(|_| Fault::Offer)?;
-        let answer = rtc.sdp_api().accept_offer(offer).map_err(|_| Fault::Offer)?.to_sdp_string().replace(FORM.1, FORM.0);
+        let answer = rtc.sdp_api().accept_offer(offer).map_err(|_| Fault::Offer)?.to_sdp_string();
+        let answer = if form { answer.replace(FORM.1, FORM.0) } else { answer };
 
         let sound = medium(&answer, "audio").map(Mid::from).filter(|sound| rtc.media(*sound).is_some()).ok_or(Fault::Offer)?;
         let pictures = medium(&answer, "video").map(Mid::from).filter(|pictures| rtc.media(*pictures).is_some());
@@ -453,7 +456,7 @@ impl Talk {
     }
 
     /// A relay, which also tells how our sockets look from outside.
-    fn relay(&mut self, relay: SocketAddr) {
+    pub fn relay(&mut self, relay: SocketAddr) {
         if self.relays.contains(&relay) {
             return;
         }
@@ -930,6 +933,19 @@ pub(crate) mod tests {
         let steps = run(&mut talk, &mut caller, &mut now, Duration::from_millis(200));
         assert!(steps.iter().any(|step| matches!(step, Step::Heard(heard) if heard.sound[0] == 6)), "{steps:?}");
         assert_eq!(caller.heard, [vec![5; 30]]);
+    }
+
+    #[test]
+    fn two_of_ours_agree() {
+        let (theirs, ours) = (KeyPair::generate(&mut OsRng), KeyPair::generate(&mut OsRng));
+        let now = Instant::now();
+        let me = Me { account: ACCOUNT, device: 66, identity: &ours };
+        let them = Me { account: CALLER, device: 154, identity: &theirs };
+        let (asked, offer) = Asked::offer(me, &[at("10.0.0.2:2000")], now, &mut OsRng).unwrap();
+        let (_, answer) = Talk::answer(&offer.text, ACCOUNT, &[], them, (&[at("10.0.0.3:2000")], &[]), now, &mut OsRng).unwrap();
+        assert!(answer.text.contains("m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"), "the form as it was offered: {}", answer.text);
+        // An earlier Pigeon always names it as a phone does.
+        asked.answered(&answer.text.replace(FORM.1, FORM.0), CALLER, &[], now, &mut OsRng).unwrap();
     }
 
     #[test]
