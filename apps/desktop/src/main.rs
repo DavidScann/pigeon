@@ -58,7 +58,19 @@ use gpui::{App, AppContext, KeyBinding, QuitMode};
 
 const ID: &str = "moe.saltcute.pigeon";
 
+/// Room for a decoded photo goes back to the system as soon as it is let go of. By itself glibc learns from the first
+/// large ones to keep it, for each thread that ever read a photo.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn give_back() {
+    unsafe extern "C" { fn mallopt(what: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int; }
+    const M_MMAP_THRESHOLD: std::ffi::c_int = -3;
+    // SAFETY: glibc's own function with one of its settings, before there is a second thread.
+    unsafe { mallopt(M_MMAP_THRESHOLD, 1 << 20); }
+}
+
 fn main() -> anyhow::Result<()> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    give_back();
     let mut arguments = std::env::args().skip(1);
     let first = arguments.next();
     // Facebook's page runs in a process of its own, which ends with everything it holds.
