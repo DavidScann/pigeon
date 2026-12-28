@@ -2,6 +2,9 @@
 # Exercise the Windows binaries with synthetic media in a dedicated prefix.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export PIGEON_STAGE_PARENT
+PIGEON_STAGE_PARENT=$(mktemp -d)
+trap 'rm -rf -- "$PIGEON_STAGE_PARENT"' EXIT
 runner=$(windows/build.sh test | tail -1)
 export WINEPREFIX="$(realpath ../../.cache/windows)/test-prefix"
 export WINEDEBUG=fixme-all WINEDLLOVERRIDES='mscoree,mshtml='

@@ -24,10 +24,15 @@ esac
 
 # Transfer a read-only snapshot of both builds. The guest has no access to the checkout.
 if [[ ${1:-run} == run ]]; then
+    export PIGEON_STAGE_PARENT
+    PIGEON_STAGE_PARENT=$(mktemp -d)
+    trap 'rm -rf -- "$PIGEON_STAGE_PARENT"' EXIT
     app=$(windows/build.sh | sed -n "1p")
     tests=$(windows/build.sh test | tail -1)
     genisoimage -quiet -J -joliet-long -R -V PIGEON -o "$state/build.iso" -graft-points \
         "Pigeon=$(dirname "$app")" "Tests=$(dirname "$tests")"
+    rm -rf -- "$PIGEON_STAGE_PARENT"
+    trap - EXIT
     extra=(-drive "file=$state/build.iso,media=cdrom,readonly=on,format=raw,index=2")
 fi
 cd "$state"

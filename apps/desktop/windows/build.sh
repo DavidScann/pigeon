@@ -11,7 +11,7 @@ case "$mode" in
     test) args=(test --no-run) ;;
     *) echo "usage: $0 [build|test]" >&2; exit 2 ;;
 esac
-windows/prepare.sh
+windows/prepare.sh >&2
 sdk="$cache/gstreamer-1.28.10"
 export CARGO_TARGET_DIR="$root/target/win-media" GPUI_SHADERS_DIR="$cache/shaders"
 export PKG_CONFIG_LIBDIR_x86_64_pc_windows_gnu="$sdk/lib/pkgconfig" PKG_CONFIG_ALLOW_CROSS_x86_64_pc_windows_gnu=1
@@ -19,7 +19,7 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="--remap-path-prefix=$root=/
 export CFLAGS="-ffile-prefix-map=$root=/pigeon -ffile-prefix-map=$HOME=/build" CXXFLAGS="-ffile-prefix-map=$root=/pigeon -ffile-prefix-map=$HOME=/build"
 export CARGO_PROFILE_RELEASE_LTO=${CARGO_PROFILE_RELEASE_LTO:-false}
 mkdir -p "$root/target"
-stage=$(mktemp -d "$CARGO_TARGET_DIR.XXXXXXXX")
+stage=$(mktemp -d "${PIGEON_STAGE_PARENT:-$root/target}/win-media.XXXXXXXX")
 cargo "${args[@]}" --locked --release --target "$target" --message-format=json-render-diagnostics > "$stage/log"
 exe=$(python3 - "$stage/log" <<'PY'
 import json, sys

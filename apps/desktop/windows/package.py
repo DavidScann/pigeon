@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 desktop = Path(__file__).resolve().parents[1]
-exe, loader, sdk, dest = map(Path, sys.argv[1:])
 # WASAPI for speakers and microphones, Media Foundation for cameras. Include
 # software codecs so MP4s and calls work without optional codec packs or a GPU.
 plugins = """
@@ -16,8 +15,28 @@ audioconvert audioresample audioparsers volume wasapi2 webrtcdsp
 mediafoundation videoconvertscale videofilter videorate videoparsersbad
 isomp4 matroska libav openh264 jpeg png ogg opus wavparse id3demux
 """.split()
+test_plugins = ["audiotestsrc", "videotestsrc", "rawparse"]
+
+if sys.argv[1] == "--sdk":
+    # MinGW links against DLL import libraries. Discard the much larger static
+    # archives and unused plugins with the temporary installation.
+    source, sdk = map(Path, sys.argv[2:])
+    sdk.mkdir()
+    for folder in ["include", "lib/pkgconfig", "share/licenses"]:
+        shutil.copytree(source / folder, sdk / folder)
+    (sdk / "bin").mkdir()
+    for pattern in ["lib/*.dll.a", "bin/*.dll"]:
+        for path in source.glob(pattern):
+            shutil.copy(path, sdk / path.relative_to(source))
+    modules = Path("lib/gstreamer-1.0")
+    (sdk / modules).mkdir()
+    for name in plugins + test_plugins:
+        shutil.copy(source / modules / f"libgst{name}.dll", sdk / modules)
+    sys.exit(0)
+
+exe, loader, sdk, dest = map(Path, sys.argv[1:])
 if exe.name != "pigeon.exe":
-    plugins.extend(["audiotestsrc", "videotestsrc", "rawparse"])
+    plugins.extend(test_plugins)
 
 dest.mkdir(parents=True, exist_ok=False)
 modules = dest / "lib" / "gstreamer-1.0"

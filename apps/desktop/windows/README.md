@@ -16,7 +16,8 @@ apps/desktop/windows/build.sh
 ```
 
 The first run downloads the official MinGW GStreamer 1.28.10 installer and Microsoft Windows SDK CPP
-package, verifies their SHA-256 digests and caches the tools under `.cache/windows`. Wine runs the
+package, verifies their SHA-256 digests and caches only the needed SDK files and compiled shaders under
+`.cache/windows`. The media SDK cache is about 241 MiB. Wine runs the
 installer and Microsoft's shader compiler in a private prefix. Cargo cross-compiles the locked Rust
 dependencies and the app. Each run stages a fresh directory under `target` and prints the executable
 and ZIP paths. The ZIP contains only the app, its runtime dependencies and licenses. The default
@@ -31,7 +32,7 @@ PROTON_DIR="$HOME/.steam/root/compatibilitytools.d/GE-Proton11-19-x86_64" apps/d
 ```
 
 These run the Windows tests under Wine or GE-Proton's Wine runtime. They use synthetic media and
-separate prefixes. Test coverage includes replay from a path with spaces and Unicode, conversion
+separate prefixes. Staged test files are removed when the runner exits. Test coverage includes replay from a path with spaces and Unicode, conversion
 of animated GIFs to MP4, device selection, echo cancellation and camera loopback. To run just the
 player test, append `the_player_reads`. Wine and Proton can fail on Direct Manipulation or DXGI
 composition when opening the full app. Use Windows for the UI and hardware checks.
