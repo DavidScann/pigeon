@@ -189,6 +189,7 @@ fn circle(id: &'static str, name: &'static str, says: &'static str, large: f32, 
 
 impl Render for Stage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::sharp::begins(window, cx);
         let (whom, words, phase, trouble, muted, filming, flips, theirs, mine, waits) = {
             let call = self.call.read(cx);
             (call.whom.clone(), call.words(), call.phase, call.trouble, call.muted, call.filming, call.flips(), call.theirs.clone(), call.mine.clone(), matches!(call.phase, Phase::Connecting | Phase::Calling))

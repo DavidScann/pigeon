@@ -5,7 +5,7 @@
 //! the screen could show another.
 
 use crate::files;
-use gpui::{App, Asset, EntityId, Global, ImageCacheError, ImageSource, Img, ImgResourceLoader, Pixels, RenderImage, Resource, Window, img};
+use gpui::{App, Asset, EntityId, Global, ImageCacheError, ImageSource, Img, ImgResourceLoader, Pixels, RenderImage, Resource, Window, WindowId, img};
 use std::{collections::HashMap, future::Future, panic::{AssertUnwindSafe, catch_unwind}, path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
 
 /// From this many pixels on, pictures come in steps, so that not every size of the window makes a new one.
@@ -89,8 +89,53 @@ fn clear(time: Instant, cx: &mut App) {
 
 /// The copy of each file that was shown last, by whether it fills its room. It stays until one of the next size is made.
 #[derive(Default)]
-struct Last(HashMap<(PathBuf, bool), Arc<RenderImage>>);
+struct Last(HashMap<(PathBuf, bool), (Shrunk, Arc<RenderImage>)>);
 impl Global for Last {}
+
+/// What still pictures may take together. Past it, those not seen for longest go, but none on the screen.
+const STILLS: usize = 128_000_000;
+
+/// The still pictures there are, by when they were seen last, and when each window was begun to be drawn last.
+#[derive(Default)]
+struct Stills { seen: HashMap<Shrunk, (Arc<RenderImage>, Instant)>, drawn: HashMap<WindowId, Instant>, tidies: bool }
+impl Global for Stills {}
+
+fn room(picture: &RenderImage) -> usize { let size = picture.size(0); size.width.0.max(0) as usize * size.height.0.max(0) as usize * 4 }
+
+/// To be called first when a window that shows pictures is drawn. What was seen since is on the screen.
+pub fn begins(window: &Window, cx: &mut App) { cx.default_global::<Stills>().drawn.insert(window.window_handle().window_id(), Instant::now()); }
+
+/// Notes that this one is on the screen.
+fn saw(shrunk: &Shrunk, picture: &Arc<RenderImage>, cx: &mut App) {
+    let stills = cx.default_global::<Stills>();
+    if let Some(one) = stills.seen.get_mut(shrunk) { one.1 = Instant::now(); return; }
+    stills.seen.insert(shrunk.clone(), (picture.clone(), Instant::now()));
+    if stills.tidies || stills.seen.values().map(|one| room(&one.0)).sum::<usize>() <= STILLS { return; }
+    stills.tidies = true;
+    // Not while the window is drawn: then it is not known yet what is on it.
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_secs(1)).await;
+        cx.update(tidy);
+    }).detach();
+}
+
+fn tidy(cx: &mut App) {
+    let open: Vec<_> = cx.windows().iter().map(|window| window.window_id()).collect();
+    let stills = cx.default_global::<Stills>();
+    stills.tidies = false;
+    stills.drawn.retain(|window, _| open.contains(window));
+    let shown = stills.drawn.values().min().copied();
+    let all = stills.seen.iter().map(|(key, one)| (key.clone(), room(&one.0), one.1)).collect();
+    for shrunk in too_many(all, shown, STILLS) { shrunk.forget(cx); }
+}
+
+/// Those to let go of, the one not seen for longest first. What was seen since `shown` stays.
+fn too_many<T>(mut all: Vec<(T, usize, Instant)>, shown: Option<Instant>, most: usize) -> Vec<T> {
+    let mut room: usize = all.iter().map(|one| one.1).sum();
+    all.sort_by_key(|one| one.2);
+    all.into_iter().take_while(|one| shown.is_none_or(|shown| one.2 < shown))
+        .take_while(|one| { let over = room > most; room = room.saturating_sub(one.1); over }).map(|one| one.0).collect()
+}
 
 impl Shrunk {
     fn new(file: PathBuf, (width, height): (Pixels, Pixels), fills: bool, window: &Window) -> Self {
@@ -102,7 +147,8 @@ impl Shrunk {
     pub fn forget(&self, cx: &mut App) {
         match cx.fetch_asset::<Self>(self) {
             Some(Made::Still(made)) => {
-                cx.default_global::<Last>().0.retain(|_, last| !Arc::ptr_eq(last, &made));
+                cx.default_global::<Last>().0.retain(|_, last| !Arc::ptr_eq(&last.1, &made));
+                cx.default_global::<Stills>().seen.remove(self);
                 cx.drop_image(made, None);
             }
             Some(Made::Moves(reel)) => {
@@ -152,9 +198,17 @@ fn made(file: PathBuf, size: (Pixels, Pixels), fills: bool, kept: impl Fn(Shrunk
         let shrunk = Shrunk::new(file.clone(), size, fills, window);
         kept(shrunk.clone());
         let key = (file.clone(), fills);
-        let Some(made) = window.use_asset::<Shrunk>(&shrunk, cx) else { return cx.default_global::<Last>().0.get(&key).cloned().map(Ok) };
+        let Some(made) = window.use_asset::<Shrunk>(&shrunk, cx) else {
+            let (before, shown) = cx.default_global::<Last>().0.get(&key).cloned()?;
+            saw(&before, &shown, cx);
+            return Some(Ok(shown));
+        };
         match made {
-            Made::Still(made) => { cx.default_global::<Last>().0.insert(key, made.clone()); Some(Ok(made)) }
+            Made::Still(made) => {
+                saw(&shrunk, &made, cx);
+                cx.default_global::<Last>().0.insert(key, (shrunk, made.clone()));
+                Some(Ok(made))
+            }
             Made::Moves(reel) => Some(Ok(now(&shrunk, &reel, window, cx))),
             Made::Broken => Some(Err(ImageCacheError::Asset("broken picture".into()))),
             Made::Not => window.use_asset::<ImgResourceLoader>(&Resource::Path(file.clone().into()), cx),
@@ -172,6 +226,17 @@ pub fn fitting(file: PathBuf, width: Pixels, height: Pixels, kept: impl Fn(Shrun
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_oldest_pictures_go_and_none_on_the_screen() {
+        let began = Instant::now();
+        let at = |second| began + Duration::from_secs(second);
+        let all = || vec![("new", 40, at(9)), ("old", 40, at(1)), ("middle", 40, at(5)), ("older", 40, at(0))];
+        assert_eq!(too_many(all(), Some(at(9)), 160), Vec::<&str>::new());
+        assert_eq!(too_many(all(), Some(at(9)), 100), ["older", "old"]);
+        assert_eq!(too_many(all(), Some(at(1)), 0), ["older"], "all others are on the screen");
+        assert_eq!(too_many(all(), None, 0).len(), 4, "no window is open");
+    }
 
     #[test]
     fn a_moving_picture_goes_round() {

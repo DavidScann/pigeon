@@ -176,6 +176,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::sharp::begins(window, cx);
         let (stage, dark, toast, title) = { let core = self.core.read(cx); (core.stage, core.keep.saved.dark, core.toast.clone(), {
             let unread = core.chats.iter().filter(|chat| chat.unread && core.list == List::Chats && !core.is_muted(&chat.id)).count();
             if unread > 0 { format!("({unread}) Pigeon") } else { "Pigeon".to_owned() } }) };
