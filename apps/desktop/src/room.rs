@@ -16,7 +16,7 @@ use crate::scale::px;
 use gpui::{
     Anchor, AnyElement, App, ClipboardEntry, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, ListAlignment, ListOffset, ListState, MouseButton,
     ObjectFit, Point, Pixels, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, list, prelude::*, };
-use messenger_app::{data::named, lines::lines, names::meant, photos::join, rights::Offer};
+use messenger_app::{data::named, lines::lines, names::{called, meant}, photos::join, rights::Offer};
 pub use messenger_app::lines::Line;
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf, rc::Rc, time::{Duration, Instant}};
@@ -37,6 +37,10 @@ impl Entry {
 
 /// A little longer than a row takes to move in, so that it is never cut short.
 const MOVES: Duration = Duration::from_millis(300);
+
+/// Someone who can be named: what the chat calls them, their own name below it, and the one of the two to write.
+#[derive(Clone)]
+struct Named { id: String, name: String, under: String, written: String }
 
 pub struct Room {
     pub core: Entity<Core>,
@@ -319,7 +323,7 @@ impl Room {
                 cx.notify();
             }
             Typed::Submit => {
-                if let Some(first) = self.offered(cx).first().cloned() { self.name(&first.0, &first.1, window, cx) } else { self.send(window, cx) }
+                if let Some(first) = self.offered(cx).first().cloned() { self.name(&first.id, &first.written, window, cx) } else { self.send(window, cx) }
             }
             // Up in the empty box takes up the last message again, as in Messenger.
             Typed::Step(-1) if self.editing.is_none() && self.picked.is_empty() && self.can_send() => {
@@ -367,13 +371,17 @@ impl Room {
     }
 
     /// Who can be named, while a name is typed after an "@".
-    fn offered(&self, cx: &App) -> Vec<(String, String)> {
+    fn offered(&self, cx: &App) -> Vec<Named> {
         let field = self.field.read(cx);
         let (true, Some((_, word)), Some(info)) = (self.spot.group && self.editing.is_none(), field.word_after('@'), &self.info) else { return Vec::new() };
         let me = &self.core.read(cx).place.account;
-        let mut people: Vec<_> = info.members.iter().filter(|member| member.id != **me).map(|member| (member.id.clone(), member.shown().to_owned(), member.name.as_str())).collect();
-        if !info.encrypted && !people.is_empty() { people.push((String::new(), "everyone".into(), "")); }
-        meant(people.iter().map(|person| [person.1.as_str(), person.2]), &word).into_iter().map(|at| (people[at].0.clone(), people[at].1.clone())).collect()
+        let mut people: Vec<_> = info.members.iter().filter(|member| member.id != **me).map(|member| (member.id.as_str(), member.shown(), member.name.as_str())).collect();
+        if !info.encrypted && !people.is_empty() { people.push(("", "everyone", "")); }
+        meant(people.iter().map(|person| [person.1, person.2]), word).into_iter().map(|at| {
+            let (id, name, own) = people[at];
+            let under = if id.is_empty() { "Mention everyone in this chat" } else if own == name { "" } else { own };
+            Named { id: id.into(), name: name.into(), under: under.into(), written: called(name, own, word).into() }
+        }).collect()
     }
 
     fn name(&mut self, person: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -686,10 +694,13 @@ impl Room {
         let head = if let Some(message) = &self.editing { Some(head("Edit message".into(), message.short())) }
             else { self.replying.as_ref().map(|message| head(format!("Replying to {}", if message.own { "yourself" } else { message.sender_name.as_deref().unwrap_or("this message") }), message.short())) };
         let offered = self.offered(cx);
-        let names: Vec<AnyElement> = offered.into_iter().map(|(id, name)| {
+        let names: Vec<AnyElement> = offered.into_iter().map(|Named { id, name, under, written }| {
             let picture = if id.is_empty() { div().size(px(28.)).rounded_full().bg(colors.button).flex().items_center().justify_center().child("@") } else { person_face(&self.core, &id, &name, 28., cx) };
-            div().id(gpui::ElementId::Name(format!("name-{id}").into())).h(px(40.)).px(px(16.)).flex().items_center().gap(px(10.)).cursor_pointer().hover(|s| s.bg(colors.hover)).reach(gpui::Role::Button, name.clone(), colors.ink).child(picture).child(name.clone())
-                .on_click(cx.listener(move |room, _, window, cx| room.name(&id, &name, window, cx))).into_any_element()
+            div().id(gpui::ElementId::Name(format!("name-{id}").into())).h(px(if under.is_empty() { 40. } else { 48. })).px(px(16.)).flex().items_center().gap(px(10.)).cursor_pointer().hover(|s| s.bg(colors.hover))
+                .reach(gpui::Role::Button, if under.is_empty() { name.clone() } else { format!("{name}, {under}") }, colors.ink).child(picture)
+                .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().child(name))
+                    .when(!under.is_empty(), |this| this.child(div().truncate().text_size(px(12.)).text_color(faded(ink, 0.75)).child(under))))
+                .on_click(cx.listener(move |room, _, window, cx| room.name(&id, &written, window, cx))).into_any_element()
         }).collect();
         let polls = info.can_poll();
         let quick = self.emoji();
