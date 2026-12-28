@@ -1060,7 +1060,8 @@ final class NativeSendBar {
         row.setMinimumHeight(dp(48));
         row.setPadding(dp(16), dp(4), dp(16), dp(4));
         row.setFocusable(true);
-        row.setContentDescription(everyone ? EVERYONE : "Mention " + member.name);
+        String under = everyone ? EVERYONE : member.alias.equals(member.name) ? "" : member.alias;
+        row.setContentDescription(everyone ? EVERYONE : "Mention " + member.name + (under.isEmpty() ? "" : ", " + under));
         ScreenParts.touchable(row);
         row.setOnClickListener(v -> choose(member));
         TextView picture = new TextView(context);
@@ -1072,8 +1073,7 @@ final class NativeSendBar {
         names.setOrientation(LinearLayout.VERTICAL);
         names.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         names.addView(suggested(everyone ? Mentions.label(member) : member.name, 16, look == null ? palette.ink : look.fieldInk));
-        String under = everyone ? EVERYONE : member.alias;
-        if (!under.isEmpty() && !under.equals(member.name))
+        if (!under.isEmpty())
             names.addView(suggested(under, 12, look == null ? palette.muted : look.fieldHint));
         LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(0, -2, 1);
         beside.setMarginStart(dp(12));
@@ -1101,7 +1101,7 @@ final class NativeSendBar {
             hideSuggestions();
             return;
         }
-        String label = Mentions.label(member);
+        String label = Mentions.label(member, query.text);
         inserting = true;
         try { input.getText().replace(query.start, query.end, label + " "); }
         finally { inserting = false; }

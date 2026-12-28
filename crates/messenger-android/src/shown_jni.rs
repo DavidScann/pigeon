@@ -177,6 +177,15 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeRows_meantNative(mut 
     }).unwrap_or(ptr::null_mut())
 }
 
+/// Which of someone's two names to write for the one typed.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeRows_calledNative(env: JNIEnv<'_>, _: JClass<'_>, shown: JString<'_>, own: JString<'_>, typed: JString<'_>) -> jstring {
+    said(env, |env| {
+        let (shown, own, typed) = (text(env, &shown)?, text(env, &own)?, text(env, &typed)?);
+        Some(names::called(&shown, &own, &typed).into())
+    })
+}
+
 /// What a chat offers, or what stands `instead` of the field to write in. `flags` from the lowest bit are encrypted,
 /// member, listed, admin, a known other person, blocked, restricted, a known approval, an invite link.
 #[unsafe(no_mangle)]

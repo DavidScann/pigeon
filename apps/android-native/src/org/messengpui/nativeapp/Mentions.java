@@ -56,6 +56,12 @@ final class Mentions {
 
     static String label(Member member) { return "@" + member.name; }
 
+    /** What is put in the text for someone chosen after typing that: whichever of their names it fits. */
+    static String label(Member member, String typed) {
+        String name = NativeRows.calledNative(member.name, member.alias, typed);
+        return name == null ? label(member) : "@" + name;
+    }
+
     /**
      * The "@" the cursor is completing: one at the start of a word, on the cursor's line, not far
      * back and not part of a name already inserted. Null when there is none.
