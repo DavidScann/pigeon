@@ -221,8 +221,16 @@ impl Room {
         self.came.get(&key).filter(|until| **until > Instant::now()).map(|_| gpui::ElementId::Name(key.into()))
     }
 
+    /// Those that show a picture of this message: itself, and what answers it.
     fn measure(&self, id: &str) {
-        if let Some(at) = self.place_of(id) { self.list.remeasure_items(at..at + 1); }
+        for (at, entry) in self.entries.iter().enumerate() {
+            let shows = match entry {
+                Entry::Line(line) => line.ids().any(|one| one == id) || line.message.reply.as_ref().is_some_and(|reply| reply.id == id),
+                Entry::Item(item) => item.reply.as_ref().is_some_and(|reply| reply.id == id),
+                _ => false,
+            };
+            if shows { self.list.remeasure_items(at..at + 1); }
+        }
     }
 
     fn place_of(&self, id: &str) -> Option<usize> {
