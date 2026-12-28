@@ -29,11 +29,15 @@ fn picture(core: &Entity<Core>, person: &Person, size: f32, ground: gpui::Rgba, 
     face(core.update(cx, |core, cx| core.side_picture(&who, "", |to| json!({ "story_face": { "person": id, "to": to } }), cx)), &person.name, size)
 }
 
-/// Opens what a person has up: the story where there is one, else the note, else the chat.
+/// Opens the story of a person, or the chat where there is none. The note has a click of its own.
 fn open(core: &Entity<Core>, person: &Person, event: &ClickEvent, window: &mut Window, cx: &mut App) {
-    if person.own || person.note().is_some() { return Sheet::open(core, person, event, window, cx); }
+    if person.own { return Sheet::open(core, person, event, window, cx); }
     if person.has_story() { return Page::open(core, &person.id, window, cx); }
-    if let Some(thread) = person.thread.clone() { core.update(cx, |core, cx| core.show_thread(&thread, cx)); }
+    chat(core, person, window, cx);
+}
+
+fn chat(core: &Entity<Core>, person: &Person, window: &mut Window, cx: &mut App) {
+    match person.thread.clone() { Some(thread) => core.update(cx, |core, cx| core.show_thread(&thread, cx)), None => crate::people::message(core, &person.id, &person.name, window, cx) }
 }
 
 pub struct Row { core: Entity<Core>, scroll: ScrollHandle, sliding: Option<Task<()>>, _seen: Subscription }
@@ -63,16 +67,23 @@ impl Row {
         let bubble = note.or(person.own.then(|| "Share a note…".to_owned()));
         let quiet = person.own && person.note().is_none();
         let name = if person.own { "Your note".to_owned() } else { person.name.split_whitespace().next().unwrap_or(&person.name).to_owned() };
-        let one = person.clone();
+        let (one, two, noted, own) = (person.clone(), person.clone(), person.clone(), person.own);
         div().id(gpui::ElementId::Name(format!("story-{}", person.id).into())).relative().flex_none().w(px(TILE)).h(px(TALL)).pt(px(34.)).flex().flex_col().items_center().rounded(px(12.)).cursor_pointer().hover(|s| s.bg(colors.hover))
-            .reach(gpui::Role::Button, match &bubble { Some(words) if !quiet => format!("{name}: {words}"), _ if story => format!("{name}, story"), _ => name.clone() }, colors.ink)
+            .reach(gpui::Role::Button, if story { format!("{name}, story") } else { name.clone() }, colors.ink)
             .child(div().size(px(66.)).flex_none().rounded_full().border_2().border_color(if story { ring.into() } else { gpui::transparent_black() }).flex().items_center().justify_center().child(picture(&self.core, person, 58., colors.panel, cx)))
             .when(person.own && !story, |this| this.child(div().absolute().top(px(78.)).right(px(12.)).size(px(22.)).rounded_full().bg(colors.accent).border_2().border_color(colors.panel).flex().items_center().justify_center().child(icon("plus", px(14.), gpui::white()))))
             .when_some(bubble, |this, words| this.child(div().absolute().top(px(4.)).left_0().w_full().flex().justify_center().child(
-                div().max_w(px(TILE - 4.)).px(px(9.)).py(px(5.)).rounded(px(13.)).bg(colors.popup).border_1().border_color(colors.line).shadow_md().text_size(px(11.)).line_height(px(14.))
+                div().id(gpui::ElementId::Name(format!("note-{}", person.id).into())).cursor_pointer().hover(|s| s.bg(colors.button)).reach(gpui::Role::Button, if own { words.clone() } else { format!("{name}: {words}") }, colors.ink)
+                    .on_click(cx.listener(move |this, event, window, cx| { cx.stop_propagation(); Sheet::open(&this.core, &noted, event, window, cx) }))
+                    .max_w(px(TILE - 4.)).px(px(9.)).py(px(5.)).rounded(px(13.)).bg(colors.popup).border_1().border_color(colors.line).shadow_md().text_size(px(11.)).line_height(px(14.))
                     .text_color(if quiet { colors.quiet } else { colors.ink }).child(div().line_clamp(2).text_ellipsis().child(words)))))
             .child(div().w_full().px(px(4.)).pt(px(4.)).truncate().text_center().text_size(px(12.)).text_color(if unseen { colors.ink } else { colors.quiet }).child(name))
             .on_click(cx.listener(move |this, event, window, cx| open(&this.core, &one, event, window, cx)))
+            .when(!own, |this| this.on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                let (core, person) = (this.core.clone(), two.clone());
+                over::menu(vec![over::item("chats", "Message", move |window, cx| chat(&core, &person, window, cx))], event.position, Anchor::TopLeft, window, cx);
+            })))
             .into_any_element()
     }
 }
