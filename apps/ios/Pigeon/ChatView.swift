@@ -2,157 +2,321 @@ import SwiftUI
 
 struct ChatView: View {
     @EnvironmentObject private var model: Model
-    let chat: Chat
-    @State private var rows: [Message] = []
-    @State private var more = false
-    @State private var count = 60
-    @State private var kind: Int?
-    @State private var text = ""
-    @State private var refused = false
-    @State private var sending = false
+    @EnvironmentObject private var outbox: Outbox
+    @EnvironmentObject private var looks: Looks
+    @EnvironmentObject private var keep: Keep
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scene
+    let spot: Spot
+    @StateObject private var chat: Conversation
+    @StateObject private var touches = Touches()
+    @StateObject private var draft = Draft()
+    @State private var held: Message?
+    @State private var viewed: Message?
+    @State private var sheet: ChatSheet?
+    @State private var asked: Question?
+    @State private var tapped: String?
+    @State private var atEnd = true
+    @State private var jumped = false
+
+    init(spot: Spot) {
+        self.spot = spot
+        _chat = StateObject(wrappedValue: Conversation(spot))
+    }
+
+    private var look: Look {
+        let theme = keep.saved.themes?[spot.id] ?? chat.theme ?? 0
+        var look = Look.usual
+        if theme > 0, let found = looks.themes.first(where: { $0.id == theme }) { look = Look(found, dark: scheme == .dark) }
+        else if let color = chat.color, color != 0 { look = Look(color: color) }
+        look.emoji = keep.saved.emoji?[spot.id] ?? chat.emoji ?? "👍"
+        return look
+    }
+
+    private var title: String { chat.info?.title ?? spot.name }
+    private var writable: Bool { chat.kind == 1 || chat.kind == 2 }
+
+    var body: some View {
+        let look = look
+        ScrollViewReader { proxy in
+            list(look)
+                .background { Backdrop(look: look) }
+                .overlay(alignment: .bottomTrailing) { latest(proxy) }
+                .safeAreaInset(edge: .bottom, spacing: 0) { bottom(look, proxy) }
+                .onAppear { touches.reply = { id in if writable, let message = chat.message(id), !message.unsent, !message.event { draft.reply(to: message) } } }
+                .onChange(of: chat.loaded) { _ in Task { await jump(spot.jump, proxy) } }
+                .environment(\.jump) { id in Task { await jump(id, proxy) } }
+        }
+        .overlay { if let held { MessageActions(message: held, chat: chat, look: look, close: { self.held = nil }, act: act) } }
+        .toolbar { heading }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .environmentObject(touches)
+        .environmentObject(chat)
+        .task(id: model.revision) { await chat.read(model) }
+        .task(id: chat.theme) { await looks.load(needing: keep.saved.themes?[spot.id] ?? chat.theme) }
+        .onChange(of: scene) { if $0 == .active { Task { await chat.read(model) } } }
+        .onAppear { open() }
+        .onDisappear { draft.save(keep, spot.id); draft.composing(false, model, spot.id) }
+        .fullScreenCover(item: $viewed) { message in Viewer(start: message, chat: chat, reply: { if writable { draft.reply(to: $0) } }) }
+        .sheet(item: $chat.people) { ReactionPeople(message: $0) }
+        .sheet(item: $sheet) { ChatSheets(sheet: $0, spot: spot, chat: chat, draft: draft) }
+        .asking($asked)
+    }
+
+    private func open() {
+        draft.load(keep, spot.id)
+        touches.hold = { id in
+            guard let message = chat.message(id), !message.event, !message.unsent else { return }
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            held = message
+        }
+        touches.twice = { id in
+            guard writable, let message = chat.message(id), !message.event, !message.unsent else { return }
+            outbox.react("❤️", to: message)
+        }
+        Task { await model.tellPresence() }
+    }
+
+    // MARK: The messages
 
     /// The list is turned upside down, so it opens at the newest message and grows upward.
-    var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 2) {
-                ForEach(model.pending.filter { $0.thread == chat.id }.reversed()) { PendingBubble(item: $0).turned() }
-                ForEach(Array(rows.enumerated()), id: \.element.id) { at, message in
-                    MessageRow(message: message, older: at + 1 < rows.count ? rows[at + 1] : nil,
-                               newer: at > 0 ? rows[at - 1] : nil, status: at == lastOwn ? status(message) : nil)
+    private func list(_ look: Look) -> some View {
+        let saved = Set(chat.rows.prefix(40).map(\.id))
+        let waiting = outbox.items(spot.id).filter { item in !(item.saved.map(saved.contains) ?? false) }
+        return ScrollView {
+            LazyVStack(spacing: 0) {
+                Color.clear.frame(height: 6).id("end").onAppear { atEnd = true }.onDisappear { atEnd = false }
+                if let names = model.typing[spot.id] { TypingRow(names: names, spot: spot).turned() }
+                ForEach(waiting.reversed()) { PendingRow(item: $0, look: look).turned() }
+                ForEach(Array(chat.lines.enumerated()), id: \.element.id) { at, line in
+                    MessageRow(line: line, look: look, group: spot.group, status: at == 0 && waiting.isEmpty ? status(line.message) : nil,
+                               shown: tapped == line.id, tap: { tap(line, $0) })
+                        .equatable()
                         .turned()
-                        .onAppear { if at == rows.count - 1, more { count += 60 } }
+                        .id(line.id)
+                        .onAppear { if at >= chat.lines.count - 3 { Task { await chat.reachedTop(model) } } }
                 }
+                if chat.fetching { ProgressView().padding() }
+                if chat.loaded && chat.lines.isEmpty && waiting.isEmpty { beginning.turned() }
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: 820).frame(maxWidth: .infinity)
         }
+        .scrollDismissesKeyboard(.interactively)
         .turned()
-        .safeAreaInset(edge: .bottom) { composer }
-        .navigationTitle(chat.name).navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 0) {
-                    Text(chat.name).font(.headline).lineLimit(1)
-                    if chat.encrypted { Label("End-to-end encrypted", systemImage: "lock.fill").labelStyle(.titleAndIcon).font(.caption2).foregroundStyle(.secondary) }
-                }
-            }
-        }
-        .task(id: "\(model.revision) \(count)") { await read() }
-        .alert("Not sent", isPresented: $refused) { Button("OK") {} } message: {
-            Text(chat.encrypted && model.encryption != "online" ? "Encrypted chats aren’t connected. Turn them on in Settings, or wait a moment."
-                 : "Pigeon isn’t connected right now. Your message is still in the box.")
-        }
+        .overlay { if !chat.loaded { ProgressView() } }
     }
 
-    private var lastOwn: Int? { rows.firstIndex { $0.own && !$0.event } }
+    private var beginning: some View {
+        VStack(spacing: 8) {
+            Face(chat: spot.id, name: title, size: 88)
+            Text(title).font(.title3.bold())
+            Text(spot.encrypted ? "Messages are end-to-end encrypted. Older ones appear once your chat history is restored in Settings." : "No messages here yet")
+                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .padding(32).frame(maxWidth: .infinity)
+    }
 
     private func status(_ message: Message) -> String? {
-        message.seenBy ?? (message.seen ? "Seen" : message.delivered ? "Delivered" : "Sent")
+        guard message.own, !message.event, !message.unsent, message.readers.isEmpty else { return nil }
+        return message.seenBy ?? (message.seen ? "Seen" : message.delivered ? "Delivered" : "Sent")
     }
 
-    private func read() async {
-        kind = await model.sendKind(chat.id)
-        guard let page = await model.messages(chat.id, count: count), !Task.isCancelled else { return }
-        if page.rows != rows { rows = page.rows }
-        more = page.more
-        if let newest = rows.first { await model.viewed(chat.id, newest.id) }
+    @ViewBuilder private func latest(_ proxy: ScrollViewProxy) -> some View {
+        if !atEnd && chat.loaded {
+            Button { withAnimation { proxy.scrollTo("end", anchor: .bottom) } } label: {
+                Image(systemName: "chevron.down").font(.headline).frame(width: 40, height: 40).background(.regularMaterial, in: Circle())
+            }
+            .padding(12).accessibilityLabel("Jump to latest message")
+        }
     }
 
-    @ViewBuilder private var composer: some View {
-        if let kind, let closed = Words.closed(kind) {
-            Text(closed).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity).padding().background(.bar)
+    private func jump(_ id: String?, _ proxy: ScrollViewProxy) async {
+        guard let id, chat.loaded, id != spot.jump || !jumped else { return }
+        if id == spot.jump { jumped = true }
+        guard await chat.find(id, model), let line = chat.line(of: id) else { Toast.say("That message isn’t on this device."); return }
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        withAnimation { proxy.scrollTo(line, anchor: .center) }
+        chat.marked = line
+        try? await Task.sleep(nanoseconds: 1_400_000_000)
+        withAnimation { chat.marked = nil }
+    }
+
+    private func tap(_ line: Line, _ message: Message) {
+        if message.kind.pictured && !message.unsent { viewed = message }
+        else if message.kind.once && !message.kind.viewed { sheet = .once(message) }
+        else { withAnimation(.easeOut(duration: 0.15)) { tapped = tapped == line.id ? nil : line.id } }
+    }
+
+    // MARK: Around them
+
+    @ToolbarContentBuilder private var heading: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            NavigationLink(value: Page.details(spot)) {
+                HStack(spacing: 8) {
+                    Face(chat: spot.id, name: title, size: 32, dot: true)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(title).font(.subheadline.bold()).lineLimit(1).foregroundStyle(Color.primary)
+                        if !under.isEmpty { Text(under).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: 260, alignment: .leading)
+            }
+            .buttonStyle(.plain).accessibilityHint("Chat info")
+        }
+        ToolbarItemGroup(placement: .navigationBarTrailing) {
+            if chat.info?.single == true {
+                Button { asked = .call(video: false, name: title) } label: { Image(systemName: "phone.fill") }.accessibilityLabel("Audio call")
+                Button { asked = .call(video: true, name: title) } label: { Image(systemName: "video.fill") }.accessibilityLabel("Video call")
+            }
+        }
+    }
+
+    private var under: String {
+        if let active = model.active[spot.id], !spot.group {
+            let words = Words.active(until: active.until, last: active.last)
+            if !words.isEmpty { return words }
+        }
+        return spot.encrypted ? "End-to-end encrypted" : ""
+    }
+
+    @ViewBuilder private func bottom(_ look: Look, _ proxy: ScrollViewProxy) -> some View {
+        if let info = chat.info, info.held { RequestBar(spot: spot, info: info, ask: $asked) }
+        else if let kind = chat.kind, let closed = Words.closed(kind) {
+            VStack(spacing: 6) {
+                Text(closed).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                if chat.info?.unblock == true { Button("Unblock") { Task { await model.change("block", ["block": false], in: spot.id, done: "Unblocked") } } }
+            }
+            .frame(maxWidth: .infinity).padding().background(.bar)
         } else {
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Message", text: $text, axis: .vertical).lineLimit(1...6)
-                    .padding(.horizontal, 14).padding(.vertical, 9).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
-                Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)) }
-                    .tint(Color.pigeon).disabled(words.isEmpty || sending || kind == nil).accessibilityLabel("Send")
-            }
-            .padding(.horizontal, 12).padding(.vertical, 8).background(.bar)
+            Composer(spot: spot, chat: chat, draft: draft, look: look, sheet: $sheet) { proxy.scrollTo("end", anchor: .bottom) }
         }
     }
 
-    private var words: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    // MARK: Actions
 
-    private func send() {
-        let typed = text, message = words
-        sending = true
+    private func act(_ action: MessageAct, _ message: Message) {
+        held = nil
+        switch action {
+        case .reply: draft.reply(to: message)
+        case .copy: UIPasteboard.general.string = message.body
+        case .forward: sheet = .forward(message)
+        case .edit: draft.edit(message)
+        case .unsend: asked = Question(title: "Unsend for everyone?", text: "Others may have already seen or forwarded this message.", button: "Unsend", danger: true) {
+            await outbox.act("unsend", ["message": message.id], message: message.id, in: spot.id, failed: "Couldn’t unsend this message.") }
+        case .share: share(message)
+        case .save: Task { await Saving.save(message, model.media) }
+        case .link: UIPasteboard.general.string = message.card?.url
+        case .pin: asked = Question(title: "Pin message?", text: "Everyone in the chat can see pinned messages. You can see and unpin messages from the chat details.", button: "Pin") {
+            await model.change("pin", ["message": message.id, "pin": true], in: spot.id, done: "Pinned") }
+        case .unpin: asked = Question(title: "Unpin message?", text: "", button: "Unpin") {
+            await model.change("pin", ["message": message.id, "pin": false], in: spot.id, done: "Unpinned") }
+        case .bump: Task { await outbox.act("bump", ["message": message.id], message: message.id, in: spot.id, failed: "Couldn’t bump this message.") }
+        case .earlier: sheet = .earlier(message)
+        case .remind: sheet = .remind(message)
+        case .remove:
+            let account = chat.info?.removal == 1
+            asked = Question(title: account ? "Remove for you?" : "Remove from this device?",
+                text: (account ? "This removes the message from your account on all your devices." : "This will remove the message from your devices.")
+                    + " Other people keep their copy. You can’t undo this.", button: "Remove", danger: true) {
+                guard (try? await model.ask("remove", ["message": message.id], in: spot.id, slow: true)) != nil else { Toast.say("Couldn’t remove this message."); return }
+                await model.reload()
+            }
+        case .reactions: sheet = .reactions(message)
+        case .anyReaction: sheet = .emoji(message)
+        }
+    }
+
+    private func share(_ message: Message) {
         Task {
-            if await model.send(message, to: chat, encrypted: kind == 2) {
-                if text == typed { text = "" }
-            } else { refused = true }
-            sending = false
+            if message.kind.filed {
+                if let file = await model.media.file(message) { Saving.share([file]) }
+            } else { Saving.share([[message.body, message.card.map { message.body.contains($0.url) ? "" : $0.url } ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")]) }
         }
     }
 }
 
-private struct MessageRow: View {
-    let message: Message, older: Message?, newer: Message?, status: String?
-
-    var body: some View {
-        VStack(alignment: message.own ? .trailing : .leading, spacing: 2) {
-            if older.map({ message.at.timeIntervalSince($0.at) > 3600 }) ?? true {
-                Text(message.at.formatted(date: Calendar.current.isDateInToday(message.at) ? .omitted : .abbreviated, time: .shortened))
-                    .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 10)
-            }
-            if message.event {
-                Text(message.text).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 4)
-            } else {
-                if !message.own, let name = message.senderName, older?.sender != message.sender {
-                    Text(name).font(.caption).foregroundStyle(.secondary).padding(.leading, 12)
-                }
-                if let quoted = message.replyText {
-                    Text((message.replyName.map { $0 + ": " } ?? "") + quoted).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
-                        .padding(.horizontal, 12).padding(.top, 4)
-                }
-                Bubble(text: message.text, own: message.own, quiet: message.quiet)
-                    .contextMenu { Button { UIPasteboard.general.string = message.text } label: { Label("Copy", systemImage: "doc.on.doc") } }
-                if let reactions = message.reactions { Text(reactions).font(.footnote).padding(.horizontal, 8) }
-                if message.edited { Text("Edited").font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 12) }
-                if let status { Text(status).font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 12) }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: message.own ? .trailing : .leading)
-        .padding(.bottom, newer?.sender == message.sender ? 0 : 8)
-    }
-}
-
-private struct Bubble: View {
-    let text: String, own: Bool
-    var quiet = false
-
-    var body: some View {
-        Text(text).italic(quiet).foregroundStyle(quiet ? Color.secondary : own ? .white : .primary)
-            .padding(.horizontal, 13).padding(.vertical, 8)
-            .background {
-                let shape = RoundedRectangle(cornerRadius: 18)
-                if quiet { shape.strokeBorder(Color(.separator)) } else { shape.fill(own ? Color.pigeon : Color(.secondarySystemBackground)) }
-            }
-            .padding(own ? .leading : .trailing, 56)
-    }
-}
-
-private struct PendingBubble: View {
-    @EnvironmentObject private var model: Model
-    let item: Model.Pending
-
-    var body: some View {
-        VStack(alignment: .trailing, spacing: 2) {
-            Bubble(text: item.text, own: true).opacity(item.state == .sending ? 0.6 : 1)
-            switch item.state {
-            case .sending: Text("Sending…").font(.caption2).foregroundStyle(.secondary)
-            case .unsure: Text("May not have been sent").font(.caption2).foregroundStyle(.orange)
-            case .failed: Text("Not sent").font(.caption2).foregroundStyle(.red)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .contextMenu {
-            Button { UIPasteboard.general.string = item.text } label: { Label("Copy", systemImage: "doc.on.doc") }
-            if item.state != .sending { Button(role: .destructive) { model.forget(item) } label: { Label("Remove from this screen", systemImage: "trash") } }
-        }
-    }
-}
-
-private extension View {
+extension View {
+    /// Upside down, and back again for what is in it.
     func turned() -> some View { rotationEffect(.degrees(180)).scaleEffect(x: -1, y: 1) }
+}
+
+private struct JumpKey: EnvironmentKey { static let defaultValue: (String) -> Void = { _ in } }
+extension EnvironmentValues { var jump: (String) -> Void { get { self[JumpKey.self] } set { self[JumpKey.self] = newValue } } }
+
+/// Something asked before it is done.
+struct Question: Identifiable {
+    let id = UUID()
+    let title, text, button: String
+    var danger = false
+    let yes: () async -> Void
+
+    init(title: String, text: String, button: String, danger: Bool = false, yes: @escaping () async -> Void) {
+        (self.title, self.text, self.button, self.danger, self.yes) = (title, text, button, danger, yes)
+    }
+
+    /// Calls are Meta's app's. There is no way to name the chat to it.
+    @MainActor static func call(video: Bool, name: String) -> Question {
+        Question(title: video ? "Video call" : "Audio call", text: "Pigeon can’t call. Open Meta’s Messenger and call \(name) there?", button: "Open Messenger") {
+            guard let app = URL(string: "fb-messenger://threads") else { return }
+            if await !UIApplication.shared.open(app) { Toast.say("Messenger isn’t installed.") }
+        }
+    }
+}
+
+extension View {
+    func asking(_ question: Binding<Question?>) -> some View {
+        alert(question.wrappedValue?.title ?? "", isPresented: Binding { question.wrappedValue != nil } set: { if !$0 { question.wrappedValue = nil } }, presenting: question.wrappedValue) { asked in
+            Button("Cancel", role: .cancel) {}
+            Button(asked.button, role: asked.danger ? .destructive : nil) { Task { await asked.yes() } }
+        } message: { Text($0.text) }
+    }
+}
+
+/// What lies behind the messages of a chat with a theme.
+struct Backdrop: View {
+    @EnvironmentObject private var looks: Looks
+    let look: Look
+
+    var body: some View {
+        ZStack {
+            if look.back.count > 1 { LinearGradient(colors: look.back.map { Color(argb: $0) }, startPoint: .top, endPoint: .bottom) }
+            else if let one = look.back.first { Color(argb: one) }
+            if let picture = looks.pictures[look.picture] {
+                GeometryReader { space in Image(uiImage: picture).resizable().scaledToFill().frame(width: space.size.width, height: space.size.height).clipped() }
+            }
+        }
+        .ignoresSafeArea()
+        .onAppear { looks.want(look.picture) }
+        .onChange(of: look.picture) { looks.want($0) }
+        .accessibilityHidden(true)
+    }
+}
+
+/// In place of the composer in a request or spam chat.
+struct RequestBar: View {
+    @EnvironmentObject private var model: Model
+    let spot: Spot, info: Info
+    @Binding var ask: Question?
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Text("If you reply, \(info.who) will also be able to see info like your Active Status and when you’ve read messages.")
+                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            HStack {
+                if info.block {
+                    Button("Block", role: .destructive) { ask = Question(title: "Block \(info.who)?", text: "They are blocked on your account, on all your devices.", button: "Block", danger: true) {
+                        await model.change("block", ["block": true], in: spot.id, done: "Blocked") } }.frame(maxWidth: .infinity)
+                }
+                if info.delete {
+                    Button("Delete", role: .destructive) { ask = Question(title: "Delete this chat?", text: "It cannot be undone. Other people keep their copy.", button: "Delete", danger: true) {
+                        await model.delete(spot.id, encrypted: spot.encrypted) } }.frame(maxWidth: .infinity)
+                }
+                if info.accept { Button("Accept") { Task { await model.change("accept", in: spot.id, done: "Accepted") } }.bold().frame(maxWidth: .infinity) }
+            }
+        }
+        .padding().frame(maxWidth: .infinity).background(.bar)
+    }
 }

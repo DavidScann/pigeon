@@ -75,7 +75,3 @@ private struct Bird: View {
         }
     }
 }
-
-extension Color {
-    static let pigeon = Color(red: 0, green: 100 / 255, blue: 224 / 255)
-}

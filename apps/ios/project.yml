@@ -24,13 +24,28 @@ targets:
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         ITSAppUsesNonExemptEncryption: false
+        NSCameraUsageDescription: Take photos and videos to send.
+        NSMicrophoneUsageDescription: Record voice messages and videos.
+        NSPhotoLibraryAddUsageDescription: Save photos and videos from your chats.
+        NSLocationWhenInUseUsageDescription: Send where you are when you choose to.
+        NSFaceIDUsageDescription: Unlock Pigeon.
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [moe.saltcute.pigeon.refresh]
+        LSApplicationQueriesSchemes: [fb-messenger]
+        LSSupportsOpeningDocumentsInPlace: false
+        # Pigeon stands in the share sheet of other apps for these.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: File
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.image, public.movie, public.audio, public.data]
         UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false }
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: moe.saltcute.pigeon
-        MARKETING_VERSION: "0.1"
+        MARKETING_VERSION: "0.2"
         CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"

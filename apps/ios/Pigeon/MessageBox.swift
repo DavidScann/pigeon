@@ -1,0 +1,172 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The field a message is typed in. It knows the names in the text and takes pictures from the clipboard.
+struct MessageBox: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var mentions: [Keep.Mention]
+    /// What follows an "@" being typed, or nil.
+    @Binding var query: String?
+    @Binding var focused: Bool
+    let accent: UIColor
+    let pasted: (URL) -> Void
+
+    /// Puts a name in the place of what was typed after the "@".
+    @MainActor final class Hand: ObservableObject {
+        fileprivate weak var box: Box?
+        fileprivate weak var minder: Minder?
+
+        func name(_ person: String, _ name: String) { minder?.name(person, name) }
+        func insert(_ words: String) { box?.insertText(words) }
+    }
+    let hand: Hand
+
+    func makeCoordinator() -> Minder { Minder(self) }
+
+    func makeUIView(context: Context) -> Box {
+        let box = Box()
+        box.delegate = context.coordinator
+        box.pasted = pasted
+        box.font = .preferredFont(forTextStyle: .body)
+        box.adjustsFontForContentSizeCategory = true
+        box.backgroundColor = .clear
+        box.textContainerInset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        box.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        box.accessibilityLabel = "Message"
+        context.coordinator.box = box
+        hand.box = box
+        hand.minder = context.coordinator
+        context.coordinator.show(text, mentions)
+        return box
+    }
+
+    func updateUIView(_ box: Box, context: Context) {
+        let minder = context.coordinator
+        minder.parent = self
+        hand.box = box
+        hand.minder = minder
+        if box.text != text || minder.shown != mentions || minder.accent != accent { minder.show(text, mentions) }
+        if focused != box.isFirstResponder {
+            // Not while SwiftUI is updating.
+            DispatchQueue.main.async { if focused { box.becomeFirstResponder() } else if box.isFirstResponder { box.resignFirstResponder() } }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView box: Box, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0, width < .infinity else { return nil }
+        let wanted = box.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let most = (box.font?.lineHeight ?? 20) * 6 + 16
+        box.isScrollEnabled = wanted > most
+        return CGSize(width: width, height: min(wanted, most))
+    }
+
+    final class Box: UITextView {
+        var pasted: (URL) -> Void = { _ in }
+        private static let types: [UTType] = [.gif, .png, .jpeg, .heic, .webP, .image]
+
+        override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+            if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return true }
+            return super.canPerformAction(action, withSender: sender)
+        }
+
+        override func paste(_ sender: Any?) {
+            let board = UIPasteboard.general
+            guard !board.hasStrings, let type = Self.types.first(where: { board.contains(pasteboardTypes: [$0.identifier]) }),
+                  let data = board.data(forPasteboardType: type.identifier) else { super.paste(sender); return }
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("Pasted-\(UUID().uuidString.prefix(8))." + (type.preferredFilenameExtension ?? "png"))
+            if (try? data.write(to: file)) != nil { pasted(file) }
+        }
+    }
+
+    @MainActor final class Minder: NSObject, UITextViewDelegate {
+        var parent: MessageBox
+        weak var box: Box?
+        fileprivate(set) var shown: [Keep.Mention] = []
+        fileprivate var accent: UIColor?
+
+        init(_ parent: MessageBox) { self.parent = parent }
+
+        private var usual: [NSAttributedString.Key: Any] { [.font: UIFont.preferredFont(forTextStyle: .body), .foregroundColor: UIColor.label] }
+
+        /// Shows this text with its names.
+        func show(_ text: String, _ mentions: [Keep.Mention]) {
+            guard let box, box.markedTextRange == nil else { return }
+            let drawn = NSMutableAttributedString(string: text, attributes: usual)
+            for one in mentions where one.at >= 0 && one.at + one.length <= drawn.length {
+                drawn.addAttributes([.foregroundColor: parent.accent, .font: UIFont.preferredFont(forTextStyle: .headline)], range: NSRange(location: one.at, length: one.length))
+            }
+            let place = box.selectedRange, whole = box.text != text
+            box.attributedText = drawn
+            box.selectedRange = whole ? NSRange(location: drawn.length, length: 0) : NSRange(location: min(place.location, drawn.length), length: 0)
+            box.typingAttributes = usual
+            (shown, accent) = (mentions, parent.accent)
+        }
+
+        /// Keeps the names whose words an edit left alone, and moves those behind it.
+        func textView(_ box: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            let moved = (text as NSString).length - range.length
+            shown = shown.compactMap { one in
+                if one.at + one.length <= range.location { return one }
+                if one.at >= range.location + range.length { var one = one; one.at += moved; return one }
+                return nil
+            }
+            box.typingAttributes = usual
+            return true
+        }
+
+        func textViewDidChange(_ box: UITextView) {
+            // Autocorrection can change text without asking, so what a name covers must still start with "@".
+            let words = box.text as NSString
+            shown = shown.filter { $0.at + $0.length <= words.length && words.substring(with: NSRange(location: $0.at, length: 1)) == "@" }
+            parent.text = box.text
+            if parent.mentions != shown {
+                parent.mentions = shown
+                show(box.text, shown)
+            }
+            look(box)
+        }
+
+        func textViewDidChangeSelection(_ box: UITextView) { look(box) }
+        func textViewDidBeginEditing(_ box: UITextView) { if !parent.focused { parent.focused = true } }
+        func textViewDidEndEditing(_ box: UITextView) { if parent.focused { parent.focused = false } }
+
+        /// An "@" at the start of a word on the line of the cursor, not far back.
+        private func asked(_ box: UITextView) -> NSRange? {
+            let words = box.text as NSString, cursor = box.selectedRange.location
+            guard box.selectedRange.length == 0, cursor > 0, cursor <= words.length else { return nil }
+            var at = cursor - 1
+            while at >= 0 && cursor - at <= 30 {
+                let sign = words.substring(with: NSRange(location: at, length: 1))
+                if sign == "\n" { return nil }
+                if sign == "@" {
+                    if at > 0, words.substring(with: NSRange(location: at - 1, length: 1)).rangeOfCharacter(from: .whitespacesAndNewlines.union(.init(charactersIn: "([{\"'“‘"))) == nil { return nil }
+                    if shown.contains(where: { $0.at <= at && at < $0.at + $0.length }) { return nil }
+                    if cursor > at + 1, words.substring(with: NSRange(location: at + 1, length: 1)) == " " { return nil }
+                    return NSRange(location: at, length: cursor - at)
+                }
+                at -= 1
+            }
+            return nil
+        }
+
+        private func look(_ box: UITextView) {
+            let now = asked(box).map { (box.text as NSString).substring(with: NSRange(location: $0.location + 1, length: $0.length - 1)) }
+            if parent.query != now { DispatchQueue.main.async { [self] in parent.query = now } }
+        }
+
+        func name(_ person: String, _ name: String) {
+            guard let box, let range = asked(box) else { return }
+            let label = "@" + name, words = box.text as NSString, length = (label as NSString).length
+            let text = words.replacingCharacters(in: range, with: label + " ")
+            let moved = length + 1 - range.length
+            var next = shown.map { one -> Keep.Mention in var one = one; if one.at >= range.location { one.at += moved }; return one }
+            next.append(Keep.Mention(person: person, at: range.location, length: length))
+            next.sort { $0.at < $1.at }
+            show(text, next)
+            box.selectedRange = NSRange(location: range.location + length + 1, length: 0)
+            parent.text = text
+            parent.mentions = next
+            parent.query = nil
+        }
+    }
+}

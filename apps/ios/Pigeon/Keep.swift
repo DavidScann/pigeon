@@ -1,0 +1,123 @@
+import SwiftUI
+
+/// What only this device knows about the chats: drafts, mutes, colors. One protected file beside the inbox.
+@MainActor final class Keep: ObservableObject {
+    struct Draft: Codable, Equatable {
+        var text = ""
+        var mentions: [Mention] = []
+        var reply: String?
+    }
+
+    /// Someone named in a text. Places count UTF-16 units, as Messenger does.
+    struct Mention: Codable, Equatable { var person: String; var at: Int; var length: Int }
+
+    struct Saved: Codable, Equatable {
+        var drafts: [String: Draft]? = [:]
+        /// Until when, as Unix seconds; -1 until turned off.
+        var muted: [String: Double]? = [:]
+        var emoji: [String: String]? = [:]
+        var themes: [String: Int]? = [:]
+        var searches: [String]? = []
+        /// Messages up to here were told of, or were there before there was anything to tell.
+        var toldUntil: Double?
+        var toldId: String?
+    }
+
+    @Published private(set) var saved = Saved()
+    private var file: URL?
+    private var writing: Task<Void, Never>?
+
+    func open(_ folder: URL) {
+        file = folder.appendingPathComponent("keep.json")
+        saved = file.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
+    }
+
+    func close() { writing?.cancel(); file = nil; saved = Saved() }
+
+    func change(_ edit: (inout Saved) -> Void) {
+        var next = saved
+        edit(&next)
+        guard next != saved else { return }
+        saved = next
+        writing?.cancel()
+        writing = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            if !Task.isCancelled { self?.write() }
+        }
+    }
+
+    func write() {
+        guard let file, let data = try? JSONEncoder().encode(saved) else { return }
+        try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    func draft(_ thread: String) -> Draft? { saved.drafts?[thread] }
+
+    func setDraft(_ draft: Draft, _ thread: String) {
+        let empty = draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && draft.reply == nil
+        change { $0.drafts = ($0.drafts ?? [:]).merging([thread: draft]) { $1 }.filter { $0.key != thread || !empty } }
+    }
+
+    func muted(_ thread: String) -> Bool {
+        guard let until = saved.muted?[thread] else { return false }
+        return until < 0 || until > Date().timeIntervalSince1970
+    }
+
+    func mute(_ thread: String, until: Double?) { change { $0.muted = Self.set($0.muted, thread, until) } }
+    func setEmoji(_ emoji: String?, _ thread: String) { change { $0.emoji = Self.set($0.emoji, thread, emoji) } }
+    func setTheme(_ theme: Int?, _ thread: String) { change { $0.themes = Self.set($0.themes, thread, theme) } }
+
+    func searched(_ words: String) {
+        change { $0.searches = Array(([words] + ($0.searches ?? []).filter { $0.caseInsensitiveCompare(words) != .orderedSame }).prefix(8)) }
+    }
+
+    private static func set<T>(_ all: [String: T]?, _ key: String, _ value: T?) -> [String: T] {
+        var all = all ?? [:]
+        all[key] = value
+        return all
+    }
+}
+
+/// Choices for the whole app.
+enum Choice {
+    static let receipts = "share_activity", seeActive = "see_active", dataSaver = "data_saver", savePhotos = "save_photos"
+    static let previews = "previews", notices = "notices", dark = "dark", lock = "lock", lockAfter = "lock_after", hd = "hd_photos"
+
+    static func on(_ key: String, or standard: Bool = false) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? standard }
+}
+
+/// A short line over whatever is on screen.
+@MainActor enum Toast {
+    private static weak var shown: UIView?
+
+    static func say(_ text: String) {
+        guard !text.isEmpty, let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows).first(where: \.isKeyWindow) else { return }
+        shown?.removeFromSuperview()
+        let label = UILabel()
+        label.text = text
+        label.numberOfLines = 0
+        label.textAlignment = .center
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .systemBackground
+        label.translatesAutoresizingMaskIntoConstraints = false
+        let box = UIView()
+        box.backgroundColor = UIColor.label.withAlphaComponent(0.88)
+        box.layer.cornerRadius = 18
+        box.isUserInteractionEnabled = false
+        box.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(label)
+        window.addSubview(box)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 16), label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -16),
+            label.topAnchor.constraint(equalTo: box.topAnchor, constant: 10), label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -10),
+            box.centerXAnchor.constraint(equalTo: window.centerXAnchor), box.topAnchor.constraint(equalTo: window.safeAreaLayoutGuide.topAnchor, constant: 8),
+            box.widthAnchor.constraint(lessThanOrEqualTo: window.widthAnchor, constant: -40), box.widthAnchor.constraint(lessThanOrEqualToConstant: 460),
+        ])
+        shown = box
+        UIAccessibility.post(notification: .announcement, argument: text)
+        box.alpha = 0
+        UIView.animate(withDuration: 0.2) { box.alpha = 1 }
+        UIView.animate(withDuration: 0.3, delay: 2 + Double(text.count) * 0.04, options: []) { box.alpha = 0 } completion: { _ in box.removeFromSuperview() }
+    }
+}

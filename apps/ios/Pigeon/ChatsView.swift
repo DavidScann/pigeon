@@ -1,91 +1,255 @@
 import SwiftUI
 
-struct ChatsView: View {
-    @EnvironmentObject private var model: Model
-    @State private var path: [Chat] = []
-    @State private var query = ""
-    @State private var found: [Chat] = []
-    @State private var settings = false
+/// Which screen a step of the way is.
+struct PageView: View {
+    let page: Page
 
     var body: some View {
-        NavigationStack(path: $path) {
-            List {
-                if let notice = model.notice {
-                    Text(notice).font(.footnote).foregroundStyle(.secondary).listRowSeparator(.hidden)
-                }
-                ForEach(query.isEmpty ? model.chats : found) { chat in
-                    NavigationLink(value: chat) { ChatRow(chat: chat) }
-                        .task { if query.isEmpty { await model.moreChats(after: chat) } }
-                }
-            }
-            .listStyle(.plain)
-            .overlay {
-                if query.isEmpty && !model.loaded { ProgressView() }
-                else if (query.isEmpty ? model.chats : found).isEmpty {
-                    Text(query.isEmpty ? "No chats yet" : "No chats found").foregroundStyle(.secondary)
-                }
-            }
+        switch page {
+        case .chat(let spot): ChatView(spot: spot).id(spot)
+        case .details(let spot): DetailsView(spot: spot)
+        case .media(let spot): SharedMedia(spot: spot)
+        case .pins(let spot): PinsView(spot: spot)
+        case .members(let spot): MembersView(spot: spot)
+        case .search(let spot): ChatSearch(spot: spot)
+        case .list(let list): FolderView(list: list)
+        case .settings: SettingsView()
+        case .restore: RestoreView()
+        case .people(let list): PeopleListView(list: list)
+        case .keys(let spot): KeysView(spot: spot)
+        case .person(let id, let name): PersonView(id: id, name: name)
+        }
+    }
+}
+
+struct ChatsView: View {
+    @EnvironmentObject private var model: Model
+    @State private var query = ""
+    @State private var writing = false
+
+    var body: some View {
+        ChatList(query: $query)
             .navigationTitle("Chats")
-            .searchable(text: $query, prompt: "Search chats")
-            .task(id: query) {
-                let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                let rows = text.isEmpty ? [] : await model.search(text)
-                if !Task.isCancelled { found = rows }
-            }
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { settings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
+            .searchable(text: $query, prompt: "Search")
+            .autocorrectionDisabled()
+            .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button { writing = true } label: { Image(systemName: "square.and.pencil") }.accessibilityLabel("New message") } }
+            .sheet(isPresented: $writing) { NewMessage() }
+            .onChange(of: model.online) { if $0 { Notices.ask() } }
+    }
+}
+
+private struct ChatList: View {
+    @EnvironmentObject private var model: Model
+    @EnvironmentObject private var keep: Keep
+    @Environment(\.isSearching) private var searching
+    @Binding var query: String
+    @State private var unreadOnly = false
+    @State private var unread: [Chat] = []
+
+    private var active: [Chat] { model.chats.filter { !$0.group && model.isActive($0.id) } }
+
+    var body: some View {
+        List {
+            if searching || !query.isEmpty { SearchResults(query: $query) } else {
+                if let notice = model.notice { Text(notice).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity).listRowSeparator(.hidden) }
+                if !active.isEmpty && !unreadOnly { activeRow }
+                if model.chats.contains(where: \.unread) || unreadOnly { filter }
+                ForEach(unreadOnly ? unread : model.chats) { chat in
+                    ChatLink(chat: chat, list: .chats).task { if !unreadOnly { await model.moreChats(after: chat) } }
                 }
             }
-            .navigationDestination(for: Chat.self) { ChatView(chat: $0) }
         }
-        .sheet(isPresented: $settings) { SettingsView() }
-        #if DEMO
-        .task(id: model.loaded) {
-            if ProcessInfo.processInfo.arguments.contains("-chat"), let first = model.chats.first { path = [first] }
+        .listStyle(.plain)
+        .refreshable { await model.hurry() }
+        .overlay {
+            if !searching && query.isEmpty {
+                if !model.loaded { ProgressView() }
+                else if unreadOnly && unread.isEmpty { Text("No unread chats").foregroundStyle(.secondary) }
+                else if model.chats.isEmpty { Text(model.online ? "No chats yet" : "Your chats appear here once connected.").foregroundStyle(.secondary) }
+            }
         }
-        #endif
+        .task(id: "\(unreadOnly) \(model.revision)") { if unreadOnly { unread = await model.rows(.unread, count: 200)?.rows ?? unread } }
+    }
+
+    private var filter: some View {
+        HStack {
+            ForEach([false, true], id: \.self) { only in
+                Button(only ? "Unread" : "All") { unreadOnly = only }
+                    .font(.subheadline.weight(.medium)).buttonStyle(.bordered).buttonBorderShape(.capsule)
+                    .tint(unreadOnly == only ? Color.pigeon : .secondary).accessibilityAddTraits(unreadOnly == only ? .isSelected : [])
+            }
+        }
+        .listRowSeparator(.hidden)
+    }
+
+    private var activeRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 16) {
+                ForEach(active) { chat in
+                    Button { model.way.append(.chat(chat.spot)) } label: {
+                        VStack(spacing: 4) {
+                            Face(chat: chat.id, name: chat.name, size: 58, dot: true)
+                            Text(chat.name.split(separator: " ").first.map(String.init) ?? "").font(.caption).lineLimit(1).frame(width: 64)
+                        }
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("\(chat.name), active now")
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        .listRowSeparator(.hidden)
+    }
+}
+
+/// A chat in a list, with what one can do to it without opening it.
+struct ChatLink: View {
+    @EnvironmentObject private var model: Model
+    @EnvironmentObject private var keep: Keep
+    let chat: Chat, list: Lists
+    @State private var asked: Question?
+
+    private var muted: Bool { chat.muted || keep.muted(chat.id) }
+
+    var body: some View {
+        Button { model.way.append(.chat(chat.spot)) } label: { ChatRow(chat: chat) }
+            .asking($asked)
+            .swipeActions(edge: .leading) {
+                if list != .requests && list != .spam { read.tint(Color.pigeon) }
+                if list == .chats { pin.tint(.orange) }
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button(action: delete) { Label("Delete", systemImage: "trash") }.tint(.red)
+                if list == .chats || list == .archived { archive.tint(.purple) }
+                if list == .chats { Button { Task { await model.mute(chat.id, minutes: muted ? 0 : nil) } } label: { Label(muted ? "Unmute" : "Mute", systemImage: muted ? "bell" : "bell.slash") }.tint(.gray) }
+            }
+            .contextMenu {
+                if list != .requests && list != .spam { read }
+                if list == .chats { pin }
+                if muted { Button { Task { await model.mute(chat.id, minutes: 0) } } label: { Label("Unmute", systemImage: "bell") } }
+                else if list == .chats {
+                    Menu {
+                        ForEach([(15, "For 15 minutes"), (60, "For 1 hour"), (480, "For 8 hours"), (1440, "For 24 hours")], id: \.0) { minutes, name in Button(name) { Task { await model.mute(chat.id, minutes: minutes) } } }
+                        Button("Until I turn it back on") { Task { await model.mute(chat.id, minutes: nil) } }
+                    } label: { Label("Mute", systemImage: "bell.slash") }
+                }
+                if list == .chats || list == .archived { archive }
+                Button { model.way += [.chat(chat.spot), .details(chat.spot)] } label: { Label("Chat info", systemImage: "info.circle") }
+                Button(role: .destructive, action: delete) { Label("Delete", systemImage: "trash") }
+            }
+    }
+
+    private var read: some View {
+        Button { Task { if chat.unread { await model.markRead(chat) } else { await model.markUnread(chat) } } } label: {
+            Label(chat.unread ? "Mark as read" : "Mark as unread", systemImage: chat.unread ? "envelope.open" : "envelope.badge")
+        }
+    }
+
+    private var pin: some View {
+        Button { Task { await model.pin(chat.id, !chat.pinned) } } label: { Label(chat.pinned ? "Unpin" : "Pin", systemImage: chat.pinned ? "pin.slash" : "pin") }
+    }
+
+    private var archive: some View {
+        let away = list != .archived
+        return Button { Task { await model.change("archive", ["archive": away], in: chat.id, done: away ? "Chat archived" : "Chat unarchived") } } label: {
+            Label(away ? "Archive" : "Unarchive", systemImage: away ? "archivebox" : "tray.and.arrow.up")
+        }
+    }
+
+    private func delete() {
+        Task {
+            guard let info = await model.info(chat.id), info.delete else { Toast.say("This chat can’t be deleted here."); return }
+            asked = DetailsView.delete(chat.spot, model)
+        }
     }
 }
 
 private struct ChatRow: View {
+    @EnvironmentObject private var model: Model
+    @EnvironmentObject private var keep: Keep
     let chat: Chat
 
     var body: some View {
         HStack(spacing: 12) {
-            Initials(name: chat.name, id: chat.id)
-            VStack(alignment: .leading, spacing: 2) {
+            Face(chat: chat.id, name: chat.name, size: 56, dot: true)
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
-                    Text(chat.name).font(chat.unread ? .body.bold() : .body).lineLimit(1)
-                    if chat.muted { Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(.secondary) }
-                    if chat.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
+                    Text(chat.name).font(chat.unread ? .body.bold() : .body).foregroundStyle(Color.primary).lineLimit(1)
+                    if chat.muted || keep.muted(chat.id) { Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Muted") }
+                    if chat.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Pinned") }
                 }
-                Text(line).font(.subheadline.weight(chat.unread ? .semibold : .regular))
-                    .foregroundStyle(chat.unread ? .primary : .secondary).lineLimit(1)
+                HStack(spacing: 0) {
+                    line.lineLimit(1).layoutPriority(0)
+                    Text(" · " + Words.when(chat.at)).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
+                }
+                .font(.subheadline.weight(chat.unread ? .semibold : .regular))
             }
             Spacer(minLength: 0)
-            if chat.unread { Circle().fill(Color.pigeon).frame(width: 10, height: 10).accessibilityLabel("Unread") }
+            if chat.unread { Circle().fill(Color.pigeon).frame(width: 11, height: 11).accessibilityLabel("Unread") }
+            else if chat.own && chat.seen { Image(systemName: "eye.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Seen") }
+            else if chat.own { Image(systemName: chat.delivered ? "checkmark.circle.fill" : "checkmark.circle").font(.caption).foregroundStyle(.secondary).accessibilityLabel(chat.delivered ? "Delivered" : "Sent") }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 3).contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 
-    private var line: String {
-        let time = Calendar.current.isDateInToday(chat.at) ? chat.at.formatted(date: .omitted, time: .shortened)
-            : chat.at > Date().addingTimeInterval(-6 * 86_400) ? chat.at.formatted(.dateTime.weekday(.abbreviated))
-            : chat.at.formatted(.dateTime.day().month(.abbreviated))
-        return chat.line.isEmpty ? time : chat.line.replacingOccurrences(of: "\n", with: " ") + " · " + time
+    private var line: Text {
+        if let names = model.typing[chat.id] {
+            let who = names.first { !$0.isEmpty }.flatMap { $0.split(separator: " ").first.map(String.init) }
+            return Text(chat.group && who != nil ? "\(who!) is typing…" : "Typing…").foregroundColor(.pigeon)
+        }
+        if let draft = keep.draft(chat.id), !draft.text.isEmpty { return Text("Draft: ").foregroundColor(.red) + Text(draft.text.replacingOccurrences(of: "\n", with: " ")).foregroundColor(.secondary) }
+        return Text(chat.line.isEmpty ? "No messages yet" : chat.line.replacingOccurrences(of: "\n", with: " ")).foregroundColor(chat.unread ? .primary : .secondary)
     }
 }
 
-struct Initials: View {
-    let name: String, id: String
-    var size = 52.0
+/// Requests, spam or the archive.
+struct FolderView: View {
+    @EnvironmentObject private var model: Model
+    let list: Lists
+    @State private var rows: [Chat]?
+
+    private var title: String { list == .requests ? "Message requests" : list == .spam ? "Spam" : "Archive" }
 
     var body: some View {
-        let tint = Color(hue: Double(id.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xffff } % 360) / 360, saturation: 0.32, brightness: 0.86)
-        Text(name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased())
-            .font(.system(size: size * 0.36, weight: .semibold)).foregroundStyle(.black.opacity(0.75))
-            .frame(width: size, height: size).background(tint, in: Circle()).accessibilityHidden(true)
+        List {
+            if list == .requests && rows?.isEmpty == false {
+                Text("Open a chat to get more info about who’s messaging you. They won’t know that you’ve seen it until you accept.").font(.footnote).foregroundStyle(.secondary).listRowSeparator(.hidden)
+            }
+            ForEach(rows ?? []) { ChatLink(chat: $0, list: list) }
+        }
+        .listStyle(.plain)
+        .overlay { if rows == nil { ProgressView() } else if rows?.isEmpty == true { Text(list == .requests ? "No message requests" : list == .spam ? "No spam" : "No archived chats").foregroundStyle(.secondary) } }
+        .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .task(id: model.revision) { rows = await model.rows(list, count: 400)?.rows ?? [] }
+    }
+}
+
+struct MenuView: View {
+    @EnvironmentObject private var model: Model
+    @State private var code = false
+
+    /// The account's own address. Only a name with a letter in it is one.
+    private var link: String { "https://m.me/" + (model.username.flatMap { $0.contains(where: \.isLetter) ? $0 : nil } ?? model.account ?? "") }
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 14) {
+                    Face(person: model.account ?? "", name: model.name.isEmpty ? "Me" : model.name, size: 60)
+                    Text(model.name.isEmpty ? "You" : model.name).font(.title3.bold())
+                    Spacer()
+                    Button { code = true } label: { Image(systemName: "qrcode").font(.title3) }.accessibilityLabel("Your QR code")
+                }
+                .padding(.vertical, 4)
+            }
+            Section {
+                NavigationLink(value: Page.list(.requests)) { Label("Message requests", systemImage: "ellipsis.bubble").badge(model.requests) }
+                NavigationLink(value: Page.list(.archived)) { Label("Archive", systemImage: "archivebox") }
+                NavigationLink(value: Page.list(.spam)) { Label("Spam", systemImage: "xmark.bin") }
+            }
+            Section { NavigationLink(value: Page.settings) { Label("Settings", systemImage: "gearshape") } }
+        }
+        .navigationTitle("Menu")
+        .sheet(isPresented: $code) { CodeView(title: model.name, link: link) }
     }
 }

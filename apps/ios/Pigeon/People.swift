@@ -1,0 +1,260 @@
+import SwiftUI
+
+/// Finds people: the saved ones at once, then those Messenger knows.
+@MainActor final class Finder: ObservableObject {
+    @Published private(set) var near: [Person] = []
+    @Published private(set) var far: [Person] = []
+    @Published private(set) var note = ""
+    /// The server's search the people in `far` came from.
+    private(set) var search: Int?
+    private var known: [Person] = []
+
+    func open(_ model: Model, members: Bool) async {
+        let found = (try? await model.ask("suggested", ["members": members, "limit": 100]))?.rows("people").map(Person.init) ?? []
+        known = found.filter { $0.id != model.account }
+        near = Array(known.prefix(40))
+        if near.isEmpty { note = "Type a name to find people." }
+    }
+
+    func look(_ text: String, _ model: Model) async {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        (far, search) = ([], nil)
+        guard !words.isEmpty else { near = Array(known.prefix(40)); note = near.isEmpty ? "Type a name to find people." : ""; return }
+        near = known.filter { $0.name.localizedStandardContains(words) }
+        guard model.online else { note = "Offline. Showing chats saved on this phone."; return }
+        note = "Searching…"
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        guard !Task.isCancelled else { return }
+        guard let number = (try? await model.ask("find_people", ["query": words]))?["search"] as? Int else { note = "Could not search for more people. Check the connection and try again."; return }
+        for _ in 0..<100 {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            guard let found = try? await model.ask("found_people", ["search": number]) else { break }
+            switch found.text("state") {
+            case "pending": continue
+            case "done":
+                let ids = Set(near.map(\.id))
+                far = found.rows("people").map(Person.init).filter { !ids.contains($0.id) && $0.id != model.account }
+                search = number
+                note = near.isEmpty && far.isEmpty ? "No people found" : ""
+                return
+            default: break
+            }
+            break
+        }
+        note = "Could not search for more people. Check the connection and try again."
+    }
+}
+
+struct PersonRow: View {
+    let person: Person
+    var mark: Bool?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Face(person: person.id, name: person.name, size: 42, dot: true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(person.name).foregroundStyle(Color.primary).lineLimit(1)
+                if !person.context.isEmpty { Text(person.context).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            }
+            Spacer(minLength: 0)
+            if let mark { Image(systemName: mark ? "checkmark.circle.fill" : "circle").font(.title3).foregroundStyle(mark ? Color.pigeon : .secondary) }
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+struct NewMessage: View {
+    @EnvironmentObject private var model: Model
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var finder = Finder()
+    @State private var query = ""
+    @State private var asked: Question?
+    @State private var grouping = false
+    @State private var busy = false
+
+    private var link: URL? {
+        guard query.contains("/"), let url = URL(string: query.hasPrefix("http") ? query : "https://" + query), url.host != nil else { return nil }
+        return url
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if query.isEmpty { Button { grouping = true } label: { Label("New group", systemImage: "person.2.fill") }.tint(.primary) }
+                if let link { Button("Open link") { if model.follow(link) { dismiss() } else { Toast.say("This isn’t a Messenger link.") } } }
+                if !finder.near.isEmpty {
+                    Section(query.isEmpty ? "Suggested" : "") { ForEach(finder.near) { person in Button { choose(person) } label: { PersonRow(person: person) } } }
+                }
+                if !finder.far.isEmpty { Section("More people") { ForEach(finder.far) { person in Button { choose(person) } label: { PersonRow(person: person) } } } }
+                if !finder.note.isEmpty { Text(finder.note).font(.footnote).foregroundStyle(.secondary).listRowSeparator(.hidden) }
+            }
+            .listStyle(.plain).disabled(busy)
+            .overlay { if busy { ProgressView("Starting the chat…").padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) } }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+            .navigationTitle("New message").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .asking($asked)
+            .navigationDestination(isPresented: $grouping) {
+                PeopleChooser(title: "New group", button: "Create", chosen: [], without: []) { people in
+                    let made = await Groups.create(model, people)
+                    if made { dismiss() }
+                    return made
+                }
+            }
+        }
+        .task { await finder.open(model, members: false) }
+        .task(id: query) { await finder.look(query, model) }
+    }
+
+    private func choose(_ person: Person) {
+        busy = true
+        Task {
+            defer { busy = false }
+            var thread = person.thread
+            if thread == nil { thread = (try? await model.ask("chat_with", ["person": person.id]))?.words("thread") }
+            if let thread, let spot = await model.spot(thread) { dismiss(); model.show(spot); return }
+            guard let search = finder.search else { Toast.say(model.online ? "Search for this person by name to start a chat." : "You are offline. Nothing was sent."); return }
+            asked = Question(title: "Start a chat with \(person.name)?", text: "This creates the chat on Messenger. No message is sent.", button: "Start chat") { await start(person, search) }
+        }
+    }
+
+    private func start(_ person: Person, _ search: Int) async {
+        busy = true
+        defer { busy = false }
+        guard let request = (try? await model.ask("new_chat", ["search": search, "person": person.id]))?["request"] as? Int else {
+            Toast.say("Could not start the chat. Nothing was sent. Search again to retry.")
+            return
+        }
+        for _ in 0..<120 {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            let state = (try? await model.ask("new_chat_state", ["request": request]))?.text("state") ?? "absent"
+            if state == "queued" || state == "sent" { continue }
+            if state == "failed" { Toast.say("The chat could not be created."); return }
+            for _ in 0..<12 {
+                if let thread = (try? await model.ask("chat_with", ["person": person.id]))?.words("thread"), let spot = await model.spot(thread) {
+                    dismiss()
+                    model.show(spot)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            break
+        }
+        Toast.say("The chat has not appeared yet. It may still show up in Chats. Nothing will be sent again.")
+    }
+}
+
+/// Chooses several people, in a sheet of its own.
+struct PeoplePicker: View {
+    @Environment(\.dismiss) private var dismiss
+    let title, button: String
+    var chosen: [Person] = []
+    var without: Set<String> = []
+    let done: ([Person]) async -> Bool
+
+    var body: some View {
+        NavigationStack {
+            PeopleChooser(title: title, button: button, chosen: chosen, without: without) { people in
+                let made = await done(people)
+                if made { dismiss() }
+                return made
+            }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+        }
+    }
+}
+
+private struct PeopleChooser: View {
+    @EnvironmentObject private var model: Model
+    @StateObject private var finder = Finder()
+    let title, button: String
+    @State var chosen: [Person]
+    let without: Set<String>
+    let done: ([Person]) async -> Bool
+    @State private var query = ""
+    @State private var busy = false
+
+    var body: some View {
+        List {
+            if !chosen.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        ForEach(chosen) { person in
+                            Button { toggle(person) } label: {
+                                VStack(spacing: 3) {
+                                    Face(person: person.id, name: person.name, size: 46).overlay(alignment: .topTrailing) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                                    Text(person.name.split(separator: " ").first.map(String.init) ?? "").font(.caption).lineLimit(1)
+                                }
+                            }
+                            .buttonStyle(.plain).accessibilityLabel("Remove \(person.name)")
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+            ForEach(finder.near + finder.far) { person in
+                if !without.contains(person.id) {
+                    Button { toggle(person) } label: { PersonRow(person: person, mark: chosen.contains { $0.id == person.id }) }
+                }
+            }
+            if !finder.note.isEmpty { Text(finder.note).font(.footnote).foregroundStyle(.secondary).listRowSeparator(.hidden) }
+        }
+        .listStyle(.plain).disabled(busy)
+        .overlay { if busy { ProgressView() } }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+        .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(button) { busy = true; Task { _ = await done(chosen); busy = false } }.disabled(busy || chosen.isEmpty)
+            }
+        }
+        .task { await finder.open(model, members: true) }
+        .task(id: query) { await finder.look(query, model) }
+    }
+
+    private func toggle(_ person: Person) {
+        if let at = chosen.firstIndex(where: { $0.id == person.id }) { chosen.remove(at: at) } else if chosen.count < 50 { chosen.append(person); query = "" }
+        else { Toast.say("No more people can be picked.") }
+    }
+}
+
+/// The question before joining a group by its link. Opening the link alone sends nothing.
+struct JoinView: View {
+    @EnvironmentObject private var model: Model
+    @Environment(\.dismiss) private var dismiss
+    let invite: Invite
+    @State private var busy = false
+    @State private var said = ""
+    @State private var over = false
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "person.2.fill").font(.system(size: 40)).foregroundStyle(Color.pigeon).padding(.top, 24)
+            Text("Join group chat?").font(.title3.bold())
+            Text("If you join, you and other members will be able to make group calls and may see info like Active Status and when messages have been seen.\n\nThe group’s members will see that you joined. Its name can’t be shown before you join.")
+                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if !said.isEmpty { Text(said).font(.subheadline).multilineTextAlignment(.center) }
+            if busy { ProgressView("Joining chat…") } else if !over { Button("Join group chat") { Task { await join() } }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(Color.pigeon) }
+            Button("Cancel") { dismiss() }
+        }
+        .padding(24).presentationDetents([.medium, .large])
+        .task { if let thread = (try? await model.ask("joined", ["hash": invite.id]))?.words("thread") { dismiss(); await model.show(thread: thread) } }
+    }
+
+    private func join() async {
+        guard model.online else { said = "Nothing was sent. You are offline."; return }
+        guard let request = (try? await model.ask("join", ["hash": invite.id]))?["request"] as? Int else { said = "Nothing was sent. This change cannot be made right now."; return }
+        (busy, over, said) = (true, true, "")
+        defer { busy = false }
+        for _ in 0..<200 {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            let state = (try? await model.ask("join_state", ["request": request]))?.text("state") ?? "absent"
+            if state == "queued" || state == "sent" { continue }
+            if state.hasPrefix("done:") { dismiss(); await model.reload(); await model.show(thread: String(state.dropFirst(5))); return }
+            said = state == "failed" ? "Couldn’t join group" : "Not confirmed. You may or may not have joined. It will not be sent again; check your chats before opening the link again."
+            return
+        }
+        said = "Not confirmed. You may or may not have joined. It will not be sent again; check your chats before opening the link again."
+    }
+}
