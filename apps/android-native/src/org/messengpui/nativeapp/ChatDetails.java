@@ -26,7 +26,7 @@ final class ChatDetails {
      */
     enum Action {
         AUDIO_CALL, VIDEO_CALL, SEARCH, MEDIA, PINNED, POLL, MESSENGER, DETAILS,
-        DEVICE_MUTE, DEVICE_COLOR, DEVICE_EMOJI, MARK_READ, MARK_UNREAD, NEW_GROUP, MANAGE, DEVICE_RECEIPTS, DEVICE_MENTIONS,
+        DEVICE_MUTE, THEME, DEVICE_EMOJI, MARK_READ, MARK_UNREAD, NEW_GROUP, MANAGE, DEVICE_RECEIPTS, DEVICE_MENTIONS,
         PERSON, COPY_LINK, SHARE_LINK, QR_CODE, PIN_CHAT, UNPIN_CHAT, KEYS, DISAPPEARING
     }
 
@@ -223,10 +223,8 @@ final class ChatDetails {
         buttons.add(Item.of(Id.SEARCH, "Search", Action.SEARCH));
 
         List<Item> customization = new ArrayList<>();
-        customization.add(versions(Id.THEME, "Theme", "",
-                Item.of(Id.THEME, "Chat color on this device only", Action.DEVICE_COLOR),
-                options.contains(ChatManageFlow.Option.THEME) ? Item.manage(Id.THEME,
-                        "Theme for everyone in the chat", ChatManageFlow.Option.THEME, false) : null));
+        // Whom a theme is for is chosen along with it.
+        customization.add(Item.of(Id.THEME, "Theme", Action.THEME));
         customization.add(versions(Id.QUICK_REACTION, "Quick reaction", emoji + " · ",
                 Item.of(Id.QUICK_REACTION, "Quick reaction on this device only", Action.DEVICE_EMOJI),
                 options.contains(ChatManageFlow.Option.QUICK_EMOJI) ? Item.manage(Id.QUICK_REACTION,

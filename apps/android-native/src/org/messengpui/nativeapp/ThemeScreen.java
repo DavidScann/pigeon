@@ -1,30 +1,29 @@
 package org.messengpui.nativeapp;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Drawable;
-import android.text.SpannableString;
-import android.text.Spanned;
-import android.text.style.ForegroundColorSpan;
 import android.util.DisplayMetrics;
 import android.view.View;
 import android.view.WindowInsets;
-import android.widget.ArrayAdapter;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
+import java.util.function.ToIntFunction;
 
 /**
- * The themes of one inbox: what each chat wears, the list the pickers show, and the background behind the
+ * The themes of one inbox: what each chat wears, what {@link ThemeSheet} offers, and the background behind the
  * open chat. The list is asked for when a picker is opened. A theme a chat wears that is not kept is read by itself.
  */
 final class ThemeScreen {
@@ -37,6 +36,11 @@ final class ThemeScreen {
     private final ChatThemes themes;
     private final DataSaver saver;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    /** Pictures and photos, so that they do not wait for the list. Gone while there is nothing to draw. */
+    private final ThreadPoolExecutor pictures = new ThreadPoolExecutor(2, 2, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    /** The most tiles of the picker that are kept. */
+    private static final int SMALL_KEPT = 300;
+    private final ToIntFunction<String> plain;
     /** Who waits for the list that is being read, or null. */
     private List<Runnable> waiting;
     private boolean disposed;
@@ -50,7 +54,10 @@ final class ThemeScreen {
     private ThemeLook shown;
     private String shownThread;
 
-    ThemeScreen(Activity activity, String account, Palette palette, SharedPreferences colours, LongSupplier session) {
+    ThemeScreen(Activity activity, String account, Palette palette, SharedPreferences colours, LongSupplier session,
+            ToIntFunction<String> plain) {
+        this.plain = plain;
+        pictures.allowCoreThreadTimeOut(true);
         this.activity = activity;
         this.account = account;
         this.palette = palette;
@@ -91,6 +98,7 @@ final class ThemeScreen {
                 try { return NativeCatalog.themeIdNative(handle, thread); }
                 catch (RuntimeException | LinkageError unavailable) { return 0; }
             }
+            @Override public int plain(String thread) { return plain.applyAsInt(thread); }
         });
     }
 
@@ -104,12 +112,25 @@ final class ThemeScreen {
         return new File(context.getCacheDir(), "theme-art-" + account);
     }
 
+    private static File small(Context context, String account) {
+        return new File(context.getCacheDir(), "theme-small-" + account);
+    }
+
+    /** The person's own photos behind chats. Left out of backups, as the messages are. */
+    private static File photos(Context context, String account) {
+        return new File(context.getNoBackupFilesDir(), "chat-photos-" + account);
+    }
+
+    private static File photo(File directory, long number) { return new File(directory, number + ".jpg"); }
+
     /** Drops everything kept of themes for this account, at sign-out. */
     static void forget(Context context, String account) {
         context.getSharedPreferences(preferences(account), Context.MODE_PRIVATE).edit().clear().commit();
         new File(context.getNoBackupFilesDir(), "theme-list-" + account + ".tsv").delete();
         new File(context.getNoBackupFilesDir(), "theme-worn-" + account + ".tsv").delete();
         ThemeArt.clear(art(context, account));
+        ThemeArt.clear(small(context, account));
+        ThemeArt.clear(photos(context, account));
     }
 
     /** What the chat wears, or null. */
@@ -168,24 +189,24 @@ final class ThemeScreen {
         int top = insets == null ? 0 : insets.getSystemWindowInsetTop() / 2;
         File directory = art(activity, account);
         boolean sparing = saver.sparing();
-        String address = look.picture;
-        try {
-            worker.execute(() -> {
-                Bitmap made = null;
-                boolean gone = false;
-                try {
-                    byte[] file = ThemeArt.bytes(directory, ThemeArt.name(address), sparing, () -> download(address));
-                    // Its address may have run out since the theme was read: the theme brings a new one.
-                    gone = file == null && !sparing;
-                    if (file != null) made = ThemeBackdrop.compose(look, palette.background, file, width, height);
-                } catch (OutOfMemoryError tooLarge) { made = null; }
-                if (gone) activity.runOnUiThread(() -> read(id));
-                Bitmap composed = made;
-                if (composed != null) activity.runOnUiThread(() -> {
-                    if (!disposed && into == backdrop) into.show(composed, top, () -> load(look, into, id));
-                });
+        String address = look.picture, photo = look.photo();
+        File own = photo == null ? null : new File(photos(activity, account), photo + ".jpg");
+        run(() -> {
+            Bitmap made = null;
+            boolean gone = false;
+            try {
+                byte[] file = own != null ? ThemeArt.read(own)
+                        : ThemeArt.bytes(directory, ThemeArt.name(address), sparing, () -> download(address));
+                // Its address may have run out since the theme was read: the theme brings a new one.
+                gone = file == null && !sparing && own == null;
+                if (file != null) made = ThemeBackdrop.compose(look, palette.background, file, width, height);
+            } catch (OutOfMemoryError tooLarge) { made = null; }
+            if (gone) activity.runOnUiThread(() -> read(id));
+            Bitmap composed = made;
+            if (composed != null) activity.runOnUiThread(() -> {
+                if (!disposed && into == backdrop) into.show(composed, top, () -> load(look, into, id));
             });
-        } catch (RejectedExecutionException closing) { /* The screen is going away. */ }
+        });
     }
 
     private static byte[] download(String address) {
@@ -202,7 +223,7 @@ final class ThemeScreen {
     }
 
     /** Asks for the list again. {@code after} runs on the screen's thread, whatever the answer. */
-    private void refresh(Runnable after) {
+    void refresh(Runnable after) {
         if (disposed) return;
         if (waiting != null) {
             waiting.add(after);
@@ -222,83 +243,125 @@ final class ThemeScreen {
         } catch (RejectedExecutionException closing) { waiting = null; }
     }
 
-    /**
-     * The list's names by ID for a picker: the kept list at once, and a new one for the next opening. With
-     * none kept, the answer is waited for; it is empty when there is none.
-     */
-    void list(Consumer<Map<Long, String>> ready) {
-        Map<Long, String> names = themes.names();
-        if (names.isEmpty()) refresh(() -> ready.accept(themes.names()));
-        else {
-            ready.accept(names);
-            refresh(() -> {});
-        }
+    /** The server's themes, in its order, and those that only a chat wears. What is kept: asks nothing. */
+    List<ChatTheme> listed() { return new ArrayList<>(themes.list().values()); }
+
+    List<ChatTheme> unlisted() { return themes.unlisted(); }
+
+    ThemeLook look(ChatTheme theme) { return themes.look(theme, palette.dark); }
+
+    /** How a chat looks in one color, or in what it wears with this photo behind it. */
+    ThemeLook look(int color) { return ThemeLook.of(null, color, palette.dark, null); }
+
+    ThemeLook withPhoto(String thread) {
+        boolean colored = colours.contains(thread);
+        ChatTheme theme = colored ? null : themes.theme(themes.id(thread, false));
+        return ThemeLook.of(theme, theme == null ? plain.applyAsInt(thread) : 0, palette.dark, "new");
     }
 
-    /** A theme's name behind a dot of its colour. */
-    CharSequence row(long id, String name) {
-        ChatTheme theme = themes.theme(id);
-        return dotted(theme == null ? palette.outgoing : theme.color(palette.dark), name);
+    /** What this device alone has for the chat. The color is null where it has none. */
+    Integer ownColor(String thread) { return colours.contains(thread) ? colours.getInt(thread, 0) : null; }
+
+    long ownTheme(String thread) { return colours.contains(thread) ? 0 : themes.picked(thread); }
+
+    boolean ownPhoto(String thread) { return themes.photo(thread) > 0; }
+
+    boolean own(String thread) { return colours.contains(thread) || themes.picked(thread) > 0 || ownPhoto(thread); }
+
+    long everyones(String thread) { return themes.chosenForEveryone(thread); }
+
+    /** A color of the person's own. A photo behind the messages stays. */
+    void wear(String thread, int color) {
+        themes.pick(thread, 0);
+        colours.edit().putInt(thread, color).apply();
     }
 
-    private static CharSequence dotted(int color, String name) {
-        SpannableString row = new SpannableString("●  " + name);
-        row.setSpan(new ForegroundColorSpan(color), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        return row;
+    /** A theme on this device only, with its own background in place of a photo. */
+    void wear(String thread, ChatTheme theme) {
+        colours.edit().remove(thread).apply();
+        removePhoto(thread);
+        themes.pick(thread, theme.id);
     }
 
-    /**
-     * The picker of this chat's look on this device: the colours of this client, then the server's themes.
-     * Themes that arrive while it is up are added below; a list already shown is not moved under a finger.
-     */
-    AlertDialog devicePicker(String thread, String[] names, int[] values, Runnable changed) {
-        List<CharSequence> rows = new ArrayList<>();
-        // A colour as a negative position, a theme as its ID.
-        List<Long> choices = new ArrayList<>();
-        for (int i = 0; i < names.length; i++) {
-            rows.add(dotted(values[i], names[i]));
-            choices.add(-1L - i);
-        }
-        for (Map.Entry<Long, String> theme : themes.names().entrySet()) {
-            rows.add(row(theme.getKey(), theme.getValue()));
-            choices.add(theme.getKey());
-        }
-        ArrayAdapter<CharSequence> items = new ArrayAdapter<>(activity,
-                android.R.layout.simple_list_item_single_choice, rows);
-        int checked = -1;
-        if (colours.contains(thread)) {
-            int own = colours.getInt(thread, 0);
-            for (int i = 0; i < values.length; i++) if (values[i] == own) checked = i;
-        } else if (themes.picked(thread) > 0) checked = choices.indexOf(themes.picked(thread));
-        AlertDialog picker = new ChatQuestion(activity).setTitle("Chat color on this device only")
-                .setSingleChoiceItems(items, checked, (d, index) -> {
-                    long choice = choices.get(index);
-                    if (choice < 0) {
-                        themes.pick(thread, 0);
-                        colours.edit().putInt(thread, values[(int) (-1 - choice)]).apply();
-                    } else {
-                        colours.edit().remove(thread).apply();
-                        themes.pick(thread, choice);
-                    }
-                    changed.run();
-                    d.dismiss();
-                })
-                // Drops only this device's choice, so the chat shows what its participants chose.
-                .setNeutralButton("Reset to chat theme", (d, i) -> {
-                    themes.pick(thread, 0);
-                    colours.edit().remove(thread).apply();
-                    changed.run();
-                })
-                .setNegativeButton("Cancel", null).create();
-        boolean listed = choices.size() > names.length;
-        refresh(() -> {
-            if (listed || !picker.isShowing()) return;
-            for (Map.Entry<Long, String> theme : themes.names().entrySet()) {
-                choices.add(theme.getKey());
-                items.add(row(theme.getKey(), theme.getValue()));
-            }
+    /** Back to what the chat's participants chose. */
+    void reset(String thread) {
+        themes.pick(thread, 0);
+        colours.edit().remove(thread).apply();
+        removePhoto(thread);
+    }
+
+    /** Puts a photo behind the chat, as {@link ChatPhoto} made it. {@code done} hears whether it was kept. */
+    void wear(String thread, byte[] photo, Consumer<Boolean> done) {
+        long number = System.currentTimeMillis();
+        File directory = photos(activity, account);
+        run(() -> {
+            boolean kept = ThemeArt.write(directory, photo(directory, number), photo);
+            activity.runOnUiThread(() -> {
+                if (disposed) return;
+                if (kept) {
+                    removePhoto(thread);
+                    themes.photo(thread, number);
+                }
+                done.accept(kept);
+            });
         });
-        return picker;
+    }
+
+    void removePhoto(String thread) {
+        long before = themes.photo(thread);
+        if (before <= 0) return;
+        themes.photo(thread, 0);
+        File file = photo(photos(activity, account), before);
+        run(file::delete);
+    }
+
+    /** The look's background at this size, for a sample of it; null where it has no picture or that cannot be had. */
+    void picture(ThemeLook look, byte[] photo, int width, int height, Consumer<Bitmap> ready) {
+        File directory = art(activity, account);
+        String address = look.picture;
+        run(() -> {
+            Bitmap made = null;
+            try {
+                byte[] file = photo != null ? photo : ThemeArt.bytes(directory, ThemeArt.name(address), false, () -> download(address));
+                if (file != null) made = ThemeBackdrop.compose(look, palette.background, file, width, height);
+            } catch (OutOfMemoryError tooLarge) { made = null; }
+            Bitmap composed = made;
+            activity.runOnUiThread(() -> { if (!disposed) ready.accept(composed); });
+        });
+    }
+
+    /**
+     * The same as small as a tile of the picker. These are kept apart from the large ones and there are more of them.
+     * Data saver leaves out those that are not kept.
+     */
+    void small(ThemeLook look, int width, int height, Consumer<Bitmap> ready) {
+        File directory = small(activity, account);
+        String address = look.picture, name = ThemeArt.name(address) + (palette.dark ? "-dark" : "");
+        File whole = new File(art(activity, account), ThemeArt.name(address));
+        boolean sparing = saver.sparing();
+        run(() -> {
+            Bitmap made = null;
+            try {
+                byte[] file = ThemeArt.bytes(directory, name, SMALL_KEPT, sparing && !whole.isFile(), () -> {
+                    byte[] kept = ThemeArt.read(whole), large = kept != null ? kept : download(address);
+                    Bitmap drawn = large == null ? null : ThemeBackdrop.compose(look, palette.background, large, width, height);
+                    if (drawn == null) return null;
+                    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                    drawn.compress(Bitmap.CompressFormat.JPEG, 85, out);
+                    return out.toByteArray();
+                });
+                android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
+                options.inPreferredConfig = Bitmap.Config.RGB_565;
+                if (file != null) made = android.graphics.BitmapFactory.decodeByteArray(file, 0, file.length, options);
+            } catch (OutOfMemoryError tooLarge) { made = null; }
+            Bitmap drawn = made;
+            activity.runOnUiThread(() -> { if (!disposed) ready.accept(drawn); });
+        });
+    }
+
+    private void run(Runnable work) {
+        try { pictures.execute(work); }
+        catch (RejectedExecutionException closing) { /* The screen is going away. */ }
     }
 
     void dispose() {
@@ -306,5 +369,6 @@ final class ThemeScreen {
         drop();
         waiting = null;
         worker.shutdown();
+        pictures.shutdown();
     }
 }

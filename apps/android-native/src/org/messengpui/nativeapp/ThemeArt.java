@@ -26,6 +26,11 @@ final class ThemeArt {
      * there are neither.
      */
     static byte[] bytes(File directory, String name, boolean sparing, Supplier<byte[]> download) {
+        return bytes(directory, name, KEPT, sparing, download);
+    }
+
+    /** The same in a folder that holds up to {@code most}. */
+    static byte[] bytes(File directory, String name, int most, boolean sparing, Supplier<byte[]> download) {
         File kept = new File(directory, name);
         byte[] held = read(kept);
         if (held != null) {
@@ -35,11 +40,12 @@ final class ThemeArt {
         if (sparing) return null;
         byte[] fetched = download.get();
         if (fetched == null || fetched.length == 0 || fetched.length > LARGEST) return null;
-        keep(directory, kept, fetched);
+        keep(directory, kept, fetched, most);
         return fetched;
     }
 
-    private static byte[] read(File file) {
+    /** A whole file, or null where there is none to read. */
+    static byte[] read(File file) {
         long length = file.length();
         if (!file.isFile() || length <= 0 || length > LARGEST) return null;
         byte[] read = new byte[(int) length];
@@ -53,23 +59,30 @@ final class ThemeArt {
         } catch (IOException unreadable) { return null; }
     }
 
-    private static void keep(File directory, File file, byte[] data) {
-        if (!directory.isDirectory() && !directory.mkdirs()) return;
+    private static void keep(File directory, File file, byte[] data, int most) {
+        if (!write(directory, file, data)) return;
+        File[] all = directory.listFiles();
+        if (all == null || all.length <= most) return;
+        Arrays.sort(all, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        for (int i = 0, over = all.length - most; over > 0 && i < all.length; i++) {
+            // The one just written stays, even where the clock says otherwise.
+            if (!all[i].equals(file) && all[i].delete()) over--;
+        }
+    }
+
+    /** Puts a whole file in its place, or leaves everything as it was. */
+    static boolean write(File directory, File file, byte[] data) {
+        if (!directory.isDirectory() && !directory.mkdirs()) return false;
         File next = new File(directory, file.getName() + ".next");
         try (FileOutputStream out = new FileOutputStream(next)) {
             out.write(data);
         } catch (IOException full) {
             next.delete();
-            return;
+            return false;
         }
-        if (!next.renameTo(file)) next.delete();
-        File[] all = directory.listFiles();
-        if (all == null || all.length <= KEPT) return;
-        Arrays.sort(all, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
-        for (int i = 0, over = all.length - KEPT; over > 0 && i < all.length; i++) {
-            // The one just written stays, even where the clock says otherwise.
-            if (!all[i].equals(file) && all[i].delete()) over--;
-        }
+        if (next.renameTo(file)) return true;
+        next.delete();
+        return false;
     }
 
     /**

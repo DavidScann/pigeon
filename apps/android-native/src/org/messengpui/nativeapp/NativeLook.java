@@ -8,8 +8,11 @@ final class NativeLook {
 
     /** One line of the theme list, or null when it does not read. */
     static native ChatTheme themeNative(String line);
-    /** That theme over a screen of this ground and with these received bubbles. */
-    static native ThemeLook wornNative(String line, boolean night, int ground, int incoming);
+    /**
+     * That theme, or for null this one color, over a screen of this ground and with these received bubbles. With
+     * {@code photo} a photo of the person's own lies behind the messages, and is the look's picture.
+     */
+    static native ThemeLook wornNative(String line, int color, boolean night, int ground, int incoming, String photo);
     /** Whether {@code ink} reads on all of a background gradient. */
     static native boolean readsNative(int ink, int[] background);
     /** White or black, whichever reads better on this color. */

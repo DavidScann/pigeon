@@ -6,7 +6,7 @@ use jni::{
     objects::{JClass, JIntArray, JLongArray, JObject, JObjectArray, JString, JValue},
     sys::{jboolean, jfloat, jfloatArray, jint, jintArray, jlong, jobject, jstring},
 };
-use messenger_app::{data::Kind, emoji, emoticons, look::{self, Theme, Usual, WHITE}, names, paper, photos::{Photo, together}, rights::{Folder, Standing}, stories::{self, Place, Spot}, words::{self, Newest}};
+use messenger_app::{data::Kind, emoji, emoticons, look::{self, Theme, Usual, WHITE, Worn}, names, paper, photos::{Photo, together}, rights::{Folder, Standing}, stories::{self, Place, Spot}, words::{self, Newest}};
 use std::{panic::{AssertUnwindSafe, catch_unwind}, ptr};
 
 /// Colors are opaque in Java, and have no such part here.
@@ -46,12 +46,14 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeLook_themeNative(mut 
     }).unwrap_or(ptr::null_mut())
 }
 
-/// How a chat looks in that theme.
+/// How a chat looks in that theme, or without a line in one color, and with a photo of the person's own behind it when
+/// `photo` names one.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_org_messengpui_nativeapp_NativeLook_wornNative(mut env: JNIEnv<'_>, _: JClass<'_>, line: JString<'_>, dark: jboolean, ground: jint, incoming: jint) -> jobject {
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeLook_wornNative(mut env: JNIEnv<'_>, _: JClass<'_>, line: JString<'_>, color: jint, dark: jboolean, ground: jint, incoming: jint, photo: JString<'_>) -> jobject {
     made(|| {
-        let said = String::from(env.get_string(&line).ok()?);
-        let worn = Theme::read(&said)?.worn(Usual { dark: dark != 0, ground: ground as u32 & WHITE, incoming: incoming as u32 & WHITE });
+        let usual = Usual { dark: dark != 0, ground: ground as u32 & WHITE, incoming: incoming as u32 & WHITE };
+        let mut worn = if line.is_null() { Worn::plain(color as u32 & WHITE, usual) } else { Theme::read(&String::from(env.get_string(&line).ok()?))?.worn(usual) };
+        if !photo.is_null() { worn = Worn { picture: env.get_string(&photo).ok()?.into(), ..worn.over_photo() }; }
         let single = [
             worn.accent, worn.accent_ink, worn.bar, worn.bar_ink, worn.bar_line, worn.bar_keys, worn.foot, worn.foot_ink, worn.foot_line, worn.foot_keys,
             worn.field, worn.field_ink, worn.field_hint, worn.ground_ink, worn.quote_ink, worn.own.ink, worn.other.as_ref().map_or(0, |other| other.ink),

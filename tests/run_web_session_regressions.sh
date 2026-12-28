@@ -27,7 +27,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/NativeSearch.java" "$web_src/ServerSearch.java" "$web_src/SearchWords.java" "$web_repo/tests/web-session-host/SearchWordsTest.java" "$web_repo/tests/web-session-host/ServerSearchTest.java" \
     "$web_src/NativePeople.java" "$web_src/NewMessage.java" "$web_src/NewMessageFlow.java" \
     "$web_repo/tests/web-session-host/NewMessageFlowTest.java" \
-    "$web_src/NativeChatManager.java" "$web_src/ChatManageFlow.java" "$web_src/ChatManager.java" "$web_src/GroupPhoto.java" \
+    "$web_src/NativeChatManager.java" "$web_src/ChatManageFlow.java" "$web_src/ChatManager.java" "$web_src/GroupPhoto.java" "$web_src/ChatPhoto.java" \
     "$web_repo/tests/web-session-host/ChatManageFlowTest.java" \
     "$web_src/RecentSearches.java" "$web_repo/tests/web-session-host/RecentSearchesTest.java" \
     "$web_src/PhotoSaver.java" "$web_repo/tests/web-session-host/PhotoSaverTest.java" \

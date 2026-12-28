@@ -30,7 +30,7 @@ import java.util.function.Consumer;
 
 /** Account-scoped UI for one inbox. No storage permission or persistent plaintext media cache. */
 final class WebChatTools implements NativeInboxView.Features {
-    private static final int PICK = 71, EXPORT = 72, CAPTURE = 73, PICK_STORY = 79;
+    private static final int PICK = 71, EXPORT = 72, CAPTURE = 73, PICK_STORY = 79, PICK_THEME = 80;
     /** The runtime-permission request code for the voice-note microphone. The activity forwards its result here. */
     public static final int VOICE_REQUEST = 74, CAMERA_REQUEST = 75;
     private static final int[] COLORS = {0xff0060df, 0xff7436c9, 0xffb62061, 0xff006c58, 0xffb3410a, 0xff343a48};
@@ -41,6 +41,11 @@ final class WebChatTools implements NativeInboxView.Features {
     private final SharedPreferences themes, shortcuts;
     /** The server's themes, on top of the colours kept in {@link #themes}. */
     private final ThemeScreen looks;
+    private ThemeSheet themeSheet;
+    private ThemePreview themePreview;
+    /** The chat a photo is being picked for, and what runs once it lies behind it. */
+    private String themeThread;
+    private Runnable themeChanged;
     /** What the system bars wear while nothing is held, and whether something is. */
     private int statusColor, footColor;
     /** The icons over the header are white or dark as its title is. */
@@ -274,7 +279,7 @@ final class WebChatTools implements NativeInboxView.Features {
         location = new LocationPrompt(activity, this::chatHeading, this::note);
         statusColor = footColor = palette.background;
         statusWhite = palette.dark;
-        looks = new ThemeScreen(activity, account, palette, themes, this::handle);
+        looks = new ThemeScreen(activity, account, palette, themes, this::handle, this::plainColor);
         looks.changed = () -> { if (!disposed && appearance != null) appearance.run(); };
         sounds.allowCoreThreadTimeOut(true);
         VoiceOutput output = new VoiceOutput(activity);
@@ -298,7 +303,6 @@ final class WebChatTools implements NativeInboxView.Features {
         saver = SavePhotos.saver(activity, account, activity::runOnUiThread);
         person = new PersonScreen(activity, palette, new PersonHost());
         manager.people(this::openPerson);
-        manager.themes(looks);
         polls = new PollActions(activity, account, palette);
     }
 
@@ -358,6 +362,8 @@ final class WebChatTools implements NativeInboxView.Features {
         if (MessengerSyncState.signingOut) MediaSends.forget();
         composerBar = null;
         manager.dispose();
+        if (themePreview != null) themePreview.dismiss();
+        if (themeSheet != null) themeSheet.dismiss();
         looks.dispose();
         if (statusFade != null) statusFade.cancel();
         polls.dispose();
@@ -510,9 +516,13 @@ final class WebChatTools implements NativeInboxView.Features {
      */
     @Override public int accent(String thread) {
         if (thread == null) return palette.outgoing;
-        if (themes.contains(thread)) return themes.getInt(thread, palette.outgoing);
         ThemeLook look = looks.look(thread);
-        if (look != null) return look.accent;
+        return look != null ? look.accent : plainColor(thread);
+    }
+
+    /** The same where no theme is worn. */
+    private int plainColor(String thread) {
+        if (themes.contains(thread)) return themes.getInt(thread, palette.outgoing);
         long handle = handle();
         int server = handle == 0 ? 0 : serverColor(handle, thread);
         return server != 0 ? server : palette.outgoing;
@@ -1835,7 +1845,7 @@ final class WebChatTools implements NativeInboxView.Features {
             case POLL: polls.create(thread); break;
             case MESSENGER: openMessenger(); break;
             case PERSON: openPerson(chat.peer, chat.shownName()); break;
-            case DEVICE_COLOR: chooseColor(thread, changed); break;
+            case THEME: customize(thread, changed); break;
             case DEVICE_EMOJI: chooseQuickEmoji(thread, changed); break;
             case DEVICE_MUTE:
                 if (alerts.muted(thread)) {
@@ -1929,8 +1939,57 @@ final class WebChatTools implements NativeInboxView.Features {
                 }).setNegativeButton("Cancel",null).create());
     }
 
-    private void chooseColor(String thread, Runnable refresh) {
-        show(looks.devicePicker(thread, THEMES, COLORS, refresh));
+    /** The sheet of themes. */
+    void customize(String thread, Runnable refresh) {
+        if (disposed || thread == null || MessengerSyncState.signingOut || themeSheet != null && themeSheet.showing()) return;
+        manager.load(thread, chat -> {
+            if (disposed || activity.isFinishing() || activity.isDestroyed() || themeSheet != null && themeSheet.showing()) return;
+            boolean everyone = ChatManageFlow.options(chat).contains(ChatManageFlow.Option.THEME);
+            themeSheet = new ThemeSheet(activity, palette, looks, thread, everyone, THEMES, COLORS, new ThemeSheet.Host() {
+                @Override public boolean offer() { return manager.offers(); }
+                @Override public void everyone(ChatTheme theme) { manager.theme(thread, theme.id, refresh); }
+                @Override public void photo() {
+                    themeThread = thread;
+                    themeChanged = refresh;
+                    pickOne(PICK_THEME);
+                }
+                @Override public void changed() { refresh.run(); }
+            });
+            themeSheet.show();
+        });
+    }
+
+    /** One photo was picked for behind a chat: made ready, shown, and kept once it is taken. */
+    private void photoBehind(Uri photo) {
+        String thread = themeThread;
+        Runnable refresh = themeChanged;
+        themeThread = null;
+        themeChanged = null;
+        if (thread == null) return;
+        files.execute(() -> {
+            byte[] made = ChatPhoto.prepare(() -> {
+                InputStream in = activity.getContentResolver().openInputStream(photo);
+                if (in == null) throw new IOException();
+                return in;
+            });
+            activity.runOnUiThread(() -> {
+                if (disposed || activity.isFinishing() || activity.isDestroyed()) return;
+                if (made == null) {
+                    note("This photo can\u2019t be opened");
+                    return;
+                }
+                if (themePreview != null) themePreview.dismiss();
+                themePreview = new ThemePreview(activity, palette, looks, looks.withPhoto(thread), made, "your photo", ThemeSheet.HERE, () -> {
+                    looks.wear(thread, made, kept -> {
+                        if (kept) refresh.run();
+                        else note("There\u2019s no room to keep this photo");
+                    });
+                    if (themeSheet != null) themeSheet.dismiss();
+                    return true;
+                });
+                themePreview.show();
+            });
+        });
     }
 
     @Override public void styleComposer(TextView attach, TextView emojis, TextView mic, TextView send,
@@ -2378,14 +2437,16 @@ final class WebChatTools implements NativeInboxView.Features {
         }
     }
 
-    /** One photo for the own story, from Android's photo picker or else its file picker. */
-    private void pickStory() {
+    private void pickStory() { pickOne(PICK_STORY); }
+
+    /** One photo, from Android's photo picker or else its file picker. */
+    private void pickOne(int request) {
         int extension = Build.VERSION.SDK_INT >= 30
                 ? android.os.ext.SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) : 0;
         try {
             activity.startActivityForResult(AttachChoices.photoPicker(Build.VERSION.SDK_INT, extension)
                     ? new Intent(android.provider.MediaStore.ACTION_PICK_IMAGES).setType("image/*")
-                    : new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), PICK_STORY);
+                    : new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), request);
         } catch (RuntimeException unavailable) {
             note("No file picker available");
         }
@@ -3040,6 +3101,11 @@ final class WebChatTools implements NativeInboxView.Features {
         }
         if (request == ChatManager.PICK_PHOTO) {
             manager.photoPicked(code, intent);
+            return true;
+        }
+        if (request == PICK_THEME) {
+            List<Uri> chosen = code == Activity.RESULT_OK && intent != null ? picked(intent) : new ArrayList<>();
+            if (chosen.size() == 1) photoBehind(chosen.get(0));
             return true;
         }
         if (request == PICK_STORY) {

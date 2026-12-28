@@ -16,7 +16,7 @@ import android.view.View;
 
 /**
  * What lies behind a themed chat: the theme's background gradient and, once it has arrived, its picture,
- * as they are, with nothing laid over them, as in Messenger.
+ * as they are, with nothing laid over them, as in Messenger. A photo of the person's own is dimmed.
  *
  * <p>The picture is made once, at the screen's size, and drawing it makes nothing. It is given up on memory pressure.
  *
@@ -24,6 +24,9 @@ import android.view.View;
  * Messenger. It stays there: the header and the message box cover its ends, whose colors go over into theirs.
  */
 final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
+    /** Over a photo of the person's own, so that times and names read on whatever it shows. As on the desktop. */
+    private static final int PHOTO_SHADE = 0x61000000;
+
     private final int[] stops;
     private final int plain;
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
@@ -68,8 +71,11 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
         }
         float scale = Math.max(width / (float) decoded.getWidth(), height / (float) decoded.getHeight());
         int across = Math.round(decoded.getWidth() * scale), down = Math.round(decoded.getHeight() * scale);
-        int left = (width - across) / 2;
-        canvas.drawBitmap(decoded, null, new Rect(left, 0, left + across, down), paint);
+        boolean photo = look.photo() != null;
+        // A theme's picture hangs from the top; what a photo is of tends to be in its middle.
+        int left = (width - across) / 2, from = photo ? (height - down) / 2 : 0;
+        canvas.drawBitmap(decoded, null, new Rect(left, from, left + across, from + down), paint);
+        if (photo) canvas.drawColor(PHOTO_SHADE);
         decoded.recycle();
         return screen;
     }

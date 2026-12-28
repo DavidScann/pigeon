@@ -374,10 +374,9 @@ final class ChatManageFlow {
                             + "your own choice for this chat on this device is removed.", "Change");
         }
 
+        /** Asks nothing: it was seen in a preview that says whom it is for. */
         static Command theme(String thread, String theme) {
-            return of(THEME, thread, "", new String[]{ theme }, 0).asking("Change the theme for everyone?",
-                    "Everyone in this chat will see the new theme. A chat color set on this device still shows "
-                            + "here.", "Change");
+            return of(THEME, thread, "", new String[]{ theme }, 0);
         }
 
         static Command photo(String thread, byte[] jpeg) {
