@@ -2,8 +2,8 @@
 
 use crate::{
     motion::{CALM, Comes},
-    core::{Item, Way, What},
-    data::{Kind, Message, Poll, Quote, links, reaction_line},
+    core::{Item, Spot, Way, What},
+    data::{Info, Kind, Message, Poll, Quote, links, reaction_line},
     engine::Read, files::{Still, size_words}, icons::icon, look::{Fill, along, faded, ground_ink, solid}, over,
     parts::{chat_face, dots, paint, person_face, round},
     pick::Reactions, room::{Entry, Line, Room, way_words}, when,
@@ -16,7 +16,7 @@ use gpui::{
     StyledText, UnderlineStyle, Window, canvas, div, linear_color_stop, linear_gradient, prelude::*, quad,
 };
 use serde_json::json;
-use std::path::PathBuf;
+use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 const ROUND: f32 = 18.;
 /// The corner next to a bubble of the same person.
@@ -244,7 +244,7 @@ fn called(room: &Room, message: &Message, cx: &mut Context<Room>) -> Option<AnyE
             .child(div().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(call.title.to_owned())).child(div().text_size(px(13.)).text_color(colors.quiet).child(detail))))
         .child(crate::parts::wide(gpui::ElementId::Name(format!("again-{}", message.id).into()), again, colors.button, colors.ink)
             .on_click(cx.listener(move |room, _, _, cx| room.core.update(cx, |core, cx| core.call(&spot, video, cx)))));
-    let picture = (!own).then(|| person_face(&room.core, &message.sender, message.sender_name.as_deref().unwrap_or_default(), 28., cx));
+    let picture = (!own).then(|| sender(&room.core, message, cx));
     Some(div().w_full().px(px(14.)).py(px(4.)).flex().items_end().gap(px(8.)).when(own, |this| this.justify_end()).children(picture)
         .child(div().id(gpui::ElementId::Name(format!("at-{}", message.id).into())).tooltip(crate::parts::tip(when::full(message.at))).child(card)).into_any_element())
 }
@@ -365,7 +365,7 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
     let mut readers: Vec<AnyElement> = message.readers.iter().take(8).map(|(id, name)| person_face(&room.core, id, name, 15., cx).into_any_element()).collect();
     if line.seen { let title = room.title(); readers = vec![chat_face(&room.core, &room.spot.id, None, &title, 15., colors.panel, cx).into_any_element()]; }
     let names = if line.seen { "Seen".to_owned() } else { format!("Seen by {}", message.readers.iter().map(|reader| reader.1.as_str()).collect::<Vec<_>>().join(", ")) };
-    let picture = if own { None } else if line.last { Some(person_face(&room.core, &message.sender, message.sender_name.as_deref().unwrap_or_default(), 28., cx).into_any_element()) } else { Some(div().w(px(28.)).flex_none().into_any_element()) };
+    let picture = if own { None } else if line.last { Some(sender(&room.core, message, cx)) } else { Some(div().w(px(28.)).flex_none().into_any_element()) };
     div().group(group).children(time).pt(px(if line.first && line.time.is_none() { 8. } else { 2. }))
         .child(div().w_full().px(px(14.)).flex().items_end().gap(px(8.)).when(own, |this| this.justify_end()).children(picture)
             .child(div().min_w_0().flex().flex_col().gap(px(2.)).when(own, |this| this.items_end()).when(!own, |this| this.items_start()).children(stack)))
@@ -376,6 +376,59 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
 }
 
 pub fn first_token(room: &Room, message: &Message, cx: &gpui::App) -> i64 { room.core.read(cx).media.of(&message.id).and_then(|shown| shown.parts.first()).map_or(0, |part| part.0) }
+
+/// The picture beside a message, which opens a menu about the person.
+fn sender(core: &gpui::Entity<crate::core::Core>, message: &Message, cx: &mut Context<Room>) -> AnyElement {
+    let (id, name) = (message.sender.clone(), message.sender_name.clone().unwrap_or_default());
+    let place = Rc::new(Cell::new(gpui::Bounds::default()));
+    let says = if name.is_empty() { crate::data::NOBODY.to_owned() } else { name.clone() };
+    div().id(gpui::ElementId::Name(format!("sender-{}", message.id).into())).relative().flex_none().rounded_full().cursor_pointer().hover(|s| s.opacity(0.85))
+        .reach_picture(says.clone(), paint(cx).ink).tooltip(crate::parts::tip(says))
+        .child(person_face(core, &id, &name, 28., cx))
+        .child(canvas({ let place = place.clone(); move |bounds, _, _| place.set(bounds) }, |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+        .on_click(cx.listener(move |room, _, window, cx| person_menu(room, &id, &name, place.get().origin, window, cx))).into_any_element()
+}
+
+/// Messenger's menu about a person. Calls need a chat with them.
+fn person_menu(room: &mut Room, id: &str, name: &str, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Room>) {
+    let Some(person) = id.parse::<i64>().ok().filter(|person| *person > 0) else { return };
+    let here = room.peer() == Some(id);
+    let (id, name) = (id.to_owned(), if name.is_empty() { crate::data::NOBODY.to_owned() } else { name.to_owned() });
+    let asked = room.core.read(cx).ask(cx, { let id = id.clone(); move |place| {
+        let blocked = place.chat("", json!({ "person": { "person": id } })).is_ok_and(|found| found.flag("blocked"));
+        let thread = place.chat("", json!({ "chat_with": { "person": id } })).ok().and_then(|found| found.words("thread"));
+        let chat = thread.and_then(|thread| { let info = place.chat(&thread, json!({ "info": {} })).ok()?; Some((thread, Info::read(&info).encrypted)) });
+        (blocked, chat)
+    } });
+    let core = room.core.clone();
+    cx.spawn_in(window, async move |_, cx| {
+        let (blocked, chat) = asked.await;
+        let _ = cx.update(|window, cx| {
+            let mut items = Vec::new();
+            if !here && !blocked {
+                let (core, id, name) = (core.clone(), id.clone(), name.clone());
+                items.push(over::item("message-circle", "Message", move |window, cx| crate::people::message(&core, &id, &name, window, cx)));
+            }
+            items.push(over::item("circle-user-round", "View profile", move |_, cx| cx.open_url(&format!("https://www.facebook.com/profile.php?id={person}"))));
+            items.push({ let (core, name) = (core.clone(), name.clone()); if blocked {
+                over::item("user-round-x", "Unblock", move |_, cx| core.update(cx, |core, cx| core.change("", json!({ "unblock": { "person": person } }), "Unblocked", cx).detach()))
+            } else {
+                over::item("user-round-x", "Block", move |window, cx| {
+                    let core = core.clone();
+                    over::ask(over::Question { title: format!("Block {name}?"), text: "You won’t get messages or calls from them.".into(), button: "Block", danger: true, field: None,
+                        act: Box::new(move |_, _, cx| core.update(cx, |core, cx| core.change("", json!({ "block_person": { "person": person } }), "Blocked", cx).detach())) }, window, cx);
+                })
+            } });
+            let spot = chat.filter(|_| !blocked).map(|(id, encrypted)| Spot { id, name, encrypted, group: false });
+            for (sign, words, video) in [("phone-line", "Audio call", false), ("video-line", "Video chat", true)] {
+                let (core, spot) = (core.clone(), spot.clone());
+                let off = spot.is_none();
+                items.push(over::item(sign, words, move |_, cx| if let Some(spot) = &spot { core.update(cx, |core, cx| core.call(spot, video, cx)) }).off(off));
+            }
+            over::menu(items, at - gpui::point(px(0.), px(10.)), Anchor::BottomLeft, window, cx);
+        });
+    }).detach();
+}
 
 /// Who reacted with what.
 fn reacted_by(room: &mut Room, message: &Message, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Room>) {

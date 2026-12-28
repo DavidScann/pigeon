@@ -182,13 +182,17 @@ impl Render for Over {
 }
 
 /// One line of a menu.
-pub struct Item { icon: &'static str, words: SharedString, danger: bool, act: Act }
+pub struct Item { icon: &'static str, words: SharedString, danger: bool, off: bool, act: Act }
 
 pub fn item(icon: &'static str, words: impl Into<SharedString>, act: impl Fn(&mut Window, &mut App) + 'static) -> Item {
-    Item { icon, words: words.into(), danger: false, act: Rc::new(act) }
+    Item { icon, words: words.into(), danger: false, off: false, act: Rc::new(act) }
 }
 
-impl Item { pub fn danger(mut self) -> Self { self.danger = true; self } }
+impl Item {
+    pub fn danger(mut self) -> Self { self.danger = true; self }
+    /// Shown, but it cannot be chosen now.
+    pub fn off(mut self, off: bool) -> Self { self.off = off; self }
+}
 
 pub struct Menu(Vec<Item>);
 
@@ -202,9 +206,10 @@ impl Render for Menu {
         let colors = paint(cx);
         div().id("menu").role(gpui::Role::Menu).p(px(6.)).min_w(px(220.)).flex().flex_col().children(self.0.iter().enumerate().map(|(at, item)| {
             let (act, ink) = (item.act.clone(), if item.danger { colors.danger } else { colors.ink });
-            div().id(at).h(px(38.)).px(px(10.)).gap(px(12.)).flex().items_center().rounded(px(8.)).cursor_pointer().hover(|s| s.bg(colors.hover))
-                .reach(gpui::Role::MenuItem, item.words.clone(), ink)
-                .text_color(ink).child(icon(item.icon, px(20.), faded(ink, 0.9))).child(item.words.clone())
+            let line = div().id(at).h(px(38.)).px(px(10.)).gap(px(12.)).flex().items_center().rounded(px(8.))
+                .text_color(ink).child(icon(item.icon, px(20.), faded(ink, 0.9))).child(item.words.clone());
+            if item.off { return line.role(gpui::Role::MenuItem).aria_label(format!("{}, unavailable", item.words)).opacity(0.4); }
+            line.cursor_pointer().hover(|s| s.bg(colors.hover)).reach(gpui::Role::MenuItem, item.words.clone(), ink)
                 .on_click(move |_, window, cx| { close(window, cx); act(window, cx); })
         }))
     }

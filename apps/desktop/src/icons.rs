@@ -14,11 +14,11 @@ macro_rules! icons {
 
 icons![
     "archive", "archived", "arrow-down", "ban", "bell", "bell-off", "chart-column", "chats",
-    "check", "chevron-down", "chevron-left", "chevron-right", "chevron-up", "copy", "download", "ellipsis", "external-link",
+    "check", "chevron-down", "chevron-left", "chevron-right", "chevron-up", "circle-user-round", "copy", "download", "ellipsis", "external-link",
     "file", "gif", "hang-up", "image", "info", "link", "lock", "log-out", "mail",
-    "map-pin", "mic", "mic-off", "palette", "panel-left", "pause", "pencil", "phone", "phone-missed", "pin",
+    "map-pin", "message-circle", "mic", "mic-off", "palette", "panel-left", "pause", "pencil", "phone", "phone-line", "phone-missed", "pin",
     "minus", "music", "play", "plus", "plus-circle", "refresh", "reply", "requests", "search", "send", "settings", "smile",
-    "square-pen", "sticker", "trash", "triangle-alert", "user-plus", "users", "video", "volume", "volume-off", "x",
+    "square-pen", "sticker", "trash", "triangle-alert", "user-plus", "user-round-x", "users", "video", "video-line", "volume", "volume-off", "x",
 ];
 
 impl AssetSource for Icons {
