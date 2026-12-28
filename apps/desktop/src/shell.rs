@@ -25,6 +25,8 @@ pub struct Shell {
     pin: Option<Entity<PinPage>>,
     /// A message to go to once its chat is open.
     aim: Option<(String, String)>,
+    /// Whether the open chat was looked at when the window was last drawn.
+    watched: bool,
     title: String,
     framing: Task<()>,
     /// The column whose edge is held.
@@ -76,7 +78,7 @@ impl Shell {
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let mut shell = Self { core, chats, room: None, details: None, over, focus, mark: cx.new(|_| Mark::new(88., true)), pin: None, aim: None, title: String::new(), framing: Task::ready(()), drag: None, glide: Default::default(), _subs: subs };
+        let mut shell = Self { core, chats, room: None, details: None, over, focus, mark: cx.new(|_| Mark::new(88., true)), pin: None, aim: None, watched: true, title: String::new(), framing: Task::ready(()), drag: None, glide: Default::default(), _subs: subs };
         // The window was closed over this chat while the app went on.
         if shell.core.read(cx).open.is_some() { shell.opened(window, cx); }
         shell
@@ -129,6 +131,12 @@ impl Shell {
                     .on_click(cx.listener(|this, _, _, cx| this.core.update(cx, |core, cx| { core.keep.change(|saved| saved.folded = !saved.folded); cx.notify(); })))))
     }
 
+    /// What came while something lay over the chat is seen once that is gone.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let before = std::mem::replace(&mut self.watched, self.core.read(cx).watched());
+        if self.watched && !before && let Some(room) = &self.room { room.update(cx, |room, cx| room.noticed(cx)); }
+    }
+
     fn inside(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = paint(cx);
         let (wide, _) = scale::room(window);
@@ -136,6 +144,7 @@ impl Shell {
         let small = narrow(window);
         let beside = details && self.room.is_some() && !small;
         let instead = small && self.room.is_some() && self.core.read(cx).covered;
+        self.core.update(cx, |core, _| core.under = instead);
         if !beside && !instead { self.details = None; } else if self.details.is_none() && let Some(room) = &self.room { self.details = Some(cx.new(|cx| Details::new(room, window, cx))); }
         let (list, side) = { let saved = &self.core.read(cx).keep.saved; columns::widths(wide, folded, beside, saved.list, saved.side) };
         // Too small a window folds the list whatever one drags.
@@ -195,6 +204,7 @@ impl Render for Shell {
             window.focus(&focus, cx);
         }
         let body = if let Some(page) = &self.pin { page.clone().into_any_element() } else if stage == Stage::Inside { self.inside(window, cx) } else { self.welcome(stage, cx) };
+        self.look(cx);
         div().relative().size_full().flex().flex_col().bg(colors.window).text_color(colors.ink).text_size(px(15.)).line_height(px(20.)).font(crate::letters::font()).track_focus(&self.focus).key_context("Pigeon")
             .on_action(cx.listener(|this, _: &Find, window, cx| this.chats.update(cx, |chats, cx| chats.search(window, cx))))
             .on_action(cx.listener(|this, _: &Write, window, cx| if this.core.read(cx).stage == Stage::Inside { crate::people::People::open(&this.core, crate::people::Aim::Chat, "", window, cx) }))

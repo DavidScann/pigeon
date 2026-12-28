@@ -232,6 +232,8 @@ pub struct Core {
     pub in_front: bool,
     /// In a narrow window, the open chat's information has taken its place.
     pub covered: bool,
+    /// And that is so in the window as it is now.
+    pub under: bool,
     /// Chat information opens at its themes.
     pub to_themes: bool,
     pub demo: bool,
@@ -298,7 +300,7 @@ impl Core {
             stage: Stage::Opening, place: Place::default(), me: String::new(), list: List::Chats, chats: Vec::new(), loaded: false, requests: 0,
             phase: "starting".into(), sealed: "off".into(), expired: false, typing: HashMap::new(), active: HashMap::new(), open: None, items: Vec::new(),
             chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), worn: HashMap::new(), theme_asked: HashMap::new(), stories: Stories::default(), pace: Pace::default(), restore: Restore::default(), asking: None, trying: false, toast: None,
-            in_front: true, covered: false, to_themes: false, demo, life: next_life(), folder: PathBuf::new(), secrets: None, cursor: None, signature: String::new(), appearance: -1, failures: 0, registered: false,
+            in_front: true, covered: false, under: false, to_themes: false, demo, life: next_life(), folder: PathBuf::new(), secrets: None, cursor: None, signature: String::new(), appearance: -1, failures: 0, registered: false,
             reading: None, pumping: false, dropped: Arc::default(), changing: false, swept: 0, toasts: 0, acts: HashMap::new(), themes_asked: false, syncing: false, synced: false, restore_looked: false, watching: None,
             rings: Rings::default(), call: None, last_call: None,
         };
@@ -317,6 +319,9 @@ impl Core {
             _ => Some("Connecting…"),
         }
     }
+
+    /// Whether someone looks at the open chat: nothing lies over it.
+    pub fn watched(&self) -> bool { self.in_front && !self.under && self.asking.is_none() }
 
     /// Does something while the window goes on. What it finds counts only for the account of now.
     pub fn go<R: 'static>(&self, cx: &mut Context<Self>, work: impl AsyncFnOnce(Weak, &mut AsyncApp) -> R + 'static) -> Task<R> {
@@ -1257,7 +1262,7 @@ impl Core {
         if !self.keep.saved.notices { return; }
         for row in rows.iter().filter(|row| place(row) > told && row.text("sender") != &*self.place.account) {
             let thread = row.text("thread");
-            if self.in_front && self.open.as_ref().is_some_and(|spot| spot.id == thread) { continue; }
+            if self.watched() && self.open.as_ref().is_some_and(|spot| spot.id == thread) { continue; }
             // A muted chat is quiet unless someone is named in it. One in no list is a request.
             let known = self.list != List::Chats || self.chats.iter().any(|chat| chat.id == thread);
             if (!known || self.is_muted(thread)) && !row.flag("for_viewer") { continue; }

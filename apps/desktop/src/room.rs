@@ -239,7 +239,7 @@ impl Room {
                 if let Some(back) = &mut room.back { back.later = stretch.later; }
                 room.core.update(cx, |core, cx| {
                     core.read_rows(&room.rows);
-                    if !older && room.back.is_none() && core.in_front && let Some(newest) = room.rows.first() { core.viewed(&room.spot.id, &newest.id, cx); }
+                    if !older && room.back.is_none() && core.watched() && let Some(newest) = room.rows.first() { core.viewed(&room.spot.id, &newest.id, cx); }
                 });
                 room.arrange(cx);
                 room.below = false;
@@ -268,7 +268,7 @@ impl Room {
 
     /// The window is looked at again.
     pub fn noticed(&mut self, cx: &mut Context<Self>) {
-        if self.back.is_none() && let Some(newest) = self.rows.first() { self.core.update(cx, |core, cx| core.viewed(&self.spot.id, &newest.id, cx)); }
+        if self.core.read(cx).watched() && self.back.is_none() && let Some(newest) = self.rows.first() { self.core.update(cx, |core, cx| core.viewed(&self.spot.id, &newest.id, cx)); }
     }
 
     /// Makes the entries of the list from what is here, and tells the list only of what changed.
