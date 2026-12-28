@@ -863,8 +863,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         NativeInbox.Message bound = held.container.bound;
         if (held.container != row || bound == null || !bound.id.equals(id)) return null;
         List<View> parts = new ArrayList<>();
-        for (View part : new View[] {held.quote, held.quoted, held.preview, held.together == null ? null : held.together.container, held.voice, held.body, held.card, held.readable,
-                held.reactions}) {
+        for (View part : held.parts()) {
             if (part != null && part.getVisibility() == View.VISIBLE) parts.add(part);
         }
         return parts;
@@ -911,9 +910,10 @@ final class NativeInboxAdapter extends BaseAdapter {
                     target = null;
                     startX = event.getX();
                     startY = event.getY();
-                    // Anywhere beside the message too, which a short one leaves most of. The bar of a voice
-                    // message is dragged for its own sake.
+                    // Only on the message: the ground beside it is the chat's own. The bar of a voice message is
+                    // dragged for its own sake.
                     if (replyGeneration != null && page == generation && bound != null && !body.hasSelection()
+                            && onMessage(startX, startY)
                             && !(voice != null && voice.getVisibility() == View.VISIBLE
                                     && voice.onBar(startX - voice.getLeft(), startY - voice.getTop()))) {
                         opened = replyGeneration.applyAsLong(bound);
@@ -940,6 +940,15 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (action == MotionEvent.ACTION_UP && up > dp(16)
                         && up > Math.abs(event.getX() - startX) && !body.hasSelection()) return cancelParts(event);
                 return super.dispatchTouchEvent(event);
+            }
+
+            /** Whether this is on a part of the message, or so near beside it that a short one is still easy to catch. */
+            private boolean onMessage(float x, float y) {
+                for (View part : parts()) {
+                    if (part != null && part.getVisibility() == View.VISIBLE && x >= part.getLeft() - dp(8)
+                            && x < part.getRight() + dp(8) && y >= part.getTop() && y < part.getBottom()) return true;
+                }
+                return false;
             }
 
             private boolean cancelParts(MotionEvent event) {
@@ -1033,6 +1042,12 @@ final class NativeInboxAdapter extends BaseAdapter {
         /** Whether this row is the found message of the local inbox, and whether its bubble is ringed. */
         private boolean matched, ringed;
 
+        /** What is the message in this row, in drawing order. Some are null or hidden. */
+        private View[] parts() {
+            return new View[] {quote, quoted, preview, together == null ? null : together.container, voice, body, card,
+                    readable, reactions};
+        }
+
         /** The row's ground, and the ring that stands a reply off what it quotes. */
         void paint() {
             NativeInbox.Message message = container.bound;
@@ -1059,7 +1074,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             identity.setPadding(dp(12), dp(4), dp(12), dp(4));
             identity.setMaxLines(2);
             identity.setEllipsize(TextUtils.TruncateAt.END);
-            container.addView(identity, new LinearLayout.LayoutParams(-1, -2));
+            // As wide as its words: they can be tapped, and the ground beside them is the chat's.
+            container.addView(identity, new LinearLayout.LayoutParams(-2, -2));
             container.setClipToPadding(false);
             GradientDrawable paper = new GradientDrawable();
             paper.setColor(palette.quote);

@@ -390,6 +390,26 @@ public final class ConversationLookTest {
                 "and return with it");
     }
 
+    private static void onlyTheMessageIsDraggedToAnswerIt() {
+        Chat chat = new Chat(said("a", "ada", "Ada", 0, "yes"));
+        List<NativeInbox.Message> replied = new ArrayList<>();
+        chat.adapter.swipeReplies(message -> 1, replied::add);
+        LinearLayout row = chat.row(0);
+        body(row).layout(52, 20, 112, 60);
+        for (float from : new float[] {30, 200}) {
+            touch(row, MotionEvent.ACTION_DOWN, from, 0);
+            touch(row, MotionEvent.ACTION_MOVE, from + 80, 50);
+            check(body(row).getTranslationX() == 0, "the ground beside it does not drag it, from " + from);
+            touch(row, MotionEvent.ACTION_UP, from + 80, 100);
+        }
+        check(replied.isEmpty(), "nor answer it");
+        touch(row, MotionEvent.ACTION_DOWN, 116, 0);
+        touch(row, MotionEvent.ACTION_MOVE, 196, 50);
+        touch(row, MotionEvent.ACTION_UP, 196, 100);
+        check(replied.size() == 1, "a short one is caught a little beside it too");
+        check(place(identity(row)).width == -2, "the name is as wide as its words");
+    }
+
     private static void pollCardFitsLargeTextAndWideScreens() {
         Configuration.current = new Configuration();
         Configuration.current.fontScale = 2;
@@ -842,6 +862,7 @@ public final class ConversationLookTest {
         unsentMessagesAreOutlines();
         darkModeUsesDarkColors();
         rightToLeftMovesTheWholeReply();
+        onlyTheMessageIsDraggedToAnswerIt();
         pollCardFitsLargeTextAndWideScreens();
         aHeldEmojiIsDrawnLargerThanAnOrdinaryOne();
         aHeldEmojiOnItsWayKeepsItsSizeWhenSaved();
