@@ -30,6 +30,12 @@ pub fn meant<'a, Names: IntoIterator<Item = &'a str>>(people: impl IntoIterator<
     people.into_iter().enumerate().filter_map(|(at, names)| names.into_iter().any(|name| fits(name, &typed)).then_some(at)).take(OFFERED).collect()
 }
 
+/// The name to write for someone found by that: what the chat calls them, unless only their own name fits.
+pub fn called<'a>(shown: &'a str, own: &'a str, typed: &str) -> &'a str {
+    let typed = plain(typed);
+    if own.trim().is_empty() || fits(shown, &typed) || !fits(own, &typed) { shown } else { own }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -45,5 +51,16 @@ mod tests {
         assert_eq!(meant(people, "van dat"), [0]);
         assert_eq!(meant(people, "guyen"), [0_usize; 0]);
         assert_eq!(meant([["A"]; 9], "").len(), OFFERED);
+    }
+
+    #[test]
+    fn the_name_that_was_typed_is_the_one_written() {
+        let written = |typed| called("Đội trưởng", "Khang Đào", typed);
+        assert_eq!(written("khang"), "Khang Đào");
+        assert_eq!(written("dao"), "Khang Đào");
+        assert_eq!(written("doi"), "Đội trưởng");
+        assert_eq!(written(""), "Đội trưởng", "nothing typed yet");
+        assert_eq!(called("Sammy", "Sam Sample", "sam"), "Sammy", "both fit");
+        assert_eq!(called("everyone", "", "e"), "everyone");
     }
 }
