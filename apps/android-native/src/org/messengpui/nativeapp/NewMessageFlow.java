@@ -121,6 +121,8 @@ final class NewMessageFlow {
     private List<Person> suggested = Collections.emptyList();
     private Server server = Server.NONE;
     private String term = "", notice;
+    /** Who the search was opened for: picked once found, unless something else is typed or picked first. */
+    private String wanted;
     private boolean savedDone, busy, closed;
     private long generation, search;
 
@@ -149,9 +151,12 @@ final class NewMessageFlow {
 
     List<Person> chosen() { return new ArrayList<>(chosen.values()); }
 
+    void want(String userId) { wanted = userId; }
+
     void query(String text) {
         String next = text == null ? "" : text.trim();
         if (closed || busy || next.equals(term)) return;
+        if (!term.isEmpty()) wanted = null;
         term = next;
         ++generation;
         cancelSearch();
@@ -207,6 +212,12 @@ final class NewMessageFlow {
                 server = Server.FAILED;
             }
             render();
+            String who = wanted;
+            wanted = null;
+            if (who != null) for (Person person : found) if (who.equals(person.userId)) {
+                pick(person);
+                break;
+            }
         };
         timer.post(poll, RESULT_POLL_MS);
     }
@@ -255,6 +266,7 @@ final class NewMessageFlow {
 
     void pick(Person person) {
         if (closed || busy || person == null) return;
+        wanted = null;
         if (picking()) {
             toggle(person);
             return;

@@ -1641,7 +1641,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             avatar.setText(initial(message.sender()));
             avatar.setVisibility(View.VISIBLE);
             // TalkBack reaches the same page from the chat's info.
-            if (features != null) avatar.setOnClickListener(view -> features.person(message.senderId, message.sender()));
+            if (features != null) avatar.setOnClickListener(view ->
+                    features.person(view, message.senderId, message.sender(), message.threadId));
             if (features != null) features.avatar(avatar, pictureKey(message.senderId, message.threadId));
         }
 

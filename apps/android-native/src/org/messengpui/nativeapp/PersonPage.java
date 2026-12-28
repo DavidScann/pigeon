@@ -11,6 +11,7 @@ import java.util.List;
  * <p>Implementation choice: the order is this client's own; labels are Messenger's where one fits.
  */
 final class PersonPage {
+    static final String SEND = "Send message", BLOCK = "Block";
     static final String MESSAGE = "Message", AUDIO = "Audio call", VIDEO = "Video call",
             NEW_GROUP = "Create group chat with ", PROFILE = "View profile",
             PROFILE_NOTE = "Opens on Facebook", GROUPS = "Group chats in common",
@@ -62,13 +63,31 @@ final class PersonPage {
     }
 
     /**
+     * The menu at the picture beside someone's message, in Messenger's order. {@code chat} is whether a
+     * one-to-one chat is saved, {@code here} whether it is the one on screen, {@code blockable} whether they
+     * can be blocked from it.
+     */
+    List<String> menu(boolean chat, boolean here, boolean blockable) {
+        List<String> menu = new ArrayList<>();
+        if (!here && reachable(chat)) menu.add(SEND);
+        menu.add(PROFILE);
+        if (chat && !blocked) Collections.addAll(menu, AUDIO, VIDEO);
+        if (blockable) menu.add(BLOCK);
+        return menu;
+    }
+
+    /** Whether a message can be written: into the saved chat, or a new one with whoever the name finds. */
+    private boolean reachable(boolean chat) { return !blocked && (chat || !name.isEmpty()); }
+
+    /**
      * The actions above the groups, in order. {@code chat} is whether a one-to-one chat is saved. A blocked
      * person is offered their profile alone.
      */
     List<String> actions(String id, boolean chat) {
         List<String> actions = new ArrayList<>();
+        if (reachable(chat)) actions.add(MESSAGE);
         if (chat && !blocked) {
-            Collections.addAll(actions, MESSAGE, AUDIO, VIDEO);
+            Collections.addAll(actions, AUDIO, VIDEO);
             if (!name.isEmpty()) actions.add(NEW_GROUP + name);
         }
         if (account(id)) actions.add(PROFILE);

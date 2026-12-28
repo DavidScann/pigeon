@@ -780,6 +780,9 @@ impl InboxStore {
                     let mut thread = thread_from_row(row)?;
                     // The unfiltered reader needs no title or preview on the lookahead row.
                     if matched == limit && filter.is_none() { return Ok(boundary); }
+                    if thread.kind == 0 && directory::waiting(tx, account, &thread.thread_id)?.is_some() {
+                        (thread.kind, thread.encrypted) = (15, true);
+                    }
                     if derive_titles {
                         thread.name = Self::thread_title(tx, account, &thread.thread_id, thread.kind, thread.name.take())?;
                     }

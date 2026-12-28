@@ -5103,6 +5103,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A chat started on another device can have messages and no row. An answer goes to the person.
+    #[test]
+    fn a_chat_known_by_its_messages_alone_is_answered() {
+        let dir = scratch("send-without-row");
+        let account = ACCOUNT.to_string();
+        let path = dir.join("inbox.sqlite");
+        let mut store = InboxStore::open(&path, &account).unwrap();
+        store.apply_participants(&account, &[]).unwrap();
+        store.upsert_threads(&account, &[messenger_core::sqlite::inbox::ThreadMeta { thread_id: "1".into(), name: None, kind: 1,
+            encrypted: false, last_activity_ms: 1, unread_count: None, has_messages: false }]).unwrap();
+        let shared = Shared::new(true);
+        let mut sequence = 0;
+        assert_eq!(web_connector::send_kind(&path, &account, PEER), web_connector::SEND_READ_ONLY);
+        let theirs = InboxMessage { id: "7000000000000000001".into(), thread_id: PEER.into(), sender_id: PEER.into(),
+            body: "synthetic".into(), timestamp_ms: 1 };
+        web_connector::persist(&mut store, &account, &[], &[theirs], &mut sequence).unwrap();
+        assert_eq!(web_connector::send_kind(&path, &account, PEER), web_connector::SEND_ENCRYPTED);
+        let mut sender = Scripted::new(confirmed_now());
+        let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job(1, PEER, "synthetic mine"));
+        assert!(matches!(state, E2eeSend::Confirmed));
+        assert_eq!(sender.calls.iter().map(|(to, _)| to.as_str()).collect::<Vec<_>>(), [PEER]);
+        assert_eq!(store.history_page(&account, PEER, None, 9).unwrap().messages.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn groups_plain_unknown_and_half_known_threads_are_refused_without_asking_the_client() {
         let dir = scratch("send-refused");
