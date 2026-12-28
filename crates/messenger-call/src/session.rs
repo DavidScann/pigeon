@@ -1,4 +1,4 @@
-//! One call from someone, from the ring to the end: what is to be said and sent at every turn. No I/O.
+//! One call, from the ring to the end: what is to be said and sent at every turn. No I/O.
 
 use std::{
     net::SocketAddr,
@@ -9,18 +9,21 @@ use rand::{CryptoRng, RngCore};
 
 use crate::{
     bundle,
-    message::{Answer, Event, Leave, Message, Over, Ring, Side, kind},
-    talk::{Fault, Heard, Me, Step, Talk},
+    message::{Answer, Event, Leave, Message, Over, Ring, Side, State, kind},
+    talk::{Asked, Description, Fault, Heard, Me, Step, Talk, hears},
 };
 
 /// How long the ring may take to come after the call was answered, and the connection after that.
 const PATIENCE: Duration = Duration::from_secs(25);
+/// How long someone called is waited for. The server gives up before that.
+const RINGING: Duration = Duration::from_secs(90);
 /// How long nothing may get through before the call is given up.
 const LOST: Duration = Duration::from_secs(20);
 
 /// What is new, for whoever shows the call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum News {
+    /// It rings: here, or with the one who is called.
     Rings { video: bool },
     /// It cannot be taken this way: it goes over a server of Meta's, or is a group's.
     NotForUs,
@@ -40,7 +43,9 @@ pub enum End {
     /// Taken or turned down on another device.
     Elsewhere,
     Lost,
-    /// The offer is not proven to come from the caller.
+    /// Nobody took it.
+    Unanswered,
+    /// The description is not proven to come from the other person.
     Unproven,
     Failed,
 }
@@ -53,26 +58,50 @@ pub enum Do {
     Tell(News),
 }
 
-/// Who takes the call.
+/// Who takes the call, or makes it.
 pub struct Myself {
     pub account: String,
     pub device: u32,
     pub identity: messenger_signal::KeyPair,
-    /// The devices of the caller that encrypted chats know, with their keys.
+    /// The devices of the other person that encrypted chats know, with their keys.
     pub known: Vec<(u32, [u8; 32])>,
 }
 
-struct Rung {
-    ring: Ring,
+impl Myself {
+    fn named(&self) -> Me<'_> {
+        Me { account: &self.account, device: self.device, identity: &self.identity }
+    }
+}
+
+impl End {
+    fn of(fault: Fault) -> Self {
+        if fault == Fault::Unproven { Self::Unproven } else { Self::Failed }
+    }
+}
+
+fn described<'a>(description: &'a Description, muted: bool, keys: &'a [u8]) -> Answer<'a> {
+    Answer { description: &description.text, track: &description.track, muted, keys }
+}
+
+/// Where the call stands with the server.
+struct Line {
+    /// None for a call of ours.
+    ring: Option<Ring>,
     side: Side,
-    /// Ways to the caller that came before the answer.
+    /// The room, once the server gave it.
+    room: Option<String>,
+    /// Ways to the other person that came before the answer.
     ways: Vec<String>,
+    /// Whether the end is still to be said, which needs the room.
+    leaves: bool,
 }
 
 pub struct Session {
     me: Myself,
     peer: String,
-    rung: Option<Rung>,
+    line: Option<Line>,
+    asked: Option<Asked>,
+    rings: bool,
     talk: Option<Talk>,
     muted: bool,
     until: Option<Instant>,
@@ -82,7 +111,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(me: Myself, peer: String) -> Self {
-        Self { me, peer, rung: None, talk: None, muted: false, until: None, cut: None, over: false }
+        Self { me, peer, line: None, asked: None, rings: false, talk: None, muted: false, until: None, cut: None, over: false }
     }
 
     pub fn is_over(&self) -> bool {
@@ -91,7 +120,12 @@ impl Session {
 
     /// The call that rings, once it does.
     pub fn ring(&self) -> Option<&Ring> {
-        self.rung.as_ref().map(|rung| &rung.ring)
+        self.line.as_ref().and_then(|line| line.ring.as_ref())
+    }
+
+    /// Whether the two were connected, or are about to be. The server is not needed for sound from then on.
+    pub fn is_taken(&self) -> bool {
+        self.talk.is_some()
     }
 
     /// The person wants the call. It is taken with [`Session::answer`], as soon as it rings here too.
@@ -106,28 +140,60 @@ impl Session {
     }
 
     /// Takes what the server said.
-    pub fn hear(&mut self, message: &Message, rng: &mut impl RngCore, out: &mut Vec<Do>) {
-        if self.rung.is_none() {
+    pub fn hear<R: RngCore + CryptoRng>(&mut self, message: &Message, now: Instant, rng: &mut R, out: &mut Vec<Do>) {
+        if self.line.is_none() {
             let Some(ring) = Ring::read(message).filter(|ring| ring.caller == self.peer && ring.account == self.me.account) else { return };
             let (video, ours) = (ring.video, ring.direct && !ring.group);
             let side = Side::of(&ring, rng);
-            self.rung = Some(Rung { ring, side, ways: Vec::new() });
+            let room = Some(ring.room.clone());
+            self.line = Some(Line { ring: Some(ring), side, room, ways: Vec::new(), leaves: false });
             out.push(Do::Tell(if ours { News::Rings { video } } else { News::NotForUs }));
         }
-        let Some(rung) = self.rung.as_mut().filter(|rung| rung.ring.room == message.room()) else { return };
-        if message.is_request() {
-            out.push(Do::Say(rung.side.received(message)));
+        let Some(line) = &mut self.line else { return };
+        let event = Event::of(message);
+        // On this line nothing else is said before the answer to the call.
+        if line.room.is_none() {
+            match event {
+                Event::Joined if line.side.placed(message) => line.room = Some(message.room().into()),
+                Event::Joined | Event::Refused { .. } => return self.end(End::Failed, out),
+                _ => return,
+            }
+            if line.leaves {
+                out.push(Do::Say(line.side.leave(Leave::HungUp, rng)));
+                return self.end(End::Left, out);
+            }
+            self.until = None;
+            if let Some(asked) = &self.asked {
+                self.until = Some(now + RINGING);
+                out.extend(asked.ways().iter().map(|way| Do::Say(line.side.candidate(way, &asked.medium(), 0, rng))));
+            }
+            return;
         }
-        match Event::of(message) {
+        if line.room.as_deref() != Some(message.room()) {
+            return;
+        }
+        if message.is_request() {
+            out.push(Do::Say(line.side.received(message)));
+        }
+        match event {
             Event::Candidates(ways) => match &mut self.talk {
                 Some(talk) => ways.iter().for_each(|way| talk.way(way)),
-                None => rung.ways.extend(ways),
+                None => line.ways.extend(ways),
             },
+            // Another device of theirs may still be the one that takes it.
+            Event::Answer(answer) if hears(&answer) => self.taken(&answer, now, rng, out),
+            Event::States(states) if self.asked.is_some() && !self.rings => {
+                if states.iter().any(|(person, state)| *person == self.peer && *state == State::Ringing) {
+                    self.rings = true;
+                    out.push(Do::Tell(News::Rings { video: false }));
+                }
+            }
             Event::Refused { kind: kind::JOIN, .. } => self.end(End::Failed, out),
             Event::Over(why) => {
                 let why = match why {
                     Over::Elsewhere => End::Elsewhere,
                     Over::Lost => End::Lost,
+                    _ if self.asked.is_some() => End::Unanswered,
                     Over::Ended | Over::Other(_) => End::Ended,
                 };
                 self.end(why, out);
@@ -138,25 +204,58 @@ impl Session {
 
     /// Takes the call, with sockets at `addresses`.
     pub fn answer<R: RngCore + CryptoRng>(&mut self, addresses: &[SocketAddr], now: Instant, rng: &mut R, out: &mut Vec<Do>) {
-        let Some(rung) = self.rung.as_mut().filter(|_| self.talk.is_none() && !self.over) else { return };
-        let me = Me { account: &self.me.account, device: self.me.device, identity: &self.me.identity };
+        let Some(line) = self.line.as_mut().filter(|_| self.talk.is_none() && !self.over) else { return };
+        let Some(ring) = &line.ring else { return };
+        let me = self.me.named();
         let relays: Vec<_> =
-            rung.ring.relays.iter().flat_map(|relay| relay.addresses.iter().map(|address| SocketAddr::new(*address, relay.udp))).collect();
-        let answer = Talk::answer(&rung.ring.offer, &rung.ring.caller, &self.me.known, me, (addresses, &relays), now, rng);
+            ring.relays.iter().flat_map(|relay| relay.addresses.iter().map(|address| SocketAddr::new(*address, relay.udp))).collect();
+        let answer = Talk::answer(&ring.offer, &ring.caller, &self.me.known, me, (addresses, &relays), now, rng);
         let (mut talk, description) = match answer {
             Ok(answer) => answer,
             Err(fault) => {
-                out.push(Do::Say(rung.side.leave(Leave::Failed, rng)));
-                return self.end(if fault == Fault::Unproven { End::Unproven } else { End::Failed }, out);
+                out.push(Do::Say(line.side.leave(Leave::Failed, rng)));
+                return self.end(End::of(fault), out);
             }
         };
         let Some(keys) = bundle::keys(me.identity, me.device, rng) else { return self.end(End::Failed, out) };
-        let answer = Answer { description: &description.text, track: &description.track, muted: self.muted, keys: &keys };
-        out.push(Do::Say(rung.side.join(answer, rng)));
-        rung.ways.drain(..).for_each(|way| talk.way(&way));
+        out.push(Do::Say(line.side.join(described(&description, self.muted, &keys), rng)));
+        line.ways.drain(..).for_each(|way| talk.way(&way));
         self.talk = Some(talk);
         self.until = Some(now + PATIENCE);
         out.push(Do::Tell(News::Connecting));
+    }
+
+    /// Calls the other person, with sockets at `addresses`.
+    pub fn call<R: RngCore + CryptoRng>(&mut self, addresses: &[SocketAddr], now: Instant, rng: &mut R, out: &mut Vec<Do>) {
+        if self.line.is_some() || self.over {
+            return;
+        }
+        let me = self.me.named();
+        let (Ok((asked, description)), Some(keys)) = (Asked::offer(me, addresses, now, rng), bundle::keys(me.identity, me.device, rng)) else {
+            return self.end(End::Failed, out);
+        };
+        let mut side = Side::calling(&self.me.account, &self.peer, rng);
+        out.push(Do::Say(side.call(described(&description, self.muted, &keys), rng)));
+        self.line = Some(Line { ring: None, side, room: None, ways: Vec::new(), leaves: false });
+        self.asked = Some(asked);
+        self.until = Some(now + PATIENCE);
+    }
+
+    /// The other person took a call of ours.
+    fn taken<R: RngCore + CryptoRng>(&mut self, answer: &str, now: Instant, rng: &mut R, out: &mut Vec<Do>) {
+        let (Some(line), Some(asked)) = (&mut self.line, self.asked.take()) else { return };
+        match asked.answered(answer, &self.peer, &self.me.known, now, rng) {
+            Ok(mut talk) => {
+                line.ways.drain(..).for_each(|way| talk.way(&way));
+                self.talk = Some(talk);
+                self.until = Some(now + PATIENCE);
+                out.push(Do::Tell(News::Connecting));
+            }
+            Err(fault) => {
+                out.push(Do::Say(line.side.leave(Leave::Failed, rng)));
+                self.end(End::of(fault), out);
+            }
+        }
     }
 
     /// Only for what the join says. Who is muted says nothing: see [`crate::sound::Said`].
@@ -164,14 +263,20 @@ impl Session {
         self.muted = muted;
     }
 
-    /// Ends the call from here. Before it was answered it is declined.
+    /// Ends the call from here. One from someone that was not answered is declined.
     pub fn leave(&mut self, rng: &mut impl RngCore, out: &mut Vec<Do>) {
         if self.over {
             return;
         }
-        if let Some(rung) = &mut self.rung {
-            let why = if self.talk.is_some() { Leave::HungUp } else { Leave::Declined };
-            out.push(Do::Say(rung.side.leave(why, rng)));
+        if let Some(line) = &mut self.line {
+            if line.room.is_none() {
+                // It would ring there after all: the end is said as soon as it can be.
+                line.leaves = true;
+                self.asked = None;
+                return;
+            }
+            let why = if self.talk.is_none() && line.ring.is_some() { Leave::Declined } else { Leave::HungUp };
+            out.push(Do::Say(line.side.leave(why, rng)));
         }
         if let Some(talk) = &mut self.talk {
             talk.close();
@@ -194,7 +299,7 @@ impl Session {
     /// Everything that is to be done now, and when to ask again at the latest.
     pub fn turn(&mut self, now: Instant, rng: &mut impl RngCore, out: &mut Vec<Do>) -> Option<Instant> {
         let mut until = self.until;
-        if let (Some(talk), Some(rung)) = (&mut self.talk, &mut self.rung) {
+        if let (Some(talk), Some(line)) = (&mut self.talk, &mut self.line) {
             loop {
                 match talk.next(now) {
                     Ok(Step::Wait(next)) => {
@@ -202,8 +307,8 @@ impl Session {
                         break;
                     }
                     Ok(Step::Send { from, to, bytes }) => out.push(Do::Send { from, to, bytes }),
-                    Ok(Step::Way(line)) => {
-                        out.push(Do::Say(rung.side.candidate(&line, &talk.medium(), 0, rng)));
+                    Ok(Step::Way(way)) => {
+                        out.push(Do::Say(line.side.candidate(&way, &talk.medium(), 0, rng)));
                     }
                     Ok(Step::Connected) => {
                         (self.until, self.cut) = (None, None);
@@ -227,10 +332,12 @@ impl Session {
             }
         }
         if [self.until, self.cut].into_iter().flatten().any(|late| late <= now) && !self.over {
-            if let Some(rung) = &mut self.rung {
-                out.push(Do::Say(rung.side.leave(Leave::Failed, rng)));
+            let placed = self.line.as_mut().filter(|line| line.room.is_some());
+            let unanswered = placed.is_some() && self.asked.is_some();
+            if let Some(line) = placed {
+                out.push(Do::Say(line.side.leave(if unanswered { Leave::HungUp } else { Leave::Failed }, rng)));
             }
-            self.end(if self.cut.is_some() { End::Lost } else { End::Failed }, out);
+            self.end(if self.cut.is_some() { End::Lost } else if unanswered { End::Unanswered } else { End::Failed }, out);
         }
         [until, self.cut].into_iter().flatten().min()
     }
@@ -280,11 +387,11 @@ mod tests {
         let (mut caller, offer) = Caller::new(&theirs, now);
         let mut session = session(vec![(154, *theirs.public().raw())]);
         let mut out = Vec::new();
-        session.hear(&offered(&offer), &mut OsRng, &mut out);
+        session.hear(&offered(&offer), Instant::now(), &mut OsRng, &mut out);
         assert_eq!((said(&out), news(&out)), (vec![(kind::RING, false)], vec![News::Rings { video: false }]));
         let way = Value::Struct(Struct::new().with(1, Value::text("candidate:1 1 udp 2113937151 10.0.0.1 1000 typ host")));
         let ways = Struct::new().with(6, Value::Struct(Struct::new().with(1, Value::List(vec![way]))));
-        session.hear(&from_server(kind::CANDIDATE, ways), &mut OsRng, &mut out);
+        session.hear(&from_server(kind::CANDIDATE, ways), Instant::now(), &mut OsRng, &mut out);
 
         out.clear();
         session.wanted(now);
@@ -326,11 +433,125 @@ mod tests {
         session.turn(now + Duration::from_secs(3), &mut OsRng, &mut out);
         assert_eq!(news(&out), [], "it was answered in time");
         out.clear();
-        session.hear(&dismissed(0), &mut OsRng, &mut out);
+        session.hear(&dismissed(0), Instant::now(), &mut OsRng, &mut out);
         assert_eq!((said(&out), news(&out)), (vec![(kind::DISMISS, false)], vec![News::Over(End::Ended)]));
         out.clear();
         session.leave(&mut OsRng, &mut out);
         assert_eq!(out, [], "over is over");
+    }
+
+    fn of_state(state: i32) -> Message {
+        let person = Struct::new().with(1, Value::I32(state));
+        let people = Struct::new().with(2, Value::Map(vec![(Value::text(CALLER), Value::Struct(person))]));
+        from_server(kind::STATE, Struct::new().with(11, Value::Struct(people)))
+    }
+
+    fn taken_with(answer: &str) -> Message {
+        let answer = Struct::new().with(6, Value::Struct(Struct::new().with(1, Value::text(answer))));
+        from_server(kind::MEDIA, Struct::new().with(3, Value::Struct(answer)))
+    }
+
+    fn placed() -> Message {
+        let mut placed = from_server(kind::JOIN, Struct::new());
+        placed.header = placed.header.with(6, Value::I32(200));
+        placed
+    }
+
+    /// Calls, up to where the server has the call. With the offer.
+    fn calling(known: Vec<(u32, [u8; 32])>, now: Instant) -> (Session, String) {
+        let mut session = session(known);
+        let mut out = Vec::new();
+        session.call(&[at("10.0.0.2:2000")], now, &mut OsRng, &mut out);
+        let [Do::Say(call)] = &out[..] else { panic!("{out:?}") };
+        let offer = call.body.inner(1).unwrap().inner(1).unwrap().text(1).unwrap().to_owned();
+        out.clear();
+        session.hear(&placed(), now, &mut OsRng, &mut out);
+        assert_eq!((said(&out), news(&out)), (vec![(kind::CANDIDATE, true)], vec![]), "only then a way");
+        (session, offer)
+    }
+
+    #[test]
+    fn someone_is_called_and_takes_it() {
+        let theirs = KeyPair::generate(&mut OsRng);
+        let mut now = Instant::now();
+        let (mut session, offer) = calling(vec![(154, *theirs.public().raw())], now);
+        let mut out = Vec::new();
+        for state in [6, 7, 7] {
+            session.hear(&of_state(state), now, &mut OsRng, &mut out);
+        }
+        assert_eq!(news(&out), [News::Rings { video: false }], "once");
+
+        let (mut callee, answer) = Caller::called(&theirs, &offer, now);
+        out.clear();
+        session.hear(&taken_with(&answer.replace("a=sendrecv", "a=inactive")), now, &mut OsRng, &mut out);
+        assert!(news(&out).is_empty() && !session.is_taken(), "it only rings");
+        session.hear(&taken_with(&answer), now, &mut OsRng, &mut out);
+        session.hear(&taken_with(&answer), now, &mut OsRng, &mut out);
+        assert_eq!(news(&out), [News::Connecting], "said again after a change");
+        let way = Value::Struct(Struct::new().with(1, Value::text("candidate:1 1 udp 2113937151 10.0.0.1 1000 typ host")));
+        let ways = Struct::new().with(6, Value::Struct(Struct::new().with(1, Value::List(vec![way]))));
+        session.hear(&from_server(kind::CANDIDATE, ways), now, &mut OsRng, &mut out);
+        callee.rtc.add_remote_candidate(str0m::Candidate::host(at("10.0.0.2:2000"), "udp").unwrap());
+        let mut all = Vec::new();
+        for _ in 0..200 {
+            let mut out = Vec::new();
+            session.turn(now, &mut OsRng, &mut out);
+            pass(&out, &mut callee, now);
+            all.extend(out);
+            while let Output::Transmit(send) = callee.rtc.poll_output().unwrap() {
+                session.take(send.source, send.destination, &send.contents, now, &mut all);
+            }
+            now += Duration::from_millis(5);
+            callee.rtc.handle_input(Input::Timeout(now)).unwrap();
+        }
+        assert_eq!(news(&all), [News::Talking]);
+        out.clear();
+        session.hear(&dismissed(0), now, &mut OsRng, &mut out);
+        assert_eq!(news(&out), [News::Over(End::Ended)]);
+    }
+
+    #[test]
+    fn a_call_that_is_not_taken_ends() {
+        let now = Instant::now();
+        let mut out = Vec::new();
+        let (mut declined, offer) = calling(Vec::new(), now);
+        declined.hear(&dismissed(0), now, &mut OsRng, &mut out);
+        assert_eq!(news(&out), [News::Over(End::Unanswered)]);
+
+        let (mut silent, _) = calling(Vec::new(), now);
+        out.clear();
+        assert_eq!(silent.turn(now, &mut OsRng, &mut out), Some(now + RINGING));
+        silent.turn(now + RINGING, &mut OsRng, &mut out);
+        assert_eq!((said(&out), news(&out)), (vec![(kind::HANG_UP, true)], vec![News::Over(End::Unanswered)]));
+
+        let (mut stranger, _) = calling(vec![(154, [1; 32])], now);
+        out.clear();
+        let (_, answer) = Caller::called(&KeyPair::generate(&mut OsRng), &offer, now);
+        stranger.hear(&taken_with(&answer), now, &mut OsRng, &mut out);
+        assert_eq!(news(&out), [News::Over(End::Unproven)]);
+
+        let mut refused = session(Vec::new());
+        refused.call(&[at("10.0.0.2:2000")], now, &mut OsRng, &mut out);
+        out.clear();
+        let mut no = placed();
+        no.header = from_server(kind::JOIN, Struct::new()).header.with(6, Value::I32(400));
+        refused.hear(&no, now, &mut OsRng, &mut out);
+        assert_eq!(news(&out), [News::Over(End::Failed)]);
+    }
+
+    #[test]
+    fn a_call_taken_back_at_once_does_not_ring_on() {
+        let now = Instant::now();
+        let mut out = Vec::new();
+        let mut session = session(Vec::new());
+        session.call(&[at("10.0.0.2:2000")], now, &mut OsRng, &mut out);
+        out.clear();
+        session.leave(&mut OsRng, &mut out);
+        assert!(out.is_empty() && !session.is_over());
+        session.hear(&placed(), now, &mut OsRng, &mut out);
+        assert_eq!((said(&out), news(&out)), (vec![(kind::HANG_UP, true)], vec![News::Over(End::Left)]));
+        let Do::Say(end) = &out[0] else { panic!("an end") };
+        assert_eq!((end.room(), end.body.inner(5).unwrap().number(1)), ("ROOM:5", Some(1)));
     }
 
     #[test]
@@ -361,15 +582,15 @@ mod tests {
     fn only_the_callers_own_ring_rings() {
         let mut out = Vec::new();
         let mut quiet = session(Vec::new());
-        quiet.hear(&rings(ring().with(1, Value::text("21"))), &mut OsRng, &mut out);
-        quiet.hear(&dismissed(0), &mut OsRng, &mut out);
+        quiet.hear(&rings(ring().with(1, Value::text("21"))), Instant::now(), &mut OsRng, &mut out);
+        quiet.hear(&dismissed(0), Instant::now(), &mut OsRng, &mut out);
         assert_eq!(out, [], "someone else's call");
-        quiet.hear(&rings(ring().with(15, Value::I32(1))), &mut OsRng, &mut out);
+        quiet.hear(&rings(ring().with(15, Value::I32(1))), Instant::now(), &mut OsRng, &mut out);
         assert_eq!(news(&out), [News::NotForUs]);
 
         let mut wrong = session(Vec::new());
         out.clear();
-        wrong.hear(&offered("v=0"), &mut OsRng, &mut out);
+        wrong.hear(&offered("v=0"), Instant::now(), &mut OsRng, &mut out);
         wrong.answer(&[at("10.0.0.2:2000")], Instant::now(), &mut OsRng, &mut out);
         assert_eq!(news(&out), [News::Rings { video: false }, News::Over(End::Unproven)]);
         assert_eq!(said(&out)[1..], [(kind::HANG_UP, true)]);
@@ -379,7 +600,7 @@ mod tests {
     fn a_call_that_nobody_answers_or_that_never_connects_ends() {
         let mut out = Vec::new();
         let mut declined = session(Vec::new());
-        declined.hear(&rings(ring()), &mut OsRng, &mut out);
+        declined.hear(&rings(ring()), Instant::now(), &mut OsRng, &mut out);
         out.clear();
         declined.leave(&mut OsRng, &mut out);
         let [Do::Say(no), Do::Tell(News::Over(End::Left))] = &out[..] else { panic!("{out:?}") };
@@ -387,8 +608,8 @@ mod tests {
 
         let mut elsewhere = session(Vec::new());
         out.clear();
-        elsewhere.hear(&rings(ring()), &mut OsRng, &mut out);
-        elsewhere.hear(&dismissed(1), &mut OsRng, &mut out);
+        elsewhere.hear(&rings(ring()), Instant::now(), &mut OsRng, &mut out);
+        elsewhere.hear(&dismissed(1), Instant::now(), &mut OsRng, &mut out);
         assert_eq!(news(&out).last(), Some(&News::Over(End::Elsewhere)));
 
         let mut silent = session(Vec::new());

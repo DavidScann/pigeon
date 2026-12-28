@@ -43,6 +43,7 @@ fn number(news: News) -> jint {
         News::Over(End::Lost) => 12,
         News::Over(End::Unproven) => 13,
         News::Over(End::Failed) => 14,
+        News::Over(End::Unanswered) => 15,
     }
 }
 

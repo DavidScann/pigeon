@@ -25,7 +25,7 @@ use messenger_protocol::{
 use rand::rngs::OsRng;
 
 use crate::{
-    message::{Message, Ring},
+    message::{Message, Relay},
     session::{Do, End, Myself, News, Session},
     sound::{NoCodec, Played, Said},
 };
@@ -75,16 +75,30 @@ pub struct Live {
 impl Live {
     /// Waits for `peer` to call: they already do, as another connection said. `cookies` are the session's.
     pub fn listen(cookies: &str, me: Myself, peer: String) -> Result<Self, NoCodec> {
+        Self::begin(cookies, me, peer, false)
+    }
+
+    /// Calls `peer`.
+    pub fn call(cookies: &str, me: Myself, peer: String) -> Result<Self, NoCodec> {
+        Self::begin(cookies, me, peer, true)
+    }
+
+    fn begin(cookies: &str, me: Myself, peer: String, calls: bool) -> Result<Self, NoCodec> {
         let account = me.account.clone();
         let cookies = zeroize::Zeroizing::new(cookies.to_owned());
-        Self::with(me, peer, move |waker| {
+        Self::with(me, peer, calls, move |waker| {
             let mut socket = connect(&account, &cookies).ok()?;
             socket.wake_with(waker.clone());
             Some(Box::new(socket))
         })
     }
 
-    fn with(me: Myself, peer: String, open: impl FnMut(&Waker) -> Option<Box<dyn Transport>> + Send + 'static) -> Result<Self, NoCodec> {
+    fn with(
+        me: Myself,
+        peer: String,
+        calls: bool,
+        open: impl FnMut(&Waker) -> Option<Box<dyn Transport>> + Send + 'static,
+    ) -> Result<Self, NoCodec> {
         let (input, inputs) = channel();
         let (tell, news) = channel();
         let out = Out { queue: Arc::default(), waker: Waker::new() };
@@ -101,7 +115,7 @@ impl Live {
         let name = |name: &str| thread::Builder::new().name(name.into());
         name("call-line").spawn(move || run_line(open, &line, &line_input, &line_over)).map_err(|_| NoCodec)?;
         let muted = Arc::clone(&live.muted);
-        name("call").spawn(move || run(Session::new(me, peer), &inputs, &input, &out, &tell, &played, &muted, &over)).map_err(|_| NoCodec)?;
+        name("call").spawn(move || run(Session::new(me, peer), calls, &inputs, &input, &out, &tell, &played, &muted, &over)).map_err(|_| NoCodec)?;
         Ok(live)
     }
 
@@ -247,9 +261,9 @@ fn socket(to: IpAddr) -> Option<UdpSocket> {
 }
 
 /// Sockets for the sound, one for each kind of address that this device has.
-fn sockets(ring: &Ring) -> Vec<(SocketAddr, UdpSocket)> {
+fn sockets(relays: &[Relay]) -> Vec<(SocketAddr, UdpSocket)> {
     // Addresses for examples: where there is no relay, any other one tells the way out as well.
-    let relays = ring.relays.iter().flat_map(|relay| relay.addresses.iter().copied());
+    let relays = relays.iter().flat_map(|relay| relay.addresses.iter().copied());
     let known: Vec<IpAddr> = relays.chain([[192, 0, 2, 1].into(), [0x2001, 0xdb8, 0, 0, 0, 0, 0, 1].into()]).collect();
     [true, false]
         .into_iter()
@@ -285,6 +299,7 @@ fn listen_to(socket: UdpSocket, here: SocketAddr, input: Sender<Input>, over: Ar
 #[allow(clippy::too_many_arguments)]
 fn run(
     mut session: Session,
+    calls: bool,
     inputs: &Receiver<Input>,
     input: &Sender<Input>,
     out: &Out,
@@ -299,9 +314,10 @@ fn run(
     let mut all = Vec::new();
     loop {
         let now = Instant::now();
-        if wanted && !answered && !session.is_over() && let Some(ring) = session.ring() {
+        let ring = session.ring().filter(|_| wanted);
+        if (calls || ring.is_some()) && !answered && !session.is_over() {
             answered = true;
-            for (here, socket) in sockets(ring) {
+            for (here, socket) in sockets(ring.map_or(&[], |ring| &ring.relays)) {
                 if let Ok(second) = socket.try_clone() {
                     listen_to(second, here, input.clone(), Arc::clone(over));
                     open.push((here, socket));
@@ -309,7 +325,7 @@ fn run(
             }
             let addresses: Vec<_> = open.iter().map(|(here, _)| *here).collect();
             session.mute(muted.load(Ordering::Relaxed));
-            session.answer(&addresses, now, &mut rng, &mut all);
+            if calls { session.call(&addresses, now, &mut rng, &mut all) } else { session.answer(&addresses, now, &mut rng, &mut all) }
         }
         let until = session.turn(now, &mut rng, &mut all);
         for one in all.drain(..) {
@@ -335,7 +351,7 @@ fn run(
         }
         let wait = until.map_or(PING, |until| until.saturating_duration_since(Instant::now()));
         match inputs.recv_timeout(wait) {
-            Ok(Input::Server(message)) => session.hear(&message, &mut rng, &mut all),
+            Ok(Input::Server(message)) => session.hear(&message, Instant::now(), &mut rng, &mut all),
             Ok(Input::Datagram { from, to, bytes, at }) => session.take(from, to, &bytes, at, &mut all),
             Ok(Input::Said(at, piece)) => session.say(&piece, at, Instant::now()),
             Ok(Input::Answer) => {
@@ -344,7 +360,7 @@ fn run(
             }
             Ok(Input::Leave) => session.leave(&mut rng, &mut all),
             // Sound still goes on without it, but nothing new can be set up.
-            Ok(Input::Gone) if !answered => {
+            Ok(Input::Gone) if !session.is_taken() => {
                 let _ = tell.send(News::Over(End::Failed));
                 break;
             }
@@ -434,7 +450,7 @@ mod tests {
             fn close(&mut self) {}
         }
         let (tell, opened) = channel();
-        let live = Live::with(me(), CALLER.into(), move |_| {
+        let live = Live::with(me(), CALLER.into(), false, move |_| {
             tell.send(()).unwrap();
             Some(Box::new(Refuses) as Box<dyn Transport>)
         })
@@ -448,7 +464,7 @@ mod tests {
         let (says, server) = channel();
         let (tell, told) = channel();
         let mut server = Some(Server { says: server, told: tell });
-        let live = Live::with(me(), CALLER.into(), move |_| server.take().map(|server| Box::new(server) as Box<dyn Transport>)).unwrap();
+        let live = Live::with(me(), CALLER.into(), false, move |_| server.take().map(|server| Box::new(server) as Box<dyn Transport>)).unwrap();
         says.send(vec![10]).unwrap();
         assert!(matches!(told.recv_timeout(Duration::from_secs(5)), Ok(Frame::EstablishStream { .. })), "it asks for its stream");
         says.send(Frame::EstablishStream { stream: STREAM, parameters: FramePayload::new(br#"{"code":200}"#.to_vec()) }.encode().unwrap()).unwrap();
@@ -525,7 +541,7 @@ mod tests {
         drop(says);
         let (tell, _told) = channel();
         let mut server = Some(Server { says: server, told: tell });
-        let live = Live::with(me(), CALLER.into(), move |_| server.take().map(|server| Box::new(server) as Box<dyn Transport>)).unwrap();
+        let live = Live::with(me(), CALLER.into(), false, move |_| server.take().map(|server| Box::new(server) as Box<dyn Transport>)).unwrap();
         until(&live, News::Over(End::Failed));
     }
 }
