@@ -18,6 +18,7 @@ mod details;
 mod devices;
 mod emoji;
 mod engine;
+mod faces;
 mod files;
 mod glide;
 mod film;

@@ -38,6 +38,8 @@ pub struct Saved {
     pub stories: bool,
     /// The PIN of the older encrypted messages was asked for once.
     pub asked: bool,
+    /// An emoticon such as ":)" becomes an emoji as it is typed.
+    pub emoticons: bool,
     /// Nothing moves by itself.
     pub still: bool,
     /// How large everything is, in percent.
@@ -55,7 +57,7 @@ impl Default for Saved {
     fn default() -> Self {
         Self {
             drafts: BTreeMap::new(), muted: BTreeMap::new(), looks: BTreeMap::new(), whole: BTreeSet::new(), emoji: Vec::new(), told: None, dark: None, notices: true, previews: true,
-            receipts: true, active: true, folded: false, details: false, stays: false, stories: true, asked: false, still: false, zoom: 100, volume: 100, gear: crate::devices::Gear::default(), list: None, side: None,
+            receipts: true, active: true, folded: false, details: false, stays: false, stories: true, asked: false, emoticons: true, still: false, zoom: 100, volume: 100, gear: crate::devices::Gear::default(), list: None, side: None,
         }
     }
 }

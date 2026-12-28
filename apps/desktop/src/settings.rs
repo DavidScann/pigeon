@@ -48,6 +48,7 @@ impl Render for Settings {
                 crate::motion::person_asks(still, cx);
             }))))
             .child(row("Notes and stories", "Show above your chats").child(switch("stories", "Notes and stories", saved.stories, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.stories = !saved.stories, cx)))))
+            .child(row("Convert emoticons", "Turn :) into 🙂 as you type").child(switch("emoticons", "Convert emoticons", saved.emoticons, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.emoticons = !saved.emoticons, cx)))))
             .children(self.devices.clone().map(|devices| div().child(part("Audio and video")).child(devices)))
             .child(part("Notifications"))
             .child(row("Notifications", "").child(switch("notices", "Notifications", saved.notices, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.notices = !saved.notices, cx)))))

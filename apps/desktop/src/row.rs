@@ -75,14 +75,26 @@ fn words(room: &Room, message: &Message, ink: gpui::Hsla, cx: &mut Context<Room>
     for name in &message.mentions {
         if !links.iter().any(|link| link.start < name.end && name.start < link.end) { marks.push((name.clone(), HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() })); }
     }
+    let taken: Vec<_> = marks.iter().map(|mark| mark.0.clone()).collect();
+    let (shown, unseen, drawn) = crate::faces::laid_out(&text, &taken);
+    marks.extend(unseen);
     marks.sort_by_key(|mark| mark.0.start);
     let addresses: Vec<String> = links.iter().map(|link| text[link.clone()].to_owned()).collect();
-    let text = StyledText::new(text).with_highlights(marks);
+    let text = StyledText::new(shown).with_highlights(marks);
     let (layout, this) = (text.layout().clone(), cx.entity());
+    let faces = (!drawn.is_empty()).then(|| crate::faces::faces(layout.clone(), drawn, px(15.)));
     let text = InteractiveText::new(SharedString::from(format!("text-{}", message.id)), text)
         // Whoever selects a part of an address does not want to go there.
         .on_click(links, move |at, _, cx| if this.read(cx).selected().is_none() { cx.open_url(&addresses[at]) });
-    select(room, message, layout, ink, cx).child(text)
+    select(room, message, layout, ink, cx).child(text).children(faces)
+}
+
+/// A text that is not a message yet, with letters of this size.
+fn faced(text: &str, letters: f32) -> Div {
+    let (text, unseen, drawn) = crate::faces::laid_out(text, &[]);
+    let text = StyledText::new(text).with_highlights(unseen);
+    let layout = text.layout().clone();
+    div().relative().child(text).children((!drawn.is_empty()).then(|| crate::faces::faces(layout, drawn, px(letters))))
 }
 
 /// Holds the text of a message, which goes in next, and lets one select it.
@@ -299,8 +311,10 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
             _ => {}
         }
         if message.jumbo() { parts.push(div().text_size(px(38.)).line_height(px(48.)).child({
-            let text = StyledText::new(message.body.clone());
-            select(room, message, text.layout().clone(), ground_ink(&room.look, colors.ink), cx).child(text)
+            let (text, unseen, drawn) = crate::faces::laid_out(&message.body, &[]);
+            let text = StyledText::new(text).with_highlights(unseen);
+            let layout = text.layout().clone();
+            select(room, message, layout.clone(), ground_ink(&room.look, colors.ink), cx).child(text).children((!drawn.is_empty()).then(|| crate::faces::faces(layout, drawn, px(38.))))
         }).into_any_element()); }
         else if !message.body.is_empty() {
             parts.push(bubble(room, own, line.first, line.last, cx).max_w(px(wide)).child(div().relative().px(px(12.)).py(px(8.)).text_size(px(15.)).line_height(px(20.)).child(words(room, message, solid(fill_of(room, own, cx).ink).into(), cx))).into_any_element());
@@ -467,8 +481,8 @@ fn waiting(room: &Room, item: &Item, cx: &mut Context<Room>) -> AnyElement {
     let ink = ground_ink(&room.look, colors.quiet);
     let id = item.id;
     let body = match &item.what {
-        What::Text if !messenger_app::emoji::large(&item.text) => bubble(room, true, true, true, cx).child(div().relative().px(px(12.)).py(px(8.)).text_size(px(15.)).line_height(px(20.)).child(item.text.clone())).into_any_element(),
-        What::Text => div().text_size(px(38.)).line_height(px(48.)).child(item.text.clone()).into_any_element(),
+        What::Text if !messenger_app::emoji::large(&item.text) && !messenger_app::emoticons::alone(&item.text) => bubble(room, true, true, true, cx).child(div().relative().px(px(12.)).py(px(8.)).text_size(px(15.)).line_height(px(20.)).child(faced(&item.text, 15.))).into_any_element(),
+        What::Text => div().text_size(px(38.)).line_height(px(48.)).child(faced(&item.text, 38.)).into_any_element(),
         What::Large(size) => { let size = 38. + 22. * f32::from(*size); div().text_size(px(size)).line_height(px(size * 1.25)).child(item.text.clone()).into_any_element() }
         What::File(file) if file.text("mime").starts_with("image/") || file.flag("gif") => {
             let still = Still { file: file.text("path").into(), width: file.number("width").max(1) as u32, height: file.number("height").max(1) as u32 };

@@ -315,6 +315,10 @@ impl Room {
     fn typed(&mut self, field: &Entity<TextBox>, typed: &Typed, window: &mut Window, cx: &mut Context<Self>) {
         match typed {
             Typed::Changed => {
+                if self.core.read(cx).keep.saved.emoticons {
+                    let names: Vec<&str> = self.mentions.iter().map(|name| name.1.as_str()).collect();
+                    field.update(cx, |field, cx| field.turn_emoticon(&names, window, cx));
+                }
                 let text = field.read(cx).text().to_owned();
                 if self.editing.is_none() {
                     self.core.update(cx, |core, cx| core.draft(&self.spot.id, &text, cx));
@@ -428,7 +432,11 @@ impl Room {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.field.read(cx).text().trim().to_owned();
+        let mut text = self.field.read(cx).text().to_owned();
+        // The last emoticon has nothing typed after it.
+        if self.editing.is_none() && self.core.read(cx).keep.saved.emoticons && !self.mentions.iter().any(|name| text.ends_with(&name.1))
+            && let Some((signs, emoji)) = messenger_app::emoticons::last(&text) { text.replace_range(text.len() - signs.len().., emoji); }
+        let text = text.trim().to_owned();
         if let Some(message) = self.editing.clone() {
             if text.is_empty() { return; }
             self.stop_editing(window, cx);

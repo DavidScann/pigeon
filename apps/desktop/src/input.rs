@@ -51,6 +51,9 @@ pub struct TextBox {
     quiet: Hsla,
     caret: Hsla,
     past: Vec<(String, Range<usize>)>,
+    /// Where a sign was just typed, and where the one after a new emoji ends. Deleting that one gives the emoticon back.
+    typed: Option<usize>,
+    turned: Option<usize>,
     /// Keeps the caret in sight after it moved, but not while one scrolls.
     follow: bool,
 }
@@ -67,7 +70,7 @@ impl TextBox {
         Self {
             focus: cx.focus_handle().tab_index(0).tab_stop(true), text: String::new(), hint: hint.to_owned().into(), selected: 0..0, reversed: false, marked: None,
             lines: Vec::new(), bounds: Bounds::default(), row: px(20.), scroll: Point::default(), selecting: false, rows,
-            ink, quiet: ink, caret: ink, past: Vec::new(), follow: true,
+            ink, quiet: ink, caret: ink, past: Vec::new(), typed: None, turned: None, follow: true,
         }
     }
 
@@ -83,6 +86,7 @@ impl TextBox {
         self.selected = text.len()..text.len();
         (self.reversed, self.marked, self.follow) = (false, None, true);
         self.past.clear();
+        (self.typed, self.turned) = (None, None);
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
@@ -103,6 +107,22 @@ impl TextBox {
     pub fn replace(&mut self, range: Range<usize>, with: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = range;
         self.insert(with, window, cx);
+    }
+
+    /// Turns the emoticon before a sign just typed into its emoji. Not inside of these names, which can end in one.
+    pub fn turn_emoticon(&mut self, names: &[&str], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(end) = self.typed.take().filter(|end| self.selected == (*end..*end)) else { return };
+        let Some((signs, emoji)) = messenger_app::emoticons::closed(&self.text[..end]) else { return };
+        let sign = self.text[..end].chars().next_back().map_or(0, char::len_utf8);
+        let to = end - sign;
+        if names.iter().any(|name| self.text[..to].ends_with(name)) { return; }
+        self.remember();
+        self.text.replace_range(to - signs.len()..to, emoji);
+        let end = end - signs.len() + emoji.len();
+        (self.selected, self.turned) = (end..end, Some(end));
+        window.notify_text_input_changed(&self.focus);
+        cx.emit(Typed::Changed);
+        cx.notify();
     }
 
     fn caret_at(&self) -> usize { if self.reversed { self.selected.start } else { self.selected.end } }
@@ -231,6 +251,7 @@ impl TextBox {
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
         let Some((text, selected)) = self.past.pop() else { return };
         (self.text, self.selected, self.reversed, self.marked, self.follow) = (text, selected, false, None, true);
+        (self.typed, self.turned) = (None, None);
         window.notify_text_input_changed(&self.focus);
         cx.emit(Typed::Changed);
         cx.notify();
@@ -329,6 +350,7 @@ impl EntityInputHandler for TextBox {
         let range = range.map(|range| self.to_bytes(&range)).or(self.marked.take()).unwrap_or(self.selected.clone());
         self.remember();
         let end = range.start + self.put(range.clone(), text);
+        (self.typed, self.turned) = ((text.chars().count() == 1).then_some(end), None);
         (self.selected, self.reversed, self.marked) = (end..end, false, None);
         window.notify_text_input_changed(&self.focus);
         cx.emit(Typed::Changed);
@@ -338,6 +360,7 @@ impl EntityInputHandler for TextBox {
     fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, selected: Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
         let range = range.map(|range| self.to_bytes(&range)).or(self.marked.clone()).unwrap_or(self.selected.clone());
         if self.marked.is_none() { self.remember(); }
+        (self.typed, self.turned) = (None, None);
         let start = range.start;
         let length = self.put(range, text);
         self.marked = (length > 0).then_some(start..start + length);
@@ -455,7 +478,10 @@ fn refine(style: &gpui::TextStyle) -> gpui::TextStyleRefinement {
 impl Render for TextBox {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div().w_full().min_w_0().key_context(CONTEXT).track_focus(&self.focus).cursor(CursorStyle::IBeam)
-            .on_action(cx.listener(|this, _: &Backspace, w, cx| this.remove(this.before(this.caret_at()), w, cx)))
+            .on_action(cx.listener(|this, _: &Backspace, w, cx| {
+                if this.selected.is_empty() && this.turned.take() == Some(this.selected.end) { return this.undo(&Undo, w, cx); }
+                this.remove(this.before(this.caret_at()), w, cx)
+            }))
             .on_action(cx.listener(|this, _: &Delete, w, cx| this.remove(this.after(this.caret_at()), w, cx)))
             .on_action(cx.listener(|this, _: &DeleteWord, w, cx| this.remove(this.word_before(this.caret_at()), w, cx)))
             .on_action(cx.listener(|this, _: &Left, w, cx| {
