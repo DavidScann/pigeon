@@ -127,6 +127,9 @@ public final class WebSessionStatusActivity extends Activity {
         }
     }
 
+    /** Between onStart and onStop. Out of sight only news is looked at, unless something is being sent. */
+    private boolean started;
+
     /** The service has news: look now. The slower poll covers what changes without any. */
     private final Runnable news = () -> {
         main.removeCallbacks(this.poll);
@@ -139,7 +142,7 @@ public final class WebSessionStatusActivity extends Activity {
             main.removeCallbacks(this);
             apply(MessengerSyncState.get());
             trackOpenThread();
-            main.postDelayed(this, POLL_MS);
+            if (started || MessengerSyncState.get().sending) main.postDelayed(this, POLL_MS);
         }
     };
 
@@ -1155,10 +1158,13 @@ public final class WebSessionStatusActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        started = true;
+        if (!signedOut) news.run();
         gate.start();
     }
 
     @Override protected void onStop() {
+        started = false;
         gate.stop();
         super.onStop();
     }
