@@ -48,7 +48,8 @@ pub fn bar(title: &str, ink: Rgba, window: &Window) -> Option<AnyElement> {
 /// Brings the window forward, or opens it when there is none.
 pub fn show(cx: &mut App) {
     cx.activate(true);
-    if let Some(window) = cx.windows().first() { let _ = window.update(cx, |_, window, _| window.activate_window()); return; }
+    // That of a call is not the one.
+    if let Some(window) = cx.windows().iter().find_map(|window| window.downcast::<Shell>()) { let _ = window.update(cx, |_, window, _| window.activate_window()); return; }
     let core = cx.global::<Shared>().0.clone();
     let last = if core.read(cx).demo { None } else { Frame::last() };
     let screens: Vec<_> = cx.displays().iter().map(|screen| screen.bounds()).collect();

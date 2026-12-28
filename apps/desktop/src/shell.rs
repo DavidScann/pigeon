@@ -222,6 +222,7 @@ impl Render for Shell {
             .child(self.glide.hears()).children(crate::frame::bar("Pigeon", colors.quiet, window)).child(div().flex_1().min_h_0().child(body))
             .children(self.drag.is_some().then(|| self.dragging(cx)))
             .child(self.over.clone())
+            .children(crate::call::ringing(&self.core, cx))
             .when_some(toast, |this, words| this.child(div().absolute().bottom(px(84.)).left_0().w_full().flex().justify_center()
                 .child(div().max_w(px(520.)).px(px(16.)).py(px(10.)).rounded(px(10.)).bg(colors.ink).text_color(colors.panel).shadow_lg().child(words).comes("toast", CALM, 0., 12.))))
     }

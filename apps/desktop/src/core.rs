@@ -13,7 +13,7 @@ use crate::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AsyncApp, Context, EventEmitter, Global, SystemNotification, SystemNotificationAction, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
-use messenger_app::{photos::{Part, settled}, rights::Offer};
+use messenger_app::{photos::{Part, settled}, rights::Offer, rings::Rings};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -229,6 +229,11 @@ pub struct Core {
     /// Whether this connection asked how the secure storage stands.
     restore_looked: bool,
     watching: Option<Task<()>>,
+    pub rings: Rings,
+    /// The one call that rings or goes on.
+    pub call: Option<gpui::Entity<crate::calls::Call>>,
+    /// When the last one was over.
+    pub last_call: Option<std::time::Instant>,
 }
 
 impl EventEmitter<News> for Core {}
@@ -247,6 +252,7 @@ impl Core {
             chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), worn: HashMap::new(), theme_asked: HashMap::new(), stories: Stories::default(), pace: Pace::default(), restore: Restore::default(), asking: None, trying: false, toast: None,
             in_front: true, covered: false, demo, folder: PathBuf::new(), secrets: None, cursor: None, signature: String::new(), appearance: -1, failures: 0, registered: false,
             reading: None, pumping: false, changing: false, swept: 0, toasts: 0, acts: HashMap::new(), themes_asked: false, syncing: false, synced: false, restore_looked: false, watching: None,
+            rings: Rings::default(), call: None, last_call: None,
         };
         if demo { core.start_demo(cx); } else { core.read_vault(cx); }
         core
@@ -394,6 +400,7 @@ impl Core {
 
     /// Takes this computer off the account's encrypted chats and forgets everything about the account.
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.end_call(cx);
         self.stage = Stage::Opening;
         self.watching = None;
         let (session, folder) = (self.place.session, std::mem::take(&mut self.folder));
@@ -446,6 +453,12 @@ impl Core {
             let _ = this.update(cx, |core, cx| if core.place.session == mine { core.disconnect(cx); core.retry(cx); });
         }));
         cx.notify();
+    }
+
+    /// How a call with this person is opened: `calls` them, with the camera on or not, or takes theirs. Reads a file.
+    pub fn call_line(&self, peer: String, calls: Option<bool>) -> Option<impl FnOnce() -> Option<messenger_call::live::Live> + Send + use<>> {
+        let (secrets, place) = (self.secrets.clone()?, self.place.clone());
+        Some(move || messenger_android::app_bridge::open_call(&place.inbox, &place.account, &secrets.key, &secrets.cookies, &peer, calls))
     }
 
     fn disconnect(&mut self, cx: &mut Context<Self>) {
@@ -505,6 +518,7 @@ impl Core {
             cx.notify();
         }
         self.around(now, cx);
+        self.hear_calls(sealed, cx);
         self.read_stories(cx);
         // The list of chats comes first, or there would be nothing to go by.
         if self.online() && !self.synced && self.loaded && !self.chats.is_empty() { self.synced = true; self.sync_recent(cx); }
@@ -1217,6 +1231,7 @@ impl Core {
         self.restore = Restore { stage: 2, tries: Some(5), why: String::new() };
         if std::env::args().any(|word| word == "pin") { self.asking = Some(Asking::First); }
         self.typing = [("105".to_owned(), vec!["Sofia".to_owned()])].into();
+        if std::env::args().any(|word| word == "ring") { cx.spawn(async move |this: Weak, cx: &mut AsyncApp| { let _ = this.update(cx, |core, cx| core.demo_ring(cx)); }).detach(); }
         self.active = [("101".to_owned(), (i64::MAX, 0)), ("7".to_owned(), (i64::MAX, 0)), ("103".to_owned(), (0, now_ms() - 900_000))].into();
     }
 }

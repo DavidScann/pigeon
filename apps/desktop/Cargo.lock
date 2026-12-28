@@ -5387,6 +5387,7 @@ dependencies = [
  "image",
  "messenger-android",
  "messenger-app",
+ "messenger-call",
  "rand 0.8.8",
  "raw-window-handle",
  "serde",

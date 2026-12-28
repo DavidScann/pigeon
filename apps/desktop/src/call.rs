@@ -1,0 +1,309 @@
+//! The window of a call: the other person on paper folded in the colors of their picture, or what their camera shows,
+//! over a row of keys. What it shows and does is in `calls.rs`.
+
+use crate::{
+    ID, calls::{Call, Phase}, core::Core, engine, files, frame, icons::icon, look::{faded, solid}, motion::{CALM, Comes, QUICK, eased}, parts::{self, tip}, reach::Reach, scale::{self, px},
+    shell::{NextKey, PreviousKey},
+};
+use gpui::{
+    AnimationExt, AnyElement, App, AsyncApp, Background, Bounds, BoxShadow, Context, Corners, Div, Entity, FocusHandle, FontWeight, Hsla, ObjectFit, PathBuilder, Pixels, Point, Rgba, Role, Stateful, Subscription, TitlebarOptions,
+    WeakEntity, Window, WindowBounds, WindowDecorations, WindowOptions, canvas, div, img, linear_color_stop, linear_gradient, point, prelude::*, rgba, size,
+};
+use messenger_app::paper::{Flap, Sheet, fold};
+use std::{rc::Rc, time::{Duration, Instant}};
+
+const LARGE: (f32, f32) = (900., 640.);
+const SMALLEST: (f32, f32) = (380., 480.);
+pub const RED: u32 = 0xe53935;
+pub const GREEN: u32 = 0x2e9e4f;
+const KEY: u32 = 0xffffff33;
+/// Over a picture that moves, the keys go away once the pointer rests this long.
+const REST: Duration = Duration::from_secs(3);
+/// One breath of the flower, how far its layers turn and grow in it, and how much later each one does.
+const BREATH: Duration = Duration::from_millis(3_600);
+const TURN: f32 = 2.4;
+const GROW: f32 = 0.025;
+const LATER: f32 = 0.12;
+
+/// Brings the window of this call forward, or opens it.
+pub fn show(call: &Entity<Call>, cx: &mut App) {
+    if let Some(window) = cx.windows().iter().find_map(|window| window.downcast::<Stage>()) { let _ = window.update(cx, |_, window, _| window.activate_window()); return; }
+    let (name, call) = (call.read(cx).whom.name.clone(), call.clone());
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(LARGE.0), px(LARGE.1)), cx))), window_min_size: Some(size(px(SMALLEST.0), px(SMALLEST.1))),
+        app_id: Some(ID.into()), window_decorations: Some(WindowDecorations::Server), titlebar: Some(TitlebarOptions { title: Some(name.into()), ..TitlebarOptions::default() }), ..WindowOptions::default()
+    };
+    let opened = cx.open_window(options, { let call = call.clone(); move |window, cx| cx.new(|cx| Stage::new(call, window, cx)) });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        // Without a window there would be no way to hang up. It may also have ended while the window opened.
+        let there = opened.await.is_ok();
+        cx.update(|cx| {
+            if !there { call.update(cx, |call, cx| call.leave(cx)); }
+            if cx.global::<crate::core::Shared>().0.read(cx).call.as_ref() != Some(&call) { shut(cx); }
+        });
+    }).detach();
+}
+
+/// Closes it, once it has said how the call ended.
+pub fn shut(cx: &mut App) {
+    for window in cx.windows().iter().filter_map(|window| window.downcast::<Stage>()) { let _ = window.update(cx, |_, window, _| window.remove_window()); }
+}
+
+pub struct Stage {
+    call: Entity<Call>,
+    focus: FocusHandle,
+    /// Their picture, small: only its colors count.
+    pixels: Vec<u32>,
+    paper: Option<(Bounds<Pixels>, Rc<Sheet>)>,
+    /// When the pointer moved last or a key was pressed.
+    moved: Instant,
+    _seen: Subscription,
+}
+
+impl Stage {
+    fn new(call: Entity<Call>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        // Whoever closes the window hangs up.
+        cx.on_release(|stage: &mut Self, cx| { let call = stage.call.clone(); cx.defer(move |cx| call.update(cx, |call, cx| call.leave(cx))); }).detach();
+        let whom = call.read(cx).whom.clone();
+        if let Some(file) = whom.face {
+            let read = engine::aside(move || files::shrunk(&file, 32, 32, true));
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let Some(small) = read.await.ok().flatten() else { return };
+                let _ = this.update(cx, |stage, cx| {
+                    stage.pixels = small.pixels().map(|pixel| pixel.0[..3].iter().fold(0, |all, one| all << 8 | u32::from(*one))).collect();
+                    stage.paper = None;
+                    cx.notify();
+                });
+            }).detach();
+        }
+        Self { focus, pixels: vec![parts::ground_of(&whom.name); 32 * 32], paper: None, moved: Instant::now(), _seen: cx.observe(&call, |_, _, cx| cx.notify()), call }
+    }
+
+    fn stirs(&mut self, cx: &mut Context<Self>) {
+        let hidden = self.moved.elapsed() >= REST;
+        self.moved = Instant::now();
+        if hidden { cx.notify(); }
+    }
+
+    /// The paper for the window as it is, around a picture there.
+    fn sheet(&mut self, all: Bounds<Pixels>, middle: [f32; 2], radius: f32) -> Rc<Sheet> {
+        if let Some((_, sheet)) = self.paper.as_ref().filter(|paper| paper.0 == all) { return sheet.clone(); }
+        let sheet = Rc::new(spread(fold(&self.pixels, all.size.height.into(), middle, radius), middle, all.size.width.into(), all.size.height.into()));
+        self.paper = Some((all, sheet.clone()));
+        sheet
+    }
+}
+
+/// The first ring was made to go past every corner of a phone. A window can be larger, so it goes farther there.
+fn spread(mut sheet: Sheet, middle: [f32; 2], width: f32, height: f32) -> Sheet {
+    let corner = (middle[0].max(width - middle[0])).hypot(middle[1].max(height - middle[1]));
+    let Some(first) = sheet.layers.first_mut() else { return sheet };
+    // Between two petals the edge is nearer than their tips.
+    let near = first.flaps.iter().map(|flap| (flap.corners[1][0] - middle[0]).hypot(flap.corners[1][1] - middle[1])).fold(f32::MAX, f32::min) * 0.9;
+    let more = corner / near.max(1.);
+    if more <= 1. { return sheet; }
+    let away = |at: [f32; 2]| [middle[0] + (at[0] - middle[0]) * more, middle[1] + (at[1] - middle[1]) * more];
+    first.reach *= more;
+    for flap in &mut first.flaps { flap.corners = flap.corners.map(away); flap.crease = away(flap.crease); }
+    sheet
+}
+
+/// A color that goes from one point to another, over a shape with these bounds. GPUI measures it along the shape's longer
+/// side, in a direction that it bends towards that side.
+fn shade(shape: Bounds<Pixels>, from: [f32; 2], to: [f32; 2], near: Hsla, far: Hsla) -> Background {
+    let (width, height) = (f32::from(shape.size.width).max(1.), f32::from(shape.size.height).max(1.));
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    let long = dx.hypot(dy);
+    if long < 0.01 { return near.into(); }
+    let (x, y) = (dx / long, dy / long);
+    let extent = if x.abs() > y.abs() { width } else { height };
+    let middle = shape.center();
+    let place = |at: [f32; 2]| ((at[0] - f32::from(middle.x)) * x + (at[1] - f32::from(middle.y)) * y) / extent + 0.5;
+    let (bent_x, bent_y) = if width > height { (x, y * width / height) } else { (x * height / width, y) };
+    linear_gradient(bent_y.atan2(bent_x).to_degrees() + 90., linear_color_stop(near, place(from)), linear_color_stop(far, place(to)))
+}
+
+/// Draws the paper. `breath` counts breaths, `strength` says how deep they are.
+fn draw(sheet: &Sheet, origin: Point<Pixels>, middle: [f32; 2], radius: f32, breath: f32, window: &mut Window) {
+    let at = |spot: [f32; 2]| [spot[0] + f32::from(origin.x), spot[1] + f32::from(origin.y)];
+    let middle = at(middle);
+    let disc = |reach: f32, window: &mut Window| {
+        let round = Bounds::centered_at(point(gpui::px(middle[0]), gpui::px(middle[1])), size(gpui::px(2. * reach), gpui::px(2. * reach)));
+        window.paint_drop_shadows(round, Corners::all(gpui::px(reach)), &[BoxShadow { color: rgba(0x00000050).into(), offset: point(gpui::px(0.), gpui::px(0.)), blur_radius: gpui::px(reach * 0.16), spread_radius: gpui::px(0.), inset: false }]);
+    };
+    for (ring, layer) in sheet.layers.iter().enumerate() {
+        // Nothing lies under the first.
+        if ring > 0 { disc(layer.reach * 0.86, window); }
+        let wave = if breath < 0. { 0. } else { (std::f32::consts::TAU * (breath - ring as f32 * LATER)).sin() * breath.min(1.) };
+        let (grown, turn) = (1. + GROW * wave, (if ring % 2 == 0 { TURN } else { -TURN } * wave).to_radians());
+        let moved = |spot: [f32; 2]| {
+            let [x, y] = at(spot).iter().zip(middle).map(|(one, middle)| (one - middle) * grown).collect::<Vec<_>>()[..] else { return middle };
+            [middle[0] + x * turn.cos() - y * turn.sin(), middle[1] + x * turn.sin() + y * turn.cos()]
+        };
+        for Flap { corners, crease, near, far } in &layer.flaps {
+            let (mut corners, crease) = (corners.map(moved), moved(*crease));
+            let shoulder = corners[1];
+            // A hair over the crease, or what is under it would be seen between the two halves.
+            let (x, y) = (corners[2][0] - corners[0][0], corners[2][1] - corners[0][1]);
+            let long = x.hypot(y).max(1.);
+            let side = if (shoulder[0] - corners[0][0]) * -y + (shoulder[1] - corners[0][1]) * x > 0. { -0.7 } else { 0.7 };
+            for end in [0, 2] { corners[end] = [corners[end][0] - y / long * side, corners[end][1] + x / long * side]; }
+            let mut path = PathBuilder::fill();
+            let [first, second, third] = corners.map(|at| point(gpui::px(at[0]), gpui::px(at[1])));
+            path.move_to(first);
+            path.line_to(second);
+            path.line_to(third);
+            path.close();
+            let Ok(path) = path.build() else { continue };
+            let shape = Bounds::from_corners(point(first.x.min(second.x).min(third.x), first.y.min(second.y).min(third.y)), point(first.x.max(second.x).max(third.x), first.y.max(second.y).max(third.y)));
+            let color = shade(shape, crease, shoulder, solid(*near).into(), solid(*far).into());
+            window.paint_path(path, color);
+        }
+    }
+    disc(radius * 1.06, window);
+}
+
+/// A large round key over its name.
+fn key(id: &'static str, name: &'static str, says: &'static str, ground: Rgba, ink: Rgba, act: impl Fn(&mut Window, &mut App) + 'static) -> Div {
+    div().w(px(92.)).flex().flex_col().items_center().gap(px(8.))
+        .child(circle(id, name, says, 60., ground, ink).on_click(move |_, window, cx| act(window, cx)))
+        .child(div().text_size(px(13.)).line_height(px(17.)).whitespace_nowrap().child(says))
+}
+
+fn circle(id: &'static str, name: &'static str, says: &'static str, large: f32, ground: Rgba, ink: Rgba) -> Stateful<Div> {
+    div().id(id).size(px(large)).flex_none().flex().items_center().justify_center().rounded_full().cursor_pointer().bg(ground).reach_picture(says, gpui::white())
+        .hover(|s| s.opacity(0.85)).active(|s| s.opacity(0.7)).child(icon(name, px(large * 0.42), ink))
+}
+
+impl Render for Stage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (whom, words, phase, trouble, muted, filming, flips, theirs, mine, waits) = {
+            let call = self.call.read(cx);
+            (call.whom.clone(), call.words(), call.phase, call.trouble, call.muted, call.filming, call.flips(), call.theirs.clone(), call.mine.clone(), matches!(call.phase, Phase::Connecting | Phase::Calling))
+        };
+        let (wide, high) = scale::room(window);
+        let over = matches!(phase, Phase::Over(_));
+        let shows = theirs.is_some();
+        // By the size of the window, as the picture is what one looks at.
+        let large = (high * 0.225).clamp(104., 200.).min(wide * 0.4);
+        let factor = f32::from(px(1.));
+        let (middle, radius) = ([wide * factor / 2., high * factor * 0.36], large * factor / 2.);
+        let sheet = self.sheet(Bounds { origin: point(gpui::px(0.), gpui::px(0.)), size: window.viewport_size() }, middle, radius);
+        let ground = solid(sheet.ground);
+        let hidden = shows && !over && self.moved.elapsed() >= REST;
+        let (white, clear) = (solid(0xffffff), rgba(KEY));
+        let kept = |on: bool| if on { (white, ground) } else { (clear, white) };
+        let act = |change: fn(&mut Call, &mut Context<Call>)| { let call = self.call.clone(); move |_: &mut Window, cx: &mut App| call.update(cx, change) };
+
+        let person = || div().absolute().top(px(high * 0.36 + large / 2. + 24.)).left_0().w_full().px(px(24.)).flex().flex_col().items_center().gap(px(6.)).text_center()
+            .child(div().max_w_full().text_size(px(30.)).line_height(px(38.)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(whom.name.clone()))
+            .child(div().text_size(px(17.)).line_height(px(24.)).child(words.clone())).children(trouble.map(|words| div().text_size(px(14.)).child(words)));
+        let paper = |breath: f32| { let sheet = sheet.clone(); canvas(|_, _, _| {}, move |bounds, _, window, _| draw(&sheet, bounds.origin, middle, radius, breath, window)).size_full() };
+        let still = || div().size_full().bg(ground).child(paper(-1.));
+        let body: AnyElement = match theirs {
+            Some(theirs) => div().absolute().top_0().left_0().size_full().bg(gpui::black()).child(img(theirs).size_full().object_fit(ObjectFit::Contain)).into_any_element(),
+            None => div().absolute().top_0().left_0().size_full()
+                .child(if waits && !cx.reduce_motion() {
+                    let sheet = sheet.clone();
+                    div().size_full().bg(ground).with_animation("paper", gpui::Animation::new(BREATH).repeat(), move |this, part| {
+                        let sheet = sheet.clone();
+                        this.child(canvas(|_, _, _| {}, move |bounds, _, window, _| draw(&sheet, bounds.origin, middle, radius, 1. + part, window)).size_full())
+                    }).into_any_element()
+                } else { still().into_any_element() })
+                .child(div().absolute().top(px(high * 0.36 - large / 2.)).left(px((wide - large) / 2.)).child(parts::face(whom.face.clone(), &whom.name, large)))
+                .child(person()).into_any_element(),
+        };
+        let (camera, microphone) = (kept(filming), kept(muted));
+        let keys = div().absolute().bottom_0().left_0().w_full().pb(px(28.)).pt(px(48.)).flex().justify_center()
+            .when(shows, |this| this.bg(linear_gradient(180., linear_color_stop(rgba(0x00000000), 0.), linear_color_stop(rgba(0x000000b0), 1.))))
+            .child(key("camera", "video", "Camera", camera.0, camera.1, act(|call, cx| { let on = !call.filming; call.film(on, cx) })))
+            .child(key("mute", "mic-off", "Mute", microphone.0, microphone.1, act(Call::mute)))
+            .when(flips, |this| this.child(key("flip", "refresh", "Switch camera", clear, white, act(Call::flip))))
+            .child(key("end", "hang-up", "End call", solid(RED), white, act(Call::leave)))
+            .when(over, |this| this.opacity(0.4));
+        let small = if wide < 560. { (96., 128.) } else { (224., 126.) };
+        let head = shows.then(|| div().absolute().top_0().left_0().w_full().px(px(20.)).pt(px(16.)).pb(px(40.)).bg(linear_gradient(180., linear_color_stop(rgba(0x000000a0), 0.), linear_color_stop(rgba(0x00000000), 1.)))
+            .child(div().text_size(px(18.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).truncate().child(whom.name.clone())).child(div().text_size(px(14.)).child(words.clone())).children(trouble.map(|words| div().text_size(px(14.)).child(words))));
+
+        div().id("call").relative().size_full().overflow_hidden().bg(ground).text_color(white).text_size(px(15.)).line_height(px(20.)).font(crate::letters::font()).track_focus(&self.focus).key_context("Call")
+            .on_action(cx.listener(|this, _: &NextKey, window, cx| { this.stirs(cx); window.focus_next(cx); }))
+            .on_action(cx.listener(|this, _: &PreviousKey, window, cx| { this.stirs(cx); window.focus_prev(cx); }))
+            .on_key_down(cx.listener(|this, _, _, cx| this.stirs(cx)))
+            .on_mouse_move(cx.listener(|this, _, _, cx| this.stirs(cx)))
+            .child(body)
+            // At the edge of what is seen of the other person, above the keys.
+            .when_some(mine, |this, mine| this.child(div().absolute().right(px(20.)).bottom(px(if hidden { 20. } else { 148. })).w(px(small.0)).h(px(small.1)).rounded(px(12.)).overflow_hidden().bg(gpui::black()).shadow_lg()
+                .child(img(mine).size_full().rounded(px(12.)).object_fit(ObjectFit::Cover))
+                // Two dark pictures would run into each other.
+                .child(div().absolute().top_0().left_0().size_full().rounded(px(12.)).border_1().border_color(rgba(0xffffff40)))))
+            .child(div().absolute().top_0().left_0().size_full().children(head).child(keys)
+                .with_animation(("keys", u64::from(hidden)), eased(QUICK), move |this, part| this.opacity(if hidden { 1. - part } else { part })))
+            .children(frame::bar(&whom.name, white, window).map(|bar| div().absolute().top_0().left_0().w_full().child(bar)))
+    }
+}
+
+/// What comes up in the app's own window while someone calls.
+pub fn ringing(core: &Entity<Core>, cx: &App) -> Option<AnyElement> {
+    let call = core.read(cx).call.clone().filter(|call| call.read(cx).phase == Phase::Rings)?;
+    let colors = parts::paint(cx);
+    let (whom, words) = { let call = call.read(cx); (call.whom.clone(), call.words()) };
+    let act = |change: fn(&mut Call, &mut Context<Call>)| { let call = call.clone(); move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| call.update(cx, change) };
+    let button = |id: &'static str, name: &'static str, says: &'static str, ground: u32| circle(id, name, says, 44., solid(ground), solid(0xffffff)).tooltip(tip(says));
+    Some(div().absolute().top(px(20.)).left_0().w_full().flex().justify_center().child(
+        div().id("ringing").role(Role::Alert).aria_label(format!("{}, {words}", whom.name)).occlude().w(px(380.)).max_w_full().p(px(14.)).rounded(px(16.)).bg(colors.popup).border_1().border_color(faded(colors.ink, 0.1)).shadow_lg().flex().items_center().gap(px(12.))
+            .child(parts::face(whom.face.clone(), &whom.name, 48.))
+            .child(div().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(whom.name.clone())).child(div().text_size(px(13.)).text_color(colors.quiet).child(words)))
+            .child(button("decline", "hang-up", "Decline", RED).on_click(act(Call::leave)))
+            .child(button("answer", if call.read(cx).video { "video" } else { "phone" }, "Answer", GREEN).on_click(act(Call::answer)))
+            .comes("ringing-comes", CALM, 0., -16.)).into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_paper_goes_past_every_corner_of_a_large_window() {
+        for (width, height) in [(380., 480.), (900., 640.), (2_560., 1_440.)] {
+            let middle = [width / 2., height * 0.36];
+            let sheet = spread(fold(&[0x3060d0], height, middle, 72.), middle, width, height);
+            for part in 0..360 {
+                let (x, y) = (part as f32).to_radians().sin_cos();
+                // How far one can go this way before the window ends, and before the paper does.
+                let window = ((if x > 0. { width - middle[0] } else { middle[0] }) / x.abs().max(1e-6)).min((if y > 0. { height - middle[1] } else { middle[1] }) / y.abs().max(1e-6));
+                let at = [middle[0] + x * window, middle[1] + y * window];
+                let turn = |a: [f32; 2], b: [f32; 2]| (b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0]);
+                assert!(sheet.layers[0].flaps.iter().any(|flap| {
+                    let [a, b, c] = flap.corners;
+                    let sides = [turn(a, b), turn(b, c), turn(c, a)];
+                    sides.iter().all(|side| *side >= -1.) || sides.iter().all(|side| *side <= 1.)
+                }), "{width}x{height} at {part}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_color_begins_at_the_crease_and_ends_at_the_shoulder() {
+        // As the shader has it.
+        let part = |shape: Bounds<Pixels>, color: &Background, at: [f32; 2]| {
+            let told = serde_json::to_value(color).unwrap();
+            let number = |key: &str| told[key].as_f64().unwrap() as f32;
+            let stops = [0, 1].map(|one| told["colors"][one]["percentage"].as_f64().unwrap() as f32);
+            let (width, height) = (f32::from(shape.size.width), f32::from(shape.size.height));
+            let (mut y, mut x) = (number("gradient_angle_or_pattern_height") - 90.).to_radians().sin_cos();
+            if width > height { y *= height / width } else { x *= width / height }
+            let (extent, long) = (if x.abs() > y.abs() { width } else { height }, x.hypot(y));
+            let t = ((at[0] - f32::from(shape.center().x)) * x + (at[1] - f32::from(shape.center().y)) * y) / (long * extent) + 0.5;
+            (t - stops[0]) / (stops[1] - stops[0])
+        };
+        for (width, height) in [(300., 100.), (80., 260.)] {
+            let shape = Bounds::new(point(gpui::px(20.), gpui::px(30.)), size(gpui::px(width), gpui::px(height)));
+            for (from, to) in [([40., 50.], [70., 90.]), ([90., 110.], [30., 60.]), ([60., 40.], [60., 100.])] {
+                let color = shade(shape, from, to, gpui::black(), gpui::white());
+                assert!(part(shape, &color, from).abs() < 0.01 && (part(shape, &color, to) - 1.).abs() < 0.01);
+            }
+        }
+    }
+}

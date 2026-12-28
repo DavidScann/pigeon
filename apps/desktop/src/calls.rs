@@ -1,0 +1,492 @@
+//! Calls: when one rings, and the one that goes on. There is one at a time. The rules and everything that is said to the
+//! other side are the core's; the sound and the pictures are in `wires.rs`, and the window is in `call.rs`.
+
+use crate::{core::{Core, Spot}, data::Info, engine::{self, Read}, when::now_ms, wires::{Camera, Line, Pictures, Sign, Sound, Tone, WORKS, taken}};
+use futures::{StreamExt, channel::mpsc};
+use gpui::{App, AppContext, AsyncApp, Context, Entity, RenderImage, SystemNotification, SystemNotificationAction, WeakEntity};
+use messenger_app::rings::{Ring, Step};
+use messenger_call::{live::Live, session::{End, News}};
+use serde_json::{Value, json};
+use std::{path::PathBuf, sync::Arc, time::{Duration, Instant}};
+
+/// How long the window still says how the call ended.
+const FAREWELL: Duration = Duration::from_millis(1_400);
+/// The last words go out in this time, also when the app is quit. The server says which call it is only after a while,
+/// and until then it can't be taken back.
+const LAST_WORDS: Duration = Duration::from_millis(1_500);
+/// What a notice of a call that rings is known by, before its token.
+const TAG: &str = "call:";
+
+/// Who is called or calls.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Whom { pub thread: String, pub peer: String, pub name: String, pub face: Option<PathBuf> }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Phase {
+    /// Someone calls, and it was not answered yet.
+    Rings,
+    Connecting,
+    /// It rings with the other person.
+    Calling,
+    Talking,
+    Over(&'static str),
+}
+
+pub struct Call {
+    core: WeakEntity<Core>,
+    /// It only pretends to be one. Kept here, since the core can't be read while it is the one that answers.
+    demo: bool,
+    pub whom: Whom,
+    /// The name of a call that came. Nothing for one of ours.
+    token: Option<String>,
+    /// It is a video call, whether or not a camera is on now.
+    pub video: bool,
+    pub phase: Phase,
+    /// Nothing gets through for the moment.
+    pub cut: bool,
+    pub muted: bool,
+    since: Option<Instant>,
+    live: Option<Arc<Live>>,
+    line: Option<Arc<dyn Line>>,
+    /// It could not be carried by this app, so the browser takes it.
+    elsewhere: bool,
+    rang: bool,
+    sound: Option<Sound>,
+    tone: Option<Sound>,
+    /// One clock for all pictures of the call.
+    clock: Instant,
+    /// The camera is wanted. It takes a moment to open.
+    pub filming: bool,
+    camera: Option<Camera>,
+    which: usize,
+    /// Counts the cameras asked for, so that one that comes late is known.
+    asked: usize,
+    pictures: Option<Pictures>,
+    /// The other person's camera is on.
+    shows: bool,
+    pub theirs: Option<Arc<RenderImage>>,
+    pub mine: Option<Arc<RenderImage>>,
+    signs: mpsc::UnboundedSender<Sign>,
+    /// Something to say for a moment, under the name.
+    pub trouble: Option<&'static str>,
+}
+
+type Weak = WeakEntity<Call>;
+
+fn swap(place: &mut Option<Arc<RenderImage>>, next: Option<Arc<RenderImage>>, cx: &mut App) {
+    if let Some(last) = std::mem::replace(place, next) { cx.drop_image(last, None); }
+}
+
+impl Call {
+    fn new(core: &Entity<Core>, whom: Whom, token: Option<String>, video: bool, demo: bool, cx: &mut App) -> Entity<Self> {
+        let (signs, mut told) = mpsc::unbounded();
+        cx.new(|cx| {
+            cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+                while let Some(sign) = told.next().await { if this.update(cx, |call, cx| call.sign(sign, cx)).is_err() { return; } }
+            }).detach();
+            cx.on_release(|call: &mut Self, cx| { swap(&mut call.theirs, None, cx); swap(&mut call.mine, None, cx); }).detach();
+            Self { core: core.downgrade(), demo, whom, phase: if token.is_some() { Phase::Rings } else { Phase::Connecting }, token, video, cut: false, muted: false, since: None, live: None, line: None,
+                elsewhere: false, rang: false, sound: None, tone: None, clock: Instant::now(), filming: false, camera: None, which: 0, asked: 0, pictures: None, shows: false, theirs: None, mine: None, signs, trouble: None }
+        })
+    }
+
+    pub fn incoming(&self) -> bool { self.token.is_some() }
+    pub fn over(&self) -> bool { matches!(self.phase, Phase::Over(_)) }
+    /// Whether there are other cameras to change to.
+    pub fn flips(&self) -> bool { self.camera.as_ref().is_some_and(|camera| camera.many > 1) }
+
+    /// What stands under the name.
+    pub fn words(&self) -> String {
+        match self.phase {
+            Phase::Rings => if self.video { "Video call" } else { "Audio call" }.into(),
+            Phase::Over(why) => why.into(),
+            _ if self.cut => "Reconnecting…".into(),
+            Phase::Connecting => "Connecting…".into(),
+            Phase::Calling => "Calling…".into(),
+            Phase::Talking => crate::when::clock(self.since.map_or(0., |since| since.elapsed().as_secs() as f64)),
+        }
+    }
+
+    /// The line is there, or there is none.
+    fn opened(&mut self, live: Option<Live>, cx: &mut Context<Self>) {
+        // It ended while it was opened. When what is dropped here is gone, the other side is told.
+        if self.over() { return; }
+        let Some(live) = live.map(Arc::new) else { return self.browse(cx) };
+        self.live = Some(live.clone());
+        self.line = Some(live.clone());
+        let (tell, mut told) = mpsc::unbounded();
+        let there = Arc::downgrade(&live);
+        std::thread::spawn(move || while let Some(live) = there.upgrade() {
+            let Some(news) = live.news(Duration::from_millis(500)) else { std::thread::sleep(Duration::from_millis(5)); continue };
+            if tell.unbounded_send(news).is_err() || matches!(news, News::Over(_)) { return; }
+        });
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            while let Some(news) = told.next().await { if this.update(cx, |call, cx| call.hear(news, cx)).is_err() { return; } }
+        }).detach();
+        self.watch();
+        if self.phase != Phase::Rings { self.take(); }
+        cx.notify();
+    }
+
+    fn watch(&mut self) { if let Some(line) = &self.line { self.pictures = Pictures::watch(line, self.signs.clone()); } }
+
+    /// Tells the line what was chosen before it was there, and answers.
+    fn take(&self) {
+        let Some(live) = &self.live else { return };
+        live.mute(self.muted);
+        live.camera(self.filming);
+        if self.incoming() { live.answer(); }
+    }
+
+    fn hear(&mut self, news: News, cx: &mut Context<Self>) {
+        if self.over() { return; }
+        match news {
+            News::Rings { .. } => { self.rang = true; if !self.incoming() { self.phase = Phase::Calling; self.tone = Sound::tone(Tone::Waits); } }
+            News::NotForUs => return self.browse(cx),
+            News::Connecting => { self.tone = None; if !matches!(self.phase, Phase::Rings) { self.phase = Phase::Connecting; } }
+            News::Talking => self.talk(cx),
+            News::Cut => self.cut = true,
+            News::Shows(on) => { self.shows = on; if !on { swap(&mut self.theirs, None, cx); } }
+            // Nothing says so but this line, and it was not missed.
+            News::Over(End::Elsewhere) => { self.taken(cx); self.end("Answered on another device", cx) }
+            // Not even the ring was heard here. It may still be taken in the browser.
+            News::Over(End::Failed) if self.phase == Phase::Rings && !self.rang => self.elsewhere = true,
+            News::Over(why) => self.end(match why {
+                End::Unanswered => "No answer",
+                End::Lost => "Call lost",
+                End::Unproven | End::Failed => "Couldn’t connect",
+                _ => "Call ended",
+            }, cx),
+        }
+        cx.notify();
+    }
+
+    fn talk(&mut self, cx: &mut Context<Self>) {
+        (self.phase, self.cut, self.tone) = (Phase::Talking, false, None);
+        if let Some(camera) = &self.camera { camera.send(); }
+        if self.since.is_some() { return; }
+        self.since = Some(Instant::now());
+        self.sounds(true, cx);
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| loop {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            if !this.update(cx, |call, cx| { cx.notify(); !call.over() }).unwrap_or(false) { return; }
+        }).detach();
+    }
+
+    fn sounds(&mut self, microphone: bool, cx: &mut Context<Self>) {
+        // One that only pretends is silent.
+        let Some(line) = self.line.clone().filter(|_| self.live.is_some()) else { return };
+        self.sound = None;
+        self.sound = Sound::of_call(&line, microphone, self.signs.clone());
+        if self.sound.is_some() { return; }
+        if microphone { self.deaf(cx); } else { self.trouble = Some("No sound"); }
+    }
+
+    /// Without a microphone one still hears the other person.
+    fn deaf(&mut self, cx: &mut Context<Self>) { self.trouble = Some("Couldn’t use the microphone"); self.sounds(false, cx); }
+
+    fn sign(&mut self, sign: Sign, cx: &mut Context<Self>) {
+        if self.over() { return; }
+        match sign {
+            Sign::Theirs => {
+                let Some(next) = self.pictures.as_ref().and_then(|pictures| taken(&pictures.theirs)) else { return };
+                // One that was still on its way when their camera went off.
+                if self.shows { swap(&mut self.theirs, Some(next), cx); }
+            }
+            Sign::Mine => {
+                let Some(next) = self.camera.as_ref().and_then(|camera| taken(&camera.mine)) else { return };
+                swap(&mut self.mine, Some(next), cx);
+            }
+            Sign::NoSound => if self.sound.is_some() && self.trouble.is_none() { self.deaf(cx) } else if self.sound.take().is_some() { self.trouble = Some("No sound"); },
+            Sign::NoCamera => if self.camera.is_some() { self.film(false, cx); self.trouble = Some("Couldn’t use the camera"); },
+        }
+        cx.notify();
+    }
+
+    pub fn mute(&mut self, cx: &mut Context<Self>) {
+        self.muted = !self.muted;
+        if let Some(live) = &self.live { live.mute(self.muted); }
+        cx.notify();
+    }
+
+    /// The camera goes on or off. One sees oneself before the other person does.
+    pub fn film(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.over() || on == self.filming { return; }
+        (self.filming, self.camera) = (on, None);
+        self.asked += 1;
+        swap(&mut self.mine, None, cx);
+        if on { self.trouble = None; self.open_camera(cx); }
+        if let Some(live) = &self.live { live.camera(on); }
+        cx.notify();
+    }
+
+    fn open_camera(&mut self, cx: &mut Context<Self>) {
+        // It goes on with the call that has no line yet.
+        let Some(line) = self.line.clone() else {
+            return cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let _ = this.update(cx, |call, cx| if call.filming && call.camera.is_none() && !call.over() { call.open_camera(cx); });
+            }).detach();
+        };
+        let (which, clock, signs, mine) = (self.which, self.clock, self.signs.clone(), self.asked);
+        let opened = engine::aside(move || Camera::open(which, &line, clock, signs));
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            let camera = opened.await.ok().flatten();
+            let _ = this.update(cx, |call, cx| {
+                if call.asked != mine || call.over() { return; }
+                match camera {
+                    Some(camera) => { if call.phase == Phase::Talking { camera.send(); } call.camera = Some(camera); }
+                    None => { call.film(false, cx); call.trouble = Some("No camera found"); }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    /// To the next camera.
+    pub fn flip(&mut self, cx: &mut Context<Self>) {
+        if !self.flips() { return; }
+        self.which += 1;
+        self.asked += 1;
+        self.camera = None;
+        self.open_camera(cx);
+    }
+
+    /// The core is told that nobody missed it.
+    fn taken(&self, cx: &mut Context<Self>) {
+        let (Some(token), Some(core)) = (self.token.clone(), self.core.upgrade()) else { return };
+        cx.defer(move |cx| core.update(cx, |core, cx| core.took(&token, cx)));
+    }
+
+    pub fn answer(&mut self, cx: &mut Context<Self>) {
+        if self.phase != Phase::Rings { return; }
+        (self.phase, self.tone) = (Phase::Connecting, None);
+        self.taken(cx);
+        if self.elsewhere { return self.browse(cx); }
+        if self.video { self.film(true, cx); }
+        self.take();
+        if self.demo { self.pretend(cx); }
+        let call = cx.entity();
+        cx.defer(move |cx| crate::call::show(&call, cx));
+        cx.notify();
+    }
+
+    /// Declines or hangs up.
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        if self.over() { return; }
+        if self.phase == Phase::Rings { self.taken(cx); }
+        if let Some(live) = &self.live { live.leave(); }
+        self.end("Call ended", cx);
+    }
+
+    fn end(&mut self, why: &'static str, cx: &mut Context<Self>) {
+        if self.over() { return; }
+        let rang = self.phase == Phase::Rings;
+        self.phase = Phase::Over(why);
+        (self.sound, self.tone, self.camera, self.pictures, self.filming, self.cut, self.trouble) = (None, None, None, None, false, false, None);
+        swap(&mut self.theirs, None, cx);
+        swap(&mut self.mine, None, cx);
+        let core = self.core.clone();
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            if !rang { cx.background_executor().timer(FAREWELL).await; }
+            let Some(this) = this.upgrade() else { return };
+            let _ = core.update(cx, |core, cx| core.call_gone(&this, cx));
+        }).detach();
+        cx.notify();
+    }
+
+    /// Goes on in the browser, which can do what this app can't.
+    fn browse(&mut self, cx: &mut Context<Self>) {
+        // While it only rings, nothing is opened.
+        if self.phase == Phase::Rings { self.elsewhere = true; return; }
+        if let Some(live) = &self.live { live.leave(); }
+        let (core, thread) = (self.core.clone(), self.whom.thread.clone());
+        cx.defer(move |cx| { let _ = core.update(cx, |core, cx| core.call_in_browser(&thread, true, cx)); });
+        self.end("Calls open in your browser.", cx);
+    }
+
+    /// The made-up inbox has nobody to call: it is taken after a moment, and what the camera shows comes back.
+    #[cfg(feature = "demo")]
+    fn pretend(&mut self, cx: &mut Context<Self>) {
+        let ours = !self.incoming();
+        self.line = Some(Arc::new(crate::wires::Mirror::default()));
+        self.watch();
+        if ours { self.phase = Phase::Calling; }
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            cx.background_executor().timer(Duration::from_secs(if ours { 4 } else { 1 })).await;
+            let _ = this.update(cx, |call, cx| if !call.over() { call.shows = true; call.talk(cx); cx.notify(); });
+        }).detach();
+    }
+
+    #[cfg(not(feature = "demo"))]
+    fn pretend(&mut self, _: &mut Context<Self>) {}
+}
+
+/// How a call that rang and was not answered is told of.
+fn missed_words(video: bool) -> &'static str { if video { "Missed video call" } else { "Missed audio call" } }
+
+impl Core {
+    /// Calls the person of this chat, or goes back to the call that goes on.
+    pub fn call(&mut self, spot: &Spot, video: bool, cx: &mut Context<Self>) {
+        if let Some(call) = self.call.clone() {
+            if call.read(cx).phase == Phase::Rings {
+                if call.read(cx).whom.thread == spot.id { call.update(cx, |call, cx| call.answer(cx)); } else { self.say("Answer or decline the other call first", cx); }
+                return;
+            }
+            return cx.defer(move |cx| crate::call::show(&call, cx));
+        }
+        // Those of groups and of ordinary chats go over servers of Facebook's, in a way that only its own page knows.
+        if !WORKS || spot.group || !spot.encrypted { return self.call_in_browser(&spot.id, spot.encrypted, cx); }
+        let thread = spot.id.clone();
+        let peer = self.ask(cx, { let thread = thread.clone(); move |place| place.chat(&thread, json!({ "peer": {} })) });
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let peer = peer.await.ok();
+            let _ = this.update(cx, |core, cx| {
+                if core.call.is_some() { return; }
+                let Some(whom) = peer.and_then(|peer| core.whom(&thread, &peer, cx)) else { return core.call_in_browser(&thread, true, cx) };
+                let call = core.begin_call(whom, None, video, cx);
+                call.update(cx, |call, cx| if video { call.film(true, cx); });
+                cx.defer(move |cx| crate::call::show(&call, cx));
+            });
+        }).detach();
+    }
+
+    pub fn call_in_browser(&mut self, thread: &str, encrypted: bool, cx: &mut Context<Self>) {
+        cx.open_url(&format!("https://www.facebook.com/messages/{}t/{thread}", if encrypted { "e2ee/" } else { "" }));
+        self.say("Calls open in your browser.", cx);
+    }
+
+    fn whom(&mut self, thread: &str, peer: &Value, cx: &mut Context<Self>) -> Option<Whom> {
+        let id = peer.words("peer").filter(|_| peer.flag("encrypted"))?;
+        let name = peer.words("title").or_else(|| self.chats.iter().find(|chat| chat.id == thread).map(|chat| chat.name.clone())).unwrap_or_else(|| "Messenger user".into());
+        Some(Whom { thread: thread.to_owned(), face: self.face(&[&format!("c:{id}"), thread], cx), peer: id, name })
+    }
+
+    /// The one call there is from now on.
+    fn begin_call(&mut self, whom: Whom, token: Option<String>, video: bool, cx: &mut Context<Self>) -> Entity<Call> {
+        let core = cx.entity();
+        let (peer, comes) = (whom.peer.clone(), token.is_some());
+        let call = Call::new(&core, whom, token, video, self.demo, cx);
+        self.call = Some(call.clone());
+        cx.notify();
+        if self.demo {
+            if !comes { call.update(cx, |call, cx| call.pretend(cx)); }
+            return call;
+        }
+        let opened = if WORKS { self.call_line(peer, (!comes).then_some(video)).map(engine::aside) } else { None };
+        let there = call.downgrade();
+        cx.spawn(async move |_, cx: &mut AsyncApp| {
+            let live = match opened { Some(opened) => opened.await.ok().flatten(), None => None };
+            let _ = there.update(cx, |call, cx| call.opened(live, cx));
+        }).detach();
+        call
+    }
+
+    /// Takes what the core says of calls.
+    pub fn hear_calls(&mut self, sealed: &Value, cx: &mut Context<Self>) {
+        let Step { over, ring, missed } = self.rings.hear(sealed, now_ms());
+        if let Some(over) = over {
+            drop(cx.dismiss_system_notification(&format!("{TAG}{over}")));
+            self.stop_call(&over, |phase| phase == Phase::Rings, cx);
+        }
+        // Answered just as the other side gave up: nobody stays in it alone.
+        if let Some(over) = sealed.words("call_over") { self.stop_call(&over, |phase| phase == Phase::Connecting, cx); }
+        if let Some(missed) = missed { self.missed(missed, cx); }
+        if let Some(ring) = ring { self.ring(ring, cx); }
+    }
+
+    fn stop_call(&mut self, token: &str, when: impl Fn(Phase) -> bool, cx: &mut Context<Self>) {
+        let Some(call) = self.call.clone().filter(|call| { let call = call.read(cx); call.token.as_deref() == Some(token) && when(call.phase) }) else { return };
+        call.update(cx, |call, cx| call.end("Call ended", cx));
+    }
+
+    /// Someone calls. It says so as soon as it is known who, for without that it could not be answered.
+    fn ring(&mut self, ring: Ring, cx: &mut Context<Self>) {
+        // Who talks already is not disturbed. The caller hears that nobody answers.
+        let Some(thread) = ring.thread.filter(|_| self.call.is_none()) else { return };
+        let peer = self.ask(cx, { let thread = thread.clone(); move |place| place.chat(&thread, json!({ "peer": {} })) });
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let Ok(peer) = peer.await else { return };
+            let _ = this.update(cx, |core, cx| {
+                if core.call.is_some() || !core.rings.rings(&ring.token) { return; }
+                let Some(whom) = core.whom(&thread, &peer, cx) else { return };
+                core.rings_for(whom, ring.token, ring.video, cx);
+            });
+        }).detach();
+    }
+
+    fn rings_for(&mut self, whom: Whom, token: String, video: bool, cx: &mut Context<Self>) {
+        let (name, tag) = (whom.name.clone(), format!("{TAG}{token}"));
+        let call = self.begin_call(whom, Some(token), video, cx);
+        if !self.keep.saved.notices { return; }
+        if !self.demo { call.update(cx, |call, _| call.tone = Sound::tone(Tone::Rings)); }
+        if self.in_front || self.demo { return; }
+        let kind = if video { "Incoming video call" } else { "Incoming audio call" };
+        let (title, body) = if self.keep.saved.previews { (name, kind.to_owned()) } else { ("Pigeon".to_owned(), kind.to_owned()) };
+        cx.show_system_notification(SystemNotification { tag: tag.into(), title: title.into(), body: body.into(),
+            actions: [("answer", "Answer"), ("decline", "Decline")].map(|(id, label)| SystemNotificationAction { id: id.into(), label: label.into() }).into() });
+    }
+
+    /// Whether what the person did with a notice was about a call.
+    pub fn call_notice(&mut self, tag: &str, action: Option<&str>, cx: &mut Context<Self>) -> bool {
+        let Some(token) = tag.strip_prefix(TAG) else { return false };
+        let Some(call) = self.call.clone().filter(|call| call.read(cx).token.as_deref() == Some(token) && call.read(cx).phase == Phase::Rings) else { return true };
+        match action {
+            Some("answer") => call.update(cx, |call, cx| call.answer(cx)),
+            Some("decline") => call.update(cx, |call, cx| call.leave(cx)),
+            _ => cx.defer(crate::frame::show),
+        }
+        true
+    }
+
+    fn took(&mut self, token: &str, cx: &mut Context<Self>) {
+        self.rings.handled(token);
+        drop(cx.dismiss_system_notification(&format!("{TAG}{token}")));
+        let token = token.to_owned();
+        self.ask(cx, move |place| { let _ = place.chat("", json!({ "took_call": { "token": token } })); }).detach();
+    }
+
+    fn missed(&mut self, ring: Ring, cx: &mut Context<Self>) {
+        // One that ended between two looks has no chat to go to. Its line in the chat still tells of it.
+        let Some(thread) = ring.thread.filter(|thread| self.keep.saved.notices && !self.is_muted(thread)) else { return };
+        let info = self.ask(cx, { let thread = thread.clone(); move |place| place.chat(&thread, json!({ "info": {} })).map(|row| Info::read(&row)) });
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let name = info.await.ok().and_then(|info| info.peer_name().map(str::to_owned));
+            let _ = this.update(cx, |core, cx| {
+                let title = name.filter(|_| core.keep.saved.previews).unwrap_or_else(|| "Pigeon".into());
+                cx.show_system_notification(SystemNotification { tag: thread.into(), title: title.into(), body: missed_words(ring.video).into(), actions: Vec::new() });
+            });
+        }).detach();
+    }
+
+    /// Hangs up or declines, before the account or the app goes away.
+    pub fn end_call(&mut self, cx: &mut Context<Self>) { if let Some(call) = self.call.clone() { call.update(cx, |call, cx| call.leave(cx)); } }
+
+    /// It has said how it ended.
+    fn call_gone(&mut self, call: &Entity<Call>, cx: &mut Context<Self>) {
+        if self.call.as_ref() != Some(call) { return; }
+        self.call = None;
+        self.last_call = Some(Instant::now());
+        cx.defer(crate::call::shut);
+        cx.notify();
+    }
+
+    /// A call that rings, for the screenshots.
+    #[cfg(feature = "demo")]
+    pub fn demo_ring(&mut self, cx: &mut Context<Self>) {
+        let whom = Whom { thread: "101".into(), peer: "7".into(), name: "Maya Chen".into(), face: None };
+        self.rings_for(whom, "1".into(), true, cx);
+    }
+}
+
+/// Quits once the last words of a call are out.
+pub fn quit(cx: &mut App) {
+    let core = cx.global::<crate::core::Shared>().0.clone();
+    let wait = core.update(cx, |core, cx| {
+        let goes_on = core.call.as_ref().is_some_and(|call| !call.read(cx).over());
+        core.end_call(cx);
+        if goes_on || core.call.is_some() { Some(LAST_WORDS) } else { core.last_call.and_then(|at| LAST_WORDS.checked_sub(at.elapsed())) }
+    });
+    let Some(wait) = wait else { return cx.quit() };
+    cx.spawn(async move |cx: &mut AsyncApp| { cx.background_executor().timer(wait).await; cx.update(|cx| cx.quit()); }).detach();
+}

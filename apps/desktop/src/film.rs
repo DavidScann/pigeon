@@ -246,7 +246,7 @@ pub mod works {
     use gstreamer_app::{AppSink, AppSinkCallbacks};
     use std::{path::Path, sync::{Arc, Mutex, PoisonError}};
 
-    type Slot = Arc<Mutex<Option<Arc<RenderImage>>>>;
+    pub type Slot = Arc<Mutex<Option<Arc<RenderImage>>>>;
 
     /// Turned as the phone was held, no larger than a screen needs, in the order of colors that GPUI draws.
     const SINK: &str = "videoflip video-direction=auto ! videoconvert ! videoscale ! appsink name=out max-buffers=2 \
@@ -256,7 +256,7 @@ pub mod works {
     pub struct Works { pipe: Option<gst::Element>, slot: Slot }
 
     /// The newest picture, and whether nobody has taken the one before it.
-    fn keep(sample: &gst::Sample, slot: &Slot) -> Option<bool> {
+    pub fn keep(sample: &gst::Sample, slot: &Slot) -> Option<bool> {
         let shape = sample.caps()?.structure(0)?;
         let (width, height) = (shape.get::<i32>("width").ok()?, shape.get::<i32>("height").ok()?);
         let bytes = sample.buffer()?.map_readable().ok()?;

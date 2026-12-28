@@ -30,11 +30,16 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     move |_, cx| cx.new(|_| Tip(text.clone(), depth)).into()
 }
 
+/// What is behind the letters of someone without a picture.
+pub fn ground_of(name: &str) -> u32 {
+    const GROUNDS: [u32; 6] = [0x5b7fa6, 0x8a6fae, 0x4f8f86, 0xa9705f, 0x7c8a4f, 0xa0648a];
+    GROUNDS[name.bytes().map(usize::from).sum::<usize>() % GROUNDS.len()]
+}
+
 /// A round picture, or the first letters of the name until there is one.
 pub fn face(file: Option<PathBuf>, name: &str, size: f32) -> Div {
-    const GROUNDS: [u32; 6] = [0x5b7fa6, 0x8a6fae, 0x4f8f86, 0xa9705f, 0x7c8a4f, 0xa0648a];
     let letters: String = name.split_whitespace().filter_map(|word| word.chars().find(|sign| sign.is_alphanumeric())).take(2).flat_map(char::to_uppercase).collect();
-    let ground = GROUNDS[name.bytes().map(usize::from).sum::<usize>() % GROUNDS.len()];
+    let ground = ground_of(name);
     let round = div().size(px(size)).flex_none().rounded_full().overflow_hidden();
     match file {
         Some(file) => round.child(crate::sharp::filling(file, px(size), px(size)).size_full().rounded_full().object_fit(ObjectFit::Cover)),

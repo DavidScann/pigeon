@@ -77,6 +77,9 @@ You need Linux with Wayland or X11, a stable Rust toolchain, the headers of WebK
 fontconfig and xkbcommon (`webkit2gtk-4.1 gtk3 gst-plugins-base gst-plugins-good gst-libav fontconfig libxkbcommon-x11`
 on Arch; `libwebkit2gtk-4.1-dev libgtk-3-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-libav
 libfontconfig-dev libxkbcommon-x11-dev` on Debian and Ubuntu), and an open KWallet or GNOME Keyring to keep the login in.
+Calls also need CMake to build, and the rest of GStreamer's plugins for the camera and against echo (`cmake
+gst-plugins-bad gst-plugins-ugly` on Arch; `cmake gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly` on Debian and
+Ubuntu).
 
 ```sh
 apps/desktop/linux/install.sh                               # builds it and puts it in ~/.local
@@ -84,8 +87,10 @@ cd apps/desktop && cargo run --features demo -- --demo      # a made-up inbox, w
 ```
 
 Logging in happens on Facebook's own page in a small window. It adds the computer to your account's end-to-end encrypted
-chats, as the phone app does. Calls open in the browser; voice messages open in the system's player. View-once media can't
-be opened and voice messages can't be recorded there yet. Windows doesn't build, and macOS is untested.
+chats, as the phone app does. On Linux you can call one person in an encrypted chat, with sound and video. This is new
+and not yet tried with a real call. Other calls open in the browser, and voice messages open in the system's player.
+View-once media can't be opened and voice messages can't be recorded there yet. Windows doesn't build, and macOS is
+untested.
 
 ## Test
 

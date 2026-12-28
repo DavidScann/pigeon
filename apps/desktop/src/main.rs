@@ -6,6 +6,8 @@ macro_rules! main_key {
 }
 
 mod brand;
+mod call;
+mod calls;
 mod chats;
 mod clip;
 mod columns;
@@ -45,6 +47,8 @@ mod song;
 mod stories;
 mod story;
 mod viewer;
+#[cfg_attr(not(target_os = "linux"), path = "wires_none.rs")]
+mod wires;
 
 use messenger_app::{data, when};
 use crate::{core::{Core, Shared}, shell::{Find, Larger, NextChat, NextKey, Preferences, PreviousChat, PreviousKey, Quit, Smaller, Usual, Write}};
@@ -81,17 +85,18 @@ fn open(demo: bool, cx: &mut App) {
         KeyBinding::new(main_key!("-"), Smaller, None), KeyBinding::new(main_key!("0"), Usual, None),
         KeyBinding::new("tab", NextKey, None), KeyBinding::new("shift-tab", PreviousKey, None),
     ]);
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| calls::quit(cx));
     cx.on_window_closed(|cx, _| {
         if !cx.windows().is_empty() { return; }
         let core = cx.global::<Shared>().0.clone();
-        if !core.update(cx, |core, cx| core.closed(cx)) { cx.quit(); }
+        if !core.update(cx, |core, cx| core.closed(cx)) { calls::quit(cx); }
     }).detach();
     let core = cx.new(|cx| Core::new(demo, cx));
     cx.set_global(Shared(core.clone()));
     cx.on_system_notification_response(|response, cx| {
         let core = cx.global::<Shared>().0.clone();
         let thread = response.tag.to_string();
+        if core.update(cx, |core, cx| core.call_notice(&thread, response.action_id.as_deref(), cx)) { return; }
         if response.action_id.as_deref() == Some("read") { return core.update(cx, |core, cx| core.mark_read(&thread, cx)); }
         frame::show(cx);
         core.update(cx, |core, cx| core.show_thread(&thread, cx));

@@ -572,10 +572,7 @@ impl Room {
             (core.is_muted(&self.spot.id), last.and_then(|(until, last)| when::active(*until, *last, when::now_ms())))
         };
         let title = self.title();
-        let call = |id, icon, says| round(id, icon, 36., keys, None, says).on_click({ let core = self.core.clone(); let spot = self.spot.clone(); move |_, _, cx| {
-            cx.open_url(&format!("https://www.facebook.com/messages/{}t/{}", if spot.encrypted { "e2ee/" } else { "" }, spot.id));
-            core.update(cx, |core, cx| core.say("Calls open in your browser.", cx));
-        } });
+        let call = |id, icon, says, video| round(id, icon, 36., keys, None, says).on_click({ let core = self.core.clone(); let spot = self.spot.clone(); move |_, _, cx| core.update(cx, |core, cx| core.call(&spot, video, cx)) });
         let details = self.core.read(cx).keep.saved.details && !crate::shell::narrow(window);
         div().flex_none().h(px(64.)).rounded_t(px(12.)).px(px(12.)).gap(px(10.)).flex().items_center().bg(ground).text_color(ink)
             .child(div().id("who").flex_1().min_w_0().flex().items_center().gap(px(10.)).cursor_pointer().rounded(px(8.)).reach(gpui::Role::Button, "Chat information", ink).on_click(cx.listener(|room, _, window, cx| room.toggle_details(window, cx)))
@@ -584,7 +581,7 @@ impl Room {
                     .child(div().flex().items_center().gap(px(4.)).text_size(px(12.)).text_color(faded(ink, 0.75))
                         .when(self.spot.encrypted, |this| this.child(icon("lock", px(12.), faded(ink, 0.75))))
                         .when(muted, |this| this.child(icon("bell-off", px(13.), faded(ink, 0.75)))).when_some(active, |this, words| this.child(words)))))
-            .when(!self.spot.group || self.spot.encrypted || self.info.is_some(), |this| this.child(call("audio", "phone", "Start a voice call")).child(call("video", "video", "Start a video call")))
+            .when(!self.spot.group || self.spot.encrypted || self.info.is_some(), |this| this.child(call("audio", "phone", "Start a voice call", false)).child(call("video", "video", "Start a video call", true)))
             .child(round("info", "info", 36., keys, details.then(|| solid(self.look.keys)).map(|key| gpui::Rgba { a: 0.18, ..key }), "Chat information").on_click(cx.listener(|room, _, window, cx| room.toggle_details(window, cx))))
     }
 
