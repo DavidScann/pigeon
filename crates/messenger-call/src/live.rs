@@ -86,8 +86,10 @@ impl Live {
     fn begin(cookies: &str, me: Myself, peer: String, calls: bool) -> Result<Self, NoCodec> {
         let account = me.account.clone();
         let cookies = zeroize::Zeroizing::new(cookies.to_owned());
+        // Who is in the call goes by this name, also when the socket is another one by then.
+        let device = new_uuid_v4(&mut OsRng);
         Self::with(me, peer, calls, move |waker| {
-            let mut socket = connect(&account, &cookies).ok()?;
+            let mut socket = connect(&account, &device, &cookies).ok()?;
             socket.wake_with(waker.clone());
             Some(Box::new(socket))
         })
@@ -159,16 +161,15 @@ impl Drop for Live {
     }
 }
 
-fn connect(account: &str, cookies: &str) -> Result<TungsteniteTransport, TransportError> {
-    let id = || new_uuid_v4(&mut OsRng);
+fn connect(account: &str, device: &str, cookies: &str) -> Result<TungsteniteTransport, TransportError> {
     let request = build_connect_request(&ConnectParams {
         site: GatewaySite::Facebook,
         line: Line::Calls,
         auth_type: AuthType::FacebookWeb,
         gateway_app_id: APP,
         user_id: account,
-        device_id: &id(),
-        logging_id: Some(&id()),
+        device_id: device,
+        logging_id: Some(&new_uuid_v4(&mut OsRng)),
         app_stream_group: Some(GROUP),
         cookie_header: cookies,
         user_agent: BROWSER_USER_AGENT,
