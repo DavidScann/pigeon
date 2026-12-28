@@ -11,7 +11,7 @@ public class EditText extends TextView {
     private final List<TextWatcher> watchers = new ArrayList<TextWatcher>();
     private CharSequence hint = "";
     private boolean singleLine;
-    private int selection, end;
+    private int selection, end, kept = -1;
     private boolean typing;
     private final List<int[]> spans = new ArrayList<>();
     private Runnable delayed;
@@ -79,8 +79,8 @@ public class EditText extends TextView {
         int from = Math.min(selection, end), to = Math.max(selection, end);
         if (from == to && to > 0) from = text.offsetByCodePoints(to, -1);
         if (from == to) return true;
+        kept = from;
         setText(text.substring(0, from) + text.substring(to));
-        setSelection(from);
         return true;
     }
     public void addTextChangedListener(TextWatcher watcher) { if (watcher != null) watchers.add(watcher); }
@@ -93,7 +93,8 @@ public class EditText extends TextView {
         }
         super.setText(next);
         spans.clear();
-        selection = end = typing ? next.length() : 0;
+        selection = end = kept >= 0 ? kept : typing ? next.length() : 0;
+        kept = -1;
         Editable editable = getText();
         for (TextWatcher watcher : listeners) {
             watcher.onTextChanged(editable, 0, before.length(), next.length());
@@ -107,7 +108,11 @@ public class EditText extends TextView {
         return (Editable) Proxy.newProxyInstance(Editable.class.getClassLoader(),
                 new Class<?>[] { Editable.class }, (proxy, method, args) -> {
                     if ("replace".equals(method.getName()) && args.length == 3) {
-                        setText(text.substring(0,(int)args[0]) + args[2] + text.substring((int)args[1]));
+                        int to = (int) args[1], length = args[2].toString().length();
+                        // The cursor behind the change stays behind it, as on a device.
+                        kept = end >= to ? end + length - (to - (int) args[0]) : -1;
+                        try { setText(text.substring(0,(int)args[0]) + args[2] + text.substring(to)); }
+                        finally { kept = -1; }
                         return proxy;
                     }
                     if ("getSpans".equals(method.getName())) {
