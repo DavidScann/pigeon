@@ -6,7 +6,8 @@ import SwiftUI
 @MainActor final class Lock: ObservableObject {
     @Published private(set) var locked = Choice.on(Choice.lock) && Vault.read(.session) != nil
     private var window: UIWindow?
-    private var left: Date?, asking = false
+    /// When it left the screen. This clock cannot be set, and goes on while the device sleeps.
+    private var left: ContinuousClock.Instant?, asking = false
     private var fresh = true
 
     static var possible: Bool { LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) }
@@ -21,11 +22,11 @@ import SwiftUI
         guard Choice.on(Choice.lock), signedIn || locked else { uncover(); locked = false; return }
         switch scene {
         case .background:
-            if left == nil { left = Date() }
+            if left == nil { left = .now }
             cover()
         case .inactive: if !asking { cover() }
         case .active:
-            if let left, Date().timeIntervalSince(left) >= Double(UserDefaults.standard.integer(forKey: Choice.lockAfter) * 60) { locked = true }
+            if let left, left.duration(to: .now) >= .seconds(UserDefaults.standard.integer(forKey: Choice.lockAfter) * 60) { locked = true }
             let back = left != nil || fresh
             (left, fresh) = (nil, false)
             if locked { cover(); if back { unlock() } } else { uncover() }
