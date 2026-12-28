@@ -25,7 +25,7 @@ struct MessageActions: View {
         var out: [(MessageAct, String, String)] = []
         let text = !message.body.isEmpty
         if sendable { out.append((.reply, "Reply", "arrowshape.turn.up.left")) }
-        if text { out.append((.copy, "Copy", "doc.on.doc")) }
+        if text || message.kind.filed { out.append((.copy, "Copy", "doc.on.doc")) }
         if text || message.kind.filed { out.append((.forward, "Forward", "arrowshape.turn.up.right")) }
         if message.own && sendable && message.kind == .text && text { out.append((.edit, "Edit", "pencil")) }
         if message.own && sendable { out.append((.unsend, "Unsend", "arrow.uturn.backward")) }
@@ -575,6 +575,15 @@ struct Forward: View {
         sheet.popoverPresentationController?.sourceView = top.view
         sheet.popoverPresentationController?.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 1, height: 1)
         top.present(sheet, animated: true)
+    }
+
+    /// Puts the file of a message on the clipboard, for as long as Android keeps one there.
+    static func clip(_ message: Message, _ media: Media) async {
+        guard let file = await media.file(message) else { return }
+        guard let provider = NSItemProvider(contentsOf: file) else { Toast.say("Couldn’t copy this."); return }
+        provider.suggestedName = file.lastPathComponent
+        UIPasteboard.general.setItemProviders([provider], localOnly: false, expirationDate: Date().addingTimeInterval(30 * 60))
+        Toast.say("Copied")
     }
 
     /// Shows a file as the system would, or offers to share what it cannot show. With `edited` it can be

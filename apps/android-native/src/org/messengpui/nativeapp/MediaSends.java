@@ -386,6 +386,26 @@ final class MediaSends implements SendQueue.World {
         return item;
     }
 
+    /**
+     * A file this app put on the clipboard, copied again so that the next Copy does not take it away from the
+     * message. Worker only.
+     */
+    static Item pasted(Context context, ShareOut.Live copied) throws IOException {
+        File kept = new File(context.getCacheDir(), KEPT + System.nanoTime());
+        boolean whole = false;
+        try (java.io.InputStream in = new java.io.FileInputStream(copied.file);
+                java.io.OutputStream out = new java.io.FileOutputStream(kept)) {
+            byte[] piece = new byte[1 << 16];
+            for (int n; (n = in.read(piece)) > 0; ) out.write(piece, 0, n);
+            whole = true;
+        } finally { if (!whole) kept.delete(); }
+        Item item = new Item(Uri.fromFile(kept));
+        item.title = copied.name;
+        item.mime = copied.mime;
+        item.release = kept::delete;
+        return item;
+    }
+
     private static boolean taken(Item item) { return "file".equals(item.uri.getScheme()); }
 
     // ---- looking -------------------------------------------------------------------------------------

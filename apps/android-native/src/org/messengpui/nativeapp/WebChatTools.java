@@ -105,7 +105,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private MessageGone exportWatch;
     private java.util.concurrent.atomic.AtomicBoolean exportRemoved;
     /** For the copy another app is reading, which outlives any screen. */
-    private static MessageGone shareWatch;
+    private static MessageGone shareWatch, copyWatch;
     private static final ExecutorService LOOKS = Executors.newSingleThreadExecutor();
     /** Downloads of attachments, apart from the file worker so that nothing waits behind one. */
     private final ExecutorService bulk = Executors.newSingleThreadExecutor();
@@ -547,13 +547,57 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public void copy(String text) {
+        setClip(android.content.ClipData.newPlainText("Message", text));
+    }
+
+    private boolean setClip(android.content.ClipData clip) {
         android.content.ClipboardManager board =
                 (android.content.ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-        if (board == null) return;
-        try { board.setPrimaryClip(android.content.ClipData.newPlainText("Message", text)); }
-        catch (RuntimeException refused) { note("Could not copy"); return; }
+        if (board == null) return false;
+        try { board.setPrimaryClip(clip); }
+        catch (RuntimeException refused) { note("Could not copy"); return false; }
         // Android 13 and later show their own confirmation.
         if (Build.VERSION.SDK_INT < 33) note("Copied");
+        return true;
+    }
+
+    @Override public boolean canCopyFile(NativeInbox.Message row) {
+        return !row.unsent && !disposed && !MessengerSyncState.signingOut && source.session() != 0
+                && (row.kind == NativeInbox.KIND_IMAGE || row.kind == NativeInbox.KIND_VIDEO
+                || row.kind == NativeInbox.KIND_AUDIO || row.kind == NativeInbox.KIND_DOCUMENT);
+    }
+
+    @Override public void copyFile(NativeInbox.Message row) {
+        if (canCopyFile(row)) openPart(source.session(), row, null, Then.COPY);
+    }
+
+    /** Puts a file on the clipboard. The copy goes with its message, as one that was shared does. */
+    private void copyFile(NativeInbox.Message row, NativeWebSession.Part part, MediaData data, AttachmentExport copy) {
+        MessageGone.Look there = stillThere(row, part);
+        String inbox = inboxPath(), owner = account;
+        MediaData mine = data.share();
+        if (mine == null) { note("Could not copy"); return; }
+        Context app = activity.getApplicationContext();
+        try {
+            files.execute(() -> {
+                Uri uri = null;
+                try { uri = SharedFileProvider.copy(app, mine, copy.name, copy.mime); }
+                catch (IOException | RuntimeException failed) { /* Told below. */ }
+                finally { mine.release(); }
+                Uri ready = uri;
+                activity.runOnUiThread(() -> {
+                    if (ready == null) { note("Could not copy"); return; }
+                    if (MessengerSyncState.signingOut) { SharedFileProvider.drop(app, ready); return; }
+                    if (!setClip(new android.content.ClipData(copy.name, new String[] {copy.mime},
+                            new android.content.ClipData.Item(ready)))) {
+                        SharedFileProvider.drop(app, ready);
+                        return;
+                    }
+                    if (copyWatch != null) copyWatch.stop();
+                    copyWatch = dropWhenGone(app, ready, inbox, owner, there);
+                });
+            });
+        } catch (RejectedExecutionException closing) { mine.release(); }
     }
 
     @Override public void shareText(String text) {
@@ -603,7 +647,8 @@ final class WebChatTools implements NativeInboxView.Features {
                         note("Could not share file");
                         return;
                     }
-                    dropWhenGone(app, ready, inbox, owner, there);
+                    if (shareWatch != null) shareWatch.stop();
+                    shareWatch = dropWhenGone(app, ready, inbox, owner, there);
                 });
             });
         } catch (RejectedExecutionException closing) { mine.release(); }
@@ -627,7 +672,7 @@ final class WebChatTools implements NativeInboxView.Features {
         String text = sentText(row);
         if (row.kind == NativeInbox.KIND_TEXT)
             showForward(new ForwardFlow.Original(row.id), text, null, text, null, 1, null, null, () -> {}, () -> {});
-        else openPart(source.session(), row, null, true);
+        else openPart(source.session(), row, null, Then.FORWARD);
     }
 
     @Override public boolean supportsRemoval() { return true; }
@@ -2882,19 +2927,41 @@ final class WebChatTools implements NativeInboxView.Features {
         } else note("Sticker was not queued");
     }
 
-    @Override public boolean pictures(String thread, NativeSendBar bar, List<Uri> from, Runnable release) {
+    @Override public boolean pasted(String thread, NativeSendBar bar, List<Uri> from, boolean pictures,
+            Runnable release) {
         if (disposed || from.isEmpty()) return false;
         long opened = bar.generation();
-        String refusal = !bar.acceptsFile(thread, opened) ? "A picture can\u2019t be sent right now"
+        String refusal = !bar.acceptsFile(thread, opened)
+                ? pictures ? "A picture can\u2019t be sent right now" : "A file can\u2019t be sent right now"
                 : from.size() > AttachChoices.MOST ? "Choose up to " + AttachChoices.MOST + " files at a time." : null;
-        // Another app named these, so this app's own files are refused as in a share.
-        for (Uri uri : from) if (refusal == null && !readable(uri)) refusal = "This picture can\u2019t be read here";
+        String unread = pictures ? "This picture can\u2019t be read here" : "This file can\u2019t be read here";
+        ShareOut.Live copied = SharedFileProvider.copied(activity, from.get(0));
+        // Another app named these, so this app's own files are refused as in a share, except the one copied here.
+        if (copied == null) for (Uri uri : from) if (refusal == null && !readable(uri)) refusal = unread;
         if (refusal != null) { note(refusal); return false; }
+        if (copied != null) {
+            Context app = activity.getApplicationContext();
+            try {
+                files.execute(() -> {
+                    MediaSends.Item item = null;
+                    try { item = MediaSends.pasted(app, copied); }
+                    catch (IOException | RuntimeException gone) { /* Told below. */ }
+                    MediaSends.Item ready = item;
+                    activity.runOnUiThread(() -> {
+                        release.run();
+                        if (ready == null) note(unread);
+                        else if (disposed || MessengerSyncState.signingOut) ready.close();
+                        else hold(new ArrayList<>(java.util.Collections.singletonList(ready)), thread);
+                    });
+                });
+            } catch (RejectedExecutionException closing) { return false; }
+            return true;
+        }
         List<MediaSends.Item> items = new ArrayList<>(from.size());
         int[] left = {from.size()};
         for (Uri uri : from) {
             MediaSends.Item item = new MediaSends.Item(uri);
-            item.picture = true;
+            item.picture = pictures;
             item.release = () -> { if (--left[0] == 0) release.run(); };
             items.add(item);
         }
@@ -3407,7 +3474,7 @@ final class WebChatTools implements NativeInboxView.Features {
         NativeInbox.Message row = piece.whole == null ? piece : piece.whole;
         long session = source.session();
         if (session == 0 || row.unsent) { note("Reconnect to open this attachment"); return; }
-        if (!MediaAlbum.shows(row.kind)) { openPart(session, row, null, false); return; }
+        if (!MediaAlbum.shows(row.kind)) { openPart(session, row, null, Then.SHOW); return; }
         // The viewer is up at once and fetches what it shows itself; no box comes before it.
         long opened = ++mediaGeneration;
         try {
@@ -3421,7 +3488,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     NativeWebSession.Part wanted = found != null && found.length == 1 ? found[0] : null;
                     if (found != null && piece.whole != null) for (NativeWebSession.Part part : found) if (part.token == piece.part) wanted = part;
                     if (wanted != null && MediaAlbum.shows(wanted.kind)) view(session, row, found, wanted);
-                    else openPart(session, row, null, false);
+                    else openPart(session, row, null, Then.SHOW);
                 });
             });
         } catch (RejectedExecutionException closing) { /* The screen is going away. */ }
@@ -3477,15 +3544,15 @@ final class WebChatTools implements NativeInboxView.Features {
         });
     }
 
-    private void choosePart(long session, NativeInbox.Message row, NativeWebSession.Part[] choices, boolean forward) {
+    private void choosePart(long session, NativeInbox.Message row, NativeWebSession.Part[] choices, Then then) {
         String[] labels = new String[choices.length];
         for (int i = 0; i < choices.length; i++)
             labels[i] = (i + 1) + ". " + AttachmentExport.label(choices[i]);
         AlertDialog picker = new ChatQuestion(activity).setTitle(choices.length + " attachments")
                 .setItems(labels, (d, i) -> {
                     if (playback != d || session != source.session() || disposed) return;
-                    if (!forward && MediaAlbum.shows(choices[i].kind)) view(session, row, choices, choices[i]);
-                    else openPart(session, row, choices[i], forward);
+                    if (then == Then.SHOW && MediaAlbum.shows(choices[i].kind)) view(session, row, choices, choices[i]);
+                    else openPart(session, row, choices[i], then);
                 }).setNegativeButton("Cancel", null).create();
         playback = picker;
         picker.setOnDismissListener(d -> {
@@ -3495,7 +3562,10 @@ final class WebChatTools implements NativeInboxView.Features {
         show(picker);
     }
 
-    private void openPart(long session, NativeInbox.Message row, NativeWebSession.Part selection, boolean forward) {
+    /** What a fetched attachment is for. */
+    private enum Then { SHOW, FORWARD, COPY }
+
+    private void openPart(long session, NativeInbox.Message row, NativeWebSession.Part selection, Then then) {
         sounding.pause();
         AlertDialog waiting = new ChatQuestion(activity).setMessage("Opening attachment…")
                 .setNegativeButton("Cancel", null).create();
@@ -3524,14 +3594,14 @@ final class WebChatTools implements NativeInboxView.Features {
                             waiting.dismiss();
                             if (opened == mediaGeneration && session == source.session() && !disposed
                                     && !activity.isFinishing() && !activity.isDestroyed())
-                                choosePart(session, row, choices, forward);
+                                choosePart(session, row, choices, then);
                         });
                         return;
                     }
                     if (choices != null && choices.length == 1) part = choices[0];
                 }
                 // Photos, GIFs and videos open full screen, which fetches them itself.
-                if (!forward && part != null && MediaAlbum.shows(part.kind)) {
+                if (then == Then.SHOW && part != null && MediaAlbum.shows(part.kind)) {
                     NativeWebSession.Part shown = part;
                     activity.runOnUiThread(() -> {
                         if (playback != waiting || !waiting.isShowing()) return;
@@ -3545,7 +3615,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     got = source.open(session, row, part.token, transfer);
                     loop = got != null && part.kind == NativeInbox.KIND_VIDEO && part.token == 0
                             && source.loop(session, row);
-                    if (forward && got != null && part.kind == NativeInbox.KIND_VOICE && part.token == 0)
+                    if (then == Then.FORWARD && got != null && part.kind == NativeInbox.KIND_VOICE && part.token == 0)
                         heard = source.voice(session, row);
                 }
             } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) {
@@ -3556,7 +3626,7 @@ final class WebChatTools implements NativeInboxView.Features {
             final NativeWebSession.Part selected = part;
             final boolean animate = loop;
             final byte[] sound = heard;
-            boolean still = !forward && data != null && (selected.kind == NativeInbox.KIND_STICKER
+            boolean still = then == Then.SHOW && data != null && (selected.kind == NativeInbox.KIND_STICKER
                     || GifTranscoder.isGif(data.head()));
             Drawable result = still ? picture(data, ViewerMath.DECODE_LIMIT) : null;
             activity.runOnUiThread(() -> {
@@ -3572,7 +3642,11 @@ final class WebChatTools implements NativeInboxView.Features {
                     note(MediaProgress.refusal(transfer.failure()));
                     return;
                 }
-                if (forward) forwardFile(new ForwardFlow.Original(selection == null ? row.id : null), selected, row.body, data, animate, sound);
+                if (then == Then.COPY) {
+                    copyFile(row, selected, data, AttachmentExport.suggest(selected.kind,
+                            AttachmentExport.filename(selected, row.body), data.head(), animate));
+                    data.release();
+                } else if (then == Then.FORWARD) forwardFile(new ForwardFlow.Original(selection == null ? row.id : null), selected, row.body, data, animate, sound);
                 else present(row, selected, data, result, animate);
             });
         });
@@ -3711,13 +3785,14 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     /** The copy another app may read goes with its message, also after this screen has. */
-    private static void dropWhenGone(Context app, Uri published, String inbox, String account, MessageGone.Look there) {
-        if (shareWatch != null) shareWatch.stop();
+    private static MessageGone dropWhenGone(Context app, Uri published, String inbox, String account,
+            MessageGone.Look there) {
         Handler main = new Handler(Looper.getMainLooper());
-        MessageGone watch = shareWatch = MessageGone.watch(inbox, account, there, LOOKS, main::post,
+        MessageGone watch = MessageGone.watch(inbox, account, there, LOOKS, main::post,
                 () -> SharedFileProvider.drop(app, published));
         // The copy is erased by then anyway.
         main.postDelayed(watch::stop, ShareOut.LIFETIME_MS);
+        return watch;
     }
 
     /** Asks Android where to write; a share of {@code data} is kept until the answer. */
@@ -3871,6 +3946,8 @@ final class WebChatTools implements NativeInboxView.Features {
         }
         public void share(NativeInbox.Message row, NativeWebSession.Part part, MediaData data,
                 AttachmentExport copy) { shareFile(row, part, data, copy); }
+        public void copy(NativeInbox.Message row, NativeWebSession.Part part, MediaData data,
+                AttachmentExport copy) { copyFile(row, part, data, copy); }
         public void gallery(MediaData data, AttachmentExport copy) { saveToGallery(data, copy); }
         public void export(NativeInbox.Message row, NativeWebSession.Part part, MediaData data,
                 AttachmentExport copy) { saveCopy(row, part, data, copy); }

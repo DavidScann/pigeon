@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The field a message is typed in. It knows the names in the text and takes pictures from the clipboard.
+/// The field a message is typed in. It knows the names in the text and takes files from the clipboard.
 struct MessageBox: UIViewRepresentable {
     @Binding var text: String
     @Binding var mentions: [Keep.Mention]
@@ -9,7 +9,7 @@ struct MessageBox: UIViewRepresentable {
     @Binding var query: String?
     @Binding var focused: Bool
     let accent: UIColor
-    let pasted: (URL) -> Void
+    let pasted: ([URL]) -> Void
 
     /// Puts a name in the place of what was typed after the "@".
     @MainActor final class Hand: ObservableObject {
@@ -61,20 +61,43 @@ struct MessageBox: UIViewRepresentable {
     }
 
     final class Box: UITextView {
-        var pasted: (URL) -> Void = { _ in }
-        private static let types: [UTType] = [.gif, .png, .jpeg, .heic, .webP, .image]
+        var pasted: ([URL]) -> Void = { _ in }
+        private static let pictures: [UTType] = [.gif, .png, .jpeg, .heic, .webP, .image]
+
+        /// The type to take a file in, or nil for words and links, which are typed.
+        private static func file(_ types: [String]) -> UTType? {
+            let found = types.compactMap { UTType($0) }
+            if let picture = pictures.first(where: { found.contains($0) }) { return picture }
+            return found.first { type in type.conforms(to: .data) && ![UTType.text, .url, .rtfd, .flatRTFD].contains { type.conforms(to: $0) } }
+        }
 
         override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-            if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return true }
+            if action == #selector(paste(_:)) {
+                let board = UIPasteboard.general
+                if board.hasImages || (board.types(forItemSet: nil) ?? []).contains(where: { Self.file($0) != nil }) { return true }
+            }
             return super.canPerformAction(action, withSender: sender)
         }
 
         override func paste(_ sender: Any?) {
             let board = UIPasteboard.general
-            guard !board.hasStrings, let type = Self.types.first(where: { board.contains(pasteboardTypes: [$0.identifier]) }),
-                  let data = board.data(forPasteboardType: type.identifier) else { super.paste(sender); return }
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("Pasted-\(UUID().uuidString.prefix(8))." + (type.preferredFilenameExtension ?? "png"))
-            if (try? data.write(to: file)) != nil { pasted(file) }
+            let offered = board.hasStrings ? [] : board.itemProviders.compactMap { one in Self.file(one.registeredTypeIdentifiers).map { (one, $0) } }
+            guard !offered.isEmpty else { super.paste(sender); return }
+            let all = DispatchGroup(), done = pasted
+            var files = [URL?](repeating: nil, count: offered.count)
+            for (at, (one, type)) in offered.enumerated() {
+                all.enter()
+                one.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+                    // The file is gone after this.
+                    let copy = url.flatMap { Saving.copy($0) }
+                    DispatchQueue.main.async { files[at] = copy; all.leave() }
+                }
+            }
+            all.notify(queue: .main) {
+                let read = files.compactMap { $0 }
+                if read.count < files.count { Toast.say(read.isEmpty ? "Couldn’t read this." : "Couldn’t read everything you pasted.") }
+                done(read)
+            }
         }
     }
 

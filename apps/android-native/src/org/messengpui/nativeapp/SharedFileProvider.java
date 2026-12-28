@@ -17,47 +17,72 @@ import java.io.IOException;
 
 /**
  * Lets the app a person picks in the share sheet read one file. Not exported: reading needs the grant that
- * travels with the share. It serves only the live address from {@link ShareOut}, read only.
+ * travels with the share. It serves only the live address from {@link ShareOut}, read only. A file on the
+ * clipboard is kept apart from the one being shared, so neither ends the other.
  */
 public final class SharedFileProvider extends ContentProvider {
-    private static final ShareOut STORE = new ShareOut();
+    private static final ShareOut STORE = new ShareOut(), COPIED = new ShareOut();
+    private static final String CLIPBOARD = "copy-out";
 
     /** The manifest names it after the package, so the offline test app can have its own. */
     static String authority(String packageName) { return packageName + ".share"; }
 
-    private static File directory(Context context) { return new File(context.getCacheDir(), ShareOut.DIRECTORY); }
+    private static File directory(Context context, ShareOut store) {
+        return new File(context.getCacheDir(), store == COPIED ? CLIPBOARD : ShareOut.DIRECTORY);
+    }
 
     /** Writes {@code data} and returns its address. Worker only. */
     static Uri publish(Context context, MediaData data, String name, String mime) throws IOException {
+        return publish(context, STORE, data, name, mime);
+    }
+
+    /** The same for the clipboard. Android lets the app that pastes read it. Worker only. */
+    static Uri copy(Context context, MediaData data, String name, String mime) throws IOException {
+        return publish(context, COPIED, data, name, mime);
+    }
+
+    private static Uri publish(Context context, ShareOut store, MediaData data, String name, String mime)
+            throws IOException {
         Context app = context.getApplicationContext();
         synchronized (STORE) {
             if (MessengerSyncState.signingOut) throw new IOException("Signing out");
-            clear(app);
-            ShareOut.Live live = STORE.publish(directory(app), data, name, mime, System.currentTimeMillis());
+            end(app, store);
+            ShareOut.Live live = store.publish(directory(app, store), data, name, mime, System.currentTimeMillis());
             new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                synchronized (STORE) { if (STORE.holds(live.token)) clear(app); }
+                synchronized (STORE) { if (store.holds(live.token)) end(app, store); }
             }, ShareOut.LIFETIME_MS);
             return uri(app, live.token);
         }
     }
 
-    /** {@link #clear}, only while {@code published} is still the file being shared. */
+    /** Ends {@code published}, while it is still the file being shared or on the clipboard. */
     static void drop(Context context, Uri published) {
+        String token = published.getLastPathSegment();
+        if (token == null) return;
         synchronized (STORE) {
-            if (published.getLastPathSegment() != null && STORE.holds(published.getLastPathSegment())) clear(context);
+            for (ShareOut store : new ShareOut[] {STORE, COPIED}) if (store.holds(token)) end(context, store);
         }
     }
 
-    /** Ends the grant and deletes the file. Safe to call at any time. */
+    /** Ends the grants and deletes the files. Safe to call at any time. */
     static void clear(Context context) {
         synchronized (STORE) {
-            try {
-                context.revokeUriPermission(Uri.parse("content://" + authority(context.getPackageName())),
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            } catch (RuntimeException ignored) { }
-            STORE.erase(directory(context));
+            end(context, STORE);
+            end(context, COPIED);
         }
     }
+
+    private static void end(Context context, ShareOut store) {
+        ShareOut.Live live = store.live();
+        // Without an address there is nothing a grant still opens.
+        if (live != null) try {
+            context.revokeUriPermission(uri(context, live.token), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (RuntimeException ignored) { }
+        store.erase(directory(context, store));
+    }
+
+    /** The file this app put on the clipboard, or null for any other address. */
+    static ShareOut.Live copied(Context context, Uri uri) { return resolve(context, uri, COPIED); }
 
     private static Uri uri(Context context, String token) {
         return Uri.parse("content://" + authority(context.getPackageName()) + "/" + token);
@@ -65,8 +90,13 @@ public final class SharedFileProvider extends ContentProvider {
 
     private ShareOut.Live resolve(Uri uri) {
         Context context = getContext();
+        ShareOut.Live shared = resolve(context, uri, STORE);
+        return shared != null ? shared : resolve(context, uri, COPIED);
+    }
+
+    private static ShareOut.Live resolve(Context context, Uri uri, ShareOut store) {
         if (uri == null || context == null) return null;
-        return STORE.resolve(uri.getEncodedAuthority(), authority(context.getPackageName()), uri.getScheme(), uri.getEncodedPath(),
+        return store.resolve(uri.getEncodedAuthority(), authority(context.getPackageName()), uri.getScheme(), uri.getEncodedPath(),
                 uri.getEncodedQuery(), uri.getEncodedFragment(), System.currentTimeMillis());
     }
 
@@ -74,7 +104,8 @@ public final class SharedFileProvider extends ContentProvider {
         // A killed process can leave its file behind, and no address for it survives.
         Context context = getContext();
         if (context != null) {
-            STORE.erase(directory(context));
+            STORE.erase(directory(context, STORE));
+            COPIED.erase(directory(context, COPIED));
             // Nor does anything survive that was reading a large attachment.
             MediaFiles.in(context.getNoBackupFilesDir()).sweep();
         }

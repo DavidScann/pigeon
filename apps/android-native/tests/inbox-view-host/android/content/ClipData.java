@@ -3,7 +3,16 @@ package android.content;
 public class ClipData {
     public static class Item {
         private final android.net.Uri uri;
-        public Item(android.net.Uri uri) { this.uri = uri; }
+        private final CharSequence text;
+        private final String html;
+        public Item(android.net.Uri uri) { this(null, null, null, uri); }
+        public Item(CharSequence text, String html, Intent intent, android.net.Uri uri) {
+            this.text = text;
+            this.html = html;
+            this.uri = uri;
+        }
+        public CharSequence getText() { return text; }
+        public String getHtmlText() { return html; }
         public android.net.Uri getUri() { return uri; }
     }
     private final ClipDescription description;

@@ -48,6 +48,7 @@ struct Viewer: View {
                     if !shown.body.isEmpty { Text(shown.body).font(.subheadline).padding(12).background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 12)).padding(.horizontal) }
                     HStack {
                         button("Save", "square.and.arrow.down") { Task { await Saving.save(shown, media) } }
+                        button("Copy", "doc.on.doc") { Task { await Saving.clip(shown, media) } }
                         button("Share", "square.and.arrow.up") { Task { if let file = await media.file(shown) { Saving.share([file]) } } }
                         button("Forward", "arrowshape.turn.up.right") { forwarding = shown }
                         if among == nil { button("Reply", "arrowshape.turn.up.left") { dismiss(); reply(shown) } }

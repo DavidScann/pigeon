@@ -15,7 +15,7 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Pictures handed to the text box by a keyboard or the clipboard. Text is left to the box. Every call used here
+ * Pictures handed to the text box by a keyboard, and files by the clipboard. Text is left to the box. Every call used here
  * is in API 25, below this app's minimum.
  */
 final class PictureInput {
@@ -59,20 +59,39 @@ final class PictureInput {
         return false;
     }
 
+    /** Files on the clipboard. */
+    static final class Pasted {
+        final List<Uri> files;
+        /** The clipboard calls them pictures. */
+        final boolean pictures;
+
+        private Pasted(List<Uri> files, boolean pictures) { this.files = files; this.pictures = pictures; }
+    }
+
     /**
-     * The pictures on the clipboard, or none when a paste is the box's own business. A clip that also calls
-     * itself text is pasted as text, as before.
+     * The files on the clipboard, or null when a paste is the box's own business. A clip that has words, such as
+     * a picture copied with its web page, is pasted as text.
      */
-    static List<Uri> pasted(Context context) {
-        List<Uri> pictures = new ArrayList<>();
+    static Pasted pasted(Context context) {
         ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
         ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
-        if (clip == null || !clip.getDescription().hasMimeType("image/*")
-                || clip.getDescription().hasMimeType("text/*")) return pictures;
+        if (clip == null) return null;
+        List<Uri> files = new ArrayList<>();
         for (int i = 0; i < clip.getItemCount(); i++) {
-            Uri uri = clip.getItemAt(i).getUri();
-            if (uri != null) pictures.add(uri);
+            ClipData.Item item = clip.getItemAt(i);
+            if (item.getText() != null || item.getHtmlText() != null) return null;
+            Uri uri = item.getUri();
+            // A web address is a link to type.
+            if (uri != null && "content".equals(uri.getScheme())) files.add(uri);
         }
-        return pictures;
+        ClipDescription said = clip.getDescription();
+        boolean pictures = said.getMimeTypeCount() > 0;
+        for (int i = 0; i < said.getMimeTypeCount(); i++) {
+            String type = said.getMimeType(i);
+            // Android adds this one to whatever an address holds.
+            if (!ClipDescription.MIMETYPE_TEXT_URILIST.equals(type)) pictures &= type.startsWith("image/");
+            else if (said.getMimeTypeCount() == 1) pictures = false;
+        }
+        return files.isEmpty() ? null : new Pasted(files, pictures);
     }
 }

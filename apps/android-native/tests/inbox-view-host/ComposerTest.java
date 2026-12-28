@@ -279,9 +279,9 @@ public final class ComposerTest {
         RecordBar record() { return (RecordBar) root.getChildAt(3); }
         @Override public void voiceDiscard() { voice.add("discard"); bar.voiceState(false); }
         final List<String> pictures = new ArrayList<>();
-        @Override public boolean pictures(String thread, NativeSendBar from, List<android.net.Uri> handed,
-                Runnable release) {
-            pictures.add(thread + " " + handed);
+        @Override public boolean pasted(String thread, NativeSendBar from, List<android.net.Uri> handed,
+                boolean only, Runnable release) {
+            pictures.add(thread + " " + handed + (only ? "" : " files"));
             return false;
         }
         @Override public void pickEmoji(Consumer<String> chosen) { popups.add(chosen); }
@@ -777,11 +777,15 @@ public final class ComposerTest {
         // Nothing there, and plain text, are the box's own to paste.
         c.input.onTextContextMenuItem(android.R.id.paste);
         check(c.input.menuForTest == android.R.id.paste && c.pictures.isEmpty(), "an empty clipboard");
-        for (String[] types : new String[][] {{"text/plain"}, {"text/html", "image/png"}}) {
+        android.content.ClipData.Item words = new android.content.ClipData.Item("words", null, null, null);
+        android.content.ClipData.Item page = new android.content.ClipData.Item(null, "<b>words</b>", null, one.getUri());
+        android.content.ClipData.Item link = new android.content.ClipData.Item(android.net.Uri.parse("https://example.org/a"));
+        for (android.content.ClipData.Item item : new android.content.ClipData.Item[] {words, page, link}) {
             c.input.menuForTest = 0;
-            clipboard.clip = new android.content.ClipData(new android.content.ClipDescription("", types), one);
+            clipboard.clip = new android.content.ClipData(
+                    new android.content.ClipDescription("", new String[] {"text/html", "image/png"}), item);
             c.input.onTextContextMenuItem(android.R.id.paste);
-            check(c.input.menuForTest == android.R.id.paste && c.pictures.isEmpty(), "text pastes as before: " + types[0]);
+            check(c.input.menuForTest == android.R.id.paste && c.pictures.isEmpty(), "words and links are pasted as text");
         }
 
         c.input.menuForTest = 0;
@@ -790,6 +794,15 @@ public final class ComposerTest {
         check(c.input.onTextContextMenuItem(android.R.id.paste) && c.input.menuForTest == 0, "pictures are taken");
         check(c.pictures.equals(java.util.Arrays.asList("100 [content://clip/1, content://clip/2]")),
                 "for the open chat: " + c.pictures);
+        String[][] said = {{"image/png", "text/uri-list"}, {"application/pdf", "text/uri-list"}, {"text/plain"},
+                {"text/uri-list"}, {"image/png", "video/mp4"}, {}};
+        for (int i = 0; i < said.length; i++) {
+            c.pictures.clear();
+            clipboard.clip = new android.content.ClipData(new android.content.ClipDescription("", said[i]), one);
+            check(c.input.onTextContextMenuItem(android.R.id.paste) && c.pictures.equals(
+                    java.util.Collections.singletonList("100 [content://clip/1]" + (i == 0 ? "" : " files"))),
+                    "a copied file, " + java.util.Arrays.toString(said[i]) + ": " + c.pictures);
+        }
         check(c.input.getText().length() == 0 && c.sender.sent.isEmpty(), "nothing typed and nothing sent");
         c.input.onTextContextMenuItem(android.R.id.pasteAsPlainText);
         check(c.input.menuForTest == android.R.id.pasteAsPlainText && c.pictures.size() == 1,
