@@ -135,7 +135,7 @@ struct ChatView: View {
     private func jump(_ id: String?, _ proxy: ScrollViewProxy) async {
         guard let id, chat.loaded, id != spot.jump || !jumped else { return }
         if id == spot.jump { jumped = true }
-        guard await chat.find(id, model), let line = chat.line(of: id) else { Toast.say("That message isn’t on this device."); return }
+        guard await chat.find(id, model), let line = chat.line(of: id) else { Toast.say("Couldn’t load this message."); return }
         try? await Task.sleep(nanoseconds: 80_000_000)
         withAnimation { proxy.scrollTo(line, anchor: .center) }
         chat.marked = line

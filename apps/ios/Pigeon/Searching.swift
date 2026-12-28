@@ -241,7 +241,6 @@ struct PinsView: View {
         List {
             ForEach(pins ?? [], id: \.id) { pin in
                 Button {
-                    guard pin.message != nil else { Toast.say("That message isn’t on this device."); return }
                     var spot = spot
                     spot.jump = pin.id
                     model.leaveChat()
@@ -269,7 +268,7 @@ struct PinsView: View {
                 }
             }
             .foregroundStyle(Color.primary)
-        } else { Text("This message isn’t on this device yet.").foregroundStyle(.secondary) }
+        } else { Text("Not loaded yet").foregroundStyle(.secondary) }
     }
 }
 
