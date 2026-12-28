@@ -3,6 +3,7 @@
 //! The form of the messages was read off calls between two accounts of ours on 2026-12-28. Nothing
 //! here is Meta's code.
 //!
+//! - `sound`: what is said and heard, encoded and played in time.
 //! - `talk`: the encrypted connection that carries the call.
 //! - `thrift`: Thrift's compact protocol, in which the messages are written.
 //! - `bundle`: the keys that go with a join.
@@ -14,5 +15,6 @@ pub mod bundle;
 pub mod message;
 pub mod path;
 pub mod proof;
+pub mod sound;
 pub mod talk;
 pub mod thrift;

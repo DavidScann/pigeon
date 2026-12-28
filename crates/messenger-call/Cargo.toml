@@ -9,6 +9,7 @@ description = "Messenger calls without a browser: what is said to set one up, an
 [dependencies]
 base64 = "=0.22.1"
 messenger-signal = { path = "../messenger-signal" }
+opus = "=0.4.0"
 rand = "=0.8.8"
 serde_json = "1.0"
 str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
