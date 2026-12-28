@@ -9,7 +9,7 @@ import android.os.Binder;
 import android.os.IBinder;
 
 /**
- * Opens the {@link CallBrowser} while a call rings, in the process of calls. The page needs seconds to open and
+ * Opens the {@link CallCarrier} while a call rings, in the process of calls. A page of Meta's needs seconds to open and
  * Meta repeats a ring only now and then, so a page opened by the tap on "Answer" would keep the caller waiting.
  */
 public final class CallRingingService extends Service {
@@ -43,12 +43,12 @@ public final class CallRingingService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (!CallBrowser.decline(this::stopSelf)) stopSelf();
+        if (!CallCarrier.decline(this::stopSelf)) stopSelf();
         return START_NOT_STICKY;
     }
 
     @Override public IBinder onBind(Intent intent) {
-        CallBrowser.open(this, String.valueOf(intent.getStringExtra(CallActivity.EXTRA_ACCOUNT)),
+        CallCarrier.open(this, String.valueOf(intent.getStringExtra(CallActivity.EXTRA_ACCOUNT)),
                 String.valueOf(intent.getStringExtra(CallActivity.EXTRA_PEER)), true,
                 intent.getBooleanExtra(CallActivity.EXTRA_VIDEO, false));
         return new Binder();
@@ -57,6 +57,6 @@ public final class CallRingingService extends Service {
     @Override public void onDestroy() {
         super.onDestroy();
         // Nobody answered. Where a call screen has the browser, it goes with that.
-        if (CallBrowser.unused() && CallActivity.current == null) CallBrowser.closeOnly(CallActivity::gone);
+        if (CallCarrier.unused() && CallActivity.current == null) CallCarrier.closeOnly(CallActivity::gone);
     }
 }

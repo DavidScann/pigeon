@@ -30,25 +30,16 @@ import org.json.JSONObject;
  * be open for that: it answers the caller and opens the call page itself, in a second window. So
  * {@link CallRingingService} opens this browser as soon as a call rings, and the call screen takes it over.
  */
-final class CallBrowser {
-    interface Listener {
-        /** What the call page shows now. */
-        void read(CallPage.Reading now);
-        void over(String why);
-    }
-
+final class CallBrowser extends CallCarrier {
     private static final long LOOK_MS = 400, OPENING_MS = 60_000, JOINING_MS = 30_000, DECLINING_MS = 25_000, SAYING_MS = 1_200;
     /** As the page is asked for elsewhere: a phone's browser is sent to Messenger instead. */
     private static final String AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
 
-    /** One at a time, and none after it in the same process: what the browser holds in memory goes with that. */
-    private static CallBrowser only;
-
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable look = this::look;
     private final Context context;
-    private final String account, peer;
-    private final boolean incoming, video;
+    private final String account;
+    private final boolean video;
     /** The page that carries the call, and Messenger's own one, where a call from someone rang. */
     private WebView call, rang;
     /** Hears the ring before Messenger's page is up, until it has or that rang by itself. */
@@ -63,31 +54,21 @@ final class CallBrowser {
     private final String pictures;
     private long since;
 
-    /** The browser of the one call of this process, opened if it is not yet. Null if it can't be. */
-    static CallBrowser open(Context context, String account, String peer, boolean incoming, boolean video) {
-        if (only != null) return only.closed || !only.peer.equals(peer) || only.incoming != incoming ? null : only;
-        Context app = context.getApplicationContext();
+    /** Null if there can't be one. {@link CallCarrier#open} sees to it that there is only one in a process. */
+    static CallBrowser open(Context app, String account, String peer, boolean incoming, boolean video) {
         if (!new CallProfile(app.getDataDir(), app.getCacheDir(), app.getNoBackupFilesDir()).open(account)) return null;
         if (Build.VERSION.SDK_INT >= 28) try { WebView.setDataDirectorySuffix(CallProfile.NAME); } catch (IllegalStateException used) { return null; }
-        return only = new CallBrowser(app, account, peer, incoming, video);
+        return new CallBrowser(app, account, peer, incoming, video);
     }
 
-    /** Whether one was opened and no screen has taken it. */
-    static boolean unused() { return only != null && only.listener == null; }
-
-    static boolean decline(Runnable done) {
-        if (only == null || only.closed || only.answered || !only.incoming || only.declined != null) return false;
-        only.refuse(done);
-        return true;
-    }
-
-    static void closeOnly(Runnable then) { if (only == null) then.run(); else only.close(then); }
+    @Override boolean closed() { return closed; }
+    @Override boolean taken() { return listener != null; }
+    @Override boolean pictures() { return true; }
 
     private CallBrowser(Context app, String account, String peer, boolean incoming, boolean video) {
+        super(peer, incoming);
         context = app;
         this.account = account;
-        this.peer = peer;
-        this.incoming = incoming;
         this.video = video;
         pictures = script(app);
         since = SystemClock.elapsedRealtime();
@@ -109,7 +90,7 @@ final class CallBrowser {
     }
 
     /** From here on the pages are laid out under the screen, since a hidden page is slowed down. */
-    void show(ViewGroup under, Listener screen) {
+    @Override void show(ViewGroup under, Listener screen) {
         place = under;
         listener = screen;
         for (WebView window : new WebView[]{rang, call}) if (window != null) put(window);
@@ -117,7 +98,7 @@ final class CallBrowser {
     }
 
     /** The screen goes, and the browser stays for {@link CallRingingService}. */
-    void leave() {
+    @Override void leave() {
         listener = null;
         place = null;
         if (rang == null) return;
@@ -126,7 +107,7 @@ final class CallBrowser {
     }
 
     /** The call was answered, or is ours: from now on the page may hear the microphone. */
-    void answer() {
+    @Override void answer() {
         answered = true;
         since = SystemClock.elapsedRealtime();
     }
@@ -135,22 +116,24 @@ final class CallBrowser {
      * Tells the caller no, which the page can only do once it rings too. {@code done} runs after that, or when it
      * was not to be.
      */
-    private void refuse(Runnable done) {
+    @Override boolean refuse(Runnable done) {
+        if (answered || declined != null) return false;
         declined = done;
         if (failed != null) done.run(); else main.postDelayed(done, DECLINING_MS);
+        return true;
     }
 
     /** Whether the page may use the camera from now on. It still has to be turned on. */
-    void camera(boolean allowed) {
+    @Override void camera(boolean allowed) {
         camera = allowed;
         run("window.pigeonVideo&&pigeonVideo.allow(" + allowed + ")");
     }
 
     /** To the camera on the other side of the phone. */
-    void flip() { run("window.pigeonVideo&&pigeonVideo.flip()"); }
+    @Override void flip() { run("window.pigeonVideo&&pigeonVideo.flip()"); }
 
     /** How much at the top and the bottom is drawn over, in the page's own units. */
-    void edges(int top, int bottom) { run("window.pigeonVideo&&pigeonVideo.edges(" + top + "," + bottom + ")"); }
+    @Override void edges(int top, int bottom) { run("window.pigeonVideo&&pigeonVideo.edges(" + top + "," + bottom + ")"); }
 
     private void run(String script) { if (call != null) call.evaluateJavascript(script, null); }
 
@@ -164,10 +147,10 @@ final class CallBrowser {
         } catch (java.io.IOException | RuntimeException missing) { return ""; }
     }
 
-    void tap(CallPage.Tap what) { if (call != null) call.evaluateJavascript(CallPage.tap(what), null); }
+    @Override void tap(CallPage.Tap what) { if (call != null) call.evaluateJavascript(CallPage.tap(what), null); }
 
     /** The call is over. The page may still have to say so to the other side, but starts nothing any more. */
-    void stop() {
+    @Override void stop() {
         main.removeCallbacks(look);
         if (phase == CallPage.Phase.OPENING && call != null) call.loadUrl("about:blank"); else tap(CallPage.Tap.END);
         phase = CallPage.Phase.ENDED;
@@ -177,7 +160,7 @@ final class CallBrowser {
      * Erases the session, which is kept nowhere but where it was, then runs {@code then}. The browser's other
      * data stays: see {@link CallProfile}.
      */
-    void close(Runnable then) {
+    @Override void close(Runnable then) {
         if (closed) return;
         closed = true;
         listener = null;

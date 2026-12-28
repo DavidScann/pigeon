@@ -29,6 +29,8 @@ final class CallPage {
         boolean camera, cameraReady;
         /** Whether there is a picture of the other person, and one of this side. */
         boolean theirs, mine;
+        /** Whether nothing gets through for now. */
+        boolean cut;
         /** Why it ended, in the page's own words, or null. */
         final String reason;
         Reading(Phase phase, boolean start, boolean muted, String reason) {

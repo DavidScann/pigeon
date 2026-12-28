@@ -17,6 +17,8 @@ mod shown_jni;
 mod inbox_reader;
 mod inbox_notify;
 mod call_target;
+#[cfg(any(target_os = "android", feature = "host-jni"))]
+mod call_live;
 mod web_connector;
 mod e2ee_store;
 #[cfg(any(target_os = "android", feature = "host-jni", test))]

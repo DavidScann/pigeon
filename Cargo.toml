@@ -19,3 +19,11 @@ debug = 0
 inherits = "release"
 lto = "fat"
 codegen-units = 1
+
+# What sets a call up runs once in it, and is large.
+[profile.android.package]
+combine = { opt-level = "s" }
+dimpl = { opt-level = "s" }
+is = { opt-level = "s" }
+sctp-proto = { opt-level = "s" }
+str0m = { opt-level = "s" }

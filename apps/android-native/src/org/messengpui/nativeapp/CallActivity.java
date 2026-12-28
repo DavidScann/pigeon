@@ -23,8 +23,8 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 
 /**
- * A call with one person, with or without video, made here or ringing. This app draws the screen; Meta's own call page, signed in with this
- * session, carries the call behind it (see {@link CallPage}). Leaving the screen keeps the call, under
+ * A call with one person, with or without video, made here or ringing. This draws the screen; a {@link CallCarrier}
+ * carries the call behind it. Leaving the screen keeps the call, under
  * {@link CallService}.
  *
  * <p>It runs in a process of its own, which is gone when the call is over, with browser data of its own, of
@@ -45,7 +45,7 @@ public final class CallActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private CallAudio audio;
     private PowerManager.WakeLock nearEar;
-    private CallBrowser browser;
+    private CallCarrier browser;
     private FrameLayout root;
     private CallStage stage;
     private TextView mute, sound, camera;
@@ -129,7 +129,7 @@ public final class CallActivity extends Activity {
         closing = left = true;
         browser.leave();
         // Later than that service ever closes it, in case it never ran.
-        new Handler(Looper.getMainLooper()).postDelayed(() -> { if (current == null) CallBrowser.closeOnly(CallActivity::gone); }, 90_000);
+        new Handler(Looper.getMainLooper()).postDelayed(() -> { if (current == null) CallCarrier.closeOnly(CallActivity::gone); }, 90_000);
         finish();
     }
 
@@ -155,7 +155,7 @@ public final class CallActivity extends Activity {
         stage.waiting(true);
         stage.clearKeys();
         sound = stage.key(ChatHeaderIcon.Icon.SPEAKER, "Speaker", CallStage.KEY, view -> place());
-        camera = stage.key(ChatHeaderIcon.Icon.VIDEO, "Camera", CallStage.KEY, view -> camera(!filming));
+        if (browser == null || browser.pictures()) camera = stage.key(ChatHeaderIcon.Icon.VIDEO, "Camera", CallStage.KEY, view -> camera(!filming));
         mute = stage.key(ChatHeaderIcon.Icon.MIC_OFF, "Mute", CallStage.KEY, view -> {
             if (browser != null) browser.tap(muted ? CallPage.Tap.UNMUTE : CallPage.Tap.MUTE);
             stage.shown(mute, muted = !muted);
@@ -202,10 +202,10 @@ public final class CallActivity extends Activity {
 
     /** Gets the browser that the call goes through. It may have been opened when the call began to ring. */
     private boolean browse() {
-        browser = CallBrowser.open(this, String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)), getIntent().getStringExtra(EXTRA_PEER), incoming,
+        browser = CallCarrier.open(this, String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)), getIntent().getStringExtra(EXTRA_PEER), incoming,
                 getIntent().getBooleanExtra(EXTRA_VIDEO, false));
         if (browser == null) { over("Couldn’t start the call"); return false; }
-        browser.show(root, new CallBrowser.Listener() {
+        browser.show(root, new CallCarrier.Listener() {
             @Override public void read(CallPage.Reading now) { if (!closing) seen(now); }
             @Override public void over(String why) { CallActivity.this.over(why); }
         });
@@ -221,11 +221,11 @@ public final class CallActivity extends Activity {
         }
         // A page that opened without its camera can turn it on now.
         if (wanted && !asked && now.phase == CallPage.Phase.TALKING && !now.camera && now.cameraReady) { asked = true; browser.tap(CallPage.Tap.CAMERA_ON); }
-        if (now.camera || now.cameraReady) stage.shown(camera, filming = now.camera);
+        if (camera != null && (now.camera || now.cameraReady)) stage.shown(camera, filming = now.camera);
         pictures(now.theirs, now.mine);
         // The page has the last word on what is heard, whatever was tapped.
         if (now.phase != CallPage.Phase.OPENING) stage.shown(mute, muted = now.muted);
-        stage.say(now.phase == CallPage.Phase.TALKING ? CallPage.length(SystemClock.elapsedRealtime() - talkingSince)
+        stage.say(now.cut ? "Reconnecting…" : now.phase == CallPage.Phase.TALKING ? CallPage.length(SystemClock.elapsedRealtime() - talkingSince)
                 : now.phase == CallPage.Phase.OPENING || incoming ? "Connecting…" : "Calling…");
     }
 

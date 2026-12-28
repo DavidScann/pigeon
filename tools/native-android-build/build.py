@@ -130,6 +130,8 @@ def main():
             env[f"CARGO_TARGET_{target.upper().replace('-', '_')}_LINKER"] = str(compiler)
             env[f"CC_{target.replace('-', '_')}"] = str(compiler)
             env[f"AR_{target.replace('-', '_')}"] = str(tool(compiler_dir / "llvm-ar"))
+            # Opus is built by CMake, which looks for the NDK itself.
+            env.update(ANDROID_NDK_HOME=str(ndk), ANDROID_PLATFORM="android-26")
             # Panic messages carry source paths. The build machine's own folders stay out of the APK.
             flags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
             for place, name in ((Path.home(), "/home"), (Path(env.get("CARGO_HOME", Path.home() / ".cargo")), "/cargo"), (ROOT, "/pigeon")):

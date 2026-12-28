@@ -26,7 +26,7 @@ base64 = "=0.22.1"
 
 # Optional host JNI exposes the same boundary to the real Java/JVM regression harness.
 [features]
-host-jni = ["dep:jni"]
+host-jni = ["dep:jni", "dep:messenger-call"]
 # The same client for an app without Java: JSON questions and answers, used by messenger-ios.
 app-bridge = []
 # A made-up inbox for screenshots. Off in every app for people.
@@ -36,6 +36,8 @@ shape-recorder = ["messenger-protocol/shape-recorder"]
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 jni = { version = "0.21.1", default-features = false, optional = true }
+messenger-call = { path = "../messenger-call", optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { version = "0.21.1", default-features = false }
+messenger-call = { path = "../messenger-call" }

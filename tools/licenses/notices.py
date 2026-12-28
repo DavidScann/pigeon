@@ -19,7 +19,8 @@ OUT = ROOT / "THIRD-PARTY-NOTICES.txt"
 TARGETS = ("aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android")
 NAMES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE")
 # Packages published without the text of their licence: their authors, and a package with the same licence's text.
-MISSING = {"cesu8": "Copyright (c) Eric Kidd and contributors", "jni-sys-macros": "Copyright (c) the jni-rs contributors"}
+MISSING = {"cesu8": "Copyright (c) Eric Kidd and contributors", "jni-sys-macros": "Copyright (c) the jni-rs contributors",
+           **dict.fromkeys(["is", "str0m-proto", "str0m-rust-crypto"], "Copyright (c) Martin Algesten and the str0m contributors")}
 INTRO = """Pigeon contains the work of other people. Their notices and licences follow. Pigeon itself is under the
 GNU Affero General Public License; see LICENSE and LICENSING.md.
 
@@ -64,6 +65,7 @@ def made():
     texts, bare = {}, []
     for name, version, licence, folder in others:
         files = sorted(p for p in folder.iterdir() if p.is_file() and p.name.upper().startswith(NAMES))
+        files += sorted((folder / "LICENSES").glob("*.txt"))
         if not files and name not in MISSING:
             raise SystemExit(f"{name} {version} has no licence file; add it to MISSING after looking it up")
         if not files:
@@ -92,6 +94,8 @@ def made():
                          (ROOT / "crates/messenger-e2ee/LICENSE-MPL-2.0").read_text()))
     parts.append(section("Recovery with a PIN, written by following bytemare/opaque",
                          (ROOT / "crates/messenger-history/LICENSE-MIT-opaque").read_text()))
+    folder = next(p for name, _, _, p in others if name == "opusic-sys")
+    parts.append(section("The Opus codec", (folder / "opus/COPYING").read_text(encoding="utf-8")))
     for text, users in sorted(texts.values(), key=lambda one: one[1]):
         parts.append(section("Used by " + ", ".join(dict.fromkeys(users)), text))
     parts.append(section("The Rust standard library", re.sub(r"\n\s*\n+", "\n\n", re.sub(r"(?m)^[ \t]+", "", library))))
