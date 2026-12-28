@@ -179,7 +179,7 @@ impl Viewer {
     fn menu(&self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((message, token)) = self.all.get(self.at).cloned() else { return };
         let mut items = Vec::new();
-        if message.kind != Kind::Video {
+        if message.kind != Kind::Video || crate::clip::gives_files(window) {
             let (core, message) = (self.core.clone(), message.clone());
             items.push(item("copy", "Copy", move |window, cx| copy(&core, &message, token, window, cx)));
         }
@@ -269,6 +269,9 @@ impl Render for Viewer {
                     _ => return,
                 }
                 cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &crate::input::Copy, window, cx| if let Some((message, token)) = this.all.get(this.at).cloned() && (message.kind != Kind::Video || crate::clip::gives_files(window)) {
+                copy(&this.core, &message, token, window, cx);
             }))
             // Out to the window's edge, where a photo that was clicked goes, too.
             .child(div().image_cache(gpui::retain_all("photos")).id("viewer").absolute().top(px(-16.)).left(px(-16.)).w(all.width).h(all.height).overflow_hidden().bg(gpui::black().opacity(0.6)).flex().items_center().justify_center()

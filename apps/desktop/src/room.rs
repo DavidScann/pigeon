@@ -517,6 +517,9 @@ impl Room {
         if matches!(message.kind, Kind::Image | Kind::Gif) && (token.is_some() || !text) {
             let (core, message) = (self.core.clone(), message.clone());
             items.push(item("copy", "Copy", move |window, cx| copy(&core, &message, part, window, cx)));
+        } else if message.kind.filed() && (token.is_some() || !text) && crate::clip::gives_files(window) {
+            let (core, message) = (self.core.clone(), message.clone());
+            items.push(item("copy", "Copy", move |window, cx| copy(&core, &message, part, window, cx)));
         } else if text { items.push(item("copy", "Copy", does(|room, message, _, cx| {
             // What is selected, if that was clicked.
             if room.selected_in(&message.id).is_none() || !room.copy_selected(cx) { cx.write_to_clipboard(gpui::ClipboardItem::new_string(message.body.clone())); }
@@ -791,15 +794,17 @@ pub fn save(core: &Entity<Core>, message: &Message, token: i64, cx: &mut App) {
     }));
 }
 
-/// The picture itself, for another app or chat.
+/// The picture or the file itself, for another app or chat.
 pub fn copy(core: &Entity<Core>, message: &Message, token: i64, window: &Window, cx: &mut App) {
+    // A GIF goes as a file, or it would stand still.
+    let (whole, still) = (message.kind != Kind::Image && crate::clip::gives_files(window), matches!(message.kind, Kind::Image | Kind::Gif));
     let window = window.window_handle();
     core.update(cx, |core, cx| core.with_file(message, token, cx, move |_, file, cx| {
-        let read = cx.background_executor().spawn(async move { files::png(&file) });
+        let read = cx.background_executor().spawn({ let file = file.clone(); async move { if still { files::png(&file) } else { None } } });
         cx.spawn(async move |this, cx| {
             let read = read.await;
-            let done = read.is_some_and(|png| window.update(cx, |_, window, cx| crate::clip::put(png, window, cx)).unwrap_or(false));
-            let _ = this.update(cx, |core, cx| core.say(if done { "Copied" } else { "Couldn’t copy this photo." }, cx));
+            let done = window.update(cx, |_, window, cx| if whole { crate::clip::put_file(file, read, window, cx) } else { read.is_some_and(|png| crate::clip::put(png, window, cx)) }).unwrap_or(false);
+            let _ = this.update(cx, |core, cx| core.say(if done { "Copied" } else if still { "Couldn’t copy this photo." } else { "Couldn’t copy this file." }, cx));
         }).detach();
     }));
 }
