@@ -53,7 +53,7 @@ mod song;
 mod stories;
 mod story;
 mod viewer;
-#[cfg_attr(not(target_os = "linux"), path = "wires_none.rs")]
+#[cfg_attr(not(any(target_os = "linux", windows)), path = "wires_none.rs")]
 mod wires;
 
 use messenger_app::{data, when};

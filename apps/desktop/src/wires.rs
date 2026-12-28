@@ -48,13 +48,30 @@ const PCM: &str = "audio/x-raw,format=S16LE,rate=48000,channels=1,layout=interle
 
 fn has(element: &str) -> bool { gst::ElementFactory::find(element).is_some() }
 
-/// PulseAudio, which PipeWire speaks too, is told that this is a call; then it can go to the headset by itself.
-fn sound_end(pulse: &str, other: &str, role: &str, chosen: Option<&Device>) -> String {
-    if !has(pulse) { return other.to_owned(); }
-    // Not all sound servers take the usual one by themselves when this one is gone. Then the call tries without.
-    let stays = chosen.map_or_else(String::new, |_| format!(",{}", devices::STAYS));
+#[cfg(target_os = "linux")]
+pub const SPEAKER: &str = "pulsesink";
+#[cfg(target_os = "linux")]
+const MICROPHONE: &str = "pulsesrc";
+#[cfg(windows)]
+pub const SPEAKER: &str = "wasapi2sink";
+#[cfg(windows)]
+const MICROPHONE: &str = "wasapi2src";
+
+/// Use the same device identifiers that the monitor gave us. With no selection, follow the system default.
+fn sound_end(factory: &str, other: &str, role: &str, chosen: Option<&Device>) -> String {
+    if !has(factory) { return other.to_owned(); }
     let device = chosen.map_or_else(String::new, |device| format!("device=\"{}\"", device.id.replace('\\', "\\\\").replace('"', "\\\"")));
-    format!("{pulse} {device} buffer-time=40000 latency-time=10000 stream-properties=\"props,media.role={role}{stays}\"")
+    #[cfg(target_os = "linux")]
+    {
+        // PulseAudio, which PipeWire speaks too, is told that this is a call.
+        let stays = chosen.map_or_else(String::new, |_| format!(",{}", devices::STAYS));
+        format!("{factory} {device} buffer-time=40000 latency-time=10000 stream-properties=\"props,media.role={role}{stays}\"")
+    }
+    #[cfg(windows)]
+    {
+        let low_latency = role == "phone";
+        format!("{factory} {device} low-latency={low_latency}")
+    }
 }
 
 fn part<T: IsA<gst::Element>>(pipe: &gst::Pipeline, name: &str) -> Option<T> { pipe.by_name(name)?.downcast().ok() }
@@ -118,8 +135,8 @@ impl Sound {
     pub fn of_call(line: &Arc<dyn Line>, microphone: bool, usual: bool, tell: UnboundedSender<Sign>) -> Option<Self> {
         gst::init().ok()?;
         let gear = if usual { devices::Gear::default() } else { devices::now() };
-        let microphone = microphone.then(|| sound_end("pulsesrc", "autoaudiosrc", "phone", gear.microphone.as_ref()));
-        Self::between(line, microphone.as_deref(), &sound_end("pulsesink", "autoaudiosink", "phone", gear.speaker.as_ref()), tell)
+        let microphone = microphone.then(|| sound_end(MICROPHONE, "autoaudiosrc", "phone", gear.microphone.as_ref()));
+        Self::between(line, microphone.as_deref(), &sound_end(SPEAKER, "autoaudiosink", "phone", gear.speaker.as_ref()), tell)
     }
 
     fn between(line: &Arc<dyn Line>, microphone: Option<&str>, speaker: &str, tell: UnboundedSender<Sign>) -> Option<Self> {
@@ -155,7 +172,7 @@ impl Sound {
     /// What one hears while a call rings: here, or with the other person.
     pub fn tone(tone: Tone) -> Option<Self> {
         gst::init().ok()?;
-        let end = sound_end("pulsesink", "autoaudiosink", if tone == Tone::Rings { "event" } else { "phone" }, devices::now().speaker.as_ref());
+        let end = sound_end(SPEAKER, "autoaudiosink", if tone == Tone::Rings { "event" } else { "phone" }, devices::now().speaker.as_ref());
         let runs = Running::new(made(&format!("appsrc name=plays format=time is-live=true caps={PCM} ! audioconvert ! audioresample ! {end}"))?);
         runs.start()?;
         let mut at = 0;
@@ -240,6 +257,21 @@ fn cameras() -> Vec<gst::Device> {
     found
 }
 
+/// Keep output loopback endpoints out of the microphone picker.
+fn audio_device(one: &gst::Device, factory: &str) -> Option<String> {
+    let properties = one.properties();
+    #[cfg(windows)]
+    if properties.as_ref().is_some_and(|p| p.get::<bool>("wasapi2.device.loopback").unwrap_or(false)) { return None; }
+    #[cfg(target_os = "linux")]
+    if let Some(properties) = properties {
+        if properties.get::<String>("device.class").ok().as_deref() == Some("monitor") { return None; }
+        if let Ok(name) = properties.get::<String>("node.name") { return Some(name); }
+    }
+    let end = one.create_element(None).ok()?;
+    if end.factory()?.name() != factory { return None; }
+    end.property("device")
+}
+
 /// What there is to choose from. Takes a moment.
 pub fn found() -> Found {
     #[cfg(feature = "demo")]
@@ -248,18 +280,12 @@ pub fn found() -> Found {
         return Found { speakers: some(&["Built-in speakers", "USB headset"]), microphones: some(&["Built-in microphone", "USB headset"]), cameras: some(&MADE_UP) };
     }
     if gst::init().is_err() { return Found::default(); }
-    let ends = |class: &str, pulse: &str| {
+    let ends = |class: &str, factory: &str| {
         let mut ends: Vec<Device> = Vec::new();
         let monitor = gst::DeviceMonitor::new();
-        // Without PulseAudio's part none could be told which to take.
-        if !has(pulse) || monitor.add_filter(Some(class), None).is_none() || monitor.start().is_err() { return ends; }
+        if !has(factory) || monitor.add_filter(Some(class), None).is_none() || monitor.start().is_err() { return ends; }
         for one in monitor.devices() {
-            let told = one.properties();
-            let tells = |key: &str| told.as_ref().and_then(|told| told.get::<String>(key).ok());
-            // What a speaker plays can be listened to as well, but that is no microphone.
-            if tells("device.class").as_deref() == Some("monitor") { continue; }
-            // PipeWire tells what PulseAudio knows it by. PulseAudio itself only gives it to what opens it.
-            let id = tells("node.name").or_else(|| one.create_element(None).ok().filter(|end| end.factory().is_some_and(|made| made.name() == pulse)).and_then(|end| end.property::<Option<String>>("device")));
+            let id = audio_device(&one, factory);
             if let Some(id) = id && ends.iter().all(|other| other.id != id) { ends.push(Device { id, name: one.display_name().into() }); }
         }
         monitor.stop();
@@ -267,7 +293,7 @@ pub fn found() -> Found {
     };
     // A camera may be another number after the next start, so it goes by its name.
     let cameras = cameras().iter().map(|one| Device { id: one.display_name().into(), name: one.display_name().into() }).collect();
-    Found { speakers: ends("Audio/Sink", "pulsesink"), microphones: ends("Audio/Source", "pulsesrc"), cameras }
+    Found { speakers: ends("Audio/Sink", SPEAKER), microphones: ends("Audio/Source", MICROPHONE), cameras }
 }
 
 #[cfg(feature = "demo")]
@@ -470,12 +496,28 @@ mod tests {
         assert_eq!(pick(&[], Some("a"), false), None);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_devices_use_wasapi_and_media_foundation() {
+        gst::init().unwrap();
+        for name in [SPEAKER, MICROPHONE, "mfvideosrc"] {
+            assert!(has(name), "missing Windows plugin for {name}");
+        }
+        let mic = Device { id: "{0.0.1.00000000}.{12345678-1234-1234-1234-123456789abc}".into(), name: String::new() };
+        let source = sound_end(MICROPHONE, "autoaudiosrc", "phone", Some(&mic));
+        let pipe = made(&format!("{source} name=mic ! fakesink")).unwrap();
+        let end = pipe.by_name("mic").unwrap();
+        assert_eq!(end.property::<String>("device"), mic.id);
+        assert!(end.property::<bool>("low-latency"));
+        assert!(!end.property::<bool>("loopback"));
+    }
+
     #[test]
     fn a_device_is_named_to_the_sound_server_and_none_is_left_to_it() {
         gst::init().unwrap();
-        if !has("pulsesink") { return; }
+        if !has(SPEAKER) { return; }
         let odd = Device { id: "a \"b\" \\c".into(), name: String::new() };
-        let made = |chosen| made(&format!("audiotestsrc ! {} name=end", sound_end("pulsesink", "", "phone", chosen))).unwrap().by_name("end").unwrap().property::<Option<String>>("device");
+        let made = |chosen| made(&format!("audiotestsrc ! {} name=end", sound_end(SPEAKER, "", "phone", chosen))).unwrap().by_name("end").unwrap().property::<Option<String>>("device");
         assert_eq!(made(Some(&odd)), Some(odd.id.clone()));
         assert_eq!(made(None), None);
     }

@@ -6,7 +6,7 @@ pub use works::{Frames, write};
 /// The most room that a film sent as a GIF may take.
 pub const MOST: u64 = 8 * 1024 * 1024;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod works {
     use gstreamer::{self as gst, prelude::*};
     use gstreamer_app::{AppSink, AppSrc};
@@ -91,7 +91,7 @@ mod works {
 }
 
 /// Elsewhere they show the still that came along.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 mod works {
     use image::RgbaImage;
     use std::{path::Path, time::Duration};

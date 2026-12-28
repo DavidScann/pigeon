@@ -6,7 +6,7 @@
 </h1>
 
 <p align="center">A light, native Messenger client for mobile devices*, and now for the desktop†.<br>As light as an avian messenger. Get it?</p>
-<p align="center"><i>*iOS support experimental. †Linux only for now, and experimental too.</i></p>
+<p align="center"><i>*iOS support experimental. †Linux and Windows support is experimental.</i></p>
 
 <p align="center">
   <picture>
@@ -73,7 +73,9 @@ The signed APK is `artifacts/pigeon/messenger-native.apk`. The first build makes
 
 ### Desktop
 
-You need Linux with Wayland or X11, a stable Rust toolchain, the headers of WebKitGTK 4.1, GTK 3, GStreamer,
+For Windows x64, see the [build and testing instructions](apps/desktop/windows/README.md).
+
+On Linux you need Wayland or X11, a stable Rust toolchain, the headers of WebKitGTK 4.1, GTK 3, GStreamer,
 fontconfig and xkbcommon (`webkit2gtk-4.1 gtk3 gst-plugins-base gst-plugins-good gst-libav fontconfig libxkbcommon-x11`
 on Arch; `libwebkit2gtk-4.1-dev libgtk-3-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-libav
 libfontconfig-dev libxkbcommon-x11-dev` on Debian and Ubuntu), and an open KWallet or GNOME Keyring to keep the login in.
@@ -87,10 +89,10 @@ cd apps/desktop && cargo run --features demo -- --demo      # a made-up inbox, w
 ```
 
 Logging in happens on Facebook's own page in a small window. It adds the computer to your account's end-to-end encrypted
-chats, as the phone app does. On Linux you can call one person in an encrypted chat, with sound and video. This is new
+chats, as the phone app does. On Linux and Windows you can call one person in an encrypted chat, with sound and video. This is new
 and has had little testing. The speaker, microphone, camera and volumes are chosen in the preferences or in the call's
 window. Other calls open in the browser, and voice messages open in the system's player. View-once
-media can't be opened and voice messages can't be recorded there yet. Windows doesn't build, and macOS is untested.
+media can't be opened and voice messages can't be recorded there yet. macOS is untested.
 
 ## Test
 

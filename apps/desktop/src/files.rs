@@ -435,6 +435,46 @@ mod tests {
     }
 
     /// Needs what GStreamer makes H.264 with.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn the_player_reads_a_local_film_and_replays_it() {
+        use crate::film::{Signal, works::Works};
+        use std::time::Instant;
+
+        let folder = Folder::new("play");
+        let path = folder.0.join("café 100% #1.mp4");
+        let frames = [0, 100, 240].into_iter().map(|shade| {
+            (RgbaImage::from_pixel(128, 96, image::Rgba([shade, 0, 0, 255])), Duration::from_millis(200))
+        });
+        loops::write(frames, &path).unwrap();
+        let (send, mut events) = futures::channel::mpsc::unbounded();
+        let player = Works::start(&path, send).unwrap();
+        for pass in 0..2 {
+            if pass == 1 {
+                player.play(false);
+                player.go(0., true);
+                player.play(true);
+            }
+            let start = Instant::now();
+            let mut red = false;
+            loop {
+                assert!(start.elapsed() < Duration::from_secs(10), "player timed out");
+                match events.try_recv() {
+                    Ok(Signal::Broken) => panic!("playback failed"),
+                    Ok(Signal::Picture) => {
+                        let picture = player.picture().unwrap();
+                        let bytes = picture.as_bytes(0).unwrap();
+                        red |= bytes[2] > 190 && bytes[0] < 40;
+                    }
+                    Ok(Signal::Ended) => break,
+                    _ => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+            assert!(red);
+            assert!((0.5..0.7).contains(&player.place().1.unwrap()));
+        }
+    }
+
     #[test]
     fn a_gif_is_a_film_in_a_sealed_chat_and_keeps_moving() {
         let folder = Folder::new("loop");

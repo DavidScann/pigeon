@@ -1,6 +1,6 @@
 //! Which speaker, microphone and camera the app uses, how loud they are, and where one chooses that.
 
-#![cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "nothing plays there"))]
+#![cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code, reason = "nothing plays there"))]
 
 use crate::{core::Core, engine, icons::icon, parts::{line, paint}, reach::Reach, scale::px, wires};
 use gpui::{Bounds, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role, Subscription, WeakEntity, Window, div, prelude::*};

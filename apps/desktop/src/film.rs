@@ -223,7 +223,7 @@ impl Render for Film {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod works {
     use super::Signal;
     use crate::devices;
@@ -242,7 +242,8 @@ pub mod works {
     /// To the speaker that was chosen, if one was.
     fn speaks(pipe: &gst::Element, chosen: Option<devices::Device>) {
         let Some(speaker) = chosen else { return };
-        if let Ok(sink) = gst::ElementFactory::make("pulsesink").property("device", speaker.id).build() {
+        if let Ok(sink) = gst::ElementFactory::make(crate::wires::SPEAKER).property("device", speaker.id).build() {
+            #[cfg(target_os = "linux")]
             sink.set_property_from_str("stream-properties", &format!("props,{}", devices::STAYS));
             pipe.set_property("audio-sink", &sink);
         }
@@ -344,7 +345,7 @@ pub mod works {
     #[test]
     fn a_film_plays_through_the_speaker_that_was_chosen() {
         gst::init().unwrap();
-        if gst::ElementFactory::find("pulsesink").is_none() { return; }
+        if gst::ElementFactory::find(crate::wires::SPEAKER).is_none() { return; }
         let pipe = gst::ElementFactory::make("playbin").build().unwrap();
         let end = || pipe.property::<Option<gst::Element>>("audio-sink");
         speaks(&pipe, None);
@@ -352,12 +353,13 @@ pub mod works {
         speaks(&pipe, Some(devices::Device { id: "desk".into(), name: String::new() }));
         let end = end().unwrap();
         assert_eq!(end.property::<Option<String>>("device").as_deref(), Some("desk"));
+        #[cfg(target_os = "linux")]
         assert_eq!(end.property::<Option<gst::Structure>>("stream-properties").unwrap().get::<String>("node.dont-move").as_deref(), Ok("true"));
     }
 }
 
 /// Elsewhere films open in the system's player.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub mod works {
     use super::Signal;
     use futures::channel::mpsc::UnboundedSender;
