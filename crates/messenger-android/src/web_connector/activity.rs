@@ -37,14 +37,19 @@ struct Typing {
     expires: Instant,
 }
 
-/// The two signals a plain chat can be shown.
+/// What goes over the web connection: read marks of all chats, and typing in plain ones.
 pub(super) trait ActivityGateway {
     fn mark_read(&mut self, key: i64, through_ms: i64);
+    /// Tells the account only. The other person gets an encrypted receipt.
+    fn mark_encrypted_read(&mut self, key: i64, through_ms: i64);
     fn typing(&mut self, key: i64, group: bool, active: bool);
 }
 impl ActivityGateway for Connector {
     fn mark_read(&mut self, key: i64, through_ms: i64) {
         let _ = self.mark_read_through(key, through_ms);
+    }
+    fn mark_encrypted_read(&mut self, key: i64, through_ms: i64) {
+        let _ = Connector::mark_encrypted_read(self, key, through_ms);
     }
     fn typing(&mut self, key: i64, group: bool, active: bool) {
         let _ = self.send_typing(key, group, active);
@@ -472,8 +477,18 @@ impl Shared {
                 && plain::plain_thread(store, account, &thread)
             {
                 connector.mark_read(key, head.timestamp_ms);
-            } else if head.incoming && share && self.activity_allowed() {
-                self.queue_encrypted_activity(thread, Some(id), false);
+            } else if share && self.activity_allowed() {
+                // Our own message may be the newest: the account still counts the chat as unread.
+                let caught_up = lock(&self.status).e2ee.phase == crate::e2ee_connector::E2eePhase::Online;
+                if let Some(key) = plain::key(&thread)
+                    && store.thread_meta(&thread).ok().flatten().is_some_and(|meta| meta.encrypted)
+                    && let Ok(through) = store.encrypted_read_through(&thread, head.timestamp_ms, caught_up)
+                {
+                    connector.mark_encrypted_read(key, through);
+                }
+                if head.incoming {
+                    self.queue_encrypted_activity(thread, Some(id), false);
+                }
             }
         }
         for t in typing {
@@ -521,11 +536,15 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         reads: Vec<i64>,
+        sealed_reads: Vec<(i64, i64)>,
         typing: Vec<(i64, bool, bool)>,
     }
     impl ActivityGateway for Recorder {
         fn mark_read(&mut self, key: i64, _: i64) {
             self.reads.push(key);
+        }
+        fn mark_encrypted_read(&mut self, key: i64, through_ms: i64) {
+            self.sealed_reads.push((key, through_ms));
         }
         fn typing(&mut self, key: i64, group: bool, active: bool) {
             self.typing.push((key, group, active));
@@ -581,6 +600,7 @@ mod tests {
             let mut gateway = Recorder::default();
             shared.drain_activity(&mut store, "7", &mut gateway);
             assert!(gateway.reads.is_empty() && gateway.typing.is_empty(), "{folder:?}");
+            assert!(gateway.sealed_reads.is_empty(), "{folder:?}");
             assert_eq!(sealed(), 0, "{folder:?}");
         }
         // Opening it still cleared the unread count on this device.
@@ -592,6 +612,7 @@ mod tests {
             shared.drain_activity(&mut store, "7", &mut gateway);
             assert_eq!(gateway.typing, [(11, false, round.is_multiple_of(2))], "{folder:?}");
             assert_eq!(gateway.reads, [11], "{folder:?}");
+            assert_eq!(gateway.sealed_reads, [(13, 999)], "{folder:?}");
             // The encrypted read mark and typing signal.
             assert_eq!(sealed(), 2, "{folder:?}");
         }
@@ -658,6 +679,7 @@ mod tests {
         shared.drain_activity(&mut store, "7", &mut gateway);
         assert_eq!(gateway.reads, [12], "only the chat left on");
         assert_eq!(shared.take_commands(), 0, "no encrypted read mark is even queued");
+        assert!(gateway.sealed_reads.is_empty());
         assert_eq!(gateway.typing, [(11, false, true)], "the switch is about read receipts only");
         assert_eq!(store.thread_meta("11").unwrap().unwrap().unread_count, Some(0), "still read here");
         // Turned back on, both routes send again.
@@ -772,10 +794,45 @@ mod tests {
         let mut f = Restricted::new();
         f.restrict(true);
         f.view("13", "c");
-        assert_eq!(f.drain().1, 0);
+        let (sent, receipts) = f.drain();
+        assert_eq!((sent.sealed_reads, receipts), (vec![], 0));
         f.restrict(false);
         f.view("13", "c");
-        assert_eq!(f.drain().1, 1);
+        let (sent, receipts) = f.drain();
+        assert_eq!((sent.sealed_reads, receipts), (vec![(13, 999)], 1));
+    }
+
+    #[test]
+    fn an_encrypted_chat_is_read_on_the_account_as_far_as_its_activity() {
+        use messenger_core::sqlite::inbox::ThreadMeta;
+        let mut f = Restricted::new();
+        let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap();
+        let active = |f: &mut Restricted, at: i64| {
+            f.store.upsert_threads("7", &[ThreadMeta { thread_id: "13".into(), name: None, kind: 15, encrypted: true,
+                last_activity_ms: at as u64, unread_count: None, has_messages: false }]).unwrap();
+        };
+        let reads = |f: &mut Restricted, id: &str| {
+            f.view("13", id);
+            let (sent, receipts) = f.drain();
+            (sent.sealed_reads, receipts)
+        };
+        // Our own message is the newest: the account is told, the other person has nothing to be told.
+        let own = InboxMessage { id: "mine".into(), thread_id: "13".into(), sender_id: "7".into(), body: "synthetic".into(), timestamp_ms: 5000 };
+        persist(&mut f.store, "7", &[], &[own], &mut 9).unwrap();
+        active(&mut f, 5488);
+        assert_eq!(reads(&mut f, "mine"), (vec![(13, 5999)], 0));
+        // A reaction moved the activity past the newest message.
+        active(&mut f, 90_000);
+        assert_eq!(reads(&mut f, "mine"), (vec![(13, 90_000)], 0));
+        // Without the encrypted connection that may be a message still to come, and so may one from just now.
+        lock(&f.shared.status).e2ee.phase = crate::e2ee_connector::E2eePhase::Connecting;
+        assert_eq!(reads(&mut f, "mine").0, [(13, 5999)]);
+        lock(&f.shared.status).e2ee.phase = crate::e2ee_connector::E2eePhase::Online;
+        active(&mut f, now);
+        assert_eq!(reads(&mut f, "mine").0, [(13, 5999)]);
+        // The switch for typing and read receipts holds back both.
+        f.shared.set_share_activity(false);
+        assert_eq!(reads(&mut f, "mine"), (vec![], 0));
     }
 
     #[test]

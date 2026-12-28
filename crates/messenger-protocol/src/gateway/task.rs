@@ -496,7 +496,9 @@ pub struct MarkThreadRead {
     pub thread_key: i64,
     /// Unix milliseconds of the newest message read.
     pub last_read_watermark_ms: i64,
-    pub sync_group: i64,
+    /// The offline threading ID of an encrypted chat's request; `None` for a plain chat. Read from
+    /// Messenger, as for [`super::unread::MarkThreadUnread`].
+    pub encrypted: Option<i64>,
 }
 
 impl MarkThreadRead {
@@ -504,7 +506,7 @@ impl MarkThreadRead {
         Self {
             thread_key,
             last_read_watermark_ms,
-            sync_group: 1,
+            encrypted: None,
         }
     }
 }
@@ -520,15 +522,19 @@ impl Task for MarkThreadRead {
 
     fn payload(&self) -> Result<String, RequestError> {
         check_thread_key(self.thread_key)?;
-        check_sync_group(self.sync_group)?;
         if self.last_read_watermark_ms <= 0 {
             return Err(RequestError::InvalidField("last_read_watermark_ts"));
         }
-        Ok(JsonObject::new()
+        let fields = JsonObject::new()
             .int("thread_id", self.thread_key)
             .int("last_read_watermark_ts", self.last_read_watermark_ms)
-            .int("sync_group", self.sync_group)
-            .finish())
+            .int("sync_group", super::manage::sync_group(self.encrypted.is_some()));
+        Ok(match self.encrypted {
+            None => fields,
+            Some(otid) if otid > 0 => fields.string("offline_threading_id", &otid.to_string()),
+            Some(_) => return Err(RequestError::InvalidField("offline_threading_id")),
+        }
+        .finish())
     }
 }
 
@@ -1059,6 +1065,12 @@ mod tests {
             MarkThreadRead::new(THREAD, 0).payload(),
             Err(RequestError::InvalidField("last_read_watermark_ts"))
         );
+        let sealed = |otid| MarkThreadRead { encrypted: Some(otid), ..read.clone() }.payload();
+        assert_eq!(
+            sealed(77).unwrap(),
+            r#"{"thread_id":900000000000001,"last_read_watermark_ts":1797638400123,"sync_group":95,"offline_threading_id":"77"}"#
+        );
+        assert!(sealed(0).is_err());
 
         let fetch = FetchMessages::before(
             THREAD,
