@@ -196,7 +196,7 @@ struct DetailsView: View {
     }
 }
 
-/// Themes for everyone or for this device.
+/// Colors, themes and a photo for a chat. Themes are for everyone in it or for this device, the others for this device.
 struct ThemePicker: View {
     @EnvironmentObject private var model: Model
     @EnvironmentObject private var keep: Keep
@@ -205,48 +205,100 @@ struct ThemePicker: View {
     @Environment(\.colorScheme) private var scheme
     let spot: Spot, everyone: Bool, current: Int?
     @State private var chosen: Looks.Theme?
+    @State private var photo: PhotosPickerItem?
+    @State private var taking = false
+
+    private var color: Int? { keep.saved.colors?[spot.id] }
+    private var worn: Int? { color == nil ? keep.saved.themes?[spot.id] ?? current : nil }
+    private var behind: String? { keep.saved.photos?[spot.id] }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 14)], spacing: 16) {
-                    ForEach(looks.themes) { theme in
-                        let look = Look(theme, dark: scheme == .dark)
-                        Button { chosen = theme } label: {
-                            VStack {
-                                ZStack {
-                                    if look.plain { Color(.secondarySystemFill) } else { Backdrop(look: look) }
-                                    VStack(alignment: .trailing, spacing: 5) {
-                                        Capsule().fill(look.other.map { Color(argb: $0.colors[0]) } ?? Color.incoming).frame(width: 40, height: 14).frame(maxWidth: .infinity, alignment: .leading)
-                                        Capsule().fill(LinearGradient(colors: look.own.colors.map { Color(argb: $0) }, startPoint: .top, endPoint: .bottom)).frame(width: 48, height: 14)
-                                    }
-                                    .padding(10)
-                                }
-                                .frame(width: 92, height: 92).clipShape(RoundedRectangle(cornerRadius: 18))
-                                .overlay { if theme.id == keep.saved.themes?[spot.id] ?? current { RoundedRectangle(cornerRadius: 18).strokeBorder(Color.pigeon, lineWidth: 3) } }
-                                Text(theme.name).font(.caption).lineLimit(1)
-                            }
+                VStack(alignment: .leading, spacing: 14) {
+                    heading("On this device only")
+                    HStack(spacing: 20) {
+                        PhotosPicker(selection: $photo, matching: .images) { Label(behind == nil ? "Choose a photo" : "Change photo", systemImage: "photo") }
+                        if behind != nil { Button("Remove photo", role: .destructive) { removePhoto() } }
+                        if taking { ProgressView() }
+                    }
+                    .disabled(taking).frame(minHeight: 44)
+                    grid {
+                        ForEach(Look.colors, id: \.0) { value, name in
+                            choice(Look(color: value), name, on: value == color) { keep.dress(spot.id, color: value); dismiss() }
                         }
-                        .buttonStyle(.plain)
+                    }
+                    heading("Themes")
+                    grid {
+                        ForEach(looks.themes) { theme in
+                            choice(Look(theme, dark: scheme == .dark), theme.name, on: theme.id == worn) { chosen = theme }
+                        }
+                    }
+                    if looks.themes.isEmpty {
+                        if looks.reading { ProgressView().frame(maxWidth: .infinity) }
+                        else { Text("Couldn’t load the themes.").foregroundStyle(.secondary).frame(maxWidth: .infinity) }
                     }
                 }
                 .padding()
             }
-            .overlay { if looks.reading && looks.themes.isEmpty { ProgressView() } else if looks.themes.isEmpty { Text("Couldn’t load the themes.").foregroundStyle(.secondary) } }
             .navigationTitle("Theme").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-                if keep.saved.themes?[spot.id] != nil { ToolbarItem(placement: .cancellationAction) { Button("Reset") { keep.setTheme(nil, spot.id) } } }
+                if keep.dressed(spot.id) { ToolbarItem(placement: .cancellationAction) { Button("Reset") { reset() } } }
             }
             .confirmationDialog(chosen?.name ?? "", isPresented: Binding { chosen != nil } set: { if !$0 { chosen = nil } }, titleVisibility: .visible, presenting: chosen) { theme in
                 if everyone {
-                    Button("For everyone in the chat") { Task { if await model.change("theme", ["theme": theme.id], in: spot.id, done: "Theme changed") { keep.setTheme(nil, spot.id); dismiss() } } }
+                    Button("For everyone in the chat") { Task { if await model.change("theme", ["theme": theme.id], in: spot.id, done: "Theme changed") { reset(); dismiss() } } }
                 }
-                Button("This device only") { keep.setTheme(theme.id, spot.id); dismiss() }
+                // A theme brings its own background.
+                Button("This device only") { removePhoto(); keep.dress(spot.id, theme: theme.id); dismiss() }
             }
+            .onChange(of: photo) { item in if let item { photo = nil; Task { await take(item) } } }
         }
         .task { await looks.load(choosing: true) }
     }
+
+    private func heading(_ words: String) -> some View { Text(words).font(.headline).accessibilityAddTraits(.isHeader) }
+
+    private func grid<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 14)], spacing: 16, content: content)
+    }
+
+    private func choice(_ look: Look, _ name: String, on: Bool, act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            VStack {
+                ZStack {
+                    if look.plain { Color(.secondarySystemFill) } else { Backdrop(look: look) }
+                    VStack(alignment: .trailing, spacing: 5) {
+                        Capsule().fill(look.other.map { Color(argb: $0.colors[0]) } ?? Color.incoming).frame(width: 40, height: 14).frame(maxWidth: .infinity, alignment: .leading)
+                        Capsule().fill(LinearGradient(colors: look.own.colors.map { Color(argb: $0) }, startPoint: .top, endPoint: .bottom)).frame(width: 48, height: 14)
+                    }
+                    .padding(10)
+                }
+                .frame(width: 92, height: 92).clipShape(RoundedRectangle(cornerRadius: 18))
+                .overlay { if on { RoundedRectangle(cornerRadius: 18).strokeBorder(Color.pigeon, lineWidth: 3) } }
+                Text(name).font(.caption).lineLimit(1)
+            }
+        }
+        .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func take(_ item: PhotosPickerItem) async {
+        taking = true
+        defer { taking = false }
+        guard let data = try? await item.loadTransferable(type: Data.self), let name = await looks.keepPhoto(data) else { Toast.say("This photo can’t be read."); return }
+        removePhoto()
+        keep.setPhoto(name, spot.id)
+        dismiss()
+    }
+
+    private func removePhoto() {
+        guard let behind else { return }
+        keep.setPhoto(nil, spot.id)
+        looks.dropPhoto(behind)
+    }
+
+    private func reset() { removePhoto(); keep.dress(spot.id) }
 }
 
 struct QuickEmoji: View {

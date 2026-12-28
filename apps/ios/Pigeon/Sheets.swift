@@ -94,7 +94,7 @@ struct MessageActions: View {
 // MARK: Sheets of a chat
 
 enum ChatSheet: Identifiable {
-    case files, stickers(gifs: Bool), poll, contact, forward(Message), emoji(Message), reactions(Message), earlier(Message), once(Message), remind(Message)
+    case files, stickers(gifs: Bool), poll, contact, theme, forward(Message), emoji(Message), reactions(Message), earlier(Message), once(Message), remind(Message)
 
     var id: String {
         switch self {
@@ -102,6 +102,7 @@ enum ChatSheet: Identifiable {
         case .stickers(let gifs): return gifs ? "gifs" : "stickers"
         case .poll: return "poll"
         case .contact: return "contact"
+        case .theme: return "theme"
         case .forward(let message): return "forward" + message.id
         case .emoji(let message): return "emoji" + message.id
         case .reactions(let message): return "reactions" + message.id
@@ -124,6 +125,7 @@ struct ChatSheets: View {
         case .stickers(let gifs): Shelf(spot: spot, encrypted: chat.kind == 2, gifs: gifs).presentationDetents([.medium, .large])
         case .poll: NewPoll(spot: spot)
         case .contact: ShareContact(spot: spot)
+        case .theme: ThemePicker(spot: spot, everyone: chat.info?.theme == true, current: chat.theme)
         case .forward(let message): Forward(message: message, files: [])
         case .emoji(let message): EmojiSheet { outbox.react($0, to: message) }.presentationDetents([.height(140)])
         case .reactions(let message): ReactionPeople(message: message)

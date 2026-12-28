@@ -156,6 +156,7 @@ import SwiftUI
         inbox = folder.appendingPathComponent("inbox.sqlite").path
         keep.open(folder)
         faces.open(folder)
+        looks.open(folder)
         media.open(folder)
         outbox.open(folder)
         account = id

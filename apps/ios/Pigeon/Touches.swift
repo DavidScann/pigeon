@@ -8,6 +8,8 @@ import SwiftUI
     var reply: (String) -> Void = { _ in }
     var hold: (String) -> Void = { _ in }
     var twice: (String) -> Void = { _ in }
+    /// A hold beside the messages.
+    var ground: () -> Void = {}
     fileprivate let marks = NSHashTable<Mark>.weakObjects()
     private weak var list: UIScrollView?
     private var ready = false
@@ -71,9 +73,12 @@ import SwiftUI
     }
 
     @objc private func held(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began, let id = find(gesture) else { return }
+        guard gesture.state == .began else { return }
+        let id = find(gesture)
+        // Close beside a message is a miss, and not meant for the ground.
+        if id == nil, find(gesture, slack: 12) != nil { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        hold(id)
+        if let id { hold(id) } else { ground() }
     }
 
     @objc private func doubled(_ gesture: UITapGestureRecognizer) { if let id = find(gesture) { twice(id) } }
