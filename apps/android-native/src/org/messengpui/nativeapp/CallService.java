@@ -39,7 +39,10 @@ public final class CallService extends Service {
         return false;
     }
 
-    static void stop(Context context) { context.stopService(new Intent(context, CallService.class)); }
+    /** This process stopped it, as a call was over. The next call may have begun by the time it goes. */
+    private static boolean stopped;
+
+    static void stop(Context context) { stopped = context.stopService(new Intent(context, CallService.class)); }
 
     /** From now on it shows how long the call has lasted. */
     static void talking(Context context, String name, long since) {
@@ -49,8 +52,10 @@ public final class CallService extends Service {
     /** Stopped from elsewhere in the app, as when signing out: the call ends with it. */
     @Override public void onDestroy() {
         super.onDestroy();
+        boolean ours = stopped;
+        stopped = false;
         CallActivity call = CallActivity.current;
-        if (call != null) call.hangUp();
+        if (call != null && !ours) call.hangUp();
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
