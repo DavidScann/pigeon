@@ -89,9 +89,10 @@ fn rest(store: &mut InboxStore, me: &str, now: u64, changes: &[InboxChange]) -> 
     store.mark_sets(me, &[("m5", 0), ("m6", 1)].map(|(id, index)| SetPlace { thread_id: "101".into(), message_id: id.into(), set_id: "PAIR".into(), index }))?;
     store.link_replies(me, &[("101", "m8", "m3"), ("102", "g6", "g5")]
         .map(|(chat, id, target)| ReplyLink { thread_id: chat.into(), message_id: id.into(), target_id: target.into() }))?;
-    let event = |id: &str, who: &str, body: &str, ago: u64| InboxMessage { id: id.into(), thread_id: "102".into(), sender_id: who.into(),
+    let event = |chat: &str, id: &str, who: &str, body: &str, ago: u64| InboxMessage { id: id.into(), thread_id: chat.into(), sender_id: who.into(),
         body: body.into(), timestamp_ms: now - ago * MINUTE };
-    store.store_events(me, &[event("e1", "8", "Noah named the group Weekend plans.", 305), event("g4", "12", "Sofia created a poll: Which trail?", 120)])?;
+    store.store_events(me, &[event("102", "e1", "8", "Noah named the group Weekend plans.", 305), event("102", "g4", "12", "Sofia created a poll: Which trail?", 120),
+        event("103", "call:1", "9", "Missed audio call", 184), event("103", "call:2", me, "Video call · 43 sec", 183)])?;
     let poll = |change| PollUpdate { poll_id: 9, thread_id: Some("102".into()), message_id: Some("g4".into()), creation: Some(true),
         at_ms: now - 120 * MINUTE, change };
     let vote = |option_id, who: &str| poll(PollChange::Vote { option_id, voter_id: who.into(), removed: false });

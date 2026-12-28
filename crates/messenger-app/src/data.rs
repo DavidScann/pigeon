@@ -279,7 +279,17 @@ impl Message {
     /// One to three emoji and nothing else are shown large.
     pub fn jumbo(&self) -> bool { self.kind == Kind::Text && self.card.is_none() && !self.unsent && emoji::large(&self.body) }
 
+    /// The call that this line tells of, which is over. Its id begins like that, whatever it says.
+    pub fn call(&self) -> Option<PastCall<'_>> {
+        if !self.event || !self.id.starts_with("call:") { return None; }
+        let (title, detail) = self.body.split_once(" · ").map_or((self.body.as_str(), None), |(title, detail)| (title, Some(detail)));
+        Some(PastCall { title, detail, video: title.to_lowercase().contains("video"), missed: title.starts_with("Missed") })
+    }
 }
+
+/// A call that is over, as its card shows it: "Video call", and "43 sec" or "No answer".
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PastCall<'a> { pub title: &'a str, pub detail: Option<&'a str>, pub video: bool, pub missed: bool }
 
 /// The byte where this many UTF-16 units end, which is how Messenger counts.
 fn from_utf16(text: &str, units: usize) -> Option<usize> {
@@ -443,6 +453,16 @@ pub fn named(text: &str, mentions: &[(String, String)]) -> Vec<(String, usize, u
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_line_of_a_call_says_what_its_card_shows() {
+        let line = |id: &str, body: &str| Message::read(&json!({ "id": id, "body": body, "event": true }), "1");
+        assert_eq!(line("call:a", "Video call · 43 sec").call(), Some(PastCall { title: "Video call", detail: Some("43 sec"), video: true, missed: false }));
+        assert_eq!(line("call:b", "Missed audio call").call(), Some(PastCall { title: "Missed audio call", detail: None, video: false, missed: true }));
+        assert_eq!(line("call:c", "Audio call · No answer").call(), Some(PastCall { title: "Audio call", detail: Some("No answer"), video: false, missed: false }));
+        assert_eq!(line("e1", "Noah named the group Video call · 1").call(), None);
+        assert_eq!(Message { event: false, ..line("call:d", "Audio call") }.call(), None);
+    }
 
     #[test]
     fn a_chat_says_who_did_what() {
