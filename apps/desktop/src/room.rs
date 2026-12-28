@@ -57,7 +57,8 @@ pub struct Room {
     pins_open: bool,
     pub loaded: bool,
     arranged: bool,
-    more: bool,
+    /// Where the older saved ones go on.
+    more: Option<String>,
     pub complete: bool,
     pub fetching: bool,
     count: usize,
@@ -116,7 +117,7 @@ impl Room {
         ];
         let mut room = Self {
             core: core.clone(), spot, info: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), pins: Vec::new(), pins_open: false,
-            loaded: false, arranged: false, more: false, complete: false, fetching: false, count: 60, asked_at: String::new(), refused: 0, reading: None, seek: None, marked: None, marking: None, away: false,
+            loaded: false, arranged: false, more: None, complete: false, fetching: false, count: 60, asked_at: String::new(), refused: 0, reading: None, seek: None, marked: None, marking: None, away: false,
             field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, grown: 0, growing: None, _subs: subs,
         };
         room.read(cx);
@@ -133,11 +134,25 @@ impl Room {
 
     // What it holds
 
-    pub fn read(&mut self, cx: &mut Context<Self>) {
+    pub fn read(&mut self, cx: &mut Context<Self>) { self.read_from(None, cx); }
+
+    /// Up to `count` messages: all of them anew, or only those behind this place, after the ones that are here.
+    fn read_from(&mut self, from: Option<String>, cx: &mut Context<Self>) {
         if let Some(again) = &mut self.reading { *again = true; return; }
         self.reading = Some(false);
-        let (thread, count) = (self.spot.id.clone(), self.count);
+        let (thread, count, here) = (self.spot.id.clone(), self.count, self.rows.len());
         let read = self.core.read(cx).ask(cx, move |place| {
+            let pages = |mut cursor: Option<String>, count: usize| {
+                let mut rows = Vec::new();
+                loop {
+                    let Ok(page) = place.inbox("messages", json!({ "thread": thread, "cursor": cursor, "limit": count.saturating_sub(rows.len()).clamp(1, 100) })) else { return (rows, cursor, false) };
+                    rows.extend(page.rows("rows").iter().map(|row| Message::read(row, &place.account)));
+                    cursor = page.words("cursor");
+                    if cursor.is_none() || rows.len() >= count { return (rows, cursor, true); }
+                }
+            };
+            // A place that is no longer good is no matter: then all are read.
+            if from.is_some() && let (rows, more, true) = pages(from, count.saturating_sub(here)) { return (None, None, rows, more, true); }
             let info = place.chat(&thread, json!({ "info": {} })).ok().map(|row| Info::read(&row));
             let pins = place.chat(&thread, json!({ "pins": {} })).ok().map(|found| found.rows("rows").iter().map(|row| {
                 let message = Message::read(&row["message"], &place.account);
@@ -145,24 +160,19 @@ impl Room {
                 (row.text("id").to_owned(), message.sender_name.clone().unwrap_or_else(|| if message.own { "You".into() } else { crate::data::NOBODY.into() }),
                     if words.is_empty() { "Attachment".into() } else { words })
             }).collect::<Vec<_>>());
-            let (mut rows, mut cursor) = (Vec::new(), None::<String>);
-            loop {
-                let Ok(page) = place.inbox("messages", json!({ "thread": thread, "cursor": cursor, "limit": (count - rows.len()).clamp(1, 100) })) else { break };
-                rows.extend(page.rows("rows").iter().map(|row| Message::read(row, &place.account)));
-                cursor = page.words("cursor");
-                if cursor.is_none() || rows.len() >= count { break; }
-            }
-            (info, pins, rows, cursor.is_some())
+            let (rows, more, _) = pages(None, count);
+            (info, pins, rows, more, false)
         });
         cx.spawn(async move |this, cx| {
-            let (info, pins, rows, more) = read.await;
+            let (info, pins, rows, more, older) = read.await;
             let _ = this.update(cx, |room, cx| {
                 if let Some(info) = info { room.info = Some(info); }
                 if let Some(pins) = pins { room.pins = pins; }
-                (room.rows, room.more, room.loaded) = (rows, more, true);
+                if older { room.rows.extend(rows); } else { room.rows = rows; }
+                (room.more, room.loaded) = (more, true);
                 room.core.update(cx, |core, cx| {
                     core.read_rows(&room.rows);
-                    if core.in_front && let Some(newest) = room.rows.first() { core.viewed(&room.spot.id, &newest.id, cx); }
+                    if !older && core.in_front && let Some(newest) = room.rows.first() { core.viewed(&room.spot.id, &newest.id, cx); }
                 });
                 room.arrange(cx);
                 let again = room.reading.take() == Some(true);
@@ -247,7 +257,7 @@ impl Room {
     /// The oldest row is near: more of the saved ones, else the server's.
     fn reached_top(&mut self, cx: &mut Context<Self>) {
         if !self.loaded || self.reading.is_some() || self.fetching { return; }
-        if self.more { self.count += 80; return self.read(cx); }
+        if self.more.is_some() { self.count += 80; return self.read_from(self.more.clone(), cx); }
         let Some((id, at)) = self.rows.last().map(|oldest| (oldest.id.clone(), oldest.at)) else { return };
         if self.complete || self.asked_at == id || when::now_ms() - self.refused < REST_MS || !self.core.read(cx).online() { return; }
         self.asked_at = id;
@@ -289,7 +299,7 @@ impl Room {
                 let _ = this.update(cx, |room, cx| { room.marked = None; cx.notify(); });
             }));
             cx.notify();
-        } else if self.more && self.count < 6_000 { self.seek = Some(id); self.count += 400; self.read(cx); }
+        } else if self.more.is_some() && self.count < 6_000 { self.seek = Some(id); self.count += 400; self.read_from(self.more.clone(), cx); }
         else { self.core.update(cx, |core, cx| core.say("This message hasn’t loaded yet.", cx)); }
     }
 
@@ -746,7 +756,7 @@ impl Room {
         let colors = paint(cx);
         let ink = ground_ink(&self.look, colors.quiet);
         let base = div().w_full().flex().flex_col().items_center().text_color(ink);
-        if !self.loaded || self.fetching || self.more { return base.h(px(56.)).justify_center().child(dots("older", ink, 7.)).into_any_element(); }
+        if !self.loaded || self.fetching || self.more.is_some() { return base.h(px(56.)).justify_center().child(dots("older", ink, 7.)).into_any_element(); }
         let title = self.title();
         // The stages in which a PIN, or another try, can bring back what is missing.
         let missing = self.spot.encrypted && matches!(self.core.read(cx).restore.stage, 2 | 7 | 8 | 9);
