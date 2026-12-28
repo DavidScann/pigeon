@@ -47,6 +47,8 @@ struct OutFile: Codable, Equatable {
     private var acts: [Int: (message: String, failed: String)] = [:]
     private var folder: URL?
     private var pumping = false
+    /// How the items were when they were last written.
+    private var written: [UUID: State] = [:]
 
     var busy: Bool { !acts.isEmpty || items.contains { $0.state == .waiting || $0.state == .sending } }
 
@@ -73,14 +75,22 @@ struct OutFile: Codable, Equatable {
         for file in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where !needed.contains(file) {
             try? FileManager.default.removeItem(at: folder.appendingPathComponent(file))
         }
+        write()
     }
 
-    func close() { (items, reactions, acts, folder) = ([], [:], [:], nil) }
+    func close() { (items, reactions, acts, written, folder) = ([], [:], [:], [:], nil) }
 
     func write() {
         guard let folder, let data = try? JSONEncoder().encode(items) else { return }
         try? data.write(to: folder.appendingPathComponent("items.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        written = states
     }
+
+    private var states: [UUID: State] { Dictionary(items.map { ($0.id, $0.state) }) { $1 } }
+
+    /// Writes when something was sent, failed or went away. iOS can end the app at any time, and what was sent
+    /// must not come back as failed.
+    private func keep() { if states != written { write() } }
 
     /// Where a file to be sent can lie.
     func place(_ ending: String) -> URL? { folder?.appendingPathComponent(UUID().uuidString + (ending.isEmpty ? "" : "." + ending)) }
@@ -119,15 +129,24 @@ struct OutFile: Codable, Equatable {
         guard !pumping, let model, model.session != nil, model.phase != "starting" else { giveUp(); return }
         pumping = true
         defer { pumping = false }
+        let session = model.session
         var held = Set<String>()
         for item in items where item.state == .waiting && !held.contains(item.thread) {
+            // Taken back while the ones before it were handed over, or the connection is gone.
+            guard model.session == session else { break }
+            guard items.contains(where: { $0.id == item.id && $0.state == .waiting }) else { continue }
             let result: Result<Row, Error>
             do { result = .success(try await hand(item, to: model)) } catch { result = .failure(error) }
-            guard let index = items.firstIndex(where: { $0.id == item.id }) else { continue }
+            guard let index = items.firstIndex(where: { $0.id == item.id }) else {
+                if case .success(let answer) = result, let request = answer["request"] as? Int, model.session == session { _ = try? await model.ask("cancel_upload", ["request": request]) }
+                continue
+            }
             switch result {
             case .success(let answer):
                 items[index].request = answer["request"] as? Int
-                items[index].state = .sending
+                // Of a session that ended, no news will come.
+                items[index].state = model.session == session ? .sending : .unsure
+                keep()
             case .failure(let error):
                 held.insert(item.thread)
                 let code = (error as? Engine.Refused)?.code ?? ""
@@ -142,6 +161,7 @@ struct OutFile: Codable, Equatable {
         // A long upload before it is no reason to give up.
         guard !items.contains(where: { $0.state == .sending }) else { return }
         for index in items.indices where items[index].state == .waiting && items[index].at < Date().addingTimeInterval(-90) { items[index].state = .failed }
+        keep()
     }
 
     private func hand(_ item: Item, to model: Model) async throws -> Row {
@@ -167,7 +187,8 @@ struct OutFile: Codable, Equatable {
     /// Asks for a change of one message. Says `failed` when it did not happen.
     @discardableResult
     func act(_ what: String, _ fields: [String: Any?], message: String, in thread: String, failed: String) async -> Bool {
-        guard let model, let request = (try? await model.ask(what, fields, in: thread))?["request"] as? Int else { Toast.say(failed); return false }
+        let session = model?.session
+        guard let model, let request = (try? await model.ask(what, fields, in: thread))?["request"] as? Int, model.session == session else { Toast.say(failed); return false }
         acts[request] = (message, failed)
         return true
     }
@@ -190,6 +211,7 @@ struct OutFile: Codable, Equatable {
     func read(_ rows: [Message]) {
         let ids = Set(rows.map(\.id))
         for item in items where item.state == .sent && (item.saved.map(ids.contains) ?? false) { drop(item.id) }
+        keep()
         for row in rows { if let chosen = reactions[row.id], Emoji.same(chosen, row.mine ?? "") { reactions[row.id] = nil } }
     }
 
@@ -198,6 +220,7 @@ struct OutFile: Codable, Equatable {
     /// The session ended, so nothing will hear of these any more.
     func lost() {
         for index in items.indices where items[index].state == .sending { (items[index].state, items[index].part) = (.unsure, nil) }
+        keep()
         acts = [:]
         reactions = [:]
     }
@@ -221,6 +244,7 @@ struct OutFile: Codable, Equatable {
             default: break
             }
         }
+        keep()
         guard let model else { return }
         let asked = items.filter { $0.request != nil && $0.saved == nil && ($0.state == .sending || $0.state == .sent) }.compactMap(\.request)
         if !asked.isEmpty, let found = (try? await model.ask("saved_as", ["requests": asked]))?.row("saved") {
