@@ -627,19 +627,22 @@ impl Room {
             join(&mut ready, &format!("{:032X}", rand::random::<u128>()), sealed && answers);
             (count > ready.len(), ready)
         });
+        // Another chat may be open by the time they are ready.
+        let core = crate::core::Weak::of(&self.core, cx);
         cx.spawn(async move |this, cx| {
             let (missing, ready) = ready.await;
-            let _ = this.update(cx, |room, cx| {
+            let sent = !ready.is_empty();
+            let _ = core.update(cx, |core, cx| {
                 for file in ready {
                     let joined = !sealed && file.row("set").is_some();
                     let mut item = Item::new(&thread, What::File(file), String::new());
                     item.joined = joined;
                     item.reply = reply.take();
-                    room.core.update(cx, |core, cx| core.send(item, cx));
-                    room.to_end(cx);
+                    core.send(item, cx);
                 }
-                if missing { room.core.update(cx, |core, cx| core.say("Couldn’t read this file.", cx)); }
+                if missing { core.say("Couldn’t read this file.", cx); }
             });
+            if sent { let _ = this.update(cx, |room, cx| room.to_end(cx)); }
         }).detach();
     }
 
