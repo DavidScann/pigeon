@@ -207,6 +207,13 @@ impl Room {
                 if matches!(entry, Entry::Line(line) if line.message.own) || self.entries[same..].iter().any(|old| old.key() == entry.key()) { continue; }
                 if let Some(key) = entry.key() { self.came.insert(key, now + MOVES); }
             }
+            // Drawn once more without the motion. Else the first click on the row would do that, and be lost.
+            if !self.came.is_empty() {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(MOVES).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }).detach();
+            }
         }
         self.arranged = self.loaded;
         self.list.splice(out, came);
