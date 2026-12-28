@@ -135,11 +135,7 @@ impl Details {
             .when(!mine, |this| this.child(round(gpui::ElementId::Name(format!("member-{}", member.id).into()), "ellipsis", 32., colors.ink, None, "Options").on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let view = cx.entity();
                 let mut items = Vec::new();
-                { let (core, id, name) = (this.core.clone(), who.id.clone(), who.name.clone()); items.push(item("chats", "Message", move |window, cx| {
-                    let known = { let id = id.clone(); core.read(cx).ask(cx, move |place| place.chat("", json!({ "chat_with": { "person": id } })).ok().and_then(|found| found.words("thread"))) };
-                    let (core, name) = (core.clone(), name.clone());
-                    window.spawn(cx, async move |cx| { let known = known.await; let _ = cx.update(|window, cx| match known { Some(thread) => core.update(cx, |core, cx| core.show_thread(&thread, cx)), None => People::open(&core, Aim::Chat, &name, window, cx) }); }).detach();
-                })); }
+                { let (core, id, name) = (this.core.clone(), who.id.clone(), who.name.clone()); items.push(item("chats", "Message", move |window, cx| crate::people::message(&core, &id, &name, window, cx))); }
                 let Ok(person) = who.id.parse::<i64>() else { return };
                 if admin && !encrypted {
                     let (view, on, name) = (view.clone(), !who.admin, who.shown().to_owned());

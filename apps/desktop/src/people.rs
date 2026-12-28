@@ -47,6 +47,16 @@ pub struct People {
 const TYPE: &str = "Search for people by name.";
 const FAILED: &str = "Couldn’t search. Check your connection and try again.";
 
+/// Opens the chat with a person, or the search for them where there is none yet.
+pub fn message(core: &Entity<Core>, id: &str, name: &str, window: &mut Window, cx: &mut App) {
+    let (core, id, name) = (core.clone(), id.to_owned(), name.to_owned());
+    let known = core.read(cx).ask(cx, move |place| place.chat("", json!({ "chat_with": { "person": id } })).ok().and_then(|found| found.words("thread")));
+    window.spawn(cx, async move |cx| {
+        let known = known.await;
+        let _ = cx.update(|window, cx| match known { Some(thread) => core.update(cx, |core, cx| core.show_thread(&thread, cx)), None => People::open(&core, Aim::Chat, &name, window, cx) });
+    }).detach();
+}
+
 impl People {
     pub fn open(core: &Entity<Core>, aim: Aim, query: &str, window: &mut Window, cx: &mut App) {
         let colors = paint(cx);
