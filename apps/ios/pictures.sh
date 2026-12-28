@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Starts the simulator app with its made-up inbox and takes pictures. Fails when the app does not stay up.
+# Starts the simulator app with its made-up inbox, taps through it and takes pictures. Fails when the app
+# does not stay up or a tap does not do what it should.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/Generated"
 mkdir -p pictures
@@ -17,17 +18,32 @@ picture() {
     xcrun simctl io "$phone" screenshot "pictures/$name.png" >/dev/null 2>&1
     kill -0 "$pid" || { echo "The app stopped: $name" >&2; xcrun simctl spawn "$phone" log show --last 1m --predicate 'process == "Pigeon"' | tail -40 >&2; exit 1; }
 }
-sleep 8
+rm -rf /tmp/pigeon-pictures
+tests=$(ls products/*.xctestrun)
+taps=0
+xcodebuild test-without-building -xctestrun "$tests" -destination "id=$phone" -resultBundlePath taps.xcresult >taps.txt 2>&1 || taps=$?
+grep -E "Test Case|error:|Executed" taps.txt | cut -c1-6000 || tail -40 taps.txt
+cp /tmp/pigeon-pictures/*.png pictures/ || true
 picture welcome
 picture chats -demo
-picture chat -demo -chat
+for page in chat group details person request menu settings restore; do picture "$page" -demo -page "$page"; done
 xcrun simctl ui "$phone" appearance dark
 picture welcome-dark
 picture chats-dark -demo
-picture chat-dark -demo -chat
+picture chat-dark -demo -page chat
+picture group-dark -demo -page group
 xcrun simctl ui "$phone" content_size accessibility-large
 picture welcome-large
-picture chat-large -demo -chat
+picture chat-large -demo -page chat
+picture chats-large -demo
 xcrun simctl terminate "$phone" moe.saltcute.pigeon
 xcrun simctl io "$phone" screenshot pictures/home.png >/dev/null 2>&1
 xcrun simctl shutdown "$phone"
+phone=$(xcrun simctl list devices available | grep -m1 -E 'iPad .*(11|13)-inch' | grep -oE '[0-9A-F]{8}-[0-9A-F-]{27}')
+xcrun simctl boot "$phone"
+xcrun simctl bootstatus "$phone" -b >/dev/null
+xcrun simctl install "$phone" simulator-app/Pigeon.app
+picture ipad-chats -demo
+picture ipad-chat -demo -page chat
+xcrun simctl shutdown "$phone"
+exit "$taps"

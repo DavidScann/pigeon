@@ -16,9 +16,10 @@ cp "../../target/$target/release/libpigeon.a" "Generated/$1/"
 xcodegen generate --quiet
 # Signing with "-" gives the simulator app a keychain. The device app is left unsigned.
 if [[ $1 == device ]]; then signing=(CODE_SIGNING_ALLOWED=NO); else signing=(CODE_SIGN_IDENTITY=-); fi
-xcodebuild -quiet -project Pigeon.xcodeproj -target Pigeon -configuration "$config" -sdk "$sdk" \
+if [[ $1 == device ]]; then what=(-target Pigeon build); else what=(-scheme Pigeon -destination "generic/platform=iOS Simulator" build-for-testing); fi
+xcodebuild -quiet -project Pigeon.xcodeproj -configuration "$config" -sdk "$sdk" \
     SYMROOT="$PWD/Generated/products" OBJROOT="$PWD/Generated/objects" \
-    SWIFT_ACTIVE_COMPILATION_CONDITIONS="$flags" CURRENT_PROJECT_VERSION="${BUILD_NUMBER:-1}" "${signing[@]}" build
+    SWIFT_ACTIVE_COMPILATION_CONDITIONS="$flags" CURRENT_PROJECT_VERSION="${BUILD_NUMBER:-1}" "${signing[@]}" "${what[@]}"
 app="Generated/products/$config-$sdk/Pigeon.app"
 if [[ $1 == device ]]; then
     rm -rf Generated/Payload Generated/Pigeon.ipa

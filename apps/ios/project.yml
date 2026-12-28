@@ -57,3 +57,16 @@ targets:
         DEAD_CODE_STRIPPING: YES
         ARCHS: arm64
         ENABLE_USER_SCRIPT_SANDBOXING: YES
+    scheme: { testTargets: [PigeonTests] }
+  # Taps through the simulator app with its made-up inbox.
+  PigeonTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests]
+    dependencies: [{ target: Pigeon }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: moe.saltcute.pigeon.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        ARCHS: arm64
