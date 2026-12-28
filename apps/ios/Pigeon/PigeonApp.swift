@@ -10,7 +10,7 @@ import SwiftUI
 
     var body: some Scene {
         WindowGroup {
-            Group { if model.account == nil { WelcomeView() } else { Home() } }
+            Group { if model.account != nil { Home() } else if model.opening { Color(.systemBackground).ignoresSafeArea() } else { WelcomeView() } }
                 .environmentObject(model)
                 .environmentObject(model.outbox)
                 .environmentObject(model.faces)

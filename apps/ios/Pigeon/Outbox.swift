@@ -241,4 +241,19 @@ enum Emoji {
 
     /// The same one, however its presentation was saved.
     static func same(_ a: String, _ b: String) -> Bool { a.replacingOccurrences(of: "\u{fe0f}", with: "") == b.replacingOccurrences(of: "\u{fe0f}", with: "") }
+
+    /// From the saved "❤️ 2 😆 1" what a bubble shows: each kind once, then how many in all when it is more than one.
+    static func line(_ saved: String, mine: String?, chosen: String?) -> String {
+        var kinds: [(emoji: String, count: Int)] = []
+        for part in saved.split(separator: " ").map(String.init) {
+            if let count = Int(part), !kinds.isEmpty { kinds[kinds.count - 1].count = count } else { kinds.append((emoji: part, count: 1)) }
+        }
+        if let chosen, !same(chosen, mine ?? "") {
+            if let mine, let at = kinds.firstIndex(where: { same($0.emoji, mine) }) { kinds[at].count -= 1 }
+            if !chosen.isEmpty { if let at = kinds.firstIndex(where: { same($0.emoji, chosen) }) { kinds[at].count += 1 } else { kinds.append((emoji: chosen, count: 1)) } }
+        }
+        kinds.removeAll { $0.count < 1 }
+        let all = kinds.reduce(0) { $0 + $1.count }
+        return kinds.map(\.emoji).joined() + (all > 1 ? " \(all)" : "")
+    }
 }

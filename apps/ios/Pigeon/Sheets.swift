@@ -94,13 +94,14 @@ struct MessageActions: View {
 // MARK: Sheets of a chat
 
 enum ChatSheet: Identifiable {
-    case files, stickers(gifs: Bool), poll, forward(Message), emoji(Message), reactions(Message), earlier(Message), once(Message), remind(Message)
+    case files, stickers(gifs: Bool), poll, contact, forward(Message), emoji(Message), reactions(Message), earlier(Message), once(Message), remind(Message)
 
     var id: String {
         switch self {
         case .files: return "files"
         case .stickers(let gifs): return gifs ? "gifs" : "stickers"
         case .poll: return "poll"
+        case .contact: return "contact"
         case .forward(let message): return "forward" + message.id
         case .emoji(let message): return "emoji" + message.id
         case .reactions(let message): return "reactions" + message.id
@@ -122,6 +123,7 @@ struct ChatSheets: View {
         case .files: SendFiles(files: draft.picked, spot: spot, encrypted: chat.kind == 2) { draft.picked = [] }
         case .stickers(let gifs): Shelf(spot: spot, encrypted: chat.kind == 2, gifs: gifs).presentationDetents([.medium, .large])
         case .poll: NewPoll(spot: spot)
+        case .contact: ShareContact(spot: spot)
         case .forward(let message): Forward(message: message, files: [])
         case .emoji(let message): EmojiSheet { outbox.react($0, to: message) }.presentationDetents([.height(140)])
         case .reactions(let message): ReactionPeople(message: message)
@@ -406,10 +408,20 @@ struct SendFiles: View {
     @State private var asFiles = false
     @State private var busy = false
     @State private var stills: [URL: UIImage] = [:]
+    /// Photos drawn on or cut before sending, by the picked ones.
+    @State private var edited: [URL: URL] = [:]
     @AppStorage(Choice.hd) private var hd = false
 
     private func pictured(_ file: URL) -> Bool { let mime = FileType.mime(file); return mime.hasPrefix("image/") || mime.hasPrefix("video/") }
-    private var photos: Bool { files.contains { FileType.mime($0).hasPrefix("image/") && $0.pathExtension.lowercased() != "gif" } }
+    private func still(_ file: URL) -> Bool { FileType.mime(file).hasPrefix("image/") && file.pathExtension.lowercased() != "gif" }
+    private var photos: Bool { files.contains(where: still) }
+
+    private func edit(_ file: URL) {
+        Saving.preview(edited[file] ?? file) { made in
+            edited[file] = made
+            Task { stills[file] = await Pictures.load(made, edge: 700) }
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -425,6 +437,8 @@ struct SendFiles: View {
                                         if FileType.mime(file).hasPrefix("video/") { Image(systemName: "play.fill").foregroundStyle(.white).shadow(radius: 3) }
                                     }
                                     .frame(width: files.count == 1 ? 260 : 150, height: files.count == 1 ? 300 : 190).clipShape(RoundedRectangle(cornerRadius: 12))
+                                    .overlay(alignment: .topTrailing) { if still(file) { Button { edit(file) } label: {
+                                        Image(systemName: "pencil.tip.crop.circle").font(.title2).foregroundStyle(.white, .black.opacity(0.45)).padding(8) }.buttonStyle(.plain).accessibilityLabel("Edit photo") } }
                                 } else { Label(file.lastPathComponent, systemImage: "doc.fill").lineLimit(2).frame(width: 200, height: 80) }
                             }
                         }
@@ -461,7 +475,7 @@ struct SendFiles: View {
             var words = caption.trimmingCharacters(in: .whitespacesAndNewlines), missed: String?
             for file in files {
                 do {
-                    var made = try await Maker.file(file, encrypted: encrypted, hd: hd, asFile: asFiles) { outbox.place($0) }
+                    var made = try await Maker.file(edited[file] ?? file, encrypted: encrypted, hd: hd, asFile: asFiles) { outbox.place($0) }
                     // The words go under the first picture.
                     if !words.isEmpty, made.kind.pictured { made.caption = words; words = "" }
                     made.once = once && encrypted && files.count == 1 && made.kind.pictured && !made.gif
@@ -563,22 +577,29 @@ struct Forward: View {
         top.present(sheet, animated: true)
     }
 
-    /// Shows a file as the system would, or offers to share what it cannot show.
-    static func preview(_ file: URL) {
+    /// Shows a file as the system would, or offers to share what it cannot show. With `edited` it can be
+    /// drawn on and cut, and the changed copy is given back.
+    static func preview(_ file: URL, edited: ((URL) -> Void)? = nil) {
         guard QLPreviewController.canPreview(file as NSURL), let top else { share([file]); return }
-        let shown = Shown(file)
+        let shown = Shown(file, edited)
         let look = QLPreviewController()
         look.dataSource = shown
+        look.delegate = shown
         objc_setAssociatedObject(look, &Shown.key, shown, .OBJC_ASSOCIATION_RETAIN)
         top.present(look, animated: true)
     }
 
-    private final class Shown: NSObject, QLPreviewControllerDataSource {
+    private final class Shown: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
         static var key = 0
-        let file: URL
-        init(_ file: URL) { self.file = file }
+        let file: URL, edited: ((URL) -> Void)?
+        init(_ file: URL, _ edited: ((URL) -> Void)?) { (self.file, self.edited) = (file, edited) }
         func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
         func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { file as NSURL }
+        func previewController(_ controller: QLPreviewController, editingModeFor previewItem: QLPreviewItem) -> QLPreviewItemEditingMode { edited == nil ? .disabled : .createCopy }
+        func previewController(_ controller: QLPreviewController, didSaveEditedCopyOf previewItem: QLPreviewItem, at modifiedContentsURL: URL) {
+            // The copy lies in a place that goes away with this screen.
+            if let copy = Saving.copy(modifiedContentsURL) { edited?(copy) }
+        }
     }
 
     static func save(_ message: Message, _ media: Media, quiet: Bool = false) async {

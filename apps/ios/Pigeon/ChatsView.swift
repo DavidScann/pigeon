@@ -65,7 +65,7 @@ private struct ChatList: View {
             if !searching && query.isEmpty {
                 if !model.loaded { ProgressView() }
                 else if unreadOnly && unread.isEmpty { Text("No unread chats").foregroundStyle(.secondary) }
-                else if model.chats.isEmpty { Text(model.online ? "No chats yet" : "Your chats appear here once connected.").foregroundStyle(.secondary) }
+                else if model.chats.isEmpty { Nothing() }
             }
         }
         .task(id: "\(unreadOnly) \(model.revision)") { if unreadOnly { unread = await model.rows(.unread, count: 200)?.rows ?? unread } }
@@ -98,6 +98,24 @@ private struct ChatList: View {
             .padding(.vertical, 4)
         }
         .listRowSeparator(.hidden)
+    }
+}
+
+/// An empty list right after signing in is one whose chats are still on their way.
+private struct Nothing: View {
+    @EnvironmentObject private var model: Model
+    @State private var waited = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if !waited { ProgressView() }
+            Text(waited ? model.online ? "No chats yet" : "Your chats appear here once connected." : "Loading your chats…").foregroundStyle(.secondary)
+        }
+        .task(id: model.online) {
+            waited = false
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            if !Task.isCancelled { waited = true }
+        }
     }
 }
 

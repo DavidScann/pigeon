@@ -9,6 +9,8 @@ import SwiftUI
     enum Outcome { case done, partial, failed, unknown, gone, refused }
 
     @Published private(set) var account: String?
+    /// The saved account is being opened, so there is nothing to show yet.
+    @Published private(set) var opening = false
     @Published private(set) var name = ""
     @Published private(set) var username: String?
     @Published private(set) var chats: [Chat] = []
@@ -70,6 +72,7 @@ import SwiftUI
         looks.model = self
         #if DEMO
         if ProcessInfo.processInfo.arguments.contains("-demo") { startDemo(); return }
+        if ProcessInfo.processInfo.arguments.contains("-stranger") { startStranger(); return }
         #endif
         network.pathUpdateHandler = { [weak self] path in
             Task { @MainActor in
@@ -79,7 +82,8 @@ import SwiftUI
         }
         network.start(queue: .main)
         guard let cookies = Vault.read(.session) else { return }
-        Task { await start(cookies) }
+        opening = true
+        Task { await start(cookies); opening = false }
     }
 
     var online: Bool { phase == "live" }
@@ -205,7 +209,10 @@ import SwiftUI
         guard let session, let status = (try? await Engine.ask(["op": "status", "session": session]))?.row("status"), session == self.session else { return }
         let sealed = status.row("e2ee") ?? [:]
         let nowPhase = status.words("phase") ?? "failed", nowSealed = sealed.words("phase") ?? "off"
-        if phase != nowPhase { phase = nowPhase }
+        if phase != nowPhase {
+            phase = nowPhase
+            if nowPhase == "live" { looksTaken = 0 }
+        }
         if encryption != nowSealed { encryption = nowSealed }
         if nowPhase == "live" {
             failures = 0
@@ -306,6 +313,23 @@ import SwiftUI
         for _ in 0..<8 where !Task.isCancelled { try? await Task.sleep(nanoseconds: 500_000_000) }
         await Notices.check(self)
         if UIApplication.shared.applicationState != .active { disconnect() }
+    }
+
+    /// From a notice, without opening the app: sends an answer, or with nil only marks the chat read.
+    func answer(_ thread: String, _ text: String?) async {
+        let held = UIApplication.shared.beginBackgroundTask()
+        defer { UIApplication.shared.endBackgroundTask(held) }
+        for _ in 0..<25 where account == nil { try? await Task.sleep(nanoseconds: 200_000_000) }
+        await connect()
+        let words = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let item = Outbox.Item(thread: thread, text: words)
+        if !words.isEmpty { outbox.send(item) }
+        for _ in 0..<40 where !online { try? await Task.sleep(nanoseconds: 500_000_000) }
+        if let newest = await messages(thread, count: 1)?.rows.first { await viewed(thread, newest.id) }
+        func state() -> Outbox.State? { outbox.items.first { $0.id == item.id }?.state }
+        for _ in 0..<40 where state() == .waiting || state() == .sending { try? await Task.sleep(nanoseconds: 250_000_000) }
+        if let left = state(), left != .sent { await Notices.unsent(thread) }
+        if UIApplication.shared.applicationState == .background { disconnect() }
     }
 
     /// Adds this device to the account for encrypted chats.
@@ -514,6 +538,24 @@ import SwiftUI
             await reload()
             let arguments = ProcessInfo.processInfo.arguments
             if let at = arguments.firstIndex(of: "-page"), arguments.count > at + 1 { await showDemo(arguments[at + 1]) }
+        }
+    }
+
+    /// Whether the engine reaches Facebook from iOS: a login nobody has must be turned away, not time out.
+    private func startStranger() {
+        demo = true
+        Task {
+            let inbox = FileManager.default.temporaryDirectory.appendingPathComponent("stranger.sqlite").path
+            guard let started = (try? await Engine.ask(["op": "start", "cookies": "c_user=1; xs=0; datr=0", "inbox": inbox, "send": false]))?["session"] as? Int else { Toast.say("Answer: not started"); return }
+            for _ in 0..<80 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                let status = (try? await Engine.ask(["op": "status", "session": started]))?.row("status")
+                if let error = status?.words("error") {
+                    for _ in 0..<5 { Toast.say("Answer: " + error); try? await Task.sleep(nanoseconds: 2_000_000_000) }
+                    break
+                }
+            }
+            _ = try? await Engine.ask(["op": "stop", "session": started])
         }
     }
 

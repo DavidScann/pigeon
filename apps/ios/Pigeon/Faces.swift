@@ -176,9 +176,9 @@ struct Face: View {
 
     private var initials: String { name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased() }
 
-    /// Neighbouring numbers must not get neighbouring colors, so the digits are stirred well (FNV-1a).
+    /// From the name, so that a person and the chat with them look alike. The letters are stirred well (FNV-1a).
     private var tint: Color {
-        let hash = keys.last!.utf8.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }
+        let hash = name.utf8.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }
         let mixed = (hash ^ hash >> 29) &* 0xbf58476d1ce4e5b9
         return Color(hue: Double((mixed ^ mixed >> 32) % 360) / 360, saturation: 0.55, brightness: 0.62)
     }

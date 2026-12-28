@@ -148,6 +148,7 @@ struct Composer: View {
                         Button { sheet = .stickers(gifs: false) } label: { Label("Stickers", systemImage: "face.smiling") }
                         Button { sheet = .stickers(gifs: true) } label: { Label("GIFs", systemImage: "sparkles.rectangle.stack") }
                         if sealed { Button(action: place) { Label("Location", systemImage: "location") } }
+                        if chat.kind == 1 { Button { sheet = .contact } label: { Label("Share contact", systemImage: "person.crop.circle") } }
                         if chat.info?.polls == true { Button { sheet = .poll } label: { Label("Poll", systemImage: "chart.bar") } }
                     } label: { icon("plus.circle.fill") }
                     .accessibilityLabel("More")

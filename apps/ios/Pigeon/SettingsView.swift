@@ -19,14 +19,15 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Preferences") {
+            Section {
                 Picker("Dark mode", selection: $dark) { Text("System").tag(0); Text("On").tag(1); Text("Off").tag(2) }
                 Toggle("Notifications", isOn: Binding { notices } set: { on in if on { Task { await allow() } } else { notices = false } })
                 if notices { note("Notification previews", "Show names and text in message notifications", $previews) }
                 note("Data saver", "On mobile data, photos and videos load when you tap them", $dataSaver)
                 note("Save photos", "Save photos you receive", $savePhotos)
+            } header: { Text("Preferences") } footer: {
+                Text("Pigeon tells you of new messages while it is open. When it is closed, iPhone decides when it may look for new ones, so notifications can come late or not at all.")
             }
-            Section {} footer: { Text("Pigeon tells you of new messages while it is open. When it is closed, iPhone decides when it may look for new ones, so notifications can come late or not at all.") }
             Section("Privacy & safety") {
                 if let status {
                     Toggle(isOn: Binding { status } set: { on in if on { Task { await setStatus(true) } } else { asked = Question(title: "Turn off Active Status?",
@@ -46,20 +47,20 @@ struct SettingsView: View {
                 if lock { Picker("Lock after", selection: $lockAfter) { Text("Immediately").tag(0); Text("After 1 minute").tag(1); Text("After 5 minutes").tag(5); Text("After 30 minutes").tag(30) } }
                 NavigationLink("Blocked", value: Page.people(.blocked))
                 NavigationLink("Restricted profiles", value: Page.people(.restricted))
+                Button { if let url = URL(string: "https://www.facebook.com/settings?tab=how_people_find_and_contact_you") { UIApplication.shared.open(url) } } label: { words("Message delivery", "Choose who can message you. Opens Facebook’s settings.") }.tint(.primary)
             }
             Section("Encrypted chats") {
                 LabeledContent("End-to-end encryption", value: encryption)
                 NavigationLink(value: Page.restore) { words("Restore chat history", "See older messages of end-to-end encrypted chats on this device") }
             }
-            Section("Account") {
+            Section {
                 LabeledContent("Connection", value: model.expired ? "Session expired" : model.online ? "Connected" : model.notice == "Connecting…" ? "Connecting…" : "Disconnected")
                 Button("Log out", role: .destructive) {
                     asked = Question(title: "Log out?", text: "Removed from this device: your sign-in, your chats, unsent drafts and the keys for encrypted chats.", button: "Log out", danger: true) { busy = true; await model.signOut(); busy = false }
                 }
                 .disabled(busy)
                 LabeledContent("App version", value: "\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""))")
-            }
-            Section {} footer: { Text("Unofficial. Not made by Meta.") }
+            } header: { Text("Account") } footer: { Text("Unofficial. Not made by Meta.") }
         }
         .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
         .overlay { if busy { ProgressView() } }

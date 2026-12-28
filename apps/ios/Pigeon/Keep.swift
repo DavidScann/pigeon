@@ -118,6 +118,10 @@ enum Choice {
         UIAccessibility.post(notification: .announcement, argument: text)
         box.alpha = 0
         UIView.animate(withDuration: 0.2) { box.alpha = 1 }
-        UIView.animate(withDuration: 0.3, delay: 2 + Double(text.count) * 0.04, options: []) { box.alpha = 0 } completion: { _ in box.removeFromSuperview() }
+        // Not a delayed animation: that counts as hidden from its start, and VoiceOver would never find it.
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64((2 + Double(text.count) * 0.04) * 1_000_000_000))
+            UIView.animate(withDuration: 0.3) { box.alpha = 0 } completion: { _ in box.removeFromSuperview() }
+        }
     }
 }

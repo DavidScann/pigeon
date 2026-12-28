@@ -65,14 +65,8 @@ struct MessageRow: View, Equatable {
         .accessibilityLabel(message.spoken)
     }
 
-    /// The saved line of reactions, or what was just chosen while that is on its way.
-    private var reacted: String {
-        guard let chosen = outbox.reactions[message.id] else { return message.reactions ?? "" }
-        var saved = message.reactions ?? ""
-        if chosen.isEmpty { if let mine = message.mine, let range = saved.range(of: mine) { saved.removeSubrange(range) } }
-        else if !saved.contains(chosen) { saved = chosen + saved }
-        return saved.trimmingCharacters(in: .whitespaces)
-    }
+    /// The reactions with how many there are, or what was just chosen while that is on its way.
+    private var reacted: String { Emoji.line(message.reactions ?? "", mine: message.mine, chosen: outbox.reactions[message.id]) }
 
     @ViewBuilder private var reactions: some View {
         if !reacted.isEmpty {

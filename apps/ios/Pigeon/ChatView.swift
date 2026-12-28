@@ -167,7 +167,7 @@ struct ChatView: View {
             .buttonStyle(.plain).accessibilityHint("Chat info")
         }
         ToolbarItemGroup(placement: .navigationBarTrailing) {
-            if chat.info?.single == true {
+            if let info = chat.info, info.single, !info.held, !info.blocked {
                 Button { asked = .call(video: false, name: title) } label: { Image(systemName: "phone.fill") }.accessibilityLabel("Audio call")
                 Button { asked = .call(video: true, name: title) } label: { Image(systemName: "video.fill") }.accessibilityLabel("Video call")
             }

@@ -7,19 +7,23 @@ import SwiftUI
     @Published private(set) var note = ""
     /// The server's search the people in `far` came from.
     private(set) var search: Int?
-    private var known: [Person] = []
+    /// The people written with lately, and everyone saved here.
+    private var offered: [Person] = [], known: [Person] = []
 
     func open(_ model: Model, members: Bool) async {
-        let found = (try? await model.ask("suggested", ["members": members, "limit": 100]))?.rows("people").map(Person.init) ?? []
-        known = found.filter { $0.id != model.account }
-        near = Array(known.prefix(40))
-        if near.isEmpty { note = "Type a name to find people." }
+        let found = (try? await model.ask("suggested", ["members": members, "limit": 30]))?.rows("people").map(Person.init) ?? []
+        let saved = (try? await model.ask("saved_people"))?.rows("people").map(Person.init) ?? []
+        var ids: Set<String> = [model.account ?? ""]
+        offered = found.filter { ids.insert($0.id).inserted }
+        known = offered + saved.filter { ids.insert($0.id).inserted }
+        near = offered
+        note = near.isEmpty ? "Type a name to find people." : ""
     }
 
     func look(_ text: String, _ model: Model) async {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         (far, search) = ([], nil)
-        guard !words.isEmpty else { near = Array(known.prefix(40)); note = near.isEmpty ? "Type a name to find people." : ""; return }
+        guard !words.isEmpty else { near = offered; note = near.isEmpty ? "Type a name to find people." : ""; return }
         near = known.filter { $0.name.localizedStandardContains(words) }
         guard model.online else { note = "Offline. Showing chats saved on this phone."; return }
         note = "Searching…"
@@ -256,5 +260,36 @@ struct JoinView: View {
             return
         }
         said = "Not confirmed. You may or may not have joined. It will not be sent again; check your chats before opening the link again."
+    }
+}
+
+/// Sends the card of someone saved here to a plain chat.
+struct ShareContact: View {
+    @EnvironmentObject private var model: Model
+    @Environment(\.dismiss) private var dismiss
+    let spot: Spot
+    @State private var people: [Person]?
+    @State private var query = ""
+    @State private var asked: Question?
+
+    var body: some View {
+        NavigationStack {
+            List((people ?? []).filter { query.isEmpty || $0.name.localizedStandardContains(query) }) { person in
+                Button {
+                    guard let id = Int(person.id) else { return }
+                    asked = Question(title: "Share contact", text: "Send \(person.name)’s contact to \(spot.name)? Everyone in the chat can see it. It is not end-to-end encrypted.", button: "Send") {
+                        dismiss()
+                        await model.change("share_contact", ["person": id], in: spot.id, done: "Sent")
+                    }
+                } label: { PersonRow(person: person) }
+            }
+            .listStyle(.plain)
+            .overlay { if people == nil { ProgressView() } else if people?.isEmpty == true { Text("No people found").foregroundStyle(.secondary) } }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+            .navigationTitle("Share contact").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .asking($asked)
+        }
+        .task { people = ((try? await model.ask("saved_people"))?.rows("people") ?? []).map(Person.init).filter { $0.id != model.account } }
     }
 }

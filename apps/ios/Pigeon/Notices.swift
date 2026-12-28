@@ -16,7 +16,21 @@ import UserNotifications
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
     }
 
-    static func ready() { UNUserNotificationCenter.current().delegate = post }
+    static func ready() {
+        UNUserNotificationCenter.current().delegate = post
+        let reply = UNTextInputNotificationAction(identifier: "reply", title: "Reply", options: .authenticationRequired, textInputButtonTitle: "Send", textInputPlaceholder: "Message")
+        let read = UNNotificationAction(identifier: "read", title: "Mark as read", options: .authenticationRequired)
+        UNUserNotificationCenter.current().setNotificationCategories([UNNotificationCategory(identifier: "message", actions: [reply, read], intentIdentifiers: [])])
+    }
+
+    /// Says that an answer given in a notice did not go out.
+    static func unsent(_ thread: String) async {
+        let content = UNMutableNotificationContent()
+        content.title = "Your reply wasn’t sent"
+        content.body = "Open Pigeon to try again."
+        content.userInfo = ["thread": thread]
+        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "unsent-" + thread, content: content, trigger: nil))
+    }
 
     static func ask() {
         guard UserDefaults.standard.object(forKey: Choice.notices) == nil, !Model.shared.demo else { return }
@@ -64,7 +78,7 @@ import UserNotifications
         let rows = found.rows("rows")
         guard let last = rows.max(by: { ($0.number("at"), $0.text("id")) < ($1.number("at"), $1.text("id")) }) else { return }
         model.keep.change { $0.toldUntil = last["at"] as? Double; $0.toldId = last.text("id") }
-        if Choice.on(Choice.savePhotos) { for row in rows where Kind(rawValue: row.text("kind")) == .image && row.text("sender") != me { let photo = Message(row, me: me); Task { await Saving.save(photo, model.media, quiet: true) } } }
+        if Choice.on(Choice.savePhotos) { await savePhotos(rows, me, model) }
         guard Choice.on(Choice.notices) else { return }
         for row in rows.suffix(12) where row.text("sender") != me {
             let thread = row.text("thread")
@@ -82,11 +96,21 @@ import UserNotifications
                 content.body = "New message"
             }
             content.threadIdentifier = thread
+            content.categoryIdentifier = "message"
             content.userInfo = ["thread": thread]
             content.sound = .default
             try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: row.text("id"), content: content, trigger: nil))
         }
         try? await UNUserNotificationCenter.current().setBadgeCount(front ? 0 : model.chats.filter { $0.unread && !$0.muted }.count)
+    }
+
+    /// Never one that is meant to disappear.
+    private static func savePhotos(_ rows: [Row], _ me: String, _ model: Model) async {
+        for row in rows where Kind(rawValue: row.text("kind")) == .image && row.text("sender") != me {
+            guard let info = await model.info(row.text("thread")), info.timer >> 1 <= 0, !info.held else { continue }
+            let photo = Message(row, me: me)
+            Task { await Saving.save(photo, model.media, quiet: true) }
+        }
     }
 
     private final class Post: NSObject, UNUserNotificationCenterDelegate {
@@ -95,8 +119,12 @@ import UserNotifications
 
         func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
             let about = response.notification.request.content.userInfo, thread = about["thread"] as? String, message = about["message"] as? String
+            let action = response.actionIdentifier, words = (response as? UNTextInputNotificationResponse)?.userText ?? ""
             Task { @MainActor in
-                if let thread { await Model.shared.show(thread: thread, jump: message) }
+                if let thread {
+                    if action == "reply" { await Model.shared.answer(thread, words) } else if action == "read" { await Model.shared.answer(thread, nil) }
+                    else { await Model.shared.show(thread: thread, jump: message) }
+                }
                 done()
             }
         }
