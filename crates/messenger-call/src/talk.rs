@@ -17,9 +17,11 @@ use str0m::{
     format::Codec,
     media::{Direction, Frequency, KeyframeRequestKind, MediaKind, MediaTime, Mid, Pt},
     net::{Protocol, Receive},
+    rtp::{RawPacket, rtcp::Rtcp},
 };
 
 use crate::{
+    again::Again,
     path,
     proof::{ATTRIBUTE, Proof, prove},
 };
@@ -136,6 +138,8 @@ pub struct Talk {
     sound: Mid,
     codec: Pt,
     pictures: Option<(Mid, Pt)>,
+    /// Where the engine itself does not send lost pictures again.
+    again: Option<Again>,
     names: Names,
     /// Our ways, for as long as they lead here.
     ways: Vec<Candidate>,
@@ -144,6 +148,8 @@ pub struct Talk {
     name: String,
     asking: Vec<Asking>,
     steps: VecDeque<Step>,
+    /// From where to where the last piece of a picture went.
+    path: Option<(SocketAddr, SocketAddr)>,
     /// When something last came, once connected.
     heard_from: Option<Instant>,
     cut: bool,
@@ -194,6 +200,14 @@ fn proven(offer: &str, caller: &str, known: &[(u32, [u8; 32])]) -> bool {
         && known.iter().all(|(device, key)| *device != proof.device || key == proof.identity.raw())
 }
 
+/// Asks for what gets lost of the other side's pictures. The engine leaves that out where the other side has no
+/// stream of its own for it: see [`Again`].
+fn asks(rtc: &mut Rtc, pictures: Mid) {
+    if let Some(stream) = rtc.direct_api().stream_rx_by_mid(pictures, None) {
+        stream.suppress_nack(false);
+    }
+}
+
 /// A way that leads nowhere any more is given up within seconds: a phone goes from one network to another.
 fn impatient(rtc: &mut RtcConfig) {
     rtc.set_max_stun_rto(Duration::from_secs(1));
@@ -206,8 +220,12 @@ fn connection(addresses: &[SocketAddr], now: Instant) -> Result<Rtc, Fault> {
         .clear_codecs()
         .enable_opus(true, false)
         .enable_bwe(Some(Bitrate::bps(RATE.0)))
+        // To hear of what the other side misses: see [`Again`].
+        .enable_raw_packets(true)
         // What is late is sorted where it is played, which knows how long it can wait.
-        .set_reordering_size_audio(0);
+        .set_reordering_size_audio(0)
+        // A lost piece of a picture is waited for as long as it takes to come again.
+        .set_reordering_size_video(60);
     impatient(&mut rtc);
     let (form, again, profile) = PICTURES;
     rtc.codec_config().add_h264(form.into(), Some(again.into()), true, profile);
@@ -410,6 +428,10 @@ impl Talk {
         };
         let form = codec(sound, Codec::Opus).ok_or(Fault::Offer)?;
         let pictures = pictures.and_then(|pictures| Some((pictures, codec(pictures, Codec::H264)?)));
+        let alone = pictures.is_some_and(|(medium, form)| {
+            rtc.writer(medium).is_some_and(|writer| writer.payload_params().any(|codec| codec.pt() == form && codec.resend().is_none()))
+        });
+        let again = pictures.filter(|_| alone).map(|(_, form)| Again::new(*form));
         let ways = addresses.iter().filter_map(|address| Candidate::host(*address, "udp").ok()).collect();
         let asking = addresses.iter().map(|from| Asking::new(*from, now, rng)).collect();
         Ok(Self {
@@ -417,12 +439,14 @@ impl Talk {
             sound,
             codec: form,
             pictures,
+            again,
             names,
             ways,
             relays: Vec::new(),
             name,
             asking,
             steps: VecDeque::new(),
+            path: None,
             heard_from: None,
             cut: false,
         })
@@ -549,6 +573,9 @@ impl Talk {
         loop {
             match self.rtc.poll_output().map_err(|_| Fault::Broken)? {
                 Output::Transmit(send) => {
+                    if self.again.as_mut().is_some_and(|again| again.sent(&send.contents, now)) {
+                        self.path = Some((send.source, send.destination));
+                    }
                     return Ok(Step::Send { from: send.source, to: send.destination, bytes: send.contents.to_vec() });
                 }
                 Output::Event(event) => {
@@ -579,7 +606,18 @@ impl Talk {
                 Some(Step::Heard(Heard { at: data.time.numer(), came: data.network_time, sound: data.data }))
             }
             Event::MediaData(data) if self.pictures == Some((data.mid, data.pt)) => {
+                asks(&mut self.rtc, data.mid);
                 Some(Step::Seen(Seen { at: data.time.numer(), fresh: data.is_keyframe(), whole: data.contiguous, picture: data.data }))
+            }
+            Event::RawPacket(packet) => {
+                if let (RawPacket::RtcpRx(Rtcp::Nack(missing)), Some(again), Some((from, to))) = (*packet, &mut self.again, self.path) {
+                    // One number, and which of the sixteen after it.
+                    let numbers = missing.reports.iter().flat_map(|one| {
+                        std::iter::once(one.pid).chain((0..16).filter(|bit| one.blp >> bit & 1 == 1).map(|bit| one.pid.wrapping_add(bit + 1)))
+                    });
+                    self.steps.extend(numbers.filter_map(|number| again.missed(number, now)).map(|bytes| Step::Send { from, to, bytes }));
+                }
+                self.steps.pop_front()
             }
             Event::KeyframeRequest(wanted) if self.pictures.is_some_and(|(medium, _)| medium == wanted.mid) => Some(Step::Fresh),
             Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. } | BweKind::Remb { estimate, .. }) => {
@@ -659,6 +697,10 @@ pub(crate) mod tests {
         seen: Vec<Vec<u8>>,
         /// How often it was asked for a picture that needs none before it.
         asked: usize,
+        /// Every so many pieces of our pictures get lost on the way, once each. 0 for none.
+        loses: usize,
+        lost: std::collections::HashSet<[u8; 2]>,
+        pieces: usize,
     }
 
     impl Caller {
@@ -667,8 +709,9 @@ pub(crate) mod tests {
             let mut rtc = RtcConfig::new()
                 .set_crypto_provider(Arc::new(crate::crypto::provider()))
                 .clear_codecs()
-                .enable_opus(true, false)
-                .enable_h264(true);
+                .enable_opus(true, false);
+            // As phones do, it wants what is lost in the same stream again.
+            rtc.codec_config().add_h264(PICTURES.0.into(), None, true, PICTURES.2);
             impatient(&mut rtc);
             let mut rtc = rtc.build(now);
             rtc.add_local_candidate(Candidate::host(here, "udp").unwrap());
@@ -687,7 +730,7 @@ pub(crate) mod tests {
 
         fn with(rtc: Rtc, (sound, pictures): (Mid, Mid), pending: Option<SdpPendingOffer>) -> Self {
             let (here, there) = (at("10.0.0.1:1000"), at("10.0.0.2:2000"));
-            Self { rtc, sound, pictures, pending, here, there, heard: Vec::new(), seen: Vec::new(), asked: 0 }
+            Self { rtc, sound, pictures, pending, here, there, heard: Vec::new(), seen: Vec::new(), asked: 0, loses: 0, lost: Default::default(), pieces: 0 }
         }
 
         /// The other side again, which is called this time and takes it.
@@ -733,6 +776,13 @@ pub(crate) mod tests {
                 match talk.next(*now).unwrap() {
                     Step::Wait(_) => break,
                     Step::Send { from, to, bytes } if to == caller.here => {
+                        if caller.loses > 0 && bytes[1] & 0x7f == PICTURES.0 && !caller.lost.contains(&bytes[2..4]) {
+                            caller.pieces += 1;
+                            if caller.pieces % caller.loses == 0 {
+                                caller.lost.insert([bytes[2], bytes[3]]);
+                                continue;
+                            }
+                        }
                         let receive = Receive { proto: Protocol::Udp, source: from, destination: to, contents: bytes.as_slice().try_into().unwrap() };
                         caller.rtc.handle_input(Input::Receive(*now, receive)).unwrap();
                     }
@@ -750,6 +800,7 @@ pub(crate) mod tests {
                     step => steps.push(step),
                 }
             }
+            asks(&mut caller.rtc, caller.pictures);
             loop {
                 match caller.rtc.poll_output().unwrap() {
                     Output::Timeout(_) => break,
@@ -849,6 +900,20 @@ pub(crate) mod tests {
         writer.request_keyframe(None, KeyframeRequestKind::Pli).unwrap();
         let steps = run(&mut talk, &mut caller, &mut now, Duration::from_millis(200));
         assert!(caller.asked == 1 && steps.contains(&Step::Fresh), "{} {steps:?}", caller.asked);
+    }
+
+    #[test]
+    fn a_lost_piece_of_a_picture_is_sent_again() {
+        let (mut talk, mut caller, mut now, ..) = talking();
+        talk.camera(true);
+        caller.loses = 10;
+        for turn in 0..60 {
+            talk.show(&picture(turn == 0, 9), turn * 3000, now).unwrap();
+            run(&mut talk, &mut caller, &mut now, Duration::from_millis(35));
+        }
+        run(&mut talk, &mut caller, &mut now, Duration::from_millis(500));
+        assert!(caller.lost.len() >= 15, "{} of {}", caller.lost.len(), caller.pieces);
+        assert!(caller.seen.len() >= 59 && caller.asked == 0, "{}, asked {}", caller.seen.len(), caller.asked);
     }
 
     #[test]

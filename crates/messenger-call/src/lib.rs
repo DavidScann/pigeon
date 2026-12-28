@@ -4,6 +4,7 @@
 //! The form of the messages was read off calls between two accounts of ours on 2026-12-28. Nothing
 //! here is Meta's code.
 //!
+//! - `again`: pieces of pictures that got lost.
 //! - `bundle`: the keys that go with a join.
 //! - `crypto`: the cryptography of the connection.
 //! - `live`: a call that is really going on.
@@ -15,6 +16,7 @@
 //! - `talk`: the encrypted connection that carries the call.
 //! - `thrift`: Thrift's compact protocol, in which the messages are written.
 
+mod again;
 pub mod bundle;
 mod crypto;
 pub mod live;
