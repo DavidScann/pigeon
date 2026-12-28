@@ -50,11 +50,12 @@ pub fn shown(message: &Message, media: &Path) -> Shown {
 
 fn sunset(seed: u32, size: Option<(u32, u32)>) -> RgbImage {
     let (width, height) = size.unwrap_or([(900, 640), (640, 860), (800, 800)][seed as usize % 3]);
+    let (wide, tall) = (width as f32 / width.min(height) as f32, height as f32 / width.min(height) as f32);
     RgbImage::from_fn(width, height, |x, y| {
         let (x, y) = (x as f32 / width as f32, y as f32 / height as f32);
         let hill = |at: f32, tall: f32| y > at + tall * ((x * 5. + seed as f32).sin() * 0.5 + (x * 11.).sin() * 0.2);
         if hill(0.78, 0.09) { Rgb([32, 52, 74]) } else if hill(0.62, 0.12) { Rgb([72, 92, 126]) } else {
-            let sun = ((x - 0.66).powi(2) + (y - 0.36).powi(2)).sqrt();
+            let sun = ((x - 0.66) * wide).hypot((y - 0.36) * tall);
             if sun < 0.07 { Rgb([255, 244, 214]) } else { Rgb([(250. - 60. * y) as u8, (150. + 60. * y) as u8, (120. + 110. * (1. - y)) as u8]) }
         }
     })
