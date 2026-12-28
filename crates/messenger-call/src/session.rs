@@ -135,6 +135,8 @@ pub struct Session {
     rings: bool,
     talk: Option<Talk>,
     ours: Ours,
+    /// Who else can say how this device looks from outside.
+    outside: Vec<SocketAddr>,
     shows: bool,
     until: Option<Instant>,
     cut: Option<Instant>,
@@ -143,7 +145,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(me: Myself, peer: String) -> Self {
-        Self { me, peer, line: None, asked: None, rings: false, talk: None, ours: Ours::default(), shows: false, until: None, cut: None, over: false }
+        Self { me, peer, line: None, asked: None, rings: false, talk: None, ours: Ours::default(), outside: Vec::new(), shows: false, until: None, cut: None, over: false }
     }
 
     pub fn is_over(&self) -> bool {
@@ -158,6 +160,15 @@ impl Session {
     /// Whether the two were connected, or are about to be. The server is not needed for sound from then on.
     pub fn is_taken(&self) -> bool {
         self.talk.is_some()
+    }
+
+    /// Servers that say how this device looks from outside. Only a ring names relays, so for a call of ours the other
+    /// side would have to have one, which another Pigeon has not.
+    pub fn outside(&mut self, servers: Vec<SocketAddr>) {
+        if let Some(talk) = &mut self.talk {
+            servers.iter().for_each(|server| talk.relay(*server));
+        }
+        self.outside = servers;
     }
 
     /// The person wants the call. It is taken with [`Session::answer`], as soon as it rings here too.
@@ -299,6 +310,7 @@ impl Session {
         let (Some(line), Some(asked)) = (&mut self.line, self.asked.take()) else { return };
         match asked.answered(answer, &self.peer, &self.me.known, now, rng) {
             Ok(mut talk) => {
+                self.outside.iter().for_each(|server| talk.relay(*server));
                 line.ways.drain(..).for_each(|way| talk.way(&way));
                 if !talk.has_pictures() {
                     self.ours.picture = None;
@@ -529,6 +541,73 @@ mod tests {
         }
     }
 
+    /// A router that lets in only what comes from where something was sent to.
+    struct Router {
+        inside: SocketAddr,
+        outside: SocketAddr,
+        sent: std::collections::HashSet<SocketAddr>,
+    }
+
+    /// Two of these apps, each behind a router of its own, one of which calls the other.
+    #[test]
+    fn two_pigeons_reach_each_other_through_their_routers() {
+        let theirs = Myself { account: CALLER.into(), device: 154, identity: KeyPair::generate(&mut OsRng), known: Vec::new() };
+        let mut sides = [Session::new(theirs, ACCOUNT.into()), session(Vec::new())];
+        let router = |inside, outside| Router { inside: at(inside), outside: at(outside), sent: Default::default() };
+        let mut routers = [router("10.0.0.2:2000", "7.7.7.7:5000"), router("192.168.1.2:3000", "8.8.8.8:6000")];
+        let servers = [at("9.9.9.9:3478"), at("192.0.2.1:40003")];
+        let mut now = Instant::now();
+        let mut outs = [Vec::new(), Vec::new()];
+
+        sides[0].outside(vec![servers[0]]);
+        sides[0].call(&[routers[0].inside], now, &mut OsRng, &mut outs[0]);
+        let Do::Say(call) = outs[0].remove(0) else { panic!("a call") };
+        let offer = call.body.inner(1).unwrap().inner(1).unwrap().text(1).unwrap().to_owned();
+        sides[0].hear(&placed(), now, &mut OsRng, &mut outs[0]);
+        sides[1].hear(&offered(&offer), now, &mut OsRng, &mut outs[1]);
+        sides[1].answer(&[routers[1].inside], now, &mut OsRng, &mut outs[1]);
+
+        let mut heard = [Vec::new(), Vec::new()];
+        for _ in 0..600 {
+            for me in [0, 1] {
+                let mut out = std::mem::take(&mut outs[me]);
+                sides[me].turn(now, &mut OsRng, &mut out);
+                for one in out {
+                    match one {
+                        Do::Say(message) if message.kind() == Some(kind::JOIN) => {
+                            let answer = message.body.inner(1).unwrap().inner(14).unwrap().text(1).unwrap();
+                            sides[1 - me].hear(&taken_with(answer), now, &mut OsRng, &mut outs[1 - me]);
+                        }
+                        Do::Say(message) if message.kind() == Some(kind::CANDIDATE) && message.is_request() => {
+                            sides[1 - me].hear(&from_server(kind::CANDIDATE, message.body), now, &mut OsRng, &mut outs[1 - me]);
+                        }
+                        Do::Send { to, bytes, .. } => {
+                            routers[me].sent.insert(to);
+                            let (inside, outside) = (routers[me].inside, routers[me].outside);
+                            if servers.contains(&to) {
+                                let mut reply = vec![1, 1, 0, 12];
+                                reply.extend(&bytes[4..]);
+                                let SocketAddr::V4(seen) = outside else { panic!("an address of four") };
+                                let hidden = [0x21, 0x12, 0xa4, 0x42];
+                                reply.extend([0, 0x20, 0, 8, 0, 1]);
+                                reply.extend(seen.port().to_be_bytes().iter().chain(&seen.ip().octets()).zip(hidden[..2].iter().chain(&hidden)).map(|(one, mask)| one ^ mask));
+                                sides[me].take(to, inside, &reply, now, &mut outs[me]);
+                            } else if to == routers[1 - me].outside && routers[1 - me].sent.contains(&outside) {
+                                let there = routers[1 - me].inside;
+                                sides[1 - me].take(outside, there, &bytes, now, &mut outs[1 - me]);
+                            }
+                        }
+                        Do::Tell(news) => heard[me].push(news),
+                        _ => {}
+                    }
+                }
+            }
+            now += Duration::from_millis(5);
+        }
+        assert_eq!(heard[0], [News::Connecting, News::Talking]);
+        assert_eq!(heard[1], [News::Rings { video: false }, News::Connecting, News::Talking]);
+    }
+
     #[test]
     fn a_call_goes_from_the_ring_to_the_end() {
         let (mut session, _, now) = talking();
@@ -744,5 +823,24 @@ mod tests {
         assert_eq!(silent.turn(now, &mut OsRng, &mut out), Some(now + PATIENCE));
         silent.turn(now + PATIENCE, &mut OsRng, &mut out);
         assert_eq!(news(&out), [News::Over(End::Failed)], "answered, but the ring never came");
+    }
+}
+
+#[cfg(test)]
+mod both {
+    use crate::talk::{Asked, Me, Talk};
+    use messenger_signal::KeyPair;
+    use rand::rngs::OsRng;
+    use std::time::Instant;
+
+    #[test]
+    fn two_of_ours_agree() {
+        let (a, b) = (KeyPair::generate(&mut OsRng), KeyPair::generate(&mut OsRng));
+        let now = Instant::now();
+        let (a, b) = (Me { account: "10", device: 1, identity: &a }, Me { account: "20", device: 2, identity: &b });
+        let at = |text: &str| [text.parse().unwrap()];
+        let (asked, offer) = Asked::offer(a, &at("10.0.0.2:2000"), now, &mut OsRng).unwrap();
+        let (_, answer) = Talk::answer(&offer.text, "10", &[], b, (&at("10.0.0.3:2000"), &[]), now, &mut OsRng).unwrap();
+        asked.answered(&answer.text, "20", &[], now, &mut OsRng).unwrap();
     }
 }
