@@ -12,9 +12,10 @@ use messenger_signal::KeyPair;
 use rand::{CryptoRng, RngCore};
 use str0m::{
     Candidate, CandidateKind, Event, Input, Output, Rtc, RtcConfig,
+    bwe::{Bitrate, BweKind},
     change::{SdpAnswer, SdpOffer, SdpPendingOffer},
     format::Codec,
-    media::{Direction, MediaKind, MediaTime, Mid, Pt},
+    media::{Direction, Frequency, KeyframeRequestKind, MediaKind, MediaTime, Mid, Pt},
     net::{Protocol, Receive},
 };
 
@@ -36,6 +37,13 @@ const ASK_AGAIN: Duration = Duration::from_millis(500);
 const ASK_TIMES: u8 = 6;
 /// Each side is asked every few seconds whether it is still there, also where nobody speaks.
 const SILENT: Duration = Duration::from_secs(6);
+/// The one form of pictures that every phone can write and read, and that Meta's apps take: H.264, the plainest
+/// kind, up to 1280 by 720.
+const PICTURES: (u8, u8, u32) = (108, 109, 0x42_e01f);
+/// Pictures are counted in so many parts of a second.
+pub const PICTURE_CLOCK: u32 = 90_000;
+/// What pictures begin with and what they may come to, in bits a second.
+const RATE: (u64, u64) = (600_000, 2_500_000);
 
 /// Who this side is, as encrypted chats know this device.
 #[derive(Clone, Copy)]
@@ -60,6 +68,8 @@ pub enum Fault {
 pub struct Description {
     pub text: String,
     pub track: String,
+    /// The camera's track, unless there can be no pictures.
+    pub picture: Option<String>,
 }
 
 /// A piece of sound as it was encoded.
@@ -69,6 +79,18 @@ pub struct Heard {
     pub at: u64,
     pub came: Instant,
     pub sound: Arc<[u8]>,
+}
+
+/// A picture as it was encoded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seen {
+    /// On the clock of the sender: see [`PICTURE_CLOCK`].
+    pub at: u64,
+    /// Whether it needs none before it.
+    pub fresh: bool,
+    /// Whether nothing is missing since the last one.
+    pub whole: bool,
+    pub picture: Arc<[u8]>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -83,6 +105,11 @@ pub enum Step {
     /// The other side closed the connection.
     Closed,
     Heard(Heard),
+    Seen(Seen),
+    /// The other side needs a picture from us that needs none before it.
+    Fresh,
+    /// So many bits a second get through, for the pictures.
+    Rate(u32),
     /// Nothing is to be done until then, or until something comes.
     Wait(Instant),
 }
@@ -96,16 +123,38 @@ struct Asking {
     left: u8,
 }
 
+/// The names of our stream and tracks.
+#[derive(Clone)]
+struct Names {
+    group: String,
+    sound: String,
+    picture: String,
+}
+
 pub struct Talk {
     rtc: Rtc,
     sound: Mid,
     codec: Pt,
+    pictures: Option<(Mid, Pt)>,
+    names: Names,
+    /// Our ways, for as long as they lead here.
+    ways: Vec<Candidate>,
+    /// Every relay that was told so far.
+    relays: Vec<SocketAddr>,
     name: String,
     asking: Vec<Asking>,
     steps: VecDeque<Step>,
     /// When something last came, once connected.
     heard_from: Option<Instant>,
     cut: bool,
+}
+
+impl Asking {
+    fn new(from: SocketAddr, now: Instant, rng: &mut impl RngCore) -> Self {
+        let mut transaction = [0; 12];
+        rng.fill_bytes(&mut transaction);
+        Self { from, relays: Vec::new(), transaction, next: now, left: ASK_TIMES }
+    }
 }
 
 impl std::fmt::Debug for Talk {
@@ -145,14 +194,24 @@ fn proven(offer: &str, caller: &str, known: &[(u32, [u8; 32])]) -> bool {
         && known.iter().all(|(device, key)| *device != proof.device || key == proof.identity.raw())
 }
 
+/// A way that leads nowhere any more is given up within seconds: a phone goes from one network to another.
+fn impatient(rtc: &mut RtcConfig) {
+    rtc.set_max_stun_rto(Duration::from_secs(1));
+    rtc.set_max_stun_retransmits(5);
+}
+
 fn connection(addresses: &[SocketAddr], now: Instant) -> Result<Rtc, Fault> {
     let mut rtc = RtcConfig::new()
         .set_crypto_provider(Arc::new(crate::crypto::provider()))
         .clear_codecs()
         .enable_opus(true, false)
+        .enable_bwe(Some(Bitrate::bps(RATE.0)))
         // What is late is sorted where it is played, which knows how long it can wait.
-        .set_reordering_size_audio(0)
-        .build(now);
+        .set_reordering_size_audio(0);
+    impatient(&mut rtc);
+    let (form, again, profile) = PICTURES;
+    rtc.codec_config().add_h264(form.into(), Some(again.into()), true, profile);
+    let mut rtc = rtc.build(now);
     for address in addresses {
         rtc.add_local_candidate(Candidate::host(*address, "udp").map_err(|_| Fault::Broken)?);
     }
@@ -204,11 +263,43 @@ pub fn hears(description: &str) -> bool {
     used && !lines.take_while(|line| !line.starts_with("m=")).any(|line| matches!(line.trim(), "a=inactive" | "a=recvonly" | "a=sendonly"))
 }
 
+impl Names {
+    fn new(rng: &mut impl RngCore) -> Self {
+        Self { group: name(rng), sound: name(rng), picture: name(rng) }
+    }
+
+    /// Puts them in an answer, which took over the names of the other side's.
+    fn in_answer(&self, answer: &str) -> String {
+        let mut track = "";
+        let mut text = String::with_capacity(answer.len() + 64);
+        for line in answer.lines() {
+            if let Some(medium) = line.strip_prefix("m=") {
+                track = if medium.starts_with("audio") { &self.sound } else { &self.picture };
+            }
+            if line.starts_with("a=msid:") {
+                text += &format!("a=msid:{} {track}", self.group);
+            } else if line.starts_with("a=msid-semantic:") {
+                text += &format!("a=msid-semantic: WMS {}", self.group);
+            } else {
+                text += line;
+            }
+            text += "\r\n";
+        }
+        text
+    }
+
+    fn describe(self, text: String, pictures: bool) -> Description {
+        Description { text, track: self.sound, picture: pictures.then_some(self.picture) }
+    }
+}
+
 /// A call to someone who has not taken it yet.
 pub struct Asked {
     rtc: Rtc,
     pending: SdpPendingOffer,
     sound: Mid,
+    pictures: Mid,
+    names: Names,
     name: String,
     addresses: Vec<SocketAddr>,
 }
@@ -217,15 +308,18 @@ impl Asked {
     /// Offers a call. `addresses` are those of this side's sockets.
     pub fn offer<R: RngCore + CryptoRng>(me: Me<'_>, addresses: &[SocketAddr], now: Instant, rng: &mut R) -> Result<(Self, Description), Fault> {
         let mut rtc = connection(addresses, now)?;
-        let (group, track) = (name(rng), name(rng));
+        let names = Names::new(rng);
         let mut change = rtc.sdp_api();
-        let sound = change.add_media(MediaKind::Audio, Direction::SendRecv, Some(group), Some(track.clone()), None);
+        let mut add = |kind, track: &str| change.add_media(kind, Direction::SendRecv, Some(names.group.clone()), Some(track.into()), None);
+        // Pictures are agreed on in every call, so that a camera can be turned on without another round.
+        let (sound, pictures) = (add(MediaKind::Audio, &names.sound), add(MediaKind::Video, &names.picture));
         change.add_channel("data".into());
         let (offer, pending) = change.apply().ok_or(Fault::Broken)?;
         let offer = offer.to_sdp_string();
         let name = one(&offer, "ice-ufrag").ok_or(Fault::Broken)?.to_owned();
         let text = written(&offer, me, rng)?;
-        Ok((Self { rtc, pending, sound, name, addresses: addresses.to_vec() }, Description { text, track }))
+        let description = names.clone().describe(text, true);
+        Ok((Self { rtc, pending, sound, pictures, names, name, addresses: addresses.to_vec() }, description))
     }
 
     /// The ways to reach this side that are known by now.
@@ -235,6 +329,18 @@ impl Asked {
 
     pub fn medium(&self) -> String {
         self.sound.to_string()
+    }
+
+    /// This device is in another network: `addresses` are those of its sockets now.
+    pub fn moved(&mut self, addresses: &[SocketAddr]) {
+        let host = |address: &SocketAddr| Candidate::host(*address, "udp").ok();
+        for way in self.addresses.iter().filter_map(host) {
+            self.rtc.direct_api().invalidate_candidate(&way);
+        }
+        for way in addresses.iter().filter_map(host) {
+            self.rtc.add_local_candidate(way);
+        }
+        self.addresses = addresses.to_vec();
     }
 
     /// `callee` took the call. `known` as for [`Talk::answer`].
@@ -251,7 +357,7 @@ impl Asked {
         }
         let answer = SdpAnswer::from_sdp_string(answer).map_err(|_| Fault::Offer)?;
         self.rtc.sdp_api().accept_answer(self.pending, answer).map_err(|_| Fault::Offer)?;
-        Talk::begun(self.rtc, self.sound, self.name, &self.addresses, now, rng)
+        Talk::begun(self.rtc, (self.sound, Some(self.pictures)), self.names, self.name, &self.addresses, now, rng)
     }
 }
 
@@ -274,39 +380,107 @@ impl Talk {
         let answer = rtc.sdp_api().accept_offer(offer).map_err(|_| Fault::Offer)?.to_sdp_string().replace(FORM.1, FORM.0);
 
         let sound = medium(&answer, "audio").map(Mid::from).filter(|sound| rtc.media(*sound).is_some()).ok_or(Fault::Offer)?;
-        // It took over the names of the caller's stream and track; ours has its own.
-        let (stream, theirs) = all(&answer, "msid").find_map(|value| value.split_once(' ')).ok_or(Fault::Broken)?;
-        let (group, track) = (name(rng), name(rng));
-        let answer = answer
-            .replace(&format!("{stream} {theirs}"), &format!("{group} {track}"))
-            .replace(&format!("WMS {stream}"), &format!("WMS {group}"));
+        let pictures = medium(&answer, "video").map(Mid::from).filter(|pictures| rtc.media(*pictures).is_some());
+        let names = Names::new(rng);
+        let answer = names.in_answer(&answer);
         let name = one(&answer, "ice-ufrag").ok_or(Fault::Broken)?.to_owned();
         let text = written(&answer, me, rng)?;
-        let mut talk = Self::begun(rtc, sound, name, addresses, now, rng)?;
-        for asking in &mut talk.asking {
-            asking.relays = relays.iter().copied().filter(|relay| relay.is_ipv4() == asking.from.is_ipv4()).collect();
-        }
+        let mut talk = Self::begun(rtc, (sound, pictures), names.clone(), name, addresses, now, rng)?;
+        relays.iter().for_each(|relay| talk.relay(*relay));
         for address in addresses {
             talk.steps.push_back(Step::Way(host(*address, &talk.name)?));
         }
-        Ok((talk, Description { text, track }))
+        let description = names.describe(text, talk.pictures.is_some());
+        Ok((talk, description))
     }
 
     /// With both descriptions known.
-    fn begun(mut rtc: Rtc, sound: Mid, name: String, addresses: &[SocketAddr], now: Instant, rng: &mut impl RngCore) -> Result<Self, Fault> {
-        let codec = rtc
-            .writer(sound)
-            .and_then(|writer| writer.payload_params().find(|codec| codec.spec().codec == Codec::Opus).map(|codec| codec.pt()))
-            .ok_or(Fault::Offer)?;
-        let asking = addresses
-            .iter()
-            .map(|from| {
-                let mut transaction = [0; 12];
-                rng.fill_bytes(&mut transaction);
-                Asking { from: *from, relays: Vec::new(), transaction, next: now, left: ASK_TIMES }
-            })
-            .collect();
-        Ok(Self { rtc, sound, codec, name, asking, steps: VecDeque::new(), heard_from: None, cut: false })
+    fn begun(
+        mut rtc: Rtc,
+        (sound, pictures): (Mid, Option<Mid>),
+        names: Names,
+        name: String,
+        addresses: &[SocketAddr],
+        now: Instant,
+        rng: &mut impl RngCore,
+    ) -> Result<Self, Fault> {
+        let mut codec = |medium, wanted| {
+            let writer = rtc.writer(medium)?;
+            writer.payload_params().find(|codec| codec.spec().codec == wanted).map(|codec| codec.pt())
+        };
+        let form = codec(sound, Codec::Opus).ok_or(Fault::Offer)?;
+        let pictures = pictures.and_then(|pictures| Some((pictures, codec(pictures, Codec::H264)?)));
+        let ways = addresses.iter().filter_map(|address| Candidate::host(*address, "udp").ok()).collect();
+        let asking = addresses.iter().map(|from| Asking::new(*from, now, rng)).collect();
+        Ok(Self {
+            rtc,
+            sound,
+            codec: form,
+            pictures,
+            names,
+            ways,
+            relays: Vec::new(),
+            name,
+            asking,
+            steps: VecDeque::new(),
+            heard_from: None,
+            cut: false,
+        })
+    }
+
+    /// A relay, which also tells how our sockets look from outside.
+    fn relay(&mut self, relay: SocketAddr) {
+        if self.relays.contains(&relay) {
+            return;
+        }
+        // One of each kind of address is enough.
+        for asking in self.asking.iter_mut().filter(|asking| asking.relays.is_empty() && asking.from.is_ipv4() == relay.is_ipv4()) {
+            asking.relays.push(relay);
+            asking.left = ASK_TIMES;
+        }
+        self.relays.push(relay);
+    }
+
+    /// This device is in another network: `addresses` are those of its sockets now.
+    pub fn moved(&mut self, addresses: &[SocketAddr], now: Instant, rng: &mut impl RngCore) -> Result<(), Fault> {
+        for way in std::mem::take(&mut self.ways) {
+            if way.kind() == CandidateKind::Host && addresses.contains(&way.addr()) {
+                self.ways.push(way);
+            } else {
+                self.rtc.direct_api().invalidate_candidate(&way);
+            }
+        }
+        self.asking.retain(|asking| addresses.contains(&asking.from));
+        let kept: Vec<_> = self.ways.iter().map(Candidate::addr).collect();
+        for address in addresses.iter().filter(|address| !kept.contains(address)) {
+            let way = Candidate::host(*address, "udp").map_err(|_| Fault::Broken)?;
+            self.rtc.add_local_candidate(way.clone());
+            self.steps.push_back(Step::Way(told(&way, &self.name)));
+            self.ways.push(way);
+            let mut asking = Asking::new(*address, now, rng);
+            asking.relays = self.relays.iter().copied().find(|relay| relay.is_ipv4() == address.is_ipv4()).into_iter().collect();
+            self.asking.push(asking);
+        }
+        Ok(())
+    }
+
+    /// The other side offers the call anew, after a change on its side. Gives our answer.
+    pub fn offered<R: RngCore + CryptoRng>(
+        &mut self,
+        offer: &str,
+        caller: &str,
+        known: &[(u32, [u8; 32])],
+        me: Me<'_>,
+        rng: &mut R,
+    ) -> Result<String, Fault> {
+        if !proven(offer, caller, known) {
+            return Err(Fault::Unproven);
+        }
+        let form = offer.contains(FORM.0);
+        let offer = SdpOffer::from_sdp_string(&offer.replace(FORM.0, FORM.1)).map_err(|_| Fault::Offer)?;
+        let answer = self.rtc.sdp_api().accept_offer(offer).map_err(|_| Fault::Offer)?.to_sdp_string();
+        let answer = self.names.in_answer(&if form { answer.replace(FORM.1, FORM.0) } else { answer });
+        written(&answer, me, rng)
     }
 
     /// A way to reach the other side, as it was told. One of a form not known here is left out.
@@ -314,11 +488,7 @@ impl Talk {
         let Ok(way) = Candidate::from_sdp_string(line) else { return };
         // The other side's relay tells our address as well, where there was no ring to name one.
         if way.kind() == CandidateKind::Relayed {
-            let relay = SocketAddr::new(way.addr().ip(), RELAY);
-            for asking in self.asking.iter_mut().filter(|asking| asking.relays.is_empty() && asking.from.is_ipv4() == relay.is_ipv4()) {
-                asking.relays.push(relay);
-                asking.left = ASK_TIMES;
-            }
+            self.relay(SocketAddr::new(way.addr().ip(), RELAY));
         }
         self.rtc.add_remote_candidate(way);
     }
@@ -334,6 +504,7 @@ impl Talk {
                 if self.rtc.add_local_candidate(way.clone()).is_some() && seen != to {
                     let told = told(&way, &self.name);
                     self.steps.push_back(Step::Way(told));
+                    self.ways.push(way);
                 }
             }
             return Ok(());
@@ -407,7 +578,38 @@ impl Talk {
             Event::MediaData(data) if data.mid == self.sound && data.pt == self.codec => {
                 Some(Step::Heard(Heard { at: data.time.numer(), came: data.network_time, sound: data.data }))
             }
+            Event::MediaData(data) if self.pictures == Some((data.mid, data.pt)) => {
+                Some(Step::Seen(Seen { at: data.time.numer(), fresh: data.is_keyframe(), whole: data.contiguous, picture: data.data }))
+            }
+            Event::KeyframeRequest(wanted) if self.pictures.is_some_and(|(medium, _)| medium == wanted.mid) => Some(Step::Fresh),
+            Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. } | BweKind::Remb { estimate, .. }) => {
+                Some(Step::Rate(u32::try_from(estimate.as_u64()).unwrap_or(u32::MAX)))
+            }
             _ => None,
+        }
+    }
+
+    /// Whether pictures can go to the other side.
+    pub fn has_pictures(&self) -> bool {
+        self.pictures.is_some()
+    }
+
+    /// This side's camera is on, or off again.
+    pub fn camera(&mut self, on: bool) {
+        self.rtc.bwe().set_bitrate(Bitrate::ZERO, if on { Bitrate::bps(RATE.1) } else { Bitrate::ZERO });
+    }
+
+    /// Shows an encoded picture, `at` parts of [`PICTURE_CLOCK`] after the first.
+    pub fn show(&mut self, picture: &[u8], at: u64, now: Instant) -> Result<(), Fault> {
+        let Some((medium, form)) = self.pictures.filter(|_| !picture.is_empty() && self.rtc.is_connected()) else { return Ok(()) };
+        let writer = self.rtc.writer(medium).ok_or(Fault::Broken)?;
+        writer.write(form, now, MediaTime::new(at, Frequency::NINETY_KHZ), picture).map_err(|_| Fault::Broken)
+    }
+
+    /// Asks the other side for a picture that needs none before it.
+    pub fn refresh(&mut self) {
+        if let Some(mut writer) = self.pictures.and_then(|(medium, _)| self.rtc.writer(medium)) {
+            let _ = writer.request_keyframe(None, KeyframeRequestKind::Pli);
         }
     }
 
@@ -448,9 +650,15 @@ pub(crate) mod tests {
     pub(crate) struct Caller {
         pub(crate) rtc: Rtc,
         pub(crate) sound: Mid,
+        pub(crate) pictures: Mid,
         pending: Option<SdpPendingOffer>,
         pub(crate) here: SocketAddr,
+        /// Where this side is reached.
+        there: SocketAddr,
         pub(crate) heard: Vec<Vec<u8>>,
+        seen: Vec<Vec<u8>>,
+        /// How often it was asked for a picture that needs none before it.
+        asked: usize,
     }
 
     impl Caller {
@@ -460,12 +668,13 @@ pub(crate) mod tests {
                 .set_crypto_provider(Arc::new(crate::crypto::provider()))
                 .clear_codecs()
                 .enable_opus(true, false)
-                .enable_h264(true)
-                .build(now);
+                .enable_h264(true);
+            impatient(&mut rtc);
+            let mut rtc = rtc.build(now);
             rtc.add_local_candidate(Candidate::host(here, "udp").unwrap());
             let mut change = rtc.sdp_api();
             let sound = change.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
-            change.add_media(MediaKind::Video, Direction::SendRecv, None, None, None);
+            let pictures = change.add_media(MediaKind::Video, Direction::SendRecv, None, None, None);
             change.add_channel("data".into());
             let (offer, pending) = change.apply().unwrap();
             let offer = offer.to_sdp_string().replace(FORM.1, FORM.0).replace("RTP/SAVPF 111", "RTP/SAVPF 96 111 63");
@@ -473,7 +682,12 @@ pub(crate) mod tests {
             let print = one(&offer, "fingerprint").unwrap();
             let proof = prove(identity, CALLER, 154, print, &mut OsRng).unwrap();
             let offer = offer.replacen("m=audio", &format!("a={ATTRIBUTE}:{proof}\r\nm=audio"), 1);
-            (Self { rtc, sound, pending: Some(pending), here, heard: Vec::new() }, offer)
+            (Self::with(rtc, (sound, pictures), Some(pending)), offer)
+        }
+
+        fn with(rtc: Rtc, (sound, pictures): (Mid, Mid), pending: Option<SdpPendingOffer>) -> Self {
+            let (here, there) = (at("10.0.0.1:1000"), at("10.0.0.2:2000"));
+            Self { rtc, sound, pictures, pending, here, there, heard: Vec::new(), seen: Vec::new(), asked: 0 }
         }
 
         /// The other side again, which is called this time and takes it.
@@ -482,8 +696,9 @@ pub(crate) mod tests {
             let mut rtc = connection(&[here], now).unwrap();
             let answer = rtc.sdp_api().accept_offer(SdpOffer::from_sdp_string(offer).unwrap()).unwrap().to_sdp_string();
             let sound = medium(&answer, "audio").map(Mid::from).unwrap();
+            let pictures = medium(&answer, "video").map(Mid::from).unwrap();
             let text = written(&answer, Me { account: CALLER, device: 154, identity }, &mut OsRng).unwrap();
-            (Self { rtc, sound, pending: None, here, heard: Vec::new() }, text)
+            (Self::with(rtc, (sound, pictures), None), text)
         }
 
         pub(crate) fn answered(&mut self, description: &str) {
@@ -494,7 +709,13 @@ pub(crate) mod tests {
         pub(crate) fn say(&mut self, sound: &[u8], time: u64, now: Instant) {
             let writer = self.rtc.writer(self.sound).unwrap();
             let codec = writer.payload_params().next().unwrap().pt();
-            writer.write(codec, now, MediaTime::new(time, str0m::media::Frequency::FORTY_EIGHT_KHZ), sound).unwrap();
+            writer.write(codec, now, MediaTime::new(time, Frequency::FORTY_EIGHT_KHZ), sound).unwrap();
+        }
+
+        fn show(&mut self, picture: &[u8], time: u64, now: Instant) {
+            let writer = self.rtc.writer(self.pictures).unwrap();
+            let codec = writer.payload_params().find(|codec| codec.spec().codec == Codec::H264).unwrap().pt();
+            writer.write(codec, now, MediaTime::new(time, Frequency::NINETY_KHZ), picture).unwrap();
         }
     }
 
@@ -532,10 +753,12 @@ pub(crate) mod tests {
             loop {
                 match caller.rtc.poll_output().unwrap() {
                     Output::Timeout(_) => break,
-                    Output::Transmit(send) if send.destination == at("10.0.0.2:2000") => {
+                    Output::Transmit(send) if send.destination == caller.there => {
                         talk.take(send.source, send.destination, &send.contents, *now).unwrap();
                     }
+                    Output::Event(Event::MediaData(data)) if data.mid == caller.pictures => caller.seen.push(data.data.to_vec()),
                     Output::Event(Event::MediaData(data)) => caller.heard.push(data.data.to_vec()),
+                    Output::Event(Event::KeyframeRequest(_)) => caller.asked += 1,
                     _ => {}
                 }
             }
@@ -558,7 +781,8 @@ pub(crate) mod tests {
         let proof = Proof::read(one(text, ATTRIBUTE).unwrap()).unwrap();
         assert!(proof.holds(ACCOUNT, one(text, "fingerprint").unwrap()) && proof.identity == *ours.public());
         assert!(text.contains("m=audio 9 RTP/SAVPF 111\r\n") && !text.contains("mlow"), "{text}");
-        assert!(!text.contains("H264") && text.contains("a=setup:active"), "no pictures yet: {text}");
+        assert!(text.contains("m=video 9 RTP/SAVPF 108") && text.contains("a=setup:active"), "{text}");
+        assert!(text.contains(&format!(" {}\r\n", description.picture.unwrap())), "{text}");
 
         caller.answered(text);
         talk.way(&format!("candidate:1 1 udp 2113937151 {} {} typ host generation 0 ufrag x network-id 1", caller.here.ip(), caller.here.port()));
@@ -583,6 +807,87 @@ pub(crate) mod tests {
         caller.rtc.close().unwrap();
         let steps = run(&mut talk, &mut caller, &mut now, Duration::from_millis(200));
         assert!(steps.contains(&Step::Closed), "{steps:?}");
+    }
+
+    /// A picture as an encoder gives it, longer than fits in one packet.
+    fn picture(fresh: bool, fill: u8) -> Vec<u8> {
+        let start = [0, 0, 0, 1];
+        let settings: &[u8] = &[&start[..], &[0x67, 0x42, 0xe0, 0x1f, 0x8c, 0x8d, 0x40], &start, &[0x68, 0xce, 0x3c, 0x80]].concat();
+        let whole = [&start[..], &[if fresh { 0x65 } else { 0x41 }], &[fill; 3000]].concat();
+        if fresh { [settings, &whole].concat() } else { whole }
+    }
+
+    fn talking() -> (Talk, Caller, Instant, KeyPair, KeyPair) {
+        let (theirs, ours) = (KeyPair::generate(&mut OsRng), KeyPair::generate(&mut OsRng));
+        let mut now = Instant::now();
+        let (mut caller, offer) = Caller::new(&theirs, now);
+        let (mut talk, description) = answer(&offer, &[], &ours, now).unwrap();
+        caller.answered(&description.text);
+        talk.way("candidate:1 1 udp 2113937151 10.0.0.1 1000 typ host");
+        run(&mut talk, &mut caller, &mut now, Duration::from_secs(2));
+        (talk, caller, now, theirs, ours)
+    }
+
+    #[test]
+    fn both_see_each_other() {
+        let (mut talk, mut caller, mut now, ..) = talking();
+        talk.camera(true);
+        let mut steps = Vec::new();
+        for turn in 0..30 {
+            talk.show(&picture(turn == 0, 9), turn * 3000, now).unwrap();
+            caller.show(&picture(turn == 0, 7), turn * 3000, now);
+            steps.extend(run(&mut talk, &mut caller, &mut now, Duration::from_millis(35)));
+        }
+        let seen: Vec<_> = steps.iter().filter_map(|step| if let Step::Seen(seen) = step { Some(seen) } else { None }).collect();
+        assert!(seen.len() >= 29 && seen[0].fresh && !seen[1].fresh && seen.iter().all(|seen| seen.whole), "{}", seen.len());
+        assert!(seen[1].picture.ends_with(&[7; 3000]) && seen[2].at - seen[1].at == 3000);
+        assert!(caller.seen.len() >= 29 && caller.seen[5].ends_with(&[9; 3000]), "{}", caller.seen.len());
+        assert!(steps.iter().any(|step| matches!(step, Step::Rate(rate) if *rate > 100_000)), "told how much gets through");
+
+        talk.refresh();
+        let writer = &mut caller.rtc.writer(caller.pictures).unwrap();
+        writer.request_keyframe(None, KeyframeRequestKind::Pli).unwrap();
+        let steps = run(&mut talk, &mut caller, &mut now, Duration::from_millis(200));
+        assert!(caller.asked == 1 && steps.contains(&Step::Fresh), "{} {steps:?}", caller.asked);
+    }
+
+    #[test]
+    fn a_call_goes_on_in_another_network() {
+        let (mut talk, mut caller, mut now, ..) = talking();
+        caller.there = at("10.8.0.3:3000");
+        talk.moved(&[caller.there], now, &mut OsRng).unwrap();
+        // The caller says which way is taken, and this one sticks to the old one until it is surely dead.
+        let steps = run(&mut talk, &mut caller, &mut now, Duration::from_secs(20));
+        assert!(steps.iter().any(|step| matches!(step, Step::Way(way) if way.contains("10.8.0.3 3000 typ host"))), "{steps:?}");
+        caller.heard.clear();
+        talk.say(&[5; 30], 48_000, now).unwrap();
+        caller.say(&[6; 30], 48_000, now);
+        let steps = run(&mut talk, &mut caller, &mut now, Duration::from_millis(200));
+        assert!(steps.iter().any(|step| matches!(step, Step::Heard(heard) if heard.sound[0] == 6)), "{steps:?}");
+        assert_eq!(caller.heard, [vec![5; 30]]);
+    }
+
+    #[test]
+    fn a_new_offer_is_answered_and_the_call_goes_on() {
+        let (mut talk, mut caller, mut now, theirs, ours) = talking();
+        let mut change = caller.rtc.sdp_api();
+        change.ice_restart(true);
+        let (offer, pending) = change.apply().unwrap();
+        caller.pending = Some(pending);
+        let offer = written(&offer.to_sdp_string(), Me { account: CALLER, device: 154, identity: &theirs }, &mut OsRng).unwrap();
+        let me = Me { account: ACCOUNT, device: 66, identity: &ours };
+        let text = talk.offered(&offer, CALLER, &[], me, &mut OsRng).unwrap();
+        assert!(text.contains(&talk.names.sound) && text.contains(&talk.names.picture), "{text}");
+        caller.answered(&text);
+        talk.way("candidate:1 1 udp 2113937151 10.0.0.1 1000 typ host");
+        caller.rtc.add_remote_candidate(Candidate::host(caller.there, "udp").unwrap());
+        run(&mut talk, &mut caller, &mut now, Duration::from_secs(2));
+        talk.say(&[5; 30], 48_000, now).unwrap();
+        run(&mut talk, &mut caller, &mut now, Duration::from_millis(200));
+        assert_eq!(caller.heard, [vec![5; 30]]);
+
+        let bare: String = offer.lines().filter(|line| !line.contains(ATTRIBUTE)).map(|line| format!("{line}\r\n")).collect();
+        assert_eq!(talk.offered(&bare, CALLER, &[], me, &mut OsRng), Err(Fault::Unproven));
     }
 
     #[test]
@@ -615,6 +920,14 @@ pub(crate) mod tests {
         let steps = run(&mut talk, &mut callee, &mut now, Duration::from_millis(200));
         assert!(steps.iter().any(|step| matches!(step, Step::Heard(heard) if heard.sound[0] == 7)));
         assert_eq!(callee.heard, [vec![9; 30]]);
+
+        // Where this side says which way is taken, another network is as good within moments.
+        callee.there = at("10.8.0.3:3000");
+        talk.moved(&[callee.there], now, &mut OsRng).unwrap();
+        run(&mut talk, &mut callee, &mut now, Duration::from_secs(2));
+        talk.say(&[8; 30], 48_000, now).unwrap();
+        run(&mut talk, &mut callee, &mut now, Duration::from_millis(200));
+        assert_eq!(callee.heard, [vec![9; 30], vec![8; 30]]);
 
         let (asked, description) = offer(now);
         let (_, answer) = Caller::called(&KeyPair::generate(&mut OsRng), &description.text, now);

@@ -323,6 +323,7 @@ impl Session {
                         out.push(Do::Tell(News::Cut));
                     }
                     Ok(Step::Heard(heard)) => out.push(Do::Play(heard)),
+                    Ok(Step::Seen(_) | Step::Fresh | Step::Rate(_)) => {}
                     // The server says it too, with the reason, but not always first.
                     Ok(Step::Closed) => {
                         self.end(End::Ended, out);
