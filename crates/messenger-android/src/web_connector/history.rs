@@ -233,6 +233,7 @@ impl Shared {
         let Some(thread) = plain::key(thread).filter(|_| self.live()) else {
             return Progress(Older::Unavailable, 0);
         };
+        self.ask_new_pins(&thread.to_string());
         self.queue_history(thread, shown_ms.max(0), None, now)
     }
 

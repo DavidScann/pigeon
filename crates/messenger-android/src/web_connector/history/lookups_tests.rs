@@ -192,3 +192,27 @@ fn a_file_is_looked_up_until_its_link_is_here() {
     f.drain();
     assert_eq!(f.gateway.messages.len(), 1);
 }
+
+#[test]
+fn an_opened_chat_looks_for_each_of_its_newest_pins_once() {
+    let many: Vec<_> = (0..12).map(|day| AT + day * 90_000_000).collect();
+    let mut f = pinned(&many);
+    f.shared.ask_new_pins("42");
+    f.drain();
+    let mut asked = 0;
+    while loading(&f) {
+        asked += 1;
+        f.shared.history_answered(asked, false);
+        f.shared.ask_new_pins("42");
+        f.drain();
+    }
+    assert_eq!(f.gateway.messages.len(), MAX_OPENED);
+    assert_eq!(f.gateway.messages[0].1, many[11] + MARGIN_MS, "the latest pinned goes first");
+    // Opening the chat again asks for nothing, and opening the list asks for all of them.
+    f.shared.ask_new_pins("42");
+    f.drain();
+    assert!(!loading(&f));
+    f.shared.ask_pins("42");
+    f.drain();
+    assert_eq!((f.gateway.messages.len(), loading(&f)), (MAX_OPENED + 1, true));
+}

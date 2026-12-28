@@ -19,6 +19,8 @@ const MAX_ANSWER_WAIT: Duration = Duration::from_secs(10);
 /// Local caps.
 const MAX_FILES: usize = 32;
 const MAX_ENDED: usize = 8;
+/// Most pins of one chat looked up in a session because the chat was opened.
+const MAX_OPENED: usize = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum What {
@@ -38,8 +40,11 @@ struct Want {
 
 #[derive(Default)]
 pub(super) struct Lookups {
-    /// The chat whose list of pins was opened last, until its pins are looked up.
-    pinned: Option<i64>,
+    /// The chat whose pins are wanted, until they are looked up, and whether its list was opened: then all
+    /// of them, and else those that this session has not looked for yet.
+    pinned: Option<(i64, bool)>,
+    /// The pins looked for in this session, by chat.
+    tried: HashMap<i64, HashSet<String>>,
     left: VecDeque<Want>,
     open: Option<Page>,
     /// The one being dealt with while no lock is held.
@@ -64,7 +69,7 @@ impl Lookups {
     }
 
     fn pins_loading(&self, thread: i64) -> bool {
-        self.pinned == Some(thread) || self.waits(|want| want.thread == thread && want.what == What::Pin)
+        self.pinned.is_some_and(|(pinned, _)| pinned == thread) || self.waits(|want| want.thread == thread && want.what == What::Pin)
     }
 
     /// Whether an answer about this chat may still be one asked for here. Older history waits for
@@ -107,13 +112,27 @@ impl Shared {
         let Some(thread) = plain::key(thread).filter(|_| self.live()) else {
             return false;
         };
+        self.want_pins(thread, true);
+        true
+    }
+
+    /// A chat was opened: its pins come before its older history does. A pin that could not be had is not
+    /// asked for each time.
+    pub(crate) fn ask_new_pins(&self, thread: &str) {
+        if let Some(thread) = plain::key(thread).filter(|_| self.live()) {
+            self.want_pins(thread, false);
+        }
+    }
+
+    fn want_pins(&self, thread: i64, all: bool) {
         let lookups = &mut lock(&self.history).lookups;
         if !lookups.pins_loading(thread) {
-            lookups.pinned = Some(thread);
+            lookups.pinned = Some((thread, all));
             lookups.left.retain(|want| want.what != What::Pin);
             self.waker.wake();
+        } else if all && let Some(pinned) = &mut lookups.pinned {
+            pinned.1 = true;
         }
-        true
     }
 
     /// Whether more pinned messages of the chat may still arrive.
@@ -185,21 +204,26 @@ impl Shared {
         gateway: &mut impl HistoryGateway,
         store: &InboxStore,
         account: &str,
-        pinned: Option<i64>,
+        pinned: Option<(i64, bool)>,
         now: Instant,
     ) {
-        if let Some(thread) = pinned {
-            let ids = store.unsaved_pins(account, &thread.to_string()).unwrap_or_else(|error| {
+        if let Some((thread, all)) = pinned {
+            let mut ids = store.unsaved_pins(account, &thread.to_string()).unwrap_or_else(|error| {
                 lock(&self.status).note_error(&format!("storage: pins {}", error.code()));
                 Vec::new()
             });
             let lookups = &mut lock(&self.history).lookups;
+            if !all && let Some(tried) = lookups.tried.get(&thread) {
+                ids.retain(|id| !tried.contains(id));
+                ids.truncate(MAX_OPENED.saturating_sub(tried.len()));
+            }
+            if !all { ids.truncate(MAX_OPENED); }
             // Latest pinned first, and before the files.
             for id in ids.into_iter().rev() {
                 let at = lookups.left.iter().take_while(|want| want.what == What::Message).count();
                 lookups.left.insert(at, Want { thread, id, what: What::Pin });
             }
-            lookups.pinned.take_if(|pinned| *pinned == thread);
+            lookups.pinned.take_if(|pinned| *pinned == (thread, all));
         }
         let scrolled = |thread| {
             let history = lock(&self.history);
@@ -241,6 +265,9 @@ impl Shared {
                         let Some(want) = lookups.at.clone() else { return };
                         want
                     };
+                    if want.what == What::Pin {
+                        lock(&self.history).lookups.tried.entry(want.thread).or_default().insert(want.id.clone());
+                    }
                     // A page asked for something else may have held this one.
                     let before = sent_about(&want.id).filter(|_| !self.here(store, &want));
                     let Some(ms) = before else {
