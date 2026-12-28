@@ -70,7 +70,7 @@ import UserNotifications
     /// Tells of what came since the last look.
     static func check(_ model: Model) async {
         guard let me = model.account, !model.demo else { return }
-        let front = UIApplication.shared.applicationState == .active
+        let front = UIApplication.shared.applicationState == .active && !model.hidden
         guard let after = model.keep.saved.toldUntil else {
             // Nothing was told of yet, so everything saved up to now is old.
             if model.online { model.keep.change { $0.toldUntil = Date().timeIntervalSince1970 * 1000 } }
@@ -85,7 +85,7 @@ import UserNotifications
         for row in rows.suffix(12) where row.text("sender") != me {
             let thread = row.text("thread")
             let chat = model.chats.first { $0.id == thread }
-            if front && (model.open == thread || row.date("at") < openedAt) { continue }
+            if front && (model.shows(thread) || row.date("at") < openedAt) { continue }
             guard let chat, !(chat.muted || model.keep.muted(thread)) || row.flag("for_viewer") else { continue }
             let content = UNMutableNotificationContent()
             let sender = row.words("sender_name") ?? "New message"

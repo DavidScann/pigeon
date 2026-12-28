@@ -20,9 +20,11 @@ import SwiftUI
                 .environmentObject(model.player)
                 .preferredColorScheme(dark == 1 ? .dark : dark == 2 ? .light : nil)
                 .opacity(lock.locked ? 0 : 1)
-                .onAppear { lock.moved(to: scene, signedIn: model.account != nil) }
+                .onAppear { model.hidden = lock.locked; lock.moved(to: scene, signedIn: model.account != nil) }
+                .onChange(of: lock.locked) { model.hidden = $0 }
                 .onChange(of: scene) { phase in
                     lock.moved(to: phase, signedIn: model.account != nil)
+                    model.hidden = lock.locked
                     model.moved(to: phase)
                 }
                 .onOpenURL { url in

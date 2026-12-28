@@ -43,6 +43,15 @@ import SwiftUI
         return nil
     }
 
+    /// The app lock lies over everything.
+    @Published var hidden = false
+
+    /// Whether this chat is on screen, and not under its details, on the other tab or behind the lock.
+    func shows(_ thread: String) -> Bool {
+        guard !hidden, UIApplication.shared.applicationState == .active, case .chat(let spot)? = way.last else { return false }
+        return spot.id == thread
+    }
+
     /// The way of the tab on screen.
     var way: [Page] {
         get { tab == 1 ? menu : path }
