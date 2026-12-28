@@ -158,7 +158,7 @@ impl Talk {
             return Err(Fault::Unproven);
         }
         let mut rtc = RtcConfig::new()
-            .set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags()))
+            .set_crypto_provider(Arc::new(crate::crypto::provider()))
             .clear_codecs()
             .enable_opus(true, false)
             // What is late is sorted where it is played, which knows how long it can wait.
@@ -367,7 +367,7 @@ pub(crate) mod tests {
         pub(crate) fn new(identity: &KeyPair, now: Instant) -> (Self, String) {
             let here = at("10.0.0.1:1000");
             let mut rtc = RtcConfig::new()
-                .set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags()))
+                .set_crypto_provider(Arc::new(crate::crypto::provider()))
                 .clear_codecs()
                 .enable_opus(true, false)
                 .enable_h264(true)

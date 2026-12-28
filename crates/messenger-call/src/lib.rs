@@ -5,6 +5,7 @@
 //! here is Meta's code.
 //!
 //! - `bundle`: the keys that go with a join.
+//! - `crypto`: the cryptography of the connection.
 //! - `live`: a call that is really going on.
 //! - `message`: what is said, from the ring to the end.
 //! - `path`: how this device looks from outside.
@@ -15,6 +16,7 @@
 //! - `thrift`: Thrift's compact protocol, in which the messages are written.
 
 pub mod bundle;
+mod crypto;
 pub mod live;
 pub mod message;
 pub mod path;
