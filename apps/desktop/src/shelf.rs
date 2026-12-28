@@ -9,7 +9,7 @@ use crate::{
     when::now_ms,
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{AsyncApp, Context, WeakEntity};
+use gpui::Context;
 use serde_json::json;
 use std::{
     collections::{HashMap, HashSet},
@@ -175,7 +175,7 @@ impl Core {
     /// Asks which pictures are new, once for all that came into view together.
     fn look_for_faces(&mut self, cx: &mut Context<Self>) {
         self.faces.due = false;
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(100)).await;
             let Ok(asked) = this.update(cx, |core, cx| {
                 let keys: Vec<String> = core.faces.wanted.iter().cloned().collect();
@@ -196,7 +196,7 @@ impl Core {
         if self.faces.failed.get(&tried).is_some_and(|at| now_ms() - at < PAUSE_MS) || !self.faces.loading.insert(key.clone()) { return; }
         let (place, to) = (self.place.clone(), self.faces.folder.join(format!("{}.{version}", key.replace(':', "_"))));
         let fetched = engine::download({ let (key, to) = (key.clone(), to.clone()); move || place.chat("", json!({ "picture": { "key": key, "to": to } })).is_ok() });
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let fetched = fetched.await.unwrap_or(false);
             let _ = this.update(cx, |core, cx| {
                 core.faces.loading.remove(&key);
@@ -254,7 +254,7 @@ impl Core {
             }
             tell(Heard::Done(fine));
         }));
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             while let Some(heard) = told.next().await {
                 let known = this.update(cx, |core, cx| {
                     let Some(shown) = core.media.known.get_mut(&id) else { return false };
@@ -286,7 +286,7 @@ impl Core {
         let id = message.id.clone();
         let (tell, mut told) = mpsc::unbounded();
         let fetched = engine::aside(move || fetch(&place, &folder, &home, &message, token, &name, Some(&|part| { let _ = tell.unbounded_send(part); })));
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             while let Some(part) = told.next().await {
                 let _ = this.update(cx, |core, cx| {
                     if let Some(shown) = core.media.known.get_mut(&id) { shown.fetching.insert(token, part); cx.notify(); }
@@ -316,7 +316,7 @@ impl Core {
         let fetched = engine::download({ let file = file.clone(); move || {
             std::fs::create_dir_all(home).is_ok() && place.chat(&thread, what).is_ok() && files::still(&file).is_some()
         } });
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let fetched = fetched.await.unwrap_or(false);
             let _ = this.update(cx, |core, cx| {
                 if !fetched { core.media.lost.insert(key); return; }

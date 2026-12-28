@@ -6,7 +6,7 @@ use crate::{
     when::now_ms,
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{AsyncApp, Context, WeakEntity};
+use gpui::Context;
 pub use messenger_app::stories::*;
 use serde_json::{Value, json};
 use std::{path::Path, time::{Duration, SystemTime}};
@@ -39,7 +39,7 @@ impl Core {
         let (place, folder) = (self.place.clone(), self.media.stories());
         let (tell, mut told) = mpsc::unbounded();
         drop(engine::aside(move || { forget_old(&folder); read_all(|ask| place.chat("", ask), |heard| { let _ = tell.unbounded_send(heard); }); }));
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             while let Some(heard) = told.next().await {
                 let _ = this.update(cx, |core, cx| {
                     let (stories, pace) = (&mut core.stories, &mut core.pace);
@@ -79,7 +79,7 @@ impl Core {
     pub fn story_change(&mut self, thread: &str, what: Value, words: [&'static str; 3], cx: &mut Context<Self>) -> gpui::Task<bool> {
         let asked = self.ask_far(thread, what);
         let demo = self.demo;
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let ended = if demo { cx.background_executor().timer(Duration::from_millis(500)).await; 0 } else { outcome(asked.await).clamp(0, 2) };
             let _ = this.update(cx, |core, cx| {
                 if !words[ended as usize].is_empty() { core.say(words[ended as usize], cx); }

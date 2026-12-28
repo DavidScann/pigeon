@@ -367,7 +367,7 @@ impl Core {
         if !WORKS || spot.group || !spot.encrypted { return self.call_in_browser(&spot.id, spot.encrypted, cx); }
         let thread = spot.id.clone();
         let peer = self.ask(cx, { let thread = thread.clone(); move |place| place.chat(&thread, json!({ "peer": {} })) });
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let peer = peer.await.ok();
             let _ = this.update(cx, |core, cx| {
                 if core.call.is_some() { return; }
@@ -433,7 +433,7 @@ impl Core {
         // Who talks already is not disturbed. The caller hears that nobody answers.
         let Some(thread) = ring.thread.filter(|_| self.call.is_none()) else { return };
         let peer = self.ask(cx, { let thread = thread.clone(); move |place| place.chat(&thread, json!({ "peer": {} })) });
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let Ok(peer) = peer.await else { return };
             let _ = this.update(cx, |core, cx| {
                 if core.call.is_some() || !core.rings.rings(&ring.token) { return; }
@@ -478,7 +478,7 @@ impl Core {
         // One that ended between two looks has no chat to go to. Its line in the chat still tells of it.
         let Some(thread) = ring.thread.filter(|thread| self.keep.saved.notices && !self.is_muted(thread)) else { return };
         let info = self.ask(cx, { let thread = thread.clone(); move |place| place.chat(&thread, json!({ "info": {} })).map(|row| Info::read(&row)) });
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let name = info.await.ok().and_then(|info| info.peer_name().map(str::to_owned));
             let _ = this.update(cx, |core, cx| {
                 let title = name.filter(|_| core.keep.saved.previews).unwrap_or_else(|| "Pigeon".into());

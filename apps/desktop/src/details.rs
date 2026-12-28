@@ -278,8 +278,8 @@ impl Details {
             let photo = own.photo.is_some();
             all.push(div().w_full().flex().gap(px(8.)).child(wide("own-photo", if photo { "Change photo" } else { "Choose photo" }, colors.button, colors.ink).on_click(cx.listener(|this, _, _, cx| {
                 let asked = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
-                let (core, thread) = (this.core.clone(), this.thread(cx));
-                cx.spawn(async move |_, cx| if let Ok(Ok(Some(files))) = asked.await && let Some(file) = files.into_iter().next() { core.update(cx, |core, cx| core.photo_behind(&thread, file, cx)); }).detach();
+                let (core, thread) = (crate::core::Weak::of(&this.core, cx), this.thread(cx));
+                cx.spawn(async move |_, cx| if let Ok(Ok(Some(files))) = asked.await && let Some(file) = files.into_iter().next() { let _ = core.update(cx, |core, cx| core.photo_behind(&thread, file, cx)); }).detach();
             }))).when(photo, |this| this.child(wide("no-photo", "Remove", colors.button, colors.ink).on_click(cx.listener(move |this, _, _, cx| change(this, Box::new(|own| own.photo = None), cx))))).into_any_element());
             if own != Own::default() {
                 all.push(div().w_full().pt(px(4.)).child(wide("reset-look", "Reset to chat theme", colors.button, colors.ink).on_click(cx.listener(move |this, _, _, cx| change(this, Box::new(|own| *own = Own::default()), cx)))).into_any_element());

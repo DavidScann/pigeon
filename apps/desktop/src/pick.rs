@@ -237,10 +237,10 @@ impl Tray {
             place.chat("", json!({ "gif_file": { "gif": gif, "video": sealed, "to": to } })).ok()?;
             files::outgoing(&to, &outbox, sealed, true)
         });
-        let core = self.core.clone();
+        let core = crate::core::Weak::of(&self.core, cx);
         cx.spawn(async move |_, cx| {
             let file = file.await.ok().flatten();
-            core.update(cx, |core, cx| match file {
+            let _ = core.update(cx, |core, cx| match file {
                 Some(file) => { let mut item = Item::new(&thread, What::File(file), String::new()); item.reply = reply; core.send(item, cx); }
                 None => core.say("Couldn’t load this GIF.", cx),
             });

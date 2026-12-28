@@ -230,7 +230,7 @@ impl People {
                 self.core.update(cx, |core, cx| core.with_file(&message.clone(), token, cx, move |core, file, cx| {
                     let outbox = core.outbox();
                     let ready = cx.background_executor().spawn(async move { files::outgoing(&file, &outbox, sealed, gif) });
-                    cx.spawn(async move |core, cx| {
+                    core.go(cx, async move |core, cx| {
                         let ready = ready.await;
                         let _ = core.update(cx, |core, cx| match ready {
                             Some(file) => core.send(Item::new(&thread, What::File(file), String::new()), cx),

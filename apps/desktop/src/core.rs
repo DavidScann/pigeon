@@ -235,6 +235,7 @@ pub struct Core {
     /// Chat information opens at its themes.
     pub to_themes: bool,
     pub demo: bool,
+    life: u64,
     folder: PathBuf,
     secrets: Option<Secrets>,
     cursor: Option<String>,
@@ -270,7 +271,24 @@ impl EventEmitter<News> for Core {}
 pub struct Shared(pub gpui::Entity<Core>);
 impl Global for Shared {}
 
-type Weak = WeakEntity<Core>;
+/// The core for as long as the same account is signed in. What was begun before a sign-out finds nothing
+/// after it, as the next account is given the same place.
+#[derive(Clone)]
+pub struct Weak { core: WeakEntity<Core>, life: u64 }
+
+impl Weak {
+    pub fn of(core: &gpui::Entity<Core>, cx: &App) -> Self { Self { core: core.downgrade(), life: core.read(cx).life } }
+
+    pub fn update<R>(&self, cx: &mut AsyncApp, work: impl FnOnce(&mut Core, &mut Context<Core>) -> R) -> Result<R, ()> {
+        self.core.update(cx, |core, cx| (core.life == self.life).then(|| work(core, cx))).ok().flatten().ok_or(())
+    }
+}
+
+/// A number for each login and each time without one.
+fn next_life() -> u64 {
+    static LIVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    LIVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 impl Core {
     pub fn new(demo: bool, cx: &mut Context<Self>) -> Self {
@@ -278,7 +296,7 @@ impl Core {
             stage: Stage::Opening, place: Place::default(), me: String::new(), list: List::Chats, chats: Vec::new(), loaded: false, requests: 0,
             phase: "starting".into(), sealed: "off".into(), expired: false, typing: HashMap::new(), active: HashMap::new(), open: None, items: Vec::new(),
             chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), worn: HashMap::new(), theme_asked: HashMap::new(), stories: Stories::default(), pace: Pace::default(), restore: Restore::default(), asking: None, trying: false, toast: None,
-            in_front: true, covered: false, to_themes: false, demo, folder: PathBuf::new(), secrets: None, cursor: None, signature: String::new(), appearance: -1, failures: 0, registered: false,
+            in_front: true, covered: false, to_themes: false, demo, life: next_life(), folder: PathBuf::new(), secrets: None, cursor: None, signature: String::new(), appearance: -1, failures: 0, registered: false,
             reading: None, pumping: false, changing: false, swept: 0, toasts: 0, acts: HashMap::new(), themes_asked: false, syncing: false, synced: false, restore_looked: false, watching: None,
             rings: Rings::default(), call: None, last_call: None,
         };
@@ -296,6 +314,12 @@ impl Core {
             "disconnected" | "failed" | "stopped" => Some("Waiting to connect…"),
             _ => Some("Connecting…"),
         }
+    }
+
+    /// Does something while the window goes on. What it finds counts only for the account of now.
+    pub fn go<R: 'static>(&self, cx: &mut Context<Self>, work: impl AsyncFnOnce(Weak, &mut AsyncApp) -> R + 'static) -> Task<R> {
+        let life = self.life;
+        cx.spawn(async move |core, cx| work(Weak { core, life }, cx).await)
     }
 
     // Asking
@@ -320,7 +344,7 @@ impl Core {
         let stay = Duration::from_millis(2_000 + 40 * text.len() as u64);
         self.toast = Some(text);
         cx.notify();
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             cx.background_executor().timer(stay).await;
             let _ = this.update(cx, |core, cx| if core.toasts == mine { core.toast = None; cx.notify(); });
         }).detach();
@@ -332,7 +356,7 @@ impl Core {
         // Nobody signed in yet, so the system need not ask for a keyring.
         if !keep::any() { self.stage = Stage::SignedOut; return cx.notify(); }
         let found = cx.read_credentials(VAULT);
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let found = found.await;
             let _ = this.update(cx, |core, cx| {
                 match found {
@@ -357,7 +381,7 @@ impl Core {
         self.stage = Stage::SigningIn;
         cx.notify();
         let page = engine::aside(crate::login::show);
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let page = page.await.unwrap_or(Err("page"));
             let secrets = match page {
                 Ok(Some(cookies)) => Secrets { cookies: cookies.to_string(), key: rand::random::<[u8; 32]>().iter().map(|byte| format!("{byte:02x}")).collect() },
@@ -431,6 +455,7 @@ impl Core {
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
         self.end_call(cx);
         self.keep.finish();
+        self.life = next_life();
         self.stage = Stage::Opening;
         self.watching = None;
         let (session, folder) = (self.place.session, std::mem::take(&mut self.folder));
@@ -440,7 +465,7 @@ impl Core {
         });
         let vault = cx.delete_credentials(VAULT);
         cx.notify();
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let _ = gone.await;
             let kept = vault.await.is_err();
             let _ = this.update(cx, |core, cx| {
@@ -474,7 +499,7 @@ impl Core {
             }
         });
         let mine = self.place.session;
-        self.watching = Some(cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.watching = Some(self.go(cx, async move |this, cx| {
             while let Some((mut status, mut now, mut restore)) = told.next().await {
                 // Only the newest counts when several came at once.
                 while let Ok(newer) = told.try_recv() { (status, now, restore) = newer; }
@@ -509,7 +534,7 @@ impl Core {
     fn retry(&mut self, cx: &mut Context<Self>) {
         self.failures += 1;
         let wait = Duration::from_secs((2 << self.failures.min(5)).min(60));
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             cx.background_executor().timer(wait).await;
             let _ = this.update(cx, |core, cx| core.connect(cx));
         }).detach();
@@ -612,7 +637,7 @@ impl Core {
 
     fn start_restore(&mut self, what: Value, cx: &mut Context<Self>) {
         let begun = self.ask(cx, move |place| (place.chat("", what).is_ok_and(|answer| answer.flag("started")), place.chat("", json!({ "restore_state": {} })).unwrap_or_default()));
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let (begun, state) = begun.await;
             let _ = this.update(cx, |core, cx| {
                 if begun { return core.restores(&state, cx); }
@@ -633,7 +658,7 @@ impl Core {
         self.swept = now_ms();
         self.tell_presence(cx);
         let sweep = self.ask(cx, |place| place.chat("", json!({ "sweep": {} })).is_ok_and(|swept| swept.number("removed") > 0));
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             if sweep.await { let _ = this.update(cx, |core, cx| core.reload(cx)); }
         }).detach();
     }
@@ -641,7 +666,7 @@ impl Core {
     /// Keeps what is being written. The file follows after a moment, and not with each key.
     pub fn draft(&mut self, thread: &str, text: &str, cx: &mut Context<Self>) {
         if !self.keep.draft(thread, text) { return; }
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(500)).await;
             let _ = this.update(cx, |core, _| core.keep.finish());
         }).detach();
@@ -668,7 +693,7 @@ impl Core {
             let requests = read_list(&place, List::Requests, None, PAGE).map_or(0, |found| found.0.iter().filter(|chat| chat.unread).count());
             (chats, requests, place.chat("", json!({ "me": {} })).ok().and_then(|me| me.words("name")))
         });
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let (chats, requests, me) = read.await;
             let _ = this.update(cx, |core, cx| {
                 // The list was changed meanwhile: what was read belongs to the other one.
@@ -698,7 +723,7 @@ impl Core {
         let (list, last_at) = (self.list, last.at);
         if let Some(cursor) = self.cursor.take() {
             let more = self.ask(cx, move |place| read_list(&place, list, Some(cursor), PAGE));
-            cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            self.go(cx, async move |this, cx| {
                 let Some((more, cursor)) = more.await else { return };
                 let _ = this.update(cx, |core, cx| {
                     if core.list != list { return; }
@@ -726,7 +751,7 @@ impl Core {
         if let Some(chat) = self.chats.iter().find(|chat| chat.id == thread) { return self.show(chat.into(), cx); }
         let id = thread.to_owned();
         let info = self.ask(cx, { let id = id.clone(); move |place| place.chat(&id, json!({ "info": {} })).map(|row| Info::read(&row)) });
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let info = info.await;
             let _ = this.update(cx, |core, cx| match info {
                 Ok(info) => {
@@ -767,7 +792,7 @@ impl Core {
             let read = place.inbox("viewed", json!({ "session": place.session, "thread": thread, "message": message })).is_ok_and(|answer| answer.flag("changed"));
             place.chat(&thread, json!({ "opened": {} })).is_ok_and(|answer| answer.flag("changed")) || read
         });
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             if changed.await { let _ = this.update(cx, |core, cx| core.reload(cx)); }
         }).detach();
     }
@@ -779,7 +804,7 @@ impl Core {
         if self.demo || choosing && (self.themes_asked || !self.online()) { return; }
         self.themes_asked |= choosing;
         let found = self.ask_far("", json!({ "themes": { "refresh": choosing } }));
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let Ok(found) = found.await else { return };
             let _ = this.update(cx, |core, cx| {
                 let themes: Vec<Theme> = found.rows("lines").iter().filter_map(Value::as_str).filter_map(Theme::read).collect();
@@ -792,7 +817,7 @@ impl Core {
     fn load_worn(&mut self, cx: &mut Context<Self>) {
         if self.demo { return; }
         let found = self.ask(cx, |place| place.chat("", json!({ "worn_themes": {} })).unwrap_or_default());
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let found = found.await;
             let _ = this.update(cx, |core, cx| core.wear(&found, cx));
         }).detach();
@@ -814,7 +839,7 @@ impl Core {
         if self.themes_asked {
             self.theme_asked.insert(id, now_ms());
             let asked = self.ask_far("", json!({ "one_theme": { "theme": id } }));
-            cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            self.go(cx, async move |this, cx| {
                 if let Ok(asked) = asked.await { let _ = this.update(cx, |core, cx| core.wear(&asked, cx)); }
             }).detach();
         } else {
@@ -859,7 +884,7 @@ impl Core {
     pub fn photo_behind(&mut self, thread: &str, file: PathBuf, cx: &mut Context<Self>) {
         let (thread, folder) = (thread.to_owned(), self.folder.join("looks"));
         let copied = cx.background_executor().spawn(async move { files::smaller(&file, &folder, 2560) });
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let name = copied.await.and_then(|file| Some(file.file_name()?.to_string_lossy().into_owned()));
             let _ = this.update(cx, |core, cx| match name { Some(name) => core.restyle(&thread, |own| own.photo = Some(name), cx), None => core.say("Couldn’t open this photo.", cx) });
         }).detach();
@@ -948,7 +973,7 @@ impl Core {
             }
             answers
         });
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let handed = handed.await.unwrap_or_default();
             let _ = this.update(cx, |core, cx| {
                 core.pumping = false;
@@ -1016,7 +1041,7 @@ impl Core {
             }).collect();
             (saved, parts)
         });
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let (saved, parts) = found.await;
             let _ = this.update(cx, |core, cx| {
                 for item in &mut core.items {
@@ -1043,7 +1068,7 @@ impl Core {
     pub fn act(&mut self, message: &Message, what: Value, failed: &'static str, cx: &mut Context<Self>) {
         let (id, thread) = (message.id.clone(), message.thread.clone());
         let asked = self.ask(cx, move |place| place.chat(&thread, what));
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let asked = asked.await;
             let _ = this.update(cx, |core, cx| match asked {
                 Ok(answer) => { core.acts.insert(answer.number("request"), (id, failed)); }
@@ -1077,7 +1102,7 @@ impl Core {
     /// The new group's chat, once Messenger made it.
     pub fn new_group(&mut self, people: Vec<i64>, cx: &mut Context<Self>) {
         let (changed, request) = self.change_as("", json!({ "new_group": { "people": people } }), "manage_state", "Group created", cx);
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             if changed.await != Outcome::Done { return; }
             let Ok(request) = request.await else { return };
             let Ok(made) = this.update(cx, |core, _| core.ask_far("", json!({ "created_group": { "request": request } }))) else { return };
@@ -1110,7 +1135,7 @@ impl Core {
             }
             "unknown".into()
         });
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let state = state.await.unwrap_or_default();
             this.update(cx, |core, cx| {
                 core.changing = false;
@@ -1132,7 +1157,7 @@ impl Core {
     pub fn note(&mut self, thread: &str, what: Value, failed: &'static str, cx: &mut Context<Self>) {
         let thread = thread.to_owned();
         let noted = self.ask(cx, move |place| place.chat(&thread, what).is_ok());
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let noted = noted.await;
             let _ = this.update(cx, |core, cx| { if !noted { core.say(failed, cx); } core.reload(cx); });
         }).detach();
@@ -1148,7 +1173,7 @@ impl Core {
         let thread = thread.to_owned();
         let newest = self.ask(cx, { let thread = thread.clone(); move |place|
             place.inbox("messages", json!({ "thread": thread, "limit": 1 })).ok().and_then(|page| page.rows("rows").first().map(|row| row.text("id").to_owned())) });
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             if let Some(newest) = newest.await { let _ = this.update(cx, |core, cx| core.viewed(&thread, &newest, cx)); }
         }).detach();
     }
@@ -1162,7 +1187,7 @@ impl Core {
         let thread = thread.to_owned();
         let until = match minutes { None => -1, Some(0) => 0, Some(minutes) => now_ms() + minutes * 60_000 };
         let info = self.ask(cx, { let thread = thread.clone(); move |place| place.chat(&thread, json!({ "info": {} })).map(|row| Info::read(&row)) });
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let far = info.await.is_ok_and(|info| info.can(Offer::Mute));
             let _ = this.update(cx, |core, cx| {
                 if until == 0 { core.keep.change(|saved| { saved.muted.remove(&thread); }); }
@@ -1187,7 +1212,7 @@ impl Core {
             return;
         }
         let changed = self.change(&thread, json!({ "delete_chat": {} }), "Chat deleted", cx);
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             if changed.await == Outcome::Done { let _ = this.update(cx, |core, cx| core.leave_chat(&thread, cx)); }
         }).detach();
     }
@@ -1203,7 +1228,7 @@ impl Core {
             return;
         };
         let found = self.ask(cx, move |place| place.chat("", json!({ "incoming": { "after_ms": after, "after_id": after_id, "limit": 50 } })));
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let Ok(found) = found.await else { return };
             let _ = this.update(cx, |core, cx| core.tell_of(found.rows("rows"), cx));
         }).detach();
@@ -1247,7 +1272,7 @@ impl Core {
         let (stage, tries) = if digits == "123456" { (3, None) } else { (7, self.restore.tries.map(|tries| tries - 1)) };
         self.restore.stage = 1;
         cx.notify();
-        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(900)).await;
             let _ = this.update(cx, |core, cx| core.restores(&json!({ "stage": stage, "tries": tries }), cx));
         }).detach();
@@ -1271,7 +1296,7 @@ impl Core {
         self.restore = Restore { stage: 2, tries: Some(5), why: String::new() };
         if std::env::args().any(|word| word == "pin") { self.asking = Some(Asking::First); }
         self.typing = [("105".to_owned(), vec!["Sofia".to_owned()])].into();
-        if std::env::args().any(|word| word == "ring") { cx.spawn(async move |this: Weak, cx: &mut AsyncApp| { let _ = this.update(cx, |core, cx| core.demo_ring(cx)); }).detach(); }
+        if std::env::args().any(|word| word == "ring") { self.go(cx, async move |this, cx| { let _ = this.update(cx, |core, cx| core.demo_ring(cx)); }).detach(); }
         self.active = [("101".to_owned(), (i64::MAX, 0)), ("7".to_owned(), (i64::MAX, 0)), ("103".to_owned(), (0, now_ms() - 900_000))].into();
     }
 }

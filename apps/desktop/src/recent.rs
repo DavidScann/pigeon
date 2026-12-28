@@ -2,7 +2,7 @@
 //! also without a connection. One chat after another, as a person opening them would.
 
 use crate::{core::{Core, List, read_list}, engine::{self, Answer, Place, Read}, when::now_ms};
-use gpui::{AsyncApp, Context, WeakEntity};
+use gpui::Context;
 use messenger_app::recent::{ENOUGH, Source, fill};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};
@@ -31,7 +31,7 @@ impl Core {
                 .filter(|chat| (sealed || !chat.encrypted) && !whole.contains(&chat.id)).map(|chat| chat.id).collect();
             fill(&place, &chats)
         });
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+        self.go(cx, async move |this, cx| {
             let filled = filled.await.unwrap_or_default();
             let _ = this.update(cx, |core, cx| {
                 core.syncing = false;
