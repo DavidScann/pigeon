@@ -119,7 +119,8 @@ final class CallDirect extends CallCarrier {
 
     private void ringback(boolean on) {
         if (on == (tone != null)) return;
-        if (!on) { tone.release(); tone = null; return; }
+        // Stopping waits for the speaker, for seconds where that just goes elsewhere.
+        if (!on) { new Thread(tone::release, "call-tone").start(); tone = null; return; }
         try {
             tone = new ToneGenerator(AudioManager.STREAM_VOICE_CALL, TONE_VOLUME);
             tone.startTone(ToneGenerator.TONE_SUP_RINGTONE);
