@@ -8,6 +8,7 @@ struct SettingsView: View {
     @AppStorage(Choice.previews) private var previews = true
     @AppStorage(Choice.dataSaver) private var dataSaver = false
     @AppStorage(Choice.savePhotos) private var savePhotos = false
+    @AppStorage(Choice.emoticons) private var emoticons = true
     @AppStorage(Choice.seeActive) private var seeActive = true
     @AppStorage(Choice.receipts) private var receipts = true
     @AppStorage(Choice.lock) private var lock = false
@@ -25,6 +26,7 @@ struct SettingsView: View {
                 if notices { note("Notification previews", "Show names and text in message notifications", $previews) }
                 note("Data saver", "On mobile data, photos and videos load when you tap them", $dataSaver)
                 note("Save photos", "Save photos you receive", $savePhotos)
+                note("Convert emoticons", "Turn :) into 🙂 as you type", $emoticons)
             } header: { Text("Preferences") } footer: {
                 Text("Pigeon tells you of new messages while it is open. When it is closed, iPhone decides when it may look for new ones, so notifications can come late or not at all.")
             }

@@ -230,6 +230,10 @@ struct Composer: View {
 
     /// The box is empty again at once; the outbox does the rest.
     private func send() {
+        // The last emoticon has nothing typed after it.
+        if draft.editing == nil, let (range, emoji) = Emoticons.found(draft.text, closed: false, draft.mentions) {
+            draft.text = (draft.text as NSString).replacingCharacters(in: range, with: emoji)
+        }
         let words = draft.words
         guard !words.isEmpty else { return }
         if words.utf8.count > 20_000 { Toast.say("This message is too long."); return }

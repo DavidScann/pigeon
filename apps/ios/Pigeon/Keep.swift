@@ -81,7 +81,7 @@ import SwiftUI
 /// Choices for the whole app.
 enum Choice {
     static let receipts = "share_activity", seeActive = "see_active", dataSaver = "data_saver", savePhotos = "save_photos"
-    static let previews = "previews", notices = "notices", dark = "dark", lock = "lock", lockAfter = "lock_after", hd = "hd_photos"
+    static let previews = "previews", notices = "notices", dark = "dark", lock = "lock", lockAfter = "lock_after", hd = "hd_photos", emoticons = "emoticons"
 
     static func on(_ key: String, or standard: Bool = false) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? standard }
 }

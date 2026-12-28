@@ -1,0 +1,74 @@
+import SwiftUI
+
+/// Emoticons such as ":)", which become emoji as they are typed. Which ones is Rust's to know.
+enum Emoticons {
+    /// The emoticon the words end with, or with `closed` the one before their last sign, and its emoji. None in a name.
+    static func found(_ words: String, closed: Bool, _ names: [Keep.Mention]) -> (NSRange, String)? {
+        guard Choice.on(Choice.emoticons, or: true) else { return nil }
+        let found = Engine.now(["op": "emoticon", "before": words, "closed": closed]), length = found.number("length")
+        guard length > 0, let emoji = found.words("emoji") else { return nil }
+        let range = NSRange(location: (words as NSString).length - length - (closed ? 1 : 0), length: length)
+        return names.contains { $0.at < NSMaxRange(range) && $0.at + $0.length > range.location } ? nil : (range, emoji)
+    }
+
+    /// The names after that range, moved to where they are once it has another length.
+    static func moved(_ names: [Keep.Mention], _ range: NSRange, _ length: Int) -> [Keep.Mention] {
+        names.map { one in var one = one; if one.at >= NSMaxRange(range) { one.at += length - range.length }; return one }
+    }
+}
+
+/// ":3" drawn as the face Messenger has for it on the web. The text stays ":3", for copying and for others. Unicode has
+/// no such face, so it is drawn here, on a square of 64 units.
+enum CatFace {
+    static func alone(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines) == ":3" }
+
+    /// Where each one starts, in UTF-16 units.
+    static func places(_ text: String) -> [Int] {
+        text.contains(":3") ? Engine.now(["op": "cats", "text": text])["at"] as? [Int] ?? [] : []
+    }
+
+    @MainActor private static var drawn: [CGFloat: UIImage] = [:]
+
+    @MainActor static func image(_ side: CGFloat) -> UIImage {
+        if let found = drawn[side] { return found }
+        let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
+            let unit = side / 64
+            func color(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> UIColor { UIColor(red: red / 255, green: green / 255, blue: blue / 255, alpha: 1) }
+            func round(_ x: CGFloat, _ y: CGFloat, _ wide: CGFloat, _ tall: CGFloat) {
+                UIBezierPath(ovalIn: CGRect(x: (x - wide) * unit, y: (y - tall) * unit, width: 2 * wide * unit, height: 2 * tall * unit)).fill()
+            }
+            func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * unit, y: y * unit) }
+            color(0xF2, 0xB6, 0x32).setFill()
+            round(32, 32, 31, 31)
+            color(0xFF, 0xD7, 0x66).setFill()
+            round(32, 29.5, 28.5, 28.5)
+            color(0x2B, 0x34, 0x40).set()
+            round(18, 23.5, 4.5, 6.5)
+            round(46, 23.5, 4.5, 6.5)
+            let mouth = UIBezierPath()
+            mouth.move(to: at(18, 38))
+            mouth.addCurve(to: at(32, 41), controlPoint1: at(18, 52), controlPoint2: at(32, 52))
+            mouth.addCurve(to: at(46, 38), controlPoint1: at(32, 52), controlPoint2: at(46, 52))
+            (mouth.lineWidth, mouth.lineCapStyle, mouth.lineJoinStyle) = (3.4 * unit, .round, .round)
+            mouth.stroke()
+        }
+        drawn[side] = image
+        return image
+    }
+
+    /// The words with a face in the place of each ":3".
+    @MainActor static func text(_ words: AttributedString) -> Text {
+        let plain = String(words.characters), places = places(plain)
+        guard !places.isEmpty else { return Text(words) }
+        let font = UIFont.preferredFont(forTextStyle: .body), side = (font.pointSize * 1.2).rounded()
+        let face = Text(Image(uiImage: image(side))).baselineOffset((font.capHeight - side) / 2).accessibilityLabel(":3")
+        var all = Text(""), from = words.startIndex
+        for place in places {
+            let start = plain.distance(from: plain.startIndex, to: String.Index(utf16Offset: place, in: plain))
+            let at = words.characters.index(words.startIndex, offsetBy: start)
+            all = all + Text(AttributedString(words[from..<at])) + face
+            from = words.characters.index(at, offsetBy: 2)
+        }
+        return all + Text(AttributedString(words[from...]))
+    }
+}

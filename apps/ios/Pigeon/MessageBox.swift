@@ -109,6 +109,30 @@ struct MessageBox: UIViewRepresentable {
 
         init(_ parent: MessageBox) { self.parent = parent }
 
+        /// Where the one sign just typed ends.
+        private var typed: Int?
+        /// The text once the sign after a new emoji is deleted, and what that emoji was typed as.
+        private var turned: (after: String, at: NSRange, given: String)?
+
+        /// Turns the emoticon before a space or sign just typed into its emoji, or back when that is deleted at once.
+        private func turn(_ box: UITextView) -> Bool {
+            let last = turned, end = typed, words = box.text as NSString
+            (turned, typed) = (nil, nil)
+            if let last, last.after == box.text { put(last.given, last.at, box, cursor: last.at.location + (last.given as NSString).length); return true }
+            guard let end, end <= words.length, box.markedTextRange == nil, box.selectedRange == NSRange(location: end, length: 0),
+                  let (range, emoji) = Emoticons.found(words.substring(to: end), closed: true, shown) else { return false }
+            let given = NSRange(location: range.location, length: range.length + 1), length = (emoji as NSString).length
+            turned = (words.replacingCharacters(in: given, with: emoji), NSRange(location: range.location, length: length), words.substring(with: given))
+            put(emoji, range, box, cursor: end + length - range.length)
+            return true
+        }
+
+        private func put(_ words: String, _ range: NSRange, _ box: UITextView, cursor: Int) {
+            let text = (box.text as NSString).replacingCharacters(in: range, with: words)
+            show(text, Emoticons.moved(shown, range, (words as NSString).length))
+            box.selectedRange = NSRange(location: cursor, length: 0)
+        }
+
         private var usual: [NSAttributedString.Key: Any] { [.font: UIFont.preferredFont(forTextStyle: .body), .foregroundColor: UIColor.label] }
 
         /// Shows this text with its names.
@@ -134,6 +158,7 @@ struct MessageBox: UIViewRepresentable {
                 return nil
             }
             box.typingAttributes = usual
+            typed = range.length == 0 && (text as NSString).length == 1 ? range.location + 1 : nil
             return true
         }
 
@@ -141,6 +166,7 @@ struct MessageBox: UIViewRepresentable {
             // Autocorrection can change text without asking, so what a name covers must still start with "@".
             let words = box.text as NSString
             shown = shown.filter { $0.at + $0.length <= words.length && words.substring(with: NSRange(location: $0.at, length: 1)) == "@" }
+            if turn(box) { (parent.text, parent.mentions) = (box.text, shown); look(box); return }
             parent.text = box.text
             if parent.mentions != shown {
                 parent.mentions = shown
