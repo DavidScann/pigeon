@@ -198,12 +198,31 @@ fn quote(room: &Room, id: &str, to: Option<&str>, own: bool, by: &str, text: &st
             .child(div().line_clamp(2).child(text.to_owned()))).into_any_element()
 }
 
+/// A call that is over, on the side of whoever made it, with a key to call again.
+fn called(room: &Room, message: &Message, cx: &mut Context<Room>) -> Option<AnyElement> {
+    let (call, colors, own) = (message.call()?, paint(cx), message.own);
+    let (spot, video) = (room.spot.clone(), call.video);
+    let detail = call.detail.map_or_else(|| when::divider(message.at, when::now_ms()), str::to_owned);
+    let again = if own { "Call again" } else { "Call back" };
+    let (sign, ground, ink) = if call.missed { ("phone-missed", solid(crate::call::RED), solid(0xffffff)) } else { (if video { "video" } else { "phone" }, colors.button, colors.ink) };
+    let card = div().w(px(240.)).p(px(12.)).rounded(px(ROUND)).bg(colors.incoming).text_color(colors.ink).flex().flex_col().gap(px(12.))
+        .child(div().flex().items_center().gap(px(12.))
+            .child(div().size(px(40.)).flex_none().rounded_full().bg(ground).flex().items_center().justify_center().child(icon(sign, px(20.), ink)))
+            .child(div().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(call.title.to_owned())).child(div().text_size(px(13.)).text_color(colors.quiet).child(detail))))
+        .child(crate::parts::wide(gpui::ElementId::Name(format!("again-{}", message.id).into()), again, colors.button, colors.ink)
+            .on_click(cx.listener(move |room, _, _, cx| room.core.update(cx, |core, cx| core.call(&spot, video, cx)))));
+    let picture = (!own).then(|| person_face(&room.core, &message.sender, message.sender_name.as_deref().unwrap_or_default(), 28., cx));
+    Some(div().w_full().px(px(14.)).py(px(4.)).flex().items_end().gap(px(8.)).when(own, |this| this.justify_end()).children(picture)
+        .child(div().id(gpui::ElementId::Name(format!("at-{}", message.id).into())).tooltip(crate::parts::tip(when::full(message.at))).child(card)).into_any_element())
+}
+
 fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> AnyElement {
     let colors = paint(cx);
     let message = &line.message;
     let ink = ground_ink(&room.look, colors.quiet);
     for one in if line.photos.is_empty() { std::slice::from_ref(message) } else { &line.photos } { room.core.update(cx, |core, cx| core.want_media(one, cx)); }
     let time = line.time.clone().map(|time| div().w_full().pt(px(20.)).pb(px(10.)).text_center().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(ink).child(time));
+    if let Some(call) = called(room, message, cx) { return div().children(time).child(call).into_any_element(); }
     if message.event {
         return div().children(time).child(div().w_full().px(px(48.)).py(px(8.)).flex().flex_col().items_center().gap(px(8.)).text_center().text_size(px(12.)).text_color(ink)
             .child(message.body.clone()).when_some(message.poll.as_ref(), |this, one| this.child(div().text_left().text_size(px(15.)).child(poll(one, cx))))).into_any_element();
