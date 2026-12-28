@@ -1,8 +1,8 @@
 //! A video that plays in the window. GStreamer reads it and hands over one picture at a time.
 
-use crate::{look::faded, motion::firm, parts::round, scale::px, reach::Reach};
+use crate::{motion::firm, parts::{line, round}, scale::px, reach::Reach};
 use futures::{StreamExt, channel::mpsc};
-use gpui::{AnimationExt, App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, RenderImage, Role, ScrollEvent, Task, Window, canvas, div, prelude::*};
+use gpui::{AnimationExt, App, Bounds, Context, Entity, EventEmitter, FocusHandle, MouseButton, MouseDownEvent, Pixels, RenderImage, Role, ScrollEvent, Task, Window, div, prelude::*};
 use std::{cell::Cell, path::Path, rc::Rc, sync::{Arc, atomic::{AtomicBool, AtomicU32, Ordering}}, time::Duration};
 
 /// Whether films play without sound. It stays for the next one.
@@ -170,20 +170,6 @@ impl Film {
     fn let_go(&mut self, cx: &mut Context<Self>) { if std::mem::take(&mut self.dragged) { self.go(self.at, true, cx); } }
 }
 
-/// A line with a knob, filled up to this part. `moved` hears where the pointer is while its button is held, and of nothing once it is not.
-fn line(film: &gpui::WeakEntity<Film>, part: f32, place: Rc<Cell<Bounds<Pixels>>>, moved: impl Fn(&mut Film, Option<Pixels>, &mut Context<Film>) + Copy + 'static) -> Div {
-    let (white, film) = (gpui::white(), film.clone());
-    div().relative().w_full().h(px(4.)).rounded_full().bg(faded(white, 0.3))
-        .child(canvas(move |bounds, _, _| place.set(bounds), move |_, _, window, _| {
-            // The pointer may leave the line while the button is held.
-            let still = film.clone();
-            window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| { let _ = still.update(cx, |film, cx| moved(film, (event.pressed_button == Some(MouseButton::Left)).then_some(event.position.x), cx)); });
-            window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| if phase == gpui::DispatchPhase::Capture { let _ = film.update(cx, |film, cx| moved(film, None, cx)); });
-        }).absolute().top_0().left_0().size_full())
-        .child(div().h_full().rounded_full().bg(white).w(gpui::relative(part)))
-        .child(div().absolute().top(px(-4.)).left(gpui::relative(part)).ml(px(-6.)).size(px(12.)).rounded_full().bg(white))
-}
-
 impl Film {
     /// The sound: a button that mutes, and beside it a line for the volume while the pointer or the keys are there.
     fn sound(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -197,7 +183,7 @@ impl Film {
                 film.louder(up, cx);
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|film, event: &MouseDownEvent, _, cx| { film.turning = Some(volume()); film.drag_volume(event.position.x, cx); }))
-            .child(line(&cx.weak_entity(), heard as f32 / 100., self.volume_line.clone(), |film, x, cx| if film.turning.is_some() {
+            .child(line(&cx.weak_entity(), heard as f32 / 100., white, self.volume_line.clone(), |film, x, cx| if film.turning.is_some() {
                 match x { Some(x) => film.drag_volume(x, cx), None => film.let_go_volume(cx) }
             }));
         div().id("film-sounds").flex_none().flex().items_center()
@@ -229,7 +215,7 @@ impl Render for Film {
                     film.go(film.at + by, true, cx);
                 }))
                 .on_mouse_down(MouseButton::Left, cx.listener(|film, event: &MouseDownEvent, _, cx| { film.dragged = true; film.drag(event.position.x, false, cx); }))
-                .child(line(&cx.weak_entity(), part, self.line.clone(), |film, x, cx| if film.dragged {
+                .child(line(&cx.weak_entity(), part, white, self.line.clone(), |film, x, cx| if film.dragged {
                     match x { Some(x) => film.drag(x, false, cx), None => film.let_go(cx) }
                 })))
             .child(time(self.long))

@@ -4,9 +4,9 @@ use crate::{core::Core, icons::icon, look::{Palette, faded, solid}};
 use crate::reach::Reach;
 use crate::scale::px;
 use gpui::{
-    Animation, AnimationExt, AnyView, App, Div, ElementId, Entity, FontWeight, Global, Hsla, ObjectFit, Pixels, Rgba, SharedString, Stateful, Window,
-    div, prelude::*, };
-use std::{path::PathBuf, time::Duration};
+    Animation, AnimationExt, AnyView, App, Bounds, Context, DispatchPhase, Div, ElementId, Entity, FontWeight, Global, Hsla, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Rgba, SharedString,
+    Stateful, WeakEntity, Window, canvas, div, prelude::*, };
+use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 
 /// The colors the window has now.
 pub struct Paint(pub Palette);
@@ -18,7 +18,7 @@ pub fn paint(cx: &App) -> Palette { cx.global::<Paint>().0 }
 struct Tip(SharedString, usize);
 
 impl gpui::Render for Tip {
-    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = paint(cx);
         if crate::over::depth() != self.1 { return div(); }
         div().pt(px(6.)).child(div().px(px(10.)).py(px(6.)).rounded(px(8.)).bg(colors.ink).text_color(colors.panel).text_size(px(12.)).child(self.0.clone()))
@@ -90,6 +90,20 @@ pub fn switch(id: impl Into<ElementId>, name: &'static str, on: bool, cx: &App) 
         .child(div().absolute().top_0().left_0().size_full().with_spring("knob", crate::motion::firm(if on { 1. } else { 0. }), move |this, part| {
             this.child(ground(colors.accent, part.clamp(0., 1.))).child(div().absolute().top(px(3.)).left(px(3. + 18. * part)).size(px(20.)).rounded_full().bg(gpui::white()))
         }))
+}
+
+/// A line with a knob, filled up to this part. `moved` hears where the pointer is while its button is held, and of nothing once it is not.
+pub fn line<T: 'static>(view: &WeakEntity<T>, part: f32, ink: impl Into<Hsla>, place: Rc<Cell<Bounds<Pixels>>>, moved: impl Fn(&mut T, Option<Pixels>, &mut Context<T>) + Copy + 'static) -> Div {
+    let (ink, view) = (ink.into(), view.clone());
+    div().relative().w_full().h(px(4.)).rounded_full().bg(faded(ink, 0.3))
+        .child(canvas(move |bounds, _, _| place.set(bounds), move |_, _, window, _| {
+            // The pointer may leave the line while the button is held.
+            let still = view.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| { let _ = still.update(cx, |view, cx| moved(view, (event.pressed_button == Some(MouseButton::Left)).then_some(event.position.x), cx)); });
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| if phase == DispatchPhase::Capture { let _ = view.update(cx, |view, cx| moved(view, None, cx)); });
+        }).absolute().top_0().left_0().size_full())
+        .child(div().h_full().rounded_full().bg(ink).w(gpui::relative(part)))
+        .child(div().absolute().top(px(-4.)).left(gpui::relative(part)).ml(px(-6.)).size(px(12.)).rounded_full().bg(ink))
 }
 
 /// Three dots that breathe, while something loads or someone types.
