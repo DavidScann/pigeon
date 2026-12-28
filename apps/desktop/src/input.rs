@@ -235,10 +235,9 @@ impl TextBox {
         let at = self.under(event.position);
         match event.click_count {
             2 => {
-                let start = self.text[..at].split_word_bound_indices().next_back().map_or(0, |(start, _)| start);
-                let end = self.text[start..].split_word_bounds().next().map_or(at, |word| (start + word.len()).max(at));
-                self.go(start, false, window, cx);
-                self.go(end, true, window, cx);
+                let word = crate::select::word(&self.text, at);
+                self.go(word.start, false, window, cx);
+                self.go(word.end, true, window, cx);
             }
             3.. => { self.go(0, false, window, cx); self.go(self.text.len(), true, window, cx); }
             _ => self.go(at, event.modifiers.shift, window, cx),
@@ -474,7 +473,7 @@ impl Render for TextBox {
             .on_action(cx.listener(|this, _: &SelectHome, w, cx| this.row_edge(false, true, w, cx)))
             .on_action(cx.listener(|this, _: &SelectEnd, w, cx| this.row_edge(true, true, w, cx)))
             .on_action(cx.listener(Self::paste))
-            .on_action(cx.listener(|this, _: &Copy, _, cx| { this.copy(cx); }))
+            .on_action(cx.listener(|this, _: &Copy, _, cx| if !this.copy(cx) { cx.propagate() }))
             .on_action(cx.listener(|this, _: &Cut, w, cx| if this.copy(cx) { this.insert("", w, cx) }))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(|this, _: &NewLine, w, cx| this.insert("\n", w, cx)))

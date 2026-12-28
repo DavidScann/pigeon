@@ -81,6 +81,7 @@ pub struct Room {
     /// How far the quick emoji grew while it is held.
     grown: u8,
     growing: Option<Task<()>>,
+    pub selection: crate::select::Selection,
     _subs: Vec<Subscription>,
 }
 
@@ -118,7 +119,7 @@ impl Room {
         let mut room = Self {
             core: core.clone(), spot, info: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), pins: Vec::new(), pins_open: false,
             loaded: false, arranged: false, more: None, complete: false, fetching: false, count: 60, asked_at: String::new(), refused: 0, reading: None, seek: None, marked: None, marking: None, away: false,
-            field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, grown: 0, growing: None, _subs: subs,
+            field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, grown: 0, growing: None, selection: Default::default(), _subs: subs,
         };
         room.read(cx);
         room
@@ -516,7 +517,10 @@ impl Room {
         if matches!(message.kind, Kind::Image | Kind::Gif) && (token.is_some() || !text) {
             let (core, message) = (self.core.clone(), message.clone());
             items.push(item("copy", "Copy", move |window, cx| copy(&core, &message, part, window, cx)));
-        } else if text { items.push(item("copy", "Copy", does(|_, message, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(message.body.clone()))))); }
+        } else if text { items.push(item("copy", "Copy", does(|room, message, _, cx| {
+            // What is selected, if that was clicked.
+            if room.selected_in(&message.id).is_none() || !room.copy_selected(cx) { cx.write_to_clipboard(gpui::ClipboardItem::new_string(message.body.clone())); }
+        }))); }
         if text || message.kind.filed() { items.push(item("external-link", "Forward", does(|room, message, window, cx| {
             crate::people::People::open(&room.core, crate::people::Aim::Forward(Box::new(message.clone())), "", window, cx);
         }))); }
@@ -807,10 +811,12 @@ impl Render for Room {
         self.look = self.core.update(cx, |core, cx| core.look(&self.spot.id, &info, colors.dark, cx));
         if self.scale != crate::scale::percent() { self.scale = crate::scale::percent(); self.list.remeasure(); }
         let this = cx.entity();
+        let pointer = self.follow_pointer(this.clone());
         let rows = list(self.list.clone(), move |at, window, cx| this.update(cx, |room, cx| crate::row::draw(room, at, window, cx))).size_full();
         let composer = self.composer(cx);
         let ground = self.look.back.last().map_or(colors.panel, |last| solid(along(&[*last], 0.)));
         div().size_full().flex().flex_col().rounded(px(12.)).overflow_hidden().bg(ground).text_color(colors.ink)
+            .on_mouse_down(MouseButton::Left, cx.listener(|room, _, _, cx| room.select_none(cx))).child(pointer)
             .on_drop(cx.listener(|room, paths: &ExternalPaths, _, cx| room.pick(paths.paths().to_vec(), cx)))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_2().border_color(colors.accent))
             .child(self.header(window, cx)).children(self.pinned(cx))

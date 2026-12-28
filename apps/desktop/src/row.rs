@@ -67,7 +67,7 @@ fn bubble(room: &Room, own: bool, first: bool, last: bool, cx: &gpui::App) -> Di
 }
 
 /// The text of a message with its links and names.
-fn words(message: &Message) -> impl IntoElement + use<> {
+fn words(room: &Room, message: &Message, ink: gpui::Hsla, cx: &mut Context<Room>) -> Div {
     let text = message.body.clone();
     let mut marks: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
     let links = links(&text);
@@ -77,8 +77,22 @@ fn words(message: &Message) -> impl IntoElement + use<> {
     }
     marks.sort_by_key(|mark| mark.0.start);
     let addresses: Vec<String> = links.iter().map(|link| text[link.clone()].to_owned()).collect();
-    InteractiveText::new(SharedString::from(format!("text-{}", message.id)), StyledText::new(text).with_highlights(marks))
-        .on_click(links, move |at, _, cx| cx.open_url(&addresses[at]))
+    let text = StyledText::new(text).with_highlights(marks);
+    let (layout, this) = (text.layout().clone(), cx.entity());
+    let text = InteractiveText::new(SharedString::from(format!("text-{}", message.id)), text)
+        // Whoever selects a part of an address does not want to go there.
+        .on_click(links, move |at, _, cx| if this.read(cx).selected().is_none() { cx.open_url(&addresses[at]) });
+    select(room, message, layout, ink, cx).child(text)
+}
+
+/// Holds the text of a message, which goes in next, and lets one select it.
+fn select(room: &Room, message: &Message, layout: gpui::TextLayout, ink: gpui::Hsla, cx: &mut Context<Room>) -> Div {
+    let id = message.id.clone();
+    div().relative().cursor_text().child(room.selectable(&id, layout, ink))
+        .on_mouse_down(MouseButton::Left, cx.listener(move |room, event: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            room.select_from(&id, event.click_count, event.modifiers.shift, event.position, cx);
+        }))
 }
 
 /// The size a picture gets inside this space.
@@ -280,9 +294,12 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
             Kind::Voice | Kind::Audio | Kind::Document => parts.push(file(room, line, message, cx)),
             _ => {}
         }
-        if message.jumbo() { parts.push(div().text_size(px(38.)).line_height(px(48.)).child(message.body.clone()).into_any_element()); }
+        if message.jumbo() { parts.push(div().text_size(px(38.)).line_height(px(48.)).child({
+            let text = StyledText::new(message.body.clone());
+            select(room, message, text.layout().clone(), ground_ink(&room.look, colors.ink), cx).child(text)
+        }).into_any_element()); }
         else if !message.body.is_empty() {
-            parts.push(bubble(room, own, line.first, line.last, cx).max_w(px(wide)).child(div().relative().px(px(12.)).py(px(8.)).text_size(px(15.)).line_height(px(20.)).child(words(message))).into_any_element());
+            parts.push(bubble(room, own, line.first, line.last, cx).max_w(px(wide)).child(div().relative().px(px(12.)).py(px(8.)).text_size(px(15.)).line_height(px(20.)).child(words(room, message, solid(fill_of(room, own, cx).ink).into(), cx))).into_any_element());
         }
         parts.extend(card(room, message, wide, cx));
         if let Some(one) = &message.poll { parts.push(poll(one, cx)); }

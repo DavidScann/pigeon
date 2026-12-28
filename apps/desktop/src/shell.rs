@@ -204,6 +204,8 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Larger, _, cx| this.zoom(Some(true), cx)))
             .on_action(cx.listener(|this, _: &Smaller, _, cx| this.zoom(Some(false), cx)))
             .on_action(cx.listener(|this, _: &Usual, _, cx| this.zoom(None, cx)))
+            // The message box had nothing to copy.
+            .on_action(cx.listener(|this, _: &crate::input::Copy, _, cx| if let Some(room) = &this.room { room.read(cx).selected().inspect(|text| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))); }))
             .on_action(|_: &NextKey, window, cx| over::turn(false, window, cx))
             .on_action(|_: &PreviousKey, window, cx| over::turn(true, window, cx))
             .on_action(|_: &Close, window, cx| { over::close(window, cx); })
