@@ -220,6 +220,8 @@ final class NativeInboxView {
         default void pinMessage(NativeInbox.Message row, boolean pin) {}
         /** Whether an encrypted chat offers Pin or Unpin for this message now; asked when it is held. */
         default void sealedPin(NativeInbox.Message row, java.util.function.Consumer<Boolean> ready) {}
+        /** Whether an emoticon becomes an emoji as it is typed. */
+        default boolean emoticons() { return false; }
         /** The text with its web and mail addresses marked. */
         default CharSequence links(String text) { return text; }
         /**

@@ -153,6 +153,7 @@ struct MessageBody: View {
     var body: some View {
         if message.unsent { note(message.own ? "You unsent a message" : (message.senderName ?? "They") + " unsent a message") }
         else if line.photos.count > 1 { PhotoGrid(photos: line.photos, tap: tap) }
+        else if message.jumbo && CatFace.alone(message.body) { Image(uiImage: CatFace.image(52)).accessibilityLabel(":3").onTapGesture { tap(message) } }
         else if message.jumbo { Text(message.body).font(.system(size: message.large > 1 ? 40 + CGFloat(message.large) * 22 : 44)).onTapGesture { tap(message) } }
         else {
             switch message.kind {
@@ -185,7 +186,7 @@ struct MessageBody: View {
 
     private var words: some View {
         filled {
-            Text(TextStyle.styled(message, own: message.own)).foregroundStyle(ink).tint(message.own || look.other != nil ? ink : Color(.link))
+            CatFace.text(TextStyle.styled(message, own: message.own)).foregroundStyle(ink).tint(message.own || look.other != nil ? ink : Color(.link))
                 .padding(.horizontal, 13).padding(.vertical, 8)
         }
         .onTapGesture { tap(message) }
@@ -662,8 +663,9 @@ struct PendingRow: View {
         } else if let file = item.file { bubble(Label(file.name, systemImage: "doc.fill").font(.subheadline)).opacity(faded) }
         else if item.sticker != nil || item.copied != nil { bubble(Label("Sticker", systemImage: "face.smiling")).opacity(faded) }
         else if item.place != nil { bubble(Label("Location", systemImage: "location.fill")).opacity(faded) }
+        else if CatFace.alone(item.text) { Image(uiImage: CatFace.image(52)).accessibilityLabel(":3").opacity(faded) }
         else if item.text.count <= 3 && item.text.allSatisfy(\.isEmoji) { Text(item.text).font(.system(size: item.size > 1 ? 40 + CGFloat(item.size) * 22 : 44)).opacity(faded) }
-        else { bubble(Text(item.text)).opacity(faded) }
+        else { bubble(CatFace.text(AttributedString(item.text))).opacity(faded) }
     }
 
     private func bubble(_ content: some View) -> some View {

@@ -36,6 +36,7 @@ public final class ComposerTest {
         attachSheet();
         withoutAPanel();
         whatCountsAsALink();
+        emoticonsBecomeEmoji();
         theCardOfALink();
         filesAboveTheBox();
         System.out.println("ComposerTest: " + assertions + " assertions passed");
@@ -210,6 +211,36 @@ public final class ComposerTest {
         }
     }
 
+    private static void emoticonsBecomeEmoji() {
+        Composer one = new Composer();
+        one.input.typeForTest("hi :)");
+        check(one.input.getText().toString().equals("hi :)"), "it may go on, as in an address");
+        one.input.typeForTest("hi :) ");
+        check(one.input.getText().toString().equals("hi \uD83D\uDE42 "), "it turns with the space after it");
+        check(one.input.getSelectionEnd() == 6, "the cursor stays behind the space");
+        one.input.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DEL));
+        check(one.input.getText().toString().equals("hi :) "), "deleting at once gives it back");
+        one.input.typeForTest("hi :) a");
+        check(one.input.getText().toString().equals("hi :) a"), "and it stays");
+        one.input.typeForTest("");
+        one.input.typeForTest("look :D and :) ");
+        check(one.input.getText().toString().equals("look :D and :) "), "pasted text stays as it is");
+        one.input.typeForTest(":3");
+        one.input.typeForTest(":3 ");
+        check(one.input.getText().toString().equals(":3 "), "a cat stays text");
+        one.input.typeForTest("bye <3");
+        one.send();
+        check(one.sender.sent.toString().contains("bye \u2764\uFE0F"), "the last one turns when it is sent: " + one.sender.sent);
+        one.emoticons = false;
+        one.input.typeForTest(":)");
+        one.input.typeForTest(":) ");
+        check(one.input.getText().toString().equals(":) "), "turned off");
+        CharSequence faces = CatFace.marked("\uD83D\uDE42 :3");
+        Object[] span = ((android.text.SpannableString) faces).spans.get(0);
+        check(span[0].equals(3) && span[1].equals(5) && faces.toString().endsWith(":3"), "a face over the text");
+        check(CatFace.marked("5:3") instanceof String && EmojiText.isBig(":3") && !EmojiText.isBig(":3 :3"), "only where it stands by itself");
+    }
+
     /** A composer on an encrypted chat, with the screen it stands on. */
     private static final class Composer implements NativeInboxView.Features {
         final Screen screen;
@@ -240,6 +271,9 @@ public final class ComposerTest {
             bar.open(thread);
             sender.checks.remove(0).accept(Kind.ENCRYPTED);
         }
+
+        boolean emoticons = true;
+        @Override public boolean emoticons() { return emoticons; }
 
         boolean airplane;
         @Override public void styleComposer(TextView attach, TextView emoji, TextView mic, TextView send, boolean recording,

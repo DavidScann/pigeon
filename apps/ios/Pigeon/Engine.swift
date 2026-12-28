@@ -24,6 +24,11 @@ enum Engine {
         }
     }
 
+    /// For what is worked out of the question alone, and so at once.
+    static func now(_ question: [String: Any]) -> [String: Any] {
+        (try? JSONSerialization.data(withJSONObject: question)).flatMap { try? answer($0) } ?? [:]
+    }
+
     private static func answer(_ question: Data) throws -> [String: Any] {
         let pointer = question.withUnsafeBytes { bytes -> UnsafeMutablePointer<CChar>? in
             guard let base = bytes.bindMemory(to: UInt8.self).baseAddress else { return nil }
@@ -223,7 +228,7 @@ struct Message: Identifiable, Equatable {
     /// One to three emoji and nothing else are shown large.
     var jumbo: Bool {
         guard kind == .text, card == nil, !body.isEmpty else { return false }
-        return large > 0 || body.count <= 3 && body.allSatisfy(\.isEmoji)
+        return large > 0 || CatFace.alone(body) || body.count <= 3 && body.allSatisfy(\.isEmoji)
     }
 }
 

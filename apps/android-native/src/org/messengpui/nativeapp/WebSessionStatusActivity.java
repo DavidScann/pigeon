@@ -638,6 +638,7 @@ public final class WebSessionStatusActivity extends Activity {
         facts.appIcon = AppIcon.LABELS[AppIcon.chosen(this)];
         facts.canSavePhotos = SavePhotos.supported();
         facts.savePhotos = SavePhotos.on(this);
+        facts.emoticons = Emoticons.on(this);
         facts.dataSaver = DataSaver.chosen(this);
         facts.androidSaver = DataSaver.androidSaver(this);
         facts.seeActive = ChatPresence.chosen(this);
@@ -696,6 +697,10 @@ public final class WebSessionStatusActivity extends Activity {
             }
             if (id == SettingsRows.Id.SAVE_PHOTOS) {
                 SavePhotos.choose(WebSessionStatusActivity.this, on);
+                return;
+            }
+            if (id == SettingsRows.Id.EMOTICONS) {
+                Emoticons.choose(WebSessionStatusActivity.this, on);
                 return;
             }
             if (id == SettingsRows.Id.APP_LOCK) {
