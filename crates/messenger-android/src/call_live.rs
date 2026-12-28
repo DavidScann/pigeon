@@ -2,8 +2,7 @@
 //! `messenger-call`; from here on it is only numbers and samples.
 
 use crate::{
-    e2ee_connector::load_state,
-    e2ee_store::EncryptedFileStore,
+    call_open::{Between, open},
     inbox_jni::{identifier, read_path},
 };
 use jni::{
@@ -13,7 +12,7 @@ use jni::{
 };
 use messenger_call::{
     live::Live,
-    session::{End, Myself, News},
+    session::{End, News},
     talk::PICTURE_CLOCK,
 };
 use std::{
@@ -50,18 +49,6 @@ fn number(news: News) -> jint {
     }
 }
 
-/// This device as encrypted chats know it, with what they know of the caller's.
-fn myself(directory: &Path, account: &str, data_key: &[u8], peer: &str) -> Option<Myself> {
-    let store = EncryptedFileStore::new(directory, account, data_key).ok()?;
-    let state = load_state(&store, account.parse().ok()?).ok()??;
-    Some(Myself {
-        account: account.to_owned(),
-        device: state.wa_device_id()?.into(),
-        identity: state.identity().clone(),
-        known: state.remote_identities(peer),
-    })
-}
-
 /// Waits for `peer`, who calls already, or `calls` them, with the camera on or not. False when this device cannot. Reads a file.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_openNative(
@@ -81,8 +68,8 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_openNative(
         let peer = identifier(&mut env, &peer).ok()?;
         let data_key = Zeroizing::new(env.convert_byte_array(&data_key).ok()?);
         let cookies = Zeroizing::new(String::from(env.get_string(&cookies).ok()?));
-        let me = myself(Path::new(&directory), &account, &data_key, &peer)?;
-        let live = if calls != 0 { Live::call(&cookies, me, peer, video != 0) } else { Live::listen(&cookies, me, peer) }.ok()?;
+        let between = Between { directory: Path::new(&directory), account: &account, data_key: &data_key, cookies: &cookies, peer: &peer };
+        let live = open(&between, (calls != 0).then_some(video != 0))?;
         *LIVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(live));
         Some(())
     }))

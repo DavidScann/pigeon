@@ -70,6 +70,8 @@ pub(crate) enum Ask {
     OlderState {},
     OlderChats { shown_ms: i64 },
     Peer {},
+    /// The call with this token was answered or declined on this device: it rings no more, and was not missed.
+    TookCall { token: String },
     Keys { key: String, members: Vec<String> },
     Look {},
     // Sending
@@ -604,6 +606,11 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
         }
         Ask::OlderChats { shown_ms } => Ok(json!({ "state": place.shared()?.ask_older_chats(shown_ms, Instant::now()) as i32 })),
         Ask::Peer {} => serde_json::from_str(&crate::call_target::target_json(inbox, account, thread)).map_err(|_| "read"),
+        Ask::TookCall { token } => {
+            let token = u64::from_str_radix(&token, 16).map_err(|_| "question")?;
+            lock(&place.shared()?.status).e2ee.join_call(token, crate::e2ee_connector::now_ms());
+            Ok(json!({}))
+        }
         Ask::Keys { key, members } => {
             let key = crate::app_bridge::unhex(&key).ok_or("key")?;
             let values = crate::compare_keys::keys(inbox.parent().ok_or("path")?, account, &key, &members).ok_or("read")?;

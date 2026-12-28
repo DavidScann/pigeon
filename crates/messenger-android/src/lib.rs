@@ -19,6 +19,8 @@ mod inbox_notify;
 mod call_target;
 #[cfg(any(target_os = "android", feature = "host-jni"))]
 mod call_live;
+#[cfg(any(target_os = "android", feature = "host-jni", feature = "calls"))]
+mod call_open;
 mod web_connector;
 mod e2ee_store;
 #[cfg(any(target_os = "android", feature = "host-jni", test))]

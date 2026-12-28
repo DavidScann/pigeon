@@ -72,6 +72,14 @@ enum List { #[default] Chats, Requests, Spam, Archived, Unread }
 
 type Answer = Result<Value, &'static str>;
 
+/// Waits for `peer`, who calls already, or calls them, with the camera on or not. `key` is the one the session was
+/// started with. Nothing when this device cannot. Reads a file, so not on the window's thread.
+#[cfg(feature = "calls")]
+pub fn open_call(inbox: &Path, account: &str, key: &str, cookies: &str, peer: &str, calls: Option<bool>) -> Option<messenger_call::live::Live> {
+    let data_key = unhex(key)?;
+    crate::call_open::open(&crate::call_open::Between { directory: inbox.parent()?, account, data_key: &data_key, cookies, peer }, calls)
+}
+
 /// Answers one question. Never panics, whatever the input.
 pub fn answer(question: &[u8]) -> String {
     let result = match serde_json::from_slice::<Question>(question) {
@@ -304,10 +312,10 @@ mod tests {
         // Whatever sends or changes something for others needs a session, and says so.
         for what in [json!({"text":{"text":"x"}}), json!({"react":{"message":"m1","emoji":"👍"}}), json!({"leave":{}}), json!({"restore_pin":{"pin":"000000"}}),
             json!({"file":{"file":{"path":"/x","name":"x","mime":"image/jpeg","set":{"id":"A","size":2,"index":0}}}}), json!({"picture":{"key":"c:7","to":"/x"}}), json!({"now":{}}), json!({"settle_set":{"set":"A","send":true}}),
-            json!({"story_tray":{}}), json!({"story_song":{"story":"1","to":"/x"}}), json!({"new_note":{"text":"x","audience":"FRIENDS"}}), json!({"story_reply":{"story":"1","text":"x"}}), json!({"one_theme":{"theme":7}})] {
+            json!({"story_tray":{}}), json!({"took_call":{"token":"a1"}}), json!({"story_song":{"story":"1","to":"/x"}}), json!({"new_note":{"text":"x","audience":"FRIENDS"}}), json!({"story_reply":{"story":"1","text":"x"}}), json!({"one_theme":{"theme":7}})] {
             assert_eq!(chat("101", what.clone()), json!({"ok":false,"error":"no_session"}), "{what}");
         }
-        for what in [json!({"erase":{}}), json!({"react":{"message":"m1"}}), json!({"leave":{"now":true}}), json!("leave")] {
+        for what in [json!({"erase":{}}), json!({"react":{"message":"m1"}}), json!({"took_call":{"token":"x"}}), json!({"leave":{"now":true}}), json!("leave")] {
             assert_eq!(chat("101", what.clone()), json!({"ok":false,"error":"question"}), "{what}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
