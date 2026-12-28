@@ -263,7 +263,8 @@ final class CallBrowser {
 
     private void put(WebView window) {
         if (place != null) {
-            place.addView(window, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            // Under the screen's own, but over the page that rang, which asks for a PIN and more.
+            place.addView(window, place.getChildCount() - 1, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             return;
         }
         android.util.DisplayMetrics screen = context.getResources().getDisplayMetrics();
