@@ -29,7 +29,7 @@ final class MessageNotifier {
     static final String CHANNEL_SYNC = "sync", CHANNEL_MESSAGES = "messages";
     static final int SYNC_ID = 1;
     /** A new id: a channel's sound and importance cannot change once created. The old "calls" channel is removed. */
-    static final String CHANNEL_RINGING = "ringing", CHANNEL_MISSED = "missed-calls";
+    static final String CHANNEL_RINGING = "ringing", CHANNEL_WAITING = "call-waiting", CHANNEL_MISSED = "missed-calls";
     static final int CALL_ID = 3, MISSED_ID = 4;
     private static final int THREAD_ID = 2, SUMMARY_ID = 5;
     private static final String TAG_PREFIX = "thread:", GROUP = "org.messengpui.nativeapp.MESSAGES";
@@ -68,6 +68,14 @@ final class MessageNotifier {
         ringing.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
         ringing.setShowBadge(false);
         manager.createNotificationChannel(ringing);
+        NotificationChannel waiting = new NotificationChannel(CHANNEL_WAITING, "Calls during a call", NotificationManager.IMPORTANCE_HIGH);
+        waiting.setDescription("Shows who is calling while you are in a call, without ringing");
+        waiting.setSound(null, null);
+        waiting.enableVibration(true);
+        waiting.setVibrationPattern(new long[]{0, 200});
+        waiting.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+        waiting.setShowBadge(false);
+        manager.createNotificationChannel(waiting);
         NotificationChannel missed = new NotificationChannel(CHANNEL_MISSED, "Missed calls", NotificationManager.IMPORTANCE_LOW);
         missed.setDescription("A quiet note when nobody answered a call");
         manager.createNotificationChannel(missed);
@@ -82,18 +90,21 @@ final class MessageNotifier {
      * {@link #cancelCall} or its own timeout. {@code title} is the conversation, when the caller maps to
      * one; the lock screen shows neither it nor the caller. A refresh with the title does not ring again.
      * {@code account} is given when the chat's calls can be answered here.
+     *
+     * @return whether it only shows, as a call is under way here. Once that is over it has to ring.
      */
-    static void ring(Context context, CallPlanner.Ring call, String title, String peer, String account) {
+    static boolean ring(Context context, CallPlanner.Ring call, String title, String peer, String account) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (manager == null) return;
+        if (manager == null) return false;
         long left = call.until - System.currentTimeMillis();
-        if (left <= 0) { manager.cancel(CALL_ID); return; }
-        if (!allowed(context)) return;
+        if (left <= 0) { manager.cancel(CALL_ID); return false; }
+        if (!allowed(context)) return false;
         Intent own = account == null || peer == null ? null
                 : CallActivity.incoming(context, account, call.thread, peer, title, call.token, call.until, call.video);
         boolean busy = CallService.busy(context);
         if (own != null && !busy) CallRingingService.begin(context, account, peer, call.token, call.video);
         manager.notify(CALL_ID, incomingCall(context, call, title, peer, left, own, busy, official(context) != null));
+        return busy;
     }
 
     /**
@@ -126,11 +137,12 @@ final class MessageNotifier {
                         .setData(Uri.fromParts("messengpui", "quiet/" + call.token, null))
                         .putExtra(CallOpenActivity.EXTRA_TOKEN, call.token).putExtra(MessengerSyncService.EXTRA_QUIET, true),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        Notification hidden = new Notification.Builder(context, CHANNEL_RINGING)
+        String channel = busy ? CHANNEL_WAITING : CHANNEL_RINGING;
+        Notification hidden = new Notification.Builder(context, channel)
                 .setSmallIcon(android.R.drawable.sym_call_incoming).setContentTitle(kind).build();
-        String says = own != null ? named ? kind : "Someone is calling you"
+        String says = own != null && busy ? "End this call to answer" : own != null ? named ? kind : "Someone is calling you"
                 : installed ? named ? kind + " · answer in Meta’s Messenger" : "Open Meta’s Messenger to answer" : "Answer on another device";
-        Notification.Builder notice = new Notification.Builder(context, CHANNEL_RINGING)
+        Notification.Builder notice = new Notification.Builder(context, channel)
                 .setSmallIcon(android.R.drawable.sym_call_incoming)
                 .setCategory(Notification.CATEGORY_CALL).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setPublicVersion(hidden)
@@ -155,7 +167,8 @@ final class MessageNotifier {
         if (!styled) notice.addAction(new Notification.Action.Builder(Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel),
                 answerPending == null ? "Ignore" : "Decline", answerPending == null ? quietPending : dismissPending).build());
         Notification built = notice.build();
-        built.flags |= Notification.FLAG_INSISTENT;
+        // It would ring over the call that is under way.
+        if (!busy) built.flags |= Notification.FLAG_INSISTENT;
         return built;
     }
 

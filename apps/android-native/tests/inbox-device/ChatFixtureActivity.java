@@ -316,6 +316,8 @@ public final class ChatFixtureActivity extends Activity {
         Notification here = MessageNotifier.incomingCall(this,sampleCall,"Team","8",5000,own,false,true);
         Notification busy = MessageNotifier.incomingCall(this,sampleCall,"Team","8",5000,own,true,true);
         if (here.fullScreenIntent == null || here.contentIntent == null
+                || (busy.flags & Notification.FLAG_INSISTENT) != 0 || (here.flags & Notification.FLAG_INSISTENT) == 0
+                || busy.getChannelId().equals(here.getChannelId())
                 || busy.actions.length != 1 || busy.fullScreenIntent != null || busy.contentIntent != null) throw new IllegalStateException();
         Notification missed = MessageNotifier.missedCall(this,new CallPlanner.Missed("sample-call",true,"state-thread"),"Team");
         if (!Notification.CATEGORY_CALL.equals(ring.category) || ring.actions.length != 2 || ring.contentIntent == null
