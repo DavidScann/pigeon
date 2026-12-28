@@ -12,7 +12,8 @@ import android.view.View;
  * keeps the process, so nothing else would. A short look at another app or at the list costs nothing.
  */
 final class AwayMemory implements ComponentCallbacks2 {
-    static final long AFTER_MS = 60_000;
+    /** Longer than most people are gone between two looks: reading pictures again costs more than keeping them. */
+    static final long AFTER_MS = 5 * 60_000;
 
     private final Activity activity;
     private final Runnable release, releaseChat;
