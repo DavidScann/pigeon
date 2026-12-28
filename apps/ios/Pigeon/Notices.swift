@@ -53,7 +53,9 @@ import UserNotifications
         Toast.say(added ? "Reminder set" : "Couldn’t save this change")
     }
 
+    /// At sign-out. Reminders name a chat of the account, so they go too.
     static func clear() {
+        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         UNUserNotificationCenter.current().setBadgeCount(0) { _ in }
     }
