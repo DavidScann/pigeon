@@ -235,10 +235,11 @@ public final class ComposerTest {
         one.input.typeForTest(":)");
         one.input.typeForTest(":) ");
         check(one.input.getText().toString().equals(":) "), "turned off");
-        CharSequence faces = CatFace.marked("\uD83D\uDE42 :3");
+        CharSequence faces = DrawnFace.marked("\uD83D\uDE42 :3");
         Object[] span = ((android.text.SpannableString) faces).spans.get(0);
         check(span[0].equals(3) && span[1].equals(5) && faces.toString().endsWith(":3"), "a face over the text");
-        check(CatFace.marked("5:3") instanceof String && EmojiText.isBig(":3") && !EmojiText.isBig(":3 :3"), "only where it stands by itself");
+        check(((android.text.SpannableString) DrawnFace.marked("so :v")).spans.size() == 1, "and over the other one");
+        check(DrawnFace.marked("5:3") instanceof String && EmojiText.isBig(":3") && EmojiText.isBig(":V") && !EmojiText.isBig(":3 :3"), "only where it stands by itself");
     }
 
     /** A composer on an encrypted chat, with the screen it stands on. */

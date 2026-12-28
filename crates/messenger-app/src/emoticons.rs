@@ -1,7 +1,9 @@
-//! Emoticons such as `:)`, which become emoji as they are typed, and `:3`, which stays text and is only drawn as a face.
+//! Emoticons such as `:)`, which become emoji as they are typed, and `:3` and `:v`, which stay text and are only
+//! drawn as faces.
 //!
 //! The table is Messenger Web's own, less what is more often meant as it stands: `8)` and `B)` end a list, `-3-` is a
-//! number, `ToT` a word. Messenger has a face for `:3` on the web only, and Unicode has none.
+//! number, `ToT` a word. Facebook has faces for `:3` and `:v` on the web only, and Unicode has
+//! none.
 
 const FACES: &[(&str, &[&str])] = &[
     ("🙂", &[":)", ":-)", ":]", "(:"]), ("😊", &["=)", "^_^", "^~^"]), ("🙁", &[":(", ":-(", ":[", "=("]),
@@ -14,8 +16,10 @@ const FACES: &[(&str, &[&str])] = &[
     ("👍", &["(y)", "(Y)", ":like:"]), ("👎", &["(n)", "(N)"]),
 ];
 
-/// The one that stays text.
-pub const CAT: &str = ":3";
+/// Those that stay text. The second sign tells which face it is: a cat's, or a round one with its mouth wide open.
+const DRAWN: [&str; 3] = [":3", ":v", ":V"];
+/// How long each is, in bytes and in UTF-16 units.
+pub const LENGTH: usize = 2;
 
 /// An emoticon stands by itself, so that an address, a time or a word is none.
 fn opens(before: &str) -> bool { before.chars().next_back().is_none_or(|sign| sign.is_whitespace() || matches!(sign, '\'' | '"' | '.')) }
@@ -33,17 +37,17 @@ pub fn closed(before: &str) -> Option<(&'static str, &'static str)> {
     last(&before[..before.len() - sign.len_utf8()])
 }
 
-/// Where each `:3` starts, in bytes.
-pub fn cats(text: &str) -> Vec<usize> {
+/// Where each one starts that is drawn, in bytes.
+pub fn drawn(text: &str) -> Vec<usize> {
     let ends = |rest: &str| rest.chars().next().is_none_or(|sign| closes(sign) || matches!(sign, '\'' | '"'));
-    text.match_indices(CAT).filter(|(at, _)| opens(&text[..*at]) && ends(&text[at + CAT.len()..])).map(|found| found.0).collect()
+    text.match_indices(':').filter(|(at, _)| DRAWN.iter().any(|signs| text[*at..].starts_with(signs)) && opens(&text[..*at]) && ends(&text[at + LENGTH..])).map(|found| found.0).collect()
 }
 
 /// The same in UTF-16 units, as Java and Swift count.
-pub fn cats_in_units(text: &str) -> Vec<usize> { cats(text).into_iter().map(|at| text[..at].encode_utf16().count()).collect() }
+pub fn drawn_in_units(text: &str) -> Vec<usize> { drawn(text).into_iter().map(|at| text[..at].encode_utf16().count()).collect() }
 
-/// `:3` and nothing else, which is shown as large as one emoji.
-pub fn cat(text: &str) -> bool { text.trim() == CAT }
+/// One of them and nothing else, which is shown as large as one emoji.
+pub fn alone(text: &str) -> bool { DRAWN.contains(&text.trim()) }
 
 #[cfg(test)]
 mod tests {
@@ -65,15 +69,15 @@ mod tests {
         assert_eq!(closed("hi :) "), Some((":)", "🙂")));
         assert_eq!(closed(":D!"), Some((":D", "😀")));
         assert_eq!(closed("chào <3\n"), Some(("<3", "❤️")));
-        for none in ["", " ", "hi :)", ":))", ":)  ", ":3 ", "http:/ ", "a:) ", "(1, 8) ", "10:) ", "at 5:3 "] { assert_eq!(closed(none), None, "{none}"); }
+        for none in ["", " ", "hi :)", ":))", ":)  ", ":3 ", ":v ", "http:/ ", "a:) ", "(1, 8) ", "10:) ", "at 5:3 "] { assert_eq!(closed(none), None, "{none}"); }
     }
 
     #[test]
-    fn a_cat_stands_by_itself() {
-        assert_eq!(cats(":3 chào :3, \":3\""), [0, 9, 14]);
-        for none in ["5:3", ":30", "a:3", ":3:", "https://a.b/:3", ""] { assert!(cats(none).is_empty(), "{none}"); }
-        assert!(cat(" :3\n") && !cat(":3 :3"));
-        assert_eq!(last(":3"), None, "it stays text");
-        assert_eq!(cats_in_units("🙂 :3"), [3]);
+    fn a_drawn_one_stands_by_itself() {
+        assert_eq!(drawn(":3 chào :v, \":V\""), [0, 9, 14]);
+        for none in ["5:3", ":30", "a:3", ":3:", ":vv", ":", "https://a.b/:3", ""] { assert!(drawn(none).is_empty(), "{none}"); }
+        assert!(alone(" :3\n") && alone(":v") && !alone(":3 :3"));
+        for signs in DRAWN { assert_eq!((last(signs), signs.len()), (None, LENGTH), "it stays text"); }
+        assert_eq!(drawn_in_units("🙂 :3"), [3]);
     }
 }

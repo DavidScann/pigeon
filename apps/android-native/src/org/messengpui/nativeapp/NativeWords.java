@@ -36,6 +36,6 @@ final class NativeWords {
      * character: the emoticon's length as one character, then the emoji. Null where there is none.
      */
     static native String emoticonNative(String before, boolean closed);
-    /** Where each ":3" starts that is drawn as a face. */
-    static native int[] catsNative(String text);
+    /** Where each ":3" and ":v" starts that is drawn as a face. */
+    static native int[] drawnNative(String text);
 }
