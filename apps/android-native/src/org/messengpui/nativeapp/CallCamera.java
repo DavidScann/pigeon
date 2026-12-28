@@ -30,7 +30,8 @@ import java.util.Collections;
  * mirror, and for the other person, encoded. All of it happens on one thread.
  */
 final class CallCamera {
-    private static final int WIDTH = 1280, HEIGHT = 720, MOST_A_SECOND = 30, KEY_SECONDS = 10, LOOK_FRAMES = 15;
+    // Fresh pictures are many times as large and hold up those after them, so they come only when asked for.
+    private static final int WIDTH = 1280, HEIGHT = 720, MOST_A_SECOND = 30, KEY_SECONDS = 3_600, LOOK_FRAMES = 15;
     /** Until the connection has shown how much gets through. */
     private static final int FIRST_RATE = 600_000, LEAST_RATE = 100_000, MOST_RATE = 2_500_000;
     /** From how many bits a second on the short side has so many lines. */
@@ -245,9 +246,9 @@ final class CallCamera {
         encoder.setParameters(change);
     }
 
-    /** Fits the pictures to what gets through. */
+    /** Fits the pictures to what gets through, with some room: what does not fit waits, and is seen late. */
     private void look() {
-        int gets = NativeCallLine.rateNative(), next = gets <= 0 ? FIRST_RATE : Math.max(LEAST_RATE, Math.min(MOST_RATE, gets * 9 / 10));
+        int gets = NativeCallLine.rateNative(), next = gets <= 0 ? FIRST_RATE : Math.max(LEAST_RATE, Math.min(MOST_RATE, gets * 4 / 5));
         int fits = 0;
         // Back to a larger size only with some room, or it would go back and forth.
         for (int at = 1; at < SIZES.length; at++) if (next >= SIZES[at][0] * (at > tier ? 5L : 4L) / 4) fits = at;
@@ -268,6 +269,7 @@ final class CallCamera {
         format.setInteger(MediaFormat.KEY_FRAME_RATE, MOST_A_SECOND);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, KEY_SECONDS);
         format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+        format.setInteger(MediaFormat.KEY_LATENCY, 1);
         if (Build.VERSION.SDK_INT >= 29) format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
         MediaCodec made = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
         try {
