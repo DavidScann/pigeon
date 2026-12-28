@@ -61,6 +61,8 @@ import SwiftUI
     private var background = UIBackgroundTaskIdentifier.invalid
     private var registered = false
     private var changing = false
+    /// Counts the sign-outs. What was asked before one is not for the account after it.
+    private var life = 0
     private let network = NWPathMonitor()
     private(set) var metered = false
     private(set) var demo = false
@@ -105,8 +107,11 @@ import SwiftUI
     @discardableResult
     func ask(_ what: String, _ fields: [String: Any?] = [:], in thread: String = "", slow: Bool = false) async throws -> Row {
         guard let account else { throw Engine.Refused(code: "no_account") }
-        return try await Engine.ask(["op": "chat", "session": session ?? 0, "inbox": inbox, "account": account, "thread": thread,
-                                     "ask": [what: fields.compactMapValues { $0 }]], slow: slow)
+        let mine = life
+        let answer = try await Engine.ask(["op": "chat", "session": session ?? 0, "inbox": inbox, "account": account, "thread": thread,
+                                           "ask": [what: fields.compactMapValues { $0 }]], slow: slow)
+        guard mine == life else { throw Engine.Refused(code: "no_account") }
+        return answer
     }
 
     // MARK: Account
@@ -119,8 +124,10 @@ import SwiftUI
     }
 
     func signOut() async {
+        life += 1
         watching?.cancel()
         if let session { _ = try? await Engine.ask(["op": "sign_out", "session": session], slow: true) }
+        life += 1
         session = nil
         Vault.remove(.session)
         Vault.remove(.chatKey)
@@ -173,8 +180,10 @@ import SwiftUI
         guard !demo, session == nil, !expired, account != nil, let cookies = Vault.read(.session) else { return }
         var question: Row = ["op": "start", "cookies": cookies, "inbox": inbox, "send": true]
         if let key = Vault.chatKey() { question["key"] = key }
+        let mine = life
         guard let answer = try? await Engine.ask(question), let started = answer["session"] as? Int else { return }
-        guard session == nil else { _ = try? await Engine.ask(["op": "stop", "session": started]); return }
+        // Signed out meanwhile, or another one was quicker.
+        guard session == nil, mine == life else { _ = try? await Engine.ask(["op": "stop", "session": started]); return }
         session = started
         phase = "starting"
         registered = false
@@ -370,12 +379,13 @@ import SwiftUI
 
     func rows(_ list: Lists, count: Int = 40, query: String? = nil) async -> (rows: [Chat], more: String?)? {
         guard let account else { return nil }
+        let mine = life
         var rows: [Chat] = [], next: String?
         repeat {
             var question: Row = ["op": "threads", "inbox": inbox, "account": account, "list": list.rawValue, "limit": 40]
             if let next { question["cursor"] = next }
             if let query { question["query"] = query }
-            guard let page = try? await Engine.ask(question) else { return nil }
+            guard let page = try? await Engine.ask(question), mine == life else { return nil }
             rows += page.rows("rows").map { Chat($0, me: account) }
             next = page["cursor"] as? String
         } while next != nil && rows.count < count
@@ -386,11 +396,12 @@ import SwiftUI
     /// Newest first.
     func messages(_ thread: String, count: Int) async -> (rows: [Message], more: Bool)? {
         guard let account else { return nil }
+        let mine = life
         var rows: [Message] = [], next: String?
         repeat {
             var question: Row = ["op": "messages", "inbox": inbox, "account": account, "thread": thread, "limit": min(100, max(20, count - rows.count))]
             if let next { question["cursor"] = next }
-            guard let page = try? await Engine.ask(question) else { return nil }
+            guard let page = try? await Engine.ask(question), mine == life else { return nil }
             rows += page.rows("rows").map { Message($0, me: account) }
             next = page["cursor"] as? String
         } while next != nil && rows.count < count
