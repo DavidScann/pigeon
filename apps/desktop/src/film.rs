@@ -226,6 +226,7 @@ impl Render for Film {
 #[cfg(target_os = "linux")]
 pub mod works {
     use super::Signal;
+    use crate::devices;
     use futures::channel::mpsc::UnboundedSender;
     use gpui::RenderImage;
     use gstreamer::{self as gst, prelude::*};
@@ -237,6 +238,15 @@ pub mod works {
     /// Turned as the phone was held, no larger than a screen needs, in the order of colors that GPUI draws.
     const SINK: &str = "videoflip video-direction=auto ! videoconvert ! videoscale ! appsink name=out max-buffers=2 \
         caps=video/x-raw,format=BGRA,width=[1,1920],height=[1,1920],pixel-aspect-ratio=1/1";
+
+    /// To the speaker that was chosen, if one was.
+    fn speaks(pipe: &gst::Element, chosen: Option<devices::Device>) {
+        let Some(speaker) = chosen else { return };
+        if let Ok(sink) = gst::ElementFactory::make("pulsesink").property("device", speaker.id).build() {
+            sink.set_property_from_str("stream-properties", &format!("props,{}", devices::STAYS));
+            pipe.set_property("audio-sink", &sink);
+        }
+    }
 
     #[derive(Default)]
     pub struct Works { pipe: Option<gst::Element>, slot: Slot }
@@ -265,6 +275,7 @@ pub mod works {
             out.set_callbacks(AppSinkCallbacks::builder().new_sample(move |out| shows(out.pull_sample())).new_preroll(move |out| first(out.pull_preroll())).build());
             let pipe = gst::ElementFactory::make("playbin").property("uri", gst::glib::filename_to_uri(file, None).ok()?.as_str()).property("video-sink", &sink).build().ok()?;
             pipe.set_property_from_str("flags", "video+audio+soft-volume");
+            speaks(&pipe, devices::now().speaker);
             let works = Self { pipe: Some(pipe), slot };
             works.listen(send, false)?;
             works.play(true);
@@ -276,6 +287,7 @@ pub mod works {
             gst::init().ok()?;
             let pipe = gst::ElementFactory::make("playbin").property("uri", gst::glib::filename_to_uri(file, None).ok()?.as_str()).build().ok()?;
             pipe.set_property_from_str("flags", "audio+soft-volume");
+            speaks(&pipe, devices::now().speaker);
             let works = Self { pipe: Some(pipe), slot: Slot::default() };
             works.listen(send, true)?;
             works.play(false);
@@ -311,10 +323,10 @@ pub mod works {
         // A change that fails is told of on the bus, too.
         pub fn play(&self, on: bool) { if let Some(pipe) = &self.pipe { let _ = pipe.set_state(if on { gst::State::Playing } else { gst::State::Paused }); } }
 
-        /// In percent. The ear hears steps by the cube.
+        /// In percent of how loud the app is.
         pub fn loud(&self, percent: u32) {
             let Some(pipe) = &self.pipe else { return };
-            pipe.set_property("volume", (f64::from(percent) / 100.).powi(3));
+            pipe.set_property("volume", devices::gain(percent) * devices::gain(devices::plays()));
             pipe.set_property("mute", percent == 0);
         }
 
@@ -327,6 +339,21 @@ pub mod works {
     }
 
     impl Drop for Works { fn drop(&mut self) { self.rest(); } }
+
+    #[cfg(test)]
+    #[test]
+    fn a_film_plays_through_the_speaker_that_was_chosen() {
+        gst::init().unwrap();
+        if gst::ElementFactory::find("pulsesink").is_none() { return; }
+        let pipe = gst::ElementFactory::make("playbin").build().unwrap();
+        let end = || pipe.property::<Option<gst::Element>>("audio-sink");
+        speaks(&pipe, None);
+        assert!(end().is_none());
+        speaks(&pipe, Some(devices::Device { id: "desk".into(), name: String::new() }));
+        let end = end().unwrap();
+        assert_eq!(end.property::<Option<String>>("device").as_deref(), Some("desk"));
+        assert_eq!(end.property::<Option<gst::Structure>>("stream-properties").unwrap().get::<String>("node.dont-move").as_deref(), Ok("true"));
+    }
 }
 
 /// Elsewhere films open in the system's player.

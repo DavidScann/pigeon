@@ -1,7 +1,7 @@
 //! Calls: when one rings, and the one that goes on. There is one at a time. The rules and everything that is said to the
 //! other side are the core's; the sound and the pictures are in `wires.rs`, and the window is in `call.rs`.
 
-use crate::{core::{Core, Spot}, data::Info, engine::{self, Read}, when::now_ms, wires::{Camera, Line, Pictures, Sign, Sound, Tone, WORKS, taken}};
+use crate::{core::{Core, Spot}, data::Info, devices::{self, Kind}, engine::{self, Read}, when::now_ms, wires::{Camera, Line, Pictures, Sign, Sound, Tone, WORKS, taken}};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AppContext, AsyncApp, Context, Entity, RenderImage, SystemNotification, SystemNotificationAction, WeakEntity};
 use messenger_app::rings::{Ring, Step};
@@ -52,13 +52,16 @@ pub struct Call {
     elsewhere: bool,
     rang: bool,
     sound: Option<Sound>,
+    /// What was chosen could not be used, so it goes on with the system's devices.
+    usual: bool,
     tone: Option<Sound>,
     /// One clock for all pictures of the call.
     clock: Instant,
     /// The camera is wanted. It takes a moment to open.
     pub filming: bool,
     camera: Option<Camera>,
-    which: usize,
+    /// The camera to open, by its name.
+    which: Option<String>,
     /// Counts the cameras asked for, so that one that comes late is known.
     asked: usize,
     pictures: Option<Pictures>,
@@ -86,7 +89,7 @@ impl Call {
             }).detach();
             cx.on_release(|call: &mut Self, cx| { swap(&mut call.theirs, None, cx); swap(&mut call.mine, None, cx); }).detach();
             Self { core: core.downgrade(), demo, whom, phase: if token.is_some() { Phase::Rings } else { Phase::Connecting }, token, video, cut: false, muted: false, since: None, live: None, line: None,
-                elsewhere: false, rang: false, sound: None, tone: None, clock: Instant::now(), filming: false, camera: None, which: 0, asked: 0, pictures: None, shows: false, theirs: None, mine: None, signs, trouble: None }
+                elsewhere: false, rang: false, sound: None, usual: false, tone: None, clock: Instant::now(), filming: false, camera: None, which: devices::now().camera.map(|camera| camera.id), asked: 0, pictures: None, shows: false, theirs: None, mine: None, signs, trouble: None }
         })
     }
 
@@ -177,9 +180,32 @@ impl Call {
         // One that only pretends is silent.
         let Some(line) = self.line.clone().filter(|_| self.live.is_some()) else { return };
         self.sound = None;
-        self.sound = Sound::of_call(&line, microphone, self.signs.clone());
-        if self.sound.is_some() { return; }
+        self.sound = Sound::of_call(&line, microphone, self.usual, self.signs.clone());
+        if self.sound.is_some() || self.plain(cx) { return; }
         if microphone { self.deaf(cx); } else { self.trouble = Some("No sound"); }
+    }
+
+    /// Once more with the system's devices, if others were chosen.
+    fn plain(&mut self, cx: &mut Context<Self>) -> bool {
+        let gear = devices::now();
+        if self.usual || gear.speaker.is_none() && gear.microphone.is_none() { return false; }
+        self.usual = true;
+        self.sounds(true, cx);
+        true
+    }
+
+    /// Another device was chosen while it goes on.
+    pub fn refit(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        if self.over() { return; }
+        if kind == Kind::Camera {
+            self.which = devices::now().camera.map(|camera| camera.id);
+            if self.filming { self.change_camera(false, cx); }
+            return;
+        }
+        (self.usual, self.trouble) = (false, None);
+        if self.tone.is_some() { self.tone = Sound::tone(if self.phase == Phase::Rings { Tone::Rings } else { Tone::Waits }); }
+        if self.since.is_some() { self.sounds(true, cx); }
+        cx.notify();
     }
 
     /// Without a microphone one still hears the other person.
@@ -197,7 +223,7 @@ impl Call {
                 let Some(next) = self.camera.as_ref().and_then(|camera| taken(&camera.mine)) else { return };
                 swap(&mut self.mine, Some(next), cx);
             }
-            Sign::NoSound => if self.sound.is_some() && self.trouble.is_none() { self.deaf(cx) } else if self.sound.take().is_some() { self.trouble = Some("No sound"); },
+            Sign::NoSound => if self.sound.is_some() && self.plain(cx) {} else if self.sound.is_some() && self.trouble.is_none() { self.deaf(cx) } else if self.sound.take().is_some() { self.trouble = Some("No sound"); },
             Sign::NoCamera => if self.camera.is_some() { self.film(false, cx); self.trouble = Some("Couldn’t use the camera"); },
         }
         cx.notify();
@@ -215,27 +241,27 @@ impl Call {
         (self.filming, self.camera) = (on, None);
         self.asked += 1;
         swap(&mut self.mine, None, cx);
-        if on { self.trouble = None; self.open_camera(cx); }
+        if on { self.trouble = None; self.open_camera(false, cx); }
         if let Some(live) = &self.live { live.camera(on); }
         cx.notify();
     }
 
-    fn open_camera(&mut self, cx: &mut Context<Self>) {
+    fn open_camera(&mut self, next: bool, cx: &mut Context<Self>) {
         // It goes on with the call that has no line yet.
         let Some(line) = self.line.clone() else {
             return cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
                 cx.background_executor().timer(Duration::from_millis(100)).await;
-                let _ = this.update(cx, |call, cx| if call.filming && call.camera.is_none() && !call.over() { call.open_camera(cx); });
+                let _ = this.update(cx, |call, cx| if call.filming && call.camera.is_none() && !call.over() { call.open_camera(next, cx); });
             }).detach();
         };
-        let (which, clock, signs, mine) = (self.which, self.clock, self.signs.clone(), self.asked);
-        let opened = engine::aside(move || Camera::open(which, &line, clock, signs));
+        let (which, clock, signs, mine) = (self.which.clone(), self.clock, self.signs.clone(), self.asked);
+        let opened = engine::aside(move || Camera::open(which.as_deref(), next, &line, clock, signs));
         cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
             let camera = opened.await.ok().flatten();
             let _ = this.update(cx, |call, cx| {
                 if call.asked != mine || call.over() { return; }
                 match camera {
-                    Some(camera) => { if call.phase == Phase::Talking { camera.send(); } call.camera = Some(camera); }
+                    Some(camera) => { if call.phase == Phase::Talking { camera.send(); } call.which = Some(camera.name.clone()); call.camera = Some(camera); }
                     None => { call.film(false, cx); call.trouble = Some("No camera found"); }
                 }
                 cx.notify();
@@ -245,11 +271,13 @@ impl Call {
 
     /// To the next camera.
     pub fn flip(&mut self, cx: &mut Context<Self>) {
-        if !self.flips() { return; }
-        self.which += 1;
+        if self.flips() { self.change_camera(true, cx); }
+    }
+
+    fn change_camera(&mut self, next: bool, cx: &mut Context<Self>) {
         self.asked += 1;
         self.camera = None;
-        self.open_camera(cx);
+        self.open_camera(next, cx);
     }
 
     /// The core is told that nobody missed it.

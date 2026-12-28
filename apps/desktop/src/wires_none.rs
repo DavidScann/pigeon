@@ -19,16 +19,18 @@ pub enum Tone { Rings, Waits }
 
 pub struct Sound;
 impl Sound {
-    pub fn of_call(_: &Arc<dyn Line>, _: bool, _: UnboundedSender<Sign>) -> Option<Self> { None }
+    pub fn of_call(_: &Arc<dyn Line>, _: bool, _: bool, _: UnboundedSender<Sign>) -> Option<Self> { None }
     pub fn tone(_: Tone) -> Option<Self> { None }
 }
+
+pub fn found() -> crate::devices::Found { crate::devices::Found::default() }
 
 pub type Slot = ();
 pub fn taken(_: &Slot) -> Option<Arc<RenderImage>> { None }
 
-pub struct Camera { pub mine: Slot, pub many: usize }
+pub struct Camera { pub mine: Slot, pub many: usize, pub name: String }
 impl Camera {
-    pub fn open(_: usize, _: &Arc<dyn Line>, _: Instant, _: UnboundedSender<Sign>) -> Option<Self> { None }
+    pub fn open(_: Option<&str>, _: bool, _: &Arc<dyn Line>, _: Instant, _: UnboundedSender<Sign>) -> Option<Self> { None }
     pub fn send(&self) {}
 }
 

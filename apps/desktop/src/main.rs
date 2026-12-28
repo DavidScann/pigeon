@@ -15,6 +15,7 @@ mod core;
 #[cfg(feature = "demo")]
 mod demo;
 mod details;
+mod devices;
 mod emoji;
 mod engine;
 mod files;

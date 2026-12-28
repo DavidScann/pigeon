@@ -8,7 +8,7 @@ use messenger_call::{live::Live, talk::{PICTURE_CLOCK, Seen}};
 use std::{sync::{Arc, PoisonError, atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}}, time::{Duration, Instant}};
 
 pub use crate::film::works::Slot;
-use crate::film::works::keep;
+use crate::{devices::{self, Device, Found}, film::works::keep};
 
 /// Whether this app can carry a call itself.
 pub const WORKS: bool = true;
@@ -49,8 +49,12 @@ const PCM: &str = "audio/x-raw,format=S16LE,rate=48000,channels=1,layout=interle
 fn has(element: &str) -> bool { gst::ElementFactory::find(element).is_some() }
 
 /// PulseAudio, which PipeWire speaks too, is told that this is a call; then it can go to the headset by itself.
-fn sound_end(pulse: &str, other: &str) -> String {
-    if has(pulse) { format!("{pulse} buffer-time=40000 latency-time=10000 stream-properties=\"props,media.role=phone\"") } else { other.to_owned() }
+fn sound_end(pulse: &str, other: &str, role: &str, chosen: Option<&Device>) -> String {
+    if !has(pulse) { return other.to_owned(); }
+    // Not all sound servers take the usual one by themselves when this one is gone. Then the call tries without.
+    let stays = chosen.map_or_else(String::new, |_| format!(",{}", devices::STAYS));
+    let device = chosen.map_or_else(String::new, |device| format!("device=\"{}\"", device.id.replace('\\', "\\\\").replace('"', "\\\"")));
+    format!("{pulse} {device} buffer-time=40000 latency-time=10000 stream-properties=\"props,media.role={role}{stays}\"")
 }
 
 fn part<T: IsA<gst::Element>>(pipe: &gst::Pipeline, name: &str) -> Option<T> { pipe.by_name(name)?.downcast().ok() }
@@ -110,10 +114,12 @@ impl Drop for Running {
 pub struct Sound { _runs: Running }
 
 impl Sound {
-    pub fn of_call(line: &Arc<dyn Line>, microphone: bool, tell: UnboundedSender<Sign>) -> Option<Self> {
+    /// With `usual` it takes the system's devices, whatever was chosen.
+    pub fn of_call(line: &Arc<dyn Line>, microphone: bool, usual: bool, tell: UnboundedSender<Sign>) -> Option<Self> {
         gst::init().ok()?;
-        let microphone = microphone.then(|| sound_end("pulsesrc", "autoaudiosrc"));
-        Self::between(line, microphone.as_deref(), &sound_end("pulsesink", "autoaudiosink"), tell)
+        let gear = if usual { devices::Gear::default() } else { devices::now() };
+        let microphone = microphone.then(|| sound_end("pulsesrc", "autoaudiosrc", "phone", gear.microphone.as_ref()));
+        Self::between(line, microphone.as_deref(), &sound_end("pulsesink", "autoaudiosink", "phone", gear.speaker.as_ref()), tell)
     }
 
     fn between(line: &Arc<dyn Line>, microphone: Option<&str>, speaker: &str, tell: UnboundedSender<Sign>) -> Option<Self> {
@@ -135,24 +141,28 @@ impl Sound {
                 let sample = heard.pull_sample().map_err(|_| gst::FlowError::Eos)?;
                 if let Some(bytes) = sample.buffer().and_then(|buffer| buffer.map_readable().ok()) {
                     let mut samples: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
+                    devices::turned(&mut samples, devices::says());
                     line.said(&mut samples);
                 }
                 Ok(gst::FlowSuccess::Ok)
             }).build());
         }
         runs.start()?;
-        runs.feed({ let line = line.clone(); move |samples| line.play(samples) })?;
+        runs.feed({ let line = line.clone(); move |samples| { line.play(samples); devices::turned(samples, devices::plays()); } })?;
         Some(Self { _runs: runs })
     }
 
     /// What one hears while a call rings: here, or with the other person.
     pub fn tone(tone: Tone) -> Option<Self> {
         gst::init().ok()?;
-        let end = if has("pulsesink") { format!("pulsesink stream-properties=\"props,media.role={}\"", if tone == Tone::Rings { "event" } else { "phone" }) } else { "autoaudiosink".into() };
+        let end = sound_end("pulsesink", "autoaudiosink", if tone == Tone::Rings { "event" } else { "phone" }, devices::now().speaker.as_ref());
         let runs = Running::new(made(&format!("appsrc name=plays format=time is-live=true caps={PCM} ! audioconvert ! audioresample ! {end}"))?);
         runs.start()?;
         let mut at = 0;
-        runs.feed(move |samples| for sample in samples { *sample = tone.at(at); at += 1; })?;
+        runs.feed(move |samples| {
+            for sample in samples.iter_mut() { *sample = tone.at(at); at += 1; }
+            devices::turned(samples, devices::plays());
+        })?;
         Some(Self { _runs: runs })
     }
 }
@@ -230,6 +240,47 @@ fn cameras() -> Vec<gst::Device> {
     found
 }
 
+/// What there is to choose from. Takes a moment.
+pub fn found() -> Found {
+    #[cfg(feature = "demo")]
+    if made_up() {
+        let some = |names: &[&str]| names.iter().map(|name| Device { id: (*name).into(), name: (*name).into() }).collect();
+        return Found { speakers: some(&["Built-in speakers", "USB headset"]), microphones: some(&["Built-in microphone", "USB headset"]), cameras: some(&MADE_UP) };
+    }
+    if gst::init().is_err() { return Found::default(); }
+    let ends = |class: &str, pulse: &str| {
+        let mut ends: Vec<Device> = Vec::new();
+        let monitor = gst::DeviceMonitor::new();
+        // Without PulseAudio's part none could be told which to take.
+        if !has(pulse) || monitor.add_filter(Some(class), None).is_none() || monitor.start().is_err() { return ends; }
+        for one in monitor.devices() {
+            let told = one.properties();
+            let tells = |key: &str| told.as_ref().and_then(|told| told.get::<String>(key).ok());
+            // What a speaker plays can be listened to as well, but that is no microphone.
+            if tells("device.class").as_deref() == Some("monitor") { continue; }
+            // PipeWire tells what PulseAudio knows it by. PulseAudio itself only gives it to what opens it.
+            let id = tells("node.name").or_else(|| one.create_element(None).ok().filter(|end| end.factory().is_some_and(|made| made.name() == pulse)).and_then(|end| end.property::<Option<String>>("device")));
+            if let Some(id) = id && ends.iter().all(|other| other.id != id) { ends.push(Device { id, name: one.display_name().into() }); }
+        }
+        monitor.stop();
+        ends
+    };
+    // A camera may be another number after the next start, so it goes by its name.
+    let cameras = cameras().iter().map(|one| Device { id: one.display_name().into(), name: one.display_name().into() }).collect();
+    Found { speakers: ends("Audio/Sink", "pulsesink"), microphones: ends("Audio/Source", "pulsesrc"), cameras }
+}
+
+#[cfg(feature = "demo")]
+fn made_up() -> bool { std::env::args().any(|word| word == "--demo") }
+#[cfg(feature = "demo")]
+const MADE_UP: [&str; 2] = ["Built-in camera", "USB camera"];
+
+/// Which of these: the one wanted, or the one after it. The first when that is not there.
+fn pick(names: &[String], wanted: Option<&str>, next: bool) -> Option<usize> {
+    let at = names.iter().position(|name| Some(name.as_str()) == wanted);
+    if names.is_empty() { None } else { Some(at.map_or(0, |at| (at + usize::from(next)) % names.len())) }
+}
+
 /// This side's camera while it is on: seen here as in a mirror, and encoded for the other person.
 pub struct Camera {
     _runs: Running,
@@ -237,23 +288,28 @@ pub struct Camera {
     sends: gst::Element,
     /// How many there are to change between.
     pub many: usize,
+    pub name: String,
 }
 
 impl Camera {
-    /// Opens one, counted around. Not on the window's thread. `since` is one clock for the whole call, however often the
+    /// Opens the one with this name, or the next one. Not on the window's thread. `since` is one clock for the whole call, however often the
     /// camera goes off and on.
-    pub fn open(at: usize, line: &Arc<dyn Line>, since: Instant, tell: UnboundedSender<Sign>) -> Option<Self> {
+    pub fn open(wanted: Option<&str>, next: bool, line: &Arc<dyn Line>, since: Instant, tell: UnboundedSender<Sign>) -> Option<Self> {
         gst::init().ok()?;
         #[cfg(feature = "demo")]
-        if std::env::args().any(|word| word == "--demo") {
-            return Self::from(gst::parse::bin_from_description("videotestsrc is-live=true pattern=smpte75 ! capsfilter caps=video/x-raw,width=1280,height=720,framerate=30/1", true).ok()?.upcast(), 2, line, since, tell);
+        if made_up() {
+            let names = MADE_UP.map(str::to_owned);
+            let at = pick(&names, wanted, next)?;
+            let shows = format!("videotestsrc is-live=true pattern={} ! capsfilter caps=video/x-raw,width=1280,height=720,framerate=30/1", ["smpte75", "ball"][at]);
+            return Self::from(gst::parse::bin_from_description(&shows, true).ok()?.upcast(), (names[at].clone(), 2), line, since, tell);
         }
         let found = cameras();
-        let camera = found.get(at % found.len().max(1))?.create_element(None).ok()?;
-        Self::from(camera, found.len(), line, since, tell)
+        let names: Vec<String> = found.iter().map(|one| one.display_name().into()).collect();
+        let at = pick(&names, wanted, next)?;
+        Self::from(found[at].create_element(None).ok()?, (names[at].clone(), found.len()), line, since, tell)
     }
 
-    fn from(camera: gst::Element, many: usize, line: &Arc<dyn Line>, since: Instant, tell: UnboundedSender<Sign>) -> Option<Self> {
+    fn from(camera: gst::Element, (name, many): (String, usize), line: &Arc<dyn Line>, since: Instant, tell: UnboundedSender<Sign>) -> Option<Self> {
         let (encoder, setup, unit) = ENCODERS.into_iter().find(|encoder| has(encoder.0))?;
         // Cameras give large pictures at full speed only as JPEG.
         let takes = "image/jpeg,width=1280,height=720;video/x-raw,width=1280,height=720;video/x-raw,width=640,height=480;video/x-raw;image/jpeg";
@@ -293,7 +349,7 @@ impl Camera {
             Ok(gst::FlowSuccess::Ok)
         }).build());
         runs.start()?;
-        Some(Self { _runs: runs, mine, sends, many })
+        Some(Self { _runs: runs, mine, sends, many, name })
     }
 
     /// From now on the other person gets the pictures too.
@@ -408,12 +464,29 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_goes_by_its_name_and_the_first_stands_in() {
+        let names = ["a", "b"].map(str::to_owned);
+        assert_eq!([(None, false), (Some("b"), false), (Some("b"), true), (Some("a"), true), (Some("gone"), true)].map(|(wanted, next)| pick(&names, wanted, next)), [0, 1, 0, 1, 0].map(Some));
+        assert_eq!(pick(&[], Some("a"), false), None);
+    }
+
+    #[test]
+    fn a_device_is_named_to_the_sound_server_and_none_is_left_to_it() {
+        gst::init().unwrap();
+        if !has("pulsesink") { return; }
+        let odd = Device { id: "a \"b\" \\c".into(), name: String::new() };
+        let made = |chosen| made(&format!("audiotestsrc ! {} name=end", sound_end("pulsesink", "", "phone", chosen))).unwrap().by_name("end").unwrap().property::<Option<String>>("device");
+        assert_eq!(made(Some(&odd)), Some(odd.id.clone()));
+        assert_eq!(made(None), None);
+    }
+
+    #[test]
     fn what_the_camera_films_can_be_seen_on_the_other_side() {
         gst::init().unwrap();
         let mirror = Arc::new(Mirror::default());
         let (line, (tell, _signs)) = (mirror.clone() as Arc<dyn Line>, unbounded());
         let source = gst::parse::bin_from_description("videotestsrc is-live=true pattern=red ! capsfilter caps=video/x-raw,width=1280,height=720,framerate=30/1", true).unwrap();
-        let camera = Camera::from(source.upcast(), 1, &line, Instant::now(), tell.clone()).expect("a camera");
+        let camera = Camera::from(source.upcast(), (String::new(), 1), &line, Instant::now(), tell.clone()).expect("a camera");
         until("sees itself", || taken(&camera.mine).is_some());
         assert!(mirror.coming.lock().unwrap().is_empty(), "nothing leaves before the call was taken");
         let pictures = Pictures::watch(&line, tell).unwrap();
@@ -433,7 +506,7 @@ mod tests {
         let mirror = Arc::new(Mirror::default());
         let (line, (tell, _signs)) = (mirror.clone() as Arc<dyn Line>, unbounded());
         let source = gst::parse::bin_from_description("videotestsrc is-live=true ! capsfilter caps=video/x-raw,width=640,height=480,framerate=30/1", true).unwrap();
-        let camera = Camera::from(source.upcast(), 1, &line, Instant::now(), tell.clone()).unwrap();
+        let camera = Camera::from(source.upcast(), (String::new(), 1), &line, Instant::now(), tell.clone()).unwrap();
         camera.send();
         until("films", || mirror.coming.lock().unwrap().len() > 8);
         mirror.coming.lock().unwrap().clear();

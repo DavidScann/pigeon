@@ -1,7 +1,7 @@
 //! What can be chosen for the whole app.
 
 use crate::{
-    core::Core, look::faded, over::{self, Question}, parts::{heading, paint, person_face, round, switch, wide},
+    core::Core, devices::Devices, look::faded, over::{self, Question}, parts::{heading, paint, person_face, round, switch, wide},
 };
 use crate::reach::{Follow, Reach};
 use crate::scale::px;
@@ -13,11 +13,11 @@ const KEYS: [(&str, &str); 9] = [
     ("↑", "Edit last message"), ("Ctrl++  Ctrl+−", "Zoom in or out"), ("Ctrl+0", "Reset zoom"), ("Ctrl+,", "Preferences"), ("Ctrl+Q", "Quit"),
 ];
 
-pub struct Settings { core: Entity<Core>, scroll: ScrollHandle, _seen: Subscription }
+pub struct Settings { core: Entity<Core>, scroll: ScrollHandle, devices: Option<Entity<Devices>>, _seen: Subscription }
 
 impl Settings {
     pub fn open(core: &Entity<Core>, window: &mut Window, cx: &mut App) {
-        let view = cx.new(|cx| Self { core: core.clone(), scroll: ScrollHandle::new(), _seen: cx.observe(core, |_, _, cx| cx.notify()) });
+        let view = cx.new(|cx| Self { core: core.clone(), scroll: ScrollHandle::new(), devices: crate::wires::WORKS.then(|| cx.new(|cx| Devices::new(core, cx))), _seen: cx.observe(core, |_, _, cx| cx.notify()) });
         over::page(view, window, cx);
     }
 
@@ -48,6 +48,7 @@ impl Render for Settings {
                 crate::motion::person_asks(still, cx);
             }))))
             .child(row("Notes and stories", "Show above your chats").child(switch("stories", "Notes and stories", saved.stories, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.stories = !saved.stories, cx)))))
+            .children(self.devices.clone().map(|devices| div().child(part("Audio and video")).child(devices)))
             .child(part("Notifications"))
             .child(row("Notifications", "").child(switch("notices", "Notifications", saved.notices, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.notices = !saved.notices, cx)))))
             .child(row("Message previews", "Show names and messages in notifications").child(switch("previews", "Message previews", saved.previews, cx).on_click(cx.listener(|this, _, _, cx| this.keep(|saved| saved.previews = !saved.previews, cx)))))
