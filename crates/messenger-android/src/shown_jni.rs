@@ -299,12 +299,12 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_emoticonNative(
     })
 }
 
-/// Where each `:3` starts that is drawn as a face.
+/// Where each `:3` and `:v` starts that is drawn as a face.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_catsNative(mut env: JNIEnv<'_>, _: JClass<'_>, value: JString<'_>) -> jintArray {
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_drawnNative(mut env: JNIEnv<'_>, _: JClass<'_>, value: JString<'_>) -> jintArray {
     made(|| {
-        let cats: Vec<jint> = emoticons::cats_in_units(&text(&mut env, &value)?).into_iter().map(|at| at as jint).collect();
-        Some(ints(&env, &cats)?.into_raw())
+        let drawn: Vec<jint> = emoticons::drawn_in_units(&text(&mut env, &value)?).into_iter().map(|at| at as jint).collect();
+        Some(ints(&env, &drawn)?.into_raw())
     }).unwrap_or(ptr::null_mut())
 }
 

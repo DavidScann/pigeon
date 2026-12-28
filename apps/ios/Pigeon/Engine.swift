@@ -228,7 +228,7 @@ struct Message: Identifiable, Equatable {
     /// One to three emoji and nothing else are shown large.
     var jumbo: Bool {
         guard kind == .text, card == nil, !body.isEmpty else { return false }
-        return large > 0 || CatFace.alone(body) || body.count <= 3 && body.allSatisfy(\.isEmoji)
+        return large > 0 || DrawnFace.alone(body) || body.count <= 3 && body.allSatisfy(\.isEmoji)
     }
 }
 

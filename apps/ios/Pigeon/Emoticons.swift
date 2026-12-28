@@ -17,20 +17,24 @@ enum Emoticons {
     }
 }
 
-/// ":3" drawn as the face Messenger has for it on the web. The text stays ":3", for copying and for others. Unicode has
-/// no such face, so it is drawn here, on a square of 64 units.
-enum CatFace {
-    static func alone(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines) == ":3" }
+/// ":3" and ":v" drawn as the faces Facebook has for them on the web. The text stays as it is, for copying and for
+/// others. Unicode has no such faces, so they are drawn here, on a square of 64 units.
+enum DrawnFace {
+    private static let signs = [":3", ":v", ":V"]
+
+    /// One of them and nothing else.
+    static func alone(_ text: String) -> Bool { signs.contains(text.trimmingCharacters(in: .whitespacesAndNewlines)) }
 
     /// Where each one starts, in UTF-16 units.
     static func places(_ text: String) -> [Int] {
-        text.contains(":3") ? Engine.now(["op": "cats", "text": text])["at"] as? [Int] ?? [] : []
+        signs.contains(where: text.contains) ? Engine.now(["op": "drawn", "text": text])["at"] as? [Int] ?? [] : []
     }
 
-    @MainActor private static var drawn: [CGFloat: UIImage] = [:]
+    @MainActor private static var drawn: [String: UIImage] = [:]
 
-    @MainActor static func image(_ side: CGFloat) -> UIImage {
-        if let found = drawn[side] { return found }
+    @MainActor static func image(_ signs: String, _ side: CGFloat) -> UIImage {
+        let cat = signs.contains("3"), key = "\(cat) \(side)"
+        if let found = drawn[key] { return found }
         let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
             let unit = side / 64
             func color(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> UIColor { UIColor(red: red / 255, green: green / 255, blue: blue / 255, alpha: 1) }
@@ -38,6 +42,22 @@ enum CatFace {
                 UIBezierPath(ovalIn: CGRect(x: (x - wide) * unit, y: (y - tall) * unit, width: 2 * wide * unit, height: 2 * tall * unit)).fill()
             }
             func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * unit, y: y * unit) }
+            guard cat else {
+                func wedge(_ x: CGFloat, _ y: CGFloat, _ radius: CGFloat) {
+                    let path = UIBezierPath(arcCenter: at(x, y), radius: radius * unit, startAngle: 28 * .pi / 180, endAngle: 324 * .pi / 180, clockwise: true)
+                    path.addLine(to: at(x, y))
+                    path.close()
+                    path.fill()
+                }
+                color(0xF2, 0xB6, 0x32).setFill()
+                wedge(32, 32, 31)
+                color(0xFF, 0xD7, 0x66).setFill()
+                wedge(31, 30, 28.5)
+                color(0x2B, 0x34, 0x40).setFill()
+                round(15.5, 27, 4.5, 4.5)
+                round(31, 15.5, 4.5, 4.5)
+                return
+            }
             color(0xF2, 0xB6, 0x32).setFill()
             round(32, 32, 31, 31)
             color(0xFF, 0xD7, 0x66).setFill()
@@ -52,22 +72,22 @@ enum CatFace {
             (mouth.lineWidth, mouth.lineCapStyle, mouth.lineJoinStyle) = (3.4 * unit, .round, .round)
             mouth.stroke()
         }
-        drawn[side] = image
+        drawn[key] = image
         return image
     }
 
-    /// The words with a face in the place of each ":3".
+    /// The words with a face in the place of each.
     @MainActor static func text(_ words: AttributedString) -> Text {
         let plain = String(words.characters), places = places(plain)
         guard !places.isEmpty else { return Text(words) }
         let font = UIFont.preferredFont(forTextStyle: .body), side = (font.pointSize * 1.2).rounded()
-        let face = Text(Image(uiImage: image(side))).baselineOffset((font.capHeight - side) / 2).accessibilityLabel(":3")
         var all = Text(""), from = words.startIndex
         for place in places {
             let start = plain.distance(from: plain.startIndex, to: String.Index(utf16Offset: place, in: plain))
             let at = words.characters.index(words.startIndex, offsetBy: start)
-            all = all + Text(AttributedString(words[from..<at])) + face
-            from = words.characters.index(at, offsetBy: 2)
+            let end = words.characters.index(at, offsetBy: 2), signs = String(words.characters[at..<end])
+            all = all + Text(AttributedString(words[from..<at])) + Text(Image(uiImage: image(signs, side))).baselineOffset((font.capHeight - side) / 2).accessibilityLabel(signs)
+            from = end
         }
         return all + Text(AttributedString(words[from...]))
     }
