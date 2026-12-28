@@ -106,7 +106,22 @@ impl EncryptedFileStore {
             return Err(StoreFailure::BadInput);
         }
         let name = Self::media_name(account, id);
-        Self::erase_files(&directory.join(&name), &directory.join(format!("{name}.tmp")))
+        let opened = Self::erase_opened(directory, id);
+        Self::erase_files(&directory.join(&name), &directory.join(format!("{name}.tmp"))).and(opened)
+    }
+
+    /// The opened copy that the desktop and iPhone apps keep, with its smaller pictures: a folder of its
+    /// own for each file. An encrypted message has one, numbered 0. They name it by the same hash, one in
+    /// base 16 and the other in base 36.
+    fn erase_opened(directory: &Path, id: &str) -> Result<(), StoreFailure> {
+        let hash = format!("{id}/0").bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
+        for name in [format!("{hash:016x}"), base36(hash)] {
+            match fs::remove_dir_all(directory.join("media").join(name)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(StoreFailure::Io),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Disjoint from the hex-only descriptor filenames, and erased with media on sign-out.
@@ -241,6 +256,16 @@ impl EncryptedFileStore {
         }
         sync_directory(path.parent()).map_err(|_| StoreFailure::Io)
     }
+}
+
+fn base36(mut number: u64) -> String {
+    let mut digits = Vec::new();
+    loop {
+        digits.push(b"0123456789abcdefghijklmnopqrstuvwxyz"[(number % 36) as usize]);
+        number /= 36;
+        if number == 0 { break; }
+    }
+    digits.iter().rev().map(|digit| char::from(*digit)).collect()
 }
 
 fn sync_directory(directory: Option<&Path>) -> std::io::Result<()> {
@@ -436,6 +461,24 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         // The next login has a handle of its own.
         store(&dir, 1).write(b"synthetic").unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_opened_copy_of_a_message_goes_with_its_descriptor() {
+        let dir = scratch("opened");
+        // As `hashed("m/0")` of the desktop app and `home("m/0")` of the iPhone app name them.
+        let hash = 0xcbf2_9ce4_8422_2325_u64;
+        let hash = b"m/0".iter().fold(hash, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3));
+        let mine = [format!("{hash:016x}"), base36(hash)];
+        for name in mine.iter().map(String::as_str).chain(["another"]) {
+            fs::create_dir_all(dir.join("media").join(name)).unwrap();
+            fs::write(dir.join("media").join(name).join("photo.jpg"), b"synthetic").unwrap();
+        }
+        EncryptedFileStore::erase_media(&dir, ACCOUNT, "m").unwrap();
+        for name in &mine { assert!(!dir.join("media").join(name).exists()); }
+        assert!(dir.join("media/another/photo.jpg").exists());
+        assert_eq!((base36(0), base36(35), base36(36), base36(u64::MAX)), ("0".into(), "z".into(), "10".into(), "3w5e11264sgsf".into()));
         let _ = fs::remove_dir_all(&dir);
     }
 }
