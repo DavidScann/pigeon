@@ -957,6 +957,20 @@ fn send_failure_from_the_server_and_from_the_stream() {
 }
 
 #[test]
+fn an_encrypted_chat_is_marked_read_on_the_account() {
+    let mut h = harness();
+    h.connector.mark_encrypted_read(THREAD, 12345).unwrap();
+    let frames = h.wire.take_sent();
+    let req = request_json(frames.iter().find(|f| matches!(f, Frame::Data(_))).unwrap());
+    let outer: Value = serde_json::from_str(req["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(outer["tasks"][0]["label"], "21");
+    let inner: Value = serde_json::from_str(outer["tasks"][0]["payload"].as_str().unwrap()).unwrap();
+    assert_eq!((&inner["thread_id"], &inner["last_read_watermark_ts"]), (&json!(THREAD), &json!(12345)));
+    assert_eq!(inner["sync_group"], 95);
+    assert!(h.connector.mark_encrypted_read(0, 12345).is_err());
+}
+
+#[test]
 fn mark_read_sends_a_read_task() {
     let mut h = harness();
     h.connector.mark_read(THREAD).unwrap();

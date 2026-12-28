@@ -221,6 +221,21 @@ impl InboxStore {
         }))
     }
 
+    /// How far the account is told an encrypted chat is read once its newest message, at `head_ms`,
+    /// was seen. Encrypted messages carry whole seconds and the chat's activity on the server
+    /// milliseconds, so the message's own time would leave the chat unread. Later activity counts
+    /// too, under the rule of [`seen_through`], but only when `caught_up`: until then a message may
+    /// be waiting for the encrypted connection.
+    pub fn encrypted_read_through(&self, thread: &str, head_ms: i64, caught_up: bool) -> Result<i64, StorageError> {
+        valid_id(thread)?;
+        let second = head_ms - head_ms.rem_euclid(1000) + 999;
+        let settled = i64::try_from(super::expiry::now_ms()).unwrap_or(i64::MAX).saturating_sub(ARRIVES_MS);
+        let activity: Option<i64> = self.connection.query_row(
+            "SELECT last_activity_ms FROM inbox_threads WHERE thread_id=?1 AND encrypted=1 AND last_activity_ms<?2",
+            params![thread, settled], |r| r.get(0)).optional()?;
+        Ok(activity.filter(|_| caught_up).map_or(second, |at| at.max(second)))
+    }
+
     /// A read on a different device only updates this device. No echo to the server.
     pub fn sync_read(
         &mut self,

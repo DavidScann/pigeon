@@ -14,6 +14,7 @@ use crate::gateway::{
     admin::{ResetInviteLink, SetAdmin, SetApproval},
     archive::{ArchiveThread, UnarchiveThread},
     share_contact::ShareContact,
+    task::MarkThreadRead,
     unread::MarkThreadUnread,
 };
 
@@ -35,6 +36,16 @@ impl Connector {
             &UnarchiveThread { thread_key, encrypted },
             PendingKind::Manage { thread_key },
         )
+    }
+
+    /// Mark an encrypted chat read on the account, through `watermark`. Has a server effect: the
+    /// account's other apps stop showing it as unread. The other person's "Seen" is an encrypted
+    /// receipt, which this does not send.
+    pub fn mark_encrypted_read(&mut self, thread_key: i64, watermark: i64) -> Result<(), ConnectorError> {
+        self.check_chat(thread_key, true)?;
+        let otid = self.time_ids.next_now().map_err(|_| ConnectorError::Clock)?;
+        let task = MarkThreadRead { encrypted: Some(otid), ..MarkThreadRead::new(thread_key, watermark) };
+        self.open_task(&task, PendingKind::Other).map(|_| ())
     }
 
     /// Mark a chat unread on the account, given its last activity. Has a server effect.

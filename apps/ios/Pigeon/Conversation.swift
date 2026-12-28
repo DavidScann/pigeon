@@ -35,6 +35,10 @@ struct Line: Identifiable, Equatable {
     private var count = 60
     private var reading = false, again = false
     private var askedAt: String?
+    /// When the newest messages start that are here without a hole, in milliseconds, or 0.
+    private var floor = 0
+    /// Whether a message was looked for behind a hole: then what is saved there shows too.
+    private var beyond = false
     private var firstUnread: String?
 
     init(_ spot: Spot) { self.spot = spot }
@@ -58,10 +62,19 @@ struct Line: Identifiable, Equatable {
                     if next.2 != emoji { emoji = next.2 }
                 }
             }
+            // Its pinned messages that are not saved here are fetched.
+            if !loaded { _ = try? await model.ask("pins", in: spot.id) }
             guard let page = await model.messages(spot.id, count: count) else { continue }
             more = page.more
-            if page.rows != rows {
-                rows = page.rows
+            floor = (try? await model.ask("edges", in: spot.id))?.number("from_ms") ?? 0
+            var fresh = page.rows
+            if floor > 0, !beyond, model.online {
+                let start = floor
+                fresh = fresh.filter { Int(($0.at.timeIntervalSince1970 * 1000).rounded()) >= start }
+                if fresh.count < page.rows.count { more = false }
+            }
+            if fresh != rows {
+                rows = fresh
                 lines = Self.lines(rows, firstUnread: firstUnread)
             }
             loaded = true
@@ -81,9 +94,10 @@ struct Line: Identifiable, Equatable {
             await read(model, seen: false)
             return
         }
-        guard loaded, !fetching, !complete, model.online, let oldest = rows.last, askedAt != oldest.id else { return }
-        askedAt = oldest.id
-        guard var state = (try? await model.ask("older", ["shown_ms": Int(oldest.at.timeIntervalSince1970 * 1000)], in: spot.id))?.number("state") else { return }
+        guard loaded, !fetching, !complete, model.online, let oldest = rows.last, askedAt != "\(oldest.id):\(floor)" else { return }
+        askedAt = "\(oldest.id):\(floor)"
+        let shown = floor > 0 ? floor : Int(oldest.at.timeIntervalSince1970 * 1000)
+        guard var state = (try? await model.ask("older", ["shown_ms": shown], in: spot.id))?.number("state") else { return }
         fetching = state == 1
         for _ in 0..<60 where state == 1 {
             try? await Task.sleep(nanoseconds: 500_000_000)
@@ -96,12 +110,32 @@ struct Line: Identifiable, Equatable {
         await read(model, seen: false)
     }
 
-    /// Reads back until this message is among the rows. False when it is not saved.
+    /// Reads with what was just changed, after a reading that is under way.
+    private func readNow(_ model: Model) async {
+        while reading { try? await Task.sleep(nanoseconds: 50_000_000) }
+        await read(model, seen: false)
+    }
+
+    /// Reads back until this message is among the rows, and fetches it first when it is not saved. False when it
+    /// cannot be had.
     func find(_ id: String, _ model: Model) async -> Bool {
+        if rows.contains(where: { $0.id == id }) { return true }
+        let saved = (try? await model.ask("from", ["message": id, "limit": 1], in: spot.id))?.rows("rows") ?? []
+        if saved.isEmpty {
+            var state = (try? await model.ask("find", ["message": id], in: spot.id))?.number("state") ?? 2
+            if state == 0 { Toast.say("Loading message…") }
+            for _ in 0..<200 where state == 0 {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                state = (try? await model.ask("found", ["message": id], in: spot.id))?.number("state") ?? 2
+            }
+            guard state == 1 else { return false }
+        }
+        beyond = true
+        await readNow(model)
         while !rows.contains(where: { $0.id == id }) {
             guard more, count < 6000 else { return false }
             count += 400
-            await read(model, seen: false)
+            await readNow(model)
         }
         return true
     }
