@@ -165,6 +165,7 @@ Encrypted and unencrypted chats differ often; “plain” below means unencrypte
 | Feature | State here | Proof | Needs |
 | --- | --- | --- | --- |
 | Details screen with call, mute and search buttons | **yes** | `ChatDetailsScreen.java:25` | — |
+| Tap the picture beside a message: send message, view profile, call, block | **yes**: in Messenger's order; "Send message" looks for the person where there is no chat yet | `PersonPage.java`, `PersonMenu.java` | facts |
 | View a person's profile | **yes**: a page from what is saved here; the public profile opens in the browser | `PersonPage.java`, `PersonScreen.java` | — |
 | Search in the conversation | **yes**: words in any order, with or without accents; older messages from the server in plain chats, encrypted ones as far as they are saved | `inbox_match.rs`, `ServerSearch.java` | live |
 | Change theme for everyone | **yes**: seen working in an encrypted chat on December 24 | `ChatManager.java:361` | live in plain chats |

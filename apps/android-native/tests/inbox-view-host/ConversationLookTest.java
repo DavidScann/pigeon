@@ -72,7 +72,7 @@ public final class ConversationLookTest {
 
         @Override public void showReactions(NativeInbox.Message message) { reactors.add(message); }
         final List<String> people = new ArrayList<>();
-        @Override public void person(String id, String name) { people.add(id + " " + name); }
+        @Override public void person(View picture, String id, String name, String thread) { people.add(id + " " + name); }
         @Override public void openMedia(NativeInbox.Message row) {}
         @Override public void pick(String thread, NativeSendBar bar) {}
         @Override public int accent(String thread) { return Palette.LIGHT.outgoing; }

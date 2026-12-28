@@ -186,6 +186,27 @@ public final class NewMessageFlowTest {
                 "switched off while asking");
     }
 
+    /** Opened from a person's picture: who it was opened for is picked, and nobody else by that name. */
+    private static void whoItWasOpenedForIsPicked() {
+        Harness h = new Harness();
+        h.flow.want("202");
+        h.found();
+        check(h.questions == 1 && h.creates.isEmpty(), "asked about at once");
+        h.yes.run();
+        check(h.creates.equals(Arrays.asList("1:202")), "and only then created");
+
+        Harness namesake = new Harness();
+        namesake.flow.want("203");
+        namesake.found();
+        check(namesake.questions == 0 && !namesake.busy, "a namesake is left to choose");
+
+        Harness changed = new Harness();
+        changed.flow.want("202");
+        changed.flow.query("someone");
+        changed.found();
+        check(changed.questions == 0, "typing something else ends it");
+    }
+
     private static void createOnceThenOpen() {
         Harness h = new Harness();
         NewMessageFlow.Person person = h.found();
@@ -327,6 +348,7 @@ public final class NewMessageFlowTest {
         debounceAndStaleAnswers();
         dedupeAndFailures();
         sendingOffCreatesNothing();
+        whoItWasOpenedForIsPicked();
         createOnceThenOpen();
         missingChatAndRejection();
         check("SS".equals(NewMessageFlow.initials(" sam middle sample ")), "two initials");

@@ -404,11 +404,13 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void compose(java.util.function.Consumer<String> open) { compose("", open); }
 
-    @Override public void compose(String name, java.util.function.Consumer<String> open) {
+    @Override public void compose(String name, java.util.function.Consumer<String> open) { compose(name, null, open); }
+
+    private void compose(String name, String id, java.util.function.Consumer<String> open) {
         if (disposed || activity.isFinishing() || activity.isDestroyed() || MessengerSyncState.signingOut
                 || composer != null && composer.isShowing()) return;
         java.util.function.Consumer<String> opened = thread -> { if (!disposed) open.accept(thread); };
-        composer = NewMessage.show(activity, account, name, opened, () -> manager.newGroup(opened), media::savedAvatar);
+        composer = NewMessage.show(activity, account, name, id, opened, () -> manager.newGroup(opened), media::savedAvatar);
     }
 
     void closeCompose() {
@@ -1715,9 +1717,47 @@ final class WebChatTools implements NativeInboxView.Features {
         } catch (RejectedExecutionException busy) { note("Could not open this profile"); }
     }
 
-    @Override public void person(String id, String name) {
-        if (!disposed && !MessengerSyncState.signingOut && PersonPage.account(id)) openPerson(id, name);
+    @Override public void person(View picture, String id, String name, String thread) {
+        if (disposed || MessengerSyncState.signingOut || !PersonPage.account(id)) return;
+        String path = inboxPath();
+        try {
+            NativeInbox.execute(() -> {
+                PersonPage read = PersonPage.parse(NativePeople.personNative(path, account, id));
+                String chat = NativePeople.findChatNative(path, account, id);
+                ChatManageFlow.Chat facts = chat == null ? null
+                        : ChatManageFlow.Chat.parse(NativeChatManager.infoNative(path, account, chat));
+                activity.runOnUiThread(() -> {
+                    if (disposed || MessengerSyncState.signingOut || activity.isFinishing() || activity.isDestroyed()
+                            || !picture.isAttachedToWindow()) return;
+                    if (read == null) note("Could not open this profile");
+                    else personMenu(picture, id, name, read, chat, thread, facts);
+                });
+            });
+        } catch (RejectedExecutionException busy) { note("Could not open this profile"); }
     }
+
+    /** Messenger's menu at the picture beside someone's message. */
+    private void personMenu(View picture, String id, String name, PersonPage read, String chat, String thread,
+            ChatManageFlow.Chat facts) {
+        boolean blockable = facts != null && manager.sendingAllowed()
+                && ChatManageFlow.options(facts).contains(ChatManageFlow.Option.BLOCK);
+        PersonMenu.show(activity, picture, read.menu(chat != null, thread.equals(chat), blockable), palette, label -> {
+            if (disposed || MessengerSyncState.signingOut) return;
+            switch (label) {
+                case PersonPage.SEND:
+                    if (chat != null) jumpTo(chat); else find(id, read.name);
+                    break;
+                case PersonPage.PROFILE: openPerson(id, name); break;
+                case PersonPage.AUDIO: call(chat, false); break;
+                case PersonPage.VIDEO: call(chat, true); break;
+                case PersonPage.BLOCK: manager.choose(ChatManageFlow.Option.BLOCK, chat, facts, () -> {}); break;
+                default: break;
+            }
+        });
+    }
+
+    /** Looks for a person there is no chat with yet, by their own name: a nickname finds nobody. */
+    private void find(String id, String name) { compose(name, id, this::jumpTo); }
 
     @Override public void profile(String thread, java.util.function.Consumer<Runnable> open) {
         if (disposed || thread == null || MessengerSyncState.signingOut) return;
@@ -1751,6 +1791,12 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private final class PersonHost implements PersonScreen.Host {
         public void picture(TextView view, String id) { media.avatar(view, NativeInboxAdapter.PERSON + id); }
+        public void find(String id, String name) {
+            if (disposed) return;
+            manager.closeMembers();
+            closeDetails();
+            WebChatTools.this.find(id, name);
+        }
         public void openChat(String thread) { if (!disposed) jumpTo(thread); }
         public void call(String thread, boolean video) { if (!disposed) WebChatTools.this.call(thread, video); }
         public void newGroup(String id, String name) {

@@ -18,6 +18,8 @@ final class PersonScreen {
     interface Host {
         /** Paints their picture, if there is one. */
         void picture(TextView view, String id);
+        /** Opens the search for a person there is no chat with yet. */
+        void find(String id, String name);
         /** Opens a chat, closing what is above it. */
         void openChat(String thread);
         void call(String thread, boolean video);
@@ -58,7 +60,10 @@ final class PersonScreen {
 
         for (String action : person.actions(id, chat != null)) {
             Runnable run;
-            if (PersonPage.MESSAGE.equals(action)) run = () -> { dismiss(); host.openChat(chat); };
+            if (PersonPage.MESSAGE.equals(action)) run = () -> {
+                dismiss();
+                if (chat != null) host.openChat(chat); else host.find(id, person.name);
+            };
             else if (PersonPage.AUDIO.equals(action)) run = () -> host.call(chat, false);
             else if (PersonPage.VIDEO.equals(action)) run = () -> host.call(chat, true);
             else if (PersonPage.PROFILE.equals(action)) run = () -> ChatLinks.openProfile(activity, id);
