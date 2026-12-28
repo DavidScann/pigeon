@@ -61,6 +61,10 @@ enum Question {
     SendText { session: u64, inbox: PathBuf, account: String, thread: String, text: String },
     /// Everything about one chat, the people, files and settings. See [`app::Ask`].
     Chat { #[serde(default)] session: u64, inbox: PathBuf, account: String, #[serde(default)] thread: String, ask: Box<app::Ask> },
+    /// The emoji for the emoticon that `before` ends with, or with `closed` for the one before its last sign.
+    Emoticon { before: String, closed: bool },
+    /// Where each `:3` starts that is drawn as a face, in UTF-16 units.
+    Cats { text: String },
     /// A made-up inbox for screenshots. Never in an app for people.
     #[cfg(any(test, feature = "demo-inbox"))]
     Demo { inbox: PathBuf, account: String },
@@ -155,6 +159,11 @@ fn run(question: Question) -> Answer {
         Question::Chat { session, inbox, account, thread, ask } => {
             app::run(&app::Place { session, inbox: &inbox, account: &account, thread: &thread }, *ask)
         }
+        Question::Emoticon { before, closed } => {
+            let found = if closed { messenger_app::emoticons::closed(&before) } else { messenger_app::emoticons::last(&before) };
+            Ok(json!({ "length": found.map_or(0, |found| found.0.len()), "emoji": found.map(|found| found.1) }))
+        }
+        Question::Cats { text } => Ok(json!({ "at": messenger_app::emoticons::cats_in_units(&text) })),
         #[cfg(any(test, feature = "demo-inbox"))]
         Question::Demo { inbox, account } => demo::fill(&inbox, &account).map(|()| json!({})),
     }

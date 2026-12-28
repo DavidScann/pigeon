@@ -6,7 +6,7 @@ use jni::{
     objects::{JClass, JIntArray, JLongArray, JObject, JObjectArray, JString, JValue},
     sys::{jboolean, jfloat, jfloatArray, jint, jintArray, jlong, jobject, jstring},
 };
-use messenger_app::{data::Kind, emoji, look::{self, Theme, Usual, WHITE}, names, paper, photos::{Photo, together}, rights::{Folder, Standing}, stories::{self, Place, Spot}, words::{self, Newest}};
+use messenger_app::{data::Kind, emoji, emoticons, look::{self, Theme, Usual, WHITE}, names, paper, photos::{Photo, together}, rights::{Folder, Standing}, stories::{self, Place, Spot}, words::{self, Newest}};
 use std::{panic::{AssertUnwindSafe, catch_unwind}, ptr};
 
 /// Colors are opaque in Java, and have no such part here.
@@ -286,6 +286,26 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_previewNative(
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_emojiNative(mut env: JNIEnv<'_>, _: JClass<'_>, value: JString<'_>) -> jint {
     made(|| Some(emoji::count(&text(&mut env, &value)?)? as jint)).unwrap_or(-1)
+}
+
+/// The emoji for the emoticon a text ends with, or with `closed` for the one before its last sign: the length of the
+/// emoticon as one character, then the emoji. Nothing where there is none.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_emoticonNative(env: JNIEnv<'_>, _: JClass<'_>, before: JString<'_>, closed: jboolean) -> jstring {
+    said(env, |env| {
+        let before = text(env, &before)?;
+        let (signs, emoji) = if closed != 0 { emoticons::closed(&before) } else { emoticons::last(&before) }?;
+        Some(format!("{}{emoji}", char::from(signs.len() as u8)))
+    })
+}
+
+/// Where each `:3` starts that is drawn as a face.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeWords_catsNative(mut env: JNIEnv<'_>, _: JClass<'_>, value: JString<'_>) -> jintArray {
+    made(|| {
+        let cats: Vec<jint> = emoticons::cats_in_units(&text(&mut env, &value)?).into_iter().map(|at| at as jint).collect();
+        Some(ints(&env, &cats)?.into_raw())
+    }).unwrap_or(ptr::null_mut())
 }
 
 /// Whether it is one complete emoji without anything beside it.

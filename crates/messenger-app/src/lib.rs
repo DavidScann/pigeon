@@ -4,6 +4,7 @@
 
 pub mod data;
 pub mod emoji;
+pub mod emoticons;
 #[cfg(feature = "times")]
 pub mod lines;
 pub mod look;

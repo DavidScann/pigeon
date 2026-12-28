@@ -1,6 +1,6 @@
 //! What the core answers, as a screen needs it. The rules are those of the Android app.
 
-use crate::{emoji, read::Read, rights::{Folder, Offer, Standing}, words::{self, Newest}};
+use crate::{emoji, emoticons, read::Read, rights::{Folder, Offer, Standing}, words::{self, Newest}};
 use serde_json::Value;
 
 /// What a message is. The names are the core's.
@@ -289,7 +289,7 @@ impl Message {
     }
 
     /// One to three emoji and nothing else are shown large.
-    pub fn jumbo(&self) -> bool { self.kind == Kind::Text && self.card.is_none() && !self.unsent && emoji::large(&self.body) }
+    pub fn jumbo(&self) -> bool { self.kind == Kind::Text && self.card.is_none() && !self.unsent && (emoji::large(&self.body) || emoticons::cat(&self.body)) }
 
     /// The call that this line tells of, which is over. Its id begins like that, whatever it says.
     pub fn call(&self) -> Option<PastCall<'_>> {
