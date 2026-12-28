@@ -125,8 +125,8 @@ fn here(home: &Path) -> Option<PathBuf> {
         .find(|path| path.file_name().is_some_and(|name| name != "still" && !name.to_string_lossy().starts_with('.')) && path.extension().is_none_or(|e| ["small", "small-next", "upright", "upright-next", "next"].iter().all(|ours| e != *ours)))
 }
 
-/// Fetches one file to its own folder. Waits for the network.
-fn fetch(place: &Place, folder: &Path, home: &Path, message: &Message, token: i64, said: &str, mut told: impl FnMut(f32) + Send) -> Result<PathBuf, &'static str> {
+/// Fetches one file to its own folder. Waits for the network. `told` hears how far it is.
+fn fetch(place: &Place, folder: &Path, home: &Path, message: &Message, token: i64, said: &str, told: Option<&dyn Fn(f32)>) -> Result<PathBuf, &'static str> {
     const LOST: &str = "Couldn’t load this file.";
     if let Some(found) = here(home) { return Ok(found); }
     std::fs::create_dir_all(home).map_err(|_| LOST)?;
@@ -134,7 +134,7 @@ fn fetch(place: &Place, folder: &Path, home: &Path, message: &Message, token: i6
     let transfer = begun["transfer"].clone();
     let staged = home.join(format!(".to-{:016x}", rand::random::<u64>()));
     let ask = json!({ "fetch": { "message": message.id, "token": token, "transfer": transfer, "directory": folder, "room": ROOM, "to": staged } });
-    let fetched = std::thread::scope(|scope| {
+    let fetched = if let Some(told) = told { std::thread::scope(|scope| {
         let fetching = scope.spawn(|| place.chat(&message.thread, ask));
         while !fetching.is_finished() {
             std::thread::sleep(Duration::from_millis(80));
@@ -143,7 +143,7 @@ fn fetch(place: &Place, folder: &Path, home: &Path, message: &Message, token: i6
             }
         }
         fetching.join().is_ok_and(|answer| answer.is_ok())
-    });
+    }) } else { place.chat(&message.thread, ask).is_ok() };
     let why = place.chat("", json!({ "end_transfer": { "transfer": transfer } })).map_or(0, |ended| ended.number("why"));
     if !fetched {
         let _ = std::fs::remove_file(&staged);
@@ -239,7 +239,7 @@ impl Core {
                     if let Some(still) = files::still(&small) { tell(Heard::Still(token, still)); } else { let _ = std::fs::remove_file(&small); }
                 }
                 if !whole { fine &= small.exists(); continue; }
-                match fetch(&place, &folder, &home, &message, token, &name, |_| {}).ok().and_then(|file| show(&file)) {
+                match fetch(&place, &folder, &home, &message, token, &name, None).ok().and_then(|file| show(&file)) {
                     Some(still) => tell(Heard::Still(token, still)),
                     None => fine &= small.exists(),
                 }
@@ -277,7 +277,7 @@ impl Core {
         let (place, folder, message) = (self.place.clone(), self.media.folder.clone(), message.clone());
         let id = message.id.clone();
         let (tell, mut told) = mpsc::unbounded();
-        let fetched = engine::aside(move || fetch(&place, &folder, &home, &message, token, &name, |part| { let _ = tell.unbounded_send(part); }));
+        let fetched = engine::aside(move || fetch(&place, &folder, &home, &message, token, &name, Some(&|part| { let _ = tell.unbounded_send(part); })));
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             while let Some(part) = told.next().await {
                 let _ = this.update(cx, |core, cx| {
