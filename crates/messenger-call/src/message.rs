@@ -17,6 +17,7 @@ pub mod kind {
     pub const DISMISS: i64 = 5;
     pub const STATE: i64 = 6;
     pub const NOTIFY: i64 = 21;
+    pub const HAPPENED: i64 = 23;
 }
 
 mod head {
@@ -45,6 +46,7 @@ const WEB: i32 = 5;
 /// Media that goes straight from one to the other, or through a relay that cannot read it.
 const DIRECT: i32 = 2;
 const E2EE_ONLY: i32 = 2;
+const CONNECTED: i32 = 1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
@@ -435,6 +437,12 @@ impl Side {
         let candidate = Struct::new().with(1, Value::text(line)).with(2, Value::I64(index)).with(3, Value::text(mid));
         let all = Struct::new().with(1, Value::List(vec![Value::Struct(candidate)]));
         self.request(kind::CANDIDATE, Struct::new().with(6, Value::Struct(all)), rng)
+    }
+
+    /// Says that the call connected. Without it, it stands in the chat as a missed one, also where it was answered.
+    pub fn connected(&mut self, rng: &mut impl RngCore) -> Message {
+        let events = Value::List(vec![Value::Struct(Struct::new().with(1, Value::I32(CONNECTED)))]);
+        self.request(kind::HAPPENED, Struct::new().with(36, Value::Struct(Struct::new().with(1, events))), rng)
     }
 
     pub fn leave(&mut self, why: Leave, rng: &mut impl RngCore) -> Message {

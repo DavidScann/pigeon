@@ -311,6 +311,10 @@ impl Session {
                         out.push(Do::Say(line.side.candidate(&way, &talk.medium(), 0, rng)));
                     }
                     Ok(Step::Connected) => {
+                        // Once: after a cut nothing is waited for this way.
+                        if self.until.is_some() {
+                            out.push(Do::Say(line.side.connected(rng)));
+                        }
                         (self.until, self.cut) = (None, None);
                         out.push(Do::Tell(News::Talking));
                     }
@@ -413,7 +417,7 @@ mod tests {
             caller.rtc.handle_input(Input::Timeout(now)).unwrap();
         }
         assert_eq!(news(&all), [News::Talking]);
-        assert_eq!(said(&all), [(kind::CANDIDATE, true)]);
+        assert_eq!(said(&all), [(kind::CANDIDATE, true), (kind::HAPPENED, true)]);
         (session, caller, now)
     }
 
@@ -505,6 +509,7 @@ mod tests {
             callee.rtc.handle_input(Input::Timeout(now)).unwrap();
         }
         assert_eq!(news(&all), [News::Talking]);
+        assert_eq!(said(&all).iter().filter(|(kind, _)| *kind == kind::HAPPENED).count(), 1);
         out.clear();
         session.hear(&dismissed(0), now, &mut OsRng, &mut out);
         assert_eq!(news(&out), [News::Over(End::Ended)]);
