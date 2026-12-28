@@ -199,6 +199,7 @@ Encrypted and unencrypted chats differ often; “plain” below means unencrypte
 | Feature | State here | Proof | Needs |
 | --- | --- | --- | --- |
 | Voice or video call a person | **yes** in one-to-one encrypted chats on Android and on the Linux desktop, where it is new. Other chats open Messenger, or the browser on the desktop | `CallHandoff.java`, `CallDirect.java`, `CallBrowser.java`, `calls.rs`, `wires.rs` | live |
+| Choose the speaker, microphone, camera and volumes | **yes** on the Linux desktop, in the preferences and during a call | `devices.rs`, `wires.rs` | live |
 | Group calls, rooms, screen sharing | **no**: handed to Meta's app only | `CallHandoff.java:95`, ref “Screen sharing” | outside |
 | Incoming call rings | **yes** for encrypted calls, with Answer and Decline | `rings.rs`, `CallPlanner.java`, `MessageNotifier.java`, `CallActivity.java` | facts, live |
 | Missed call notice | **partly**: encrypted calls only | `MessageNotifier.java:153` | facts, live |
