@@ -50,6 +50,11 @@ impl Details {
         }
     }
 
+    fn show_themes(&mut self, cx: &mut Context<Self>) {
+        self.page = Page::Themes;
+        self.core.update(cx, |core, cx| core.load_themes(true, cx));
+    }
+
     fn thread(&self, cx: &App) -> String { self.room.read(cx).spot.id.clone() }
 
     fn change(&self, what: Value, done: &'static str, leave: bool, cx: &mut App) {
@@ -186,7 +191,7 @@ impl Details {
                     this.ask_line("Change chat name", "Changing the name of a group chat changes it for everyone.", &now, "Save", move |name, cx| if !name.is_empty() { view.update(cx, |this, cx| this.change(json!({ "rename": { "name": name } }), "Group renamed", false, cx)) }, window, cx); }, cx));
                 rows.push(self.row("image", "Change photo", false, |this, _, window, cx| this.photo(window, cx), cx));
             }
-            rows.push(self.row("palette", "Change theme", false, |this, _, _, cx| { this.page = Page::Themes; this.core.update(cx, |core, cx| core.load_themes(true, cx)); cx.notify(); }, cx));
+            rows.push(self.row("palette", "Change theme", false, |this, _, _, cx| { this.show_themes(cx); cx.notify(); }, cx));
             if info.can(Offer::Emoji) { rows.push(self.row("smile", "Change emoji", false, |this, event, window, cx| {
                 let view = cx.entity();
                 let picker = EmojiPicker::new(&this.core, false, move |sign, _, cx| view.update(cx, |this, cx| this.change(json!({ "quick_emoji": { "emoji": sign } }), "Emoji changed", false, cx)), window, cx);
@@ -310,7 +315,7 @@ impl Details {
                 if on { return; }
                 if !here { return this.change(json!({ "theme": { "theme": id } }), "Theme changed", false, cx); }
                 let thread = this.thread(cx);
-                this.core.update(cx, |core, cx| core.restyle(&thread, |own| (own.color, own.theme) = (None, Some(id)), cx));
+                this.core.update(cx, |core, cx| core.restyle(&thread, |own| (own.color, own.theme, own.photo) = (None, Some(id), None), cx));
             })).into_any_element()
     }
 
@@ -389,6 +394,7 @@ impl Details {
 impl Render for Details {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = paint(cx);
+        if self.core.update(cx, |core, _| std::mem::take(&mut core.to_themes)) { self.show_themes(cx); }
         let info = self.room.read(cx).info.clone();
         let panel = div().size_full().flex().flex_col().rounded(px(12.)).overflow_hidden().bg(colors.panel).text_color(colors.ink);
         let Some(info) = info else { return panel };

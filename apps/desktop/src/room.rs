@@ -14,7 +14,7 @@ use crate::{
 use crate::reach::{Follow, Reach};
 use crate::scale::px;
 use gpui::{
-    Anchor, AnyElement, App, ClipboardEntry, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, ListAlignment, ListOffset, ListState, MouseButton,
+    Anchor, AnyElement, App, ClipboardEntry, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
     ObjectFit, Point, Pixels, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, list, prelude::*, };
 use messenger_app::{data::named, lines::lines, names::{called, meant}, photos::join, rights::Offer};
 pub use messenger_app::lines::Line;
@@ -794,6 +794,19 @@ impl Room {
             .child(round("info", "info", 36., keys, details.then(|| solid(self.look.keys)).map(|key| gpui::Rgba { a: 0.18, ..key }), "Chat information").on_click(cx.listener(|room, _, window, cx| room.toggle_details(window, cx))))
     }
 
+    /// What a right-click beside the messages offers. One on a message is the message's own.
+    fn ground_menu(&self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let core = self.core.clone();
+        over::menu(vec![item("palette", "Change theme", move |window, cx| {
+            let narrow = crate::shell::narrow(window);
+            core.update(cx, |core, cx| {
+                core.to_themes = true;
+                if narrow { core.covered = true; } else { core.keep.change(|saved| saved.details = true); }
+                cx.notify();
+            });
+        })], at, Anchor::TopLeft, window, cx);
+    }
+
     fn toggle_details(&mut self, window: &Window, cx: &mut Context<Self>) {
         let narrow = crate::shell::narrow(window);
         self.core.update(cx, |core, cx| {
@@ -1007,7 +1020,8 @@ impl Render for Room {
             .on_drop(cx.listener(|room, paths: &ExternalPaths, _, cx| room.pick(paths.paths().to_vec(), cx)))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_2().border_color(colors.accent))
             .child(self.header(window, cx)).children(self.pinned(cx))
-            .child(div().relative().flex_1().min_h_0().follow_list(&self.list).children(self.backdrop(cx)).child(rows)
+            .child(div().relative().flex_1().min_h_0().follow_list(&self.list)
+                .on_mouse_down(MouseButton::Right, cx.listener(|room, event: &MouseDownEvent, window, cx| room.ground_menu(event.position, window, cx))).children(self.backdrop(cx)).child(rows)
                 .when(self.away || self.back.is_some(), |this| this.child(div().absolute().bottom(px(14.)).left_0().w_full().flex().justify_center()
                     .child(round("end", "arrow-down", 38., solid(self.look.keys), Some(colors.popup), "Go to the newest message").shadow_md().on_click(cx.listener(|room, _, _, cx| room.to_end(cx)))))))
             .child(composer)

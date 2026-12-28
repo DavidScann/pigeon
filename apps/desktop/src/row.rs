@@ -368,7 +368,7 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
     });
     let held = message.clone();
     let body = div().relative().min_w_0().max_w(px(wide)).when(marked, |this| this.opacity(0.6)).child(body).children(pill)
-        .on_mouse_down(MouseButton::Right, cx.listener(move |room, event: &MouseDownEvent, window, cx| if !held.unsent { room.message_menu(&held, None, event.position, window, cx) }));
+        .on_mouse_down(MouseButton::Right, cx.listener(move |room, event: &MouseDownEvent, window, cx| if !held.unsent { cx.stop_propagation(); room.message_menu(&held, None, event.position, window, cx) }));
     let at = div().id(gpui::ElementId::Name(format!("at-{}", message.id).into())).flex().items_center().gap(px(4.)).tooltip(crate::parts::tip(when::full(message.at)))
         .map(|this| if own { this.children(acts).child(body) } else { this.child(body).children(acts) });
     stack.push(at.into_any_element());

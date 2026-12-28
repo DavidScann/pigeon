@@ -232,6 +232,8 @@ pub struct Core {
     pub in_front: bool,
     /// In a narrow window, the open chat's information has taken its place.
     pub covered: bool,
+    /// Chat information opens at its themes.
+    pub to_themes: bool,
     pub demo: bool,
     folder: PathBuf,
     secrets: Option<Secrets>,
@@ -276,7 +278,7 @@ impl Core {
             stage: Stage::Opening, place: Place::default(), me: String::new(), list: List::Chats, chats: Vec::new(), loaded: false, requests: 0,
             phase: "starting".into(), sealed: "off".into(), expired: false, typing: HashMap::new(), active: HashMap::new(), open: None, items: Vec::new(),
             chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), worn: HashMap::new(), theme_asked: HashMap::new(), stories: Stories::default(), pace: Pace::default(), restore: Restore::default(), asking: None, trying: false, toast: None,
-            in_front: true, covered: false, demo, folder: PathBuf::new(), secrets: None, cursor: None, signature: String::new(), appearance: -1, failures: 0, registered: false,
+            in_front: true, covered: false, to_themes: false, demo, folder: PathBuf::new(), secrets: None, cursor: None, signature: String::new(), appearance: -1, failures: 0, registered: false,
             reading: None, pumping: false, changing: false, swept: 0, toasts: 0, acts: HashMap::new(), themes_asked: false, syncing: false, synced: false, restore_looked: false, watching: None,
             rings: Rings::default(), call: None, last_call: None,
         };
