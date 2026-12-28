@@ -94,6 +94,20 @@ final class MediaSends implements SendQueue.World {
         }
 
         boolean video() { return mime.startsWith("video/"); }
+
+        /** The same with a picture of at most this side. */
+        Look within(int most) {
+            int side = picture == null ? 0 : Math.max(picture.getWidth(), picture.getHeight());
+            if (edge <= most) return this;
+            Look small = new Look(title, mime, size, side <= most ? picture : Bitmap.createScaledBitmap(picture,
+                    Math.max(1, picture.getWidth() * most / side), Math.max(1, picture.getHeight() * most / side), true));
+            small.millis = millis;
+            small.edge = side <= most ? edge : most;
+            small.editable = editable;
+            small.large = large;
+            small.clean = clean;
+            return small;
+        }
     }
 
     private final Context context;

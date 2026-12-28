@@ -34,6 +34,7 @@ A lot of inspiration was taken from [mautrix/meta](https://github.com/mautrix/me
 
 ## What works
 - One-to-one chats with end-to-end encryption, and ordinary chats and groups
+- Basic audio/video call support (may break at any point)
 - Photos, videos, files, voice messages, stickers, GIFs, replies, reactions, edits and unsends
 - Search and chat themes
 - Notifications with reply, bubbles 
@@ -41,7 +42,6 @@ A lot of inspiration was taken from [mautrix/meta](https://github.com/mautrix/me
 
 
 ## What doesn't
-- Calls. Can probably be implemented. Pigeon currently opts to open Messenger for these.
 - Instants. This will not work, unless Meta implements Instants support for the web client.
 - Basic Story support. You can see, reply, and react to Stories and Notes, but you cannot create Stories outside of a basic photo.
 - Encrypted group chats are UNTESTED, but they SHOULD work.

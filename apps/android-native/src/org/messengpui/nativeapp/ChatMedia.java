@@ -308,6 +308,23 @@ final class ChatMedia {
         avatars.evictAll();
     }
 
+    /**
+     * Keeps only what a view still holds, which is drawn again as the screen returns. The rest is read from this
+     * phone when it is scrolled to. The small stills stay: they stand in until then.
+     */
+    void away() {
+        chatClosed();
+        Set<String> held = new HashSet<>(pictures.values());
+        held.addAll(titles.values());
+        for (String key : avatars.snapshot().keySet()) if (!held.contains(key)) avatars.remove(key);
+        moving.keep(visible);
+    }
+
+    /** As {@link #away}, of the photos of chats only. */
+    void chatClosed() {
+        for (String key : previews.snapshot().keySet()) if (!visible.contains(key)) previews.remove(key);
+    }
+
     /** Removes every saved profile picture of the account. Called at sign-out. */
     static void clearAvatars(Context context, String account) {
         AvatarDisk.clear(context.getCacheDir(), account);
