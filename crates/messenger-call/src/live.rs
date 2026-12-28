@@ -1,0 +1,507 @@
+//! A call that is really going on: the socket where it rings, the sockets of its sound, and the threads
+//! that wait for them. What to do with what comes is for [`Session`].
+
+use std::{
+    collections::VecDeque,
+    net::{IpAddr, SocketAddr, UdpSocket},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use messenger_protocol::{
+    connector::{Transport, TransportError, TungsteniteTransport, wake::Waker},
+    gateway::{
+        connect::{AuthType, ConnectParams, GatewaySite, Line, build_connect_request},
+        frame::{DataFrame, Frame, FramePayload, MAX_ACK_ID, StreamId, decode_frames},
+        ids::new_uuid_v4,
+    },
+    web_session::request::BROWSER_USER_AGENT,
+};
+use rand::rngs::OsRng;
+
+use crate::{
+    message::{Message, Ring},
+    session::{Do, End, Myself, News, Session},
+    sound::{NoCodec, Played, Said},
+};
+
+/// Meta's name for the web client, which is how this is signed in.
+const APP: &str = "2220391788200892";
+/// All of an account's devices that hear calls are one group, each of which hears every ring.
+const GROUP: &str = "group1";
+const STREAM: StreamId = StreamId(0);
+const PING: Duration = Duration::from_secs(15);
+/// How often the socket is opened again when it closes.
+const TRIES: u32 = 4;
+/// How long the last words may take.
+const LAST: Duration = Duration::from_secs(2);
+
+enum Input {
+    Server(Message),
+    Datagram { from: SocketAddr, to: SocketAddr, bytes: Vec<u8>, at: Instant },
+    /// A piece of the microphone's sound, encoded.
+    Said(u64, Vec<u8>),
+    Answer,
+    Leave,
+    /// The server cannot be reached.
+    Gone,
+}
+
+/// What goes out on the socket of calls.
+#[derive(Clone)]
+struct Out {
+    queue: Arc<Mutex<VecDeque<Message>>>,
+    waker: Waker,
+}
+
+fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// One call. When it is dropped it ends.
+pub struct Live {
+    input: Sender<Input>,
+    news: Mutex<Receiver<News>>,
+    played: Arc<Mutex<Played>>,
+    said: Mutex<Said>,
+    muted: Arc<AtomicBool>,
+}
+
+impl Live {
+    /// Waits for `peer` to call: they already do, as another connection said. `cookies` are the session's.
+    pub fn listen(cookies: &str, me: Myself, peer: String) -> Result<Self, NoCodec> {
+        let account = me.account.clone();
+        let cookies = zeroize::Zeroizing::new(cookies.to_owned());
+        Self::with(me, peer, move |waker| {
+            let mut socket = connect(&account, &cookies).ok()?;
+            socket.wake_with(waker.clone());
+            Some(Box::new(socket))
+        })
+    }
+
+    fn with(me: Myself, peer: String, open: impl FnMut(&Waker) -> Option<Box<dyn Transport>> + Send + 'static) -> Result<Self, NoCodec> {
+        let (input, inputs) = channel();
+        let (tell, news) = channel();
+        let out = Out { queue: Arc::default(), waker: Waker::new() };
+        let played = Arc::new(Mutex::new(Played::new()?));
+        let live = Self {
+            input: input.clone(),
+            news: Mutex::new(news),
+            played: Arc::clone(&played),
+            said: Mutex::new(Said::new()?),
+            muted: Arc::default(),
+        };
+        let over = Arc::new(AtomicBool::new(false));
+        let (line, line_over, line_input) = (out.clone(), Arc::clone(&over), input.clone());
+        let name = |name: &str| thread::Builder::new().name(name.into());
+        name("call-line").spawn(move || run_line(open, &line, &line_input, &line_over)).map_err(|_| NoCodec)?;
+        let muted = Arc::clone(&live.muted);
+        name("call").spawn(move || run(Session::new(me, peer), &inputs, &input, &out, &tell, &played, &muted, &over)).map_err(|_| NoCodec)?;
+        Ok(live)
+    }
+
+    /// Waits for something new. `None` when there was nothing, or nothing will be.
+    pub fn news(&self, wait: Duration) -> Option<News> {
+        lock(&self.news).recv_timeout(wait).ok()
+    }
+
+    pub fn answer(&self) {
+        let _ = self.input.send(Input::Answer);
+    }
+
+    /// Declines the call, or hangs up.
+    pub fn leave(&self) {
+        let _ = self.input.send(Input::Leave);
+    }
+
+    pub fn mute(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
+    }
+
+    /// Takes what the microphone hears.
+    pub fn said(&self, samples: &mut [i16]) {
+        if self.muted.load(Ordering::Relaxed) {
+            samples.fill(0);
+        }
+        lock(&self.said).take(samples, |at, piece| {
+            let _ = self.input.send(Input::Said(at, piece.to_vec()));
+        });
+    }
+
+    /// Fills what the speaker plays next.
+    pub fn play(&self, samples: &mut [i16]) {
+        lock(&self.played).play(samples, Instant::now());
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.leave();
+    }
+}
+
+fn connect(account: &str, cookies: &str) -> Result<TungsteniteTransport, TransportError> {
+    let id = || new_uuid_v4(&mut OsRng);
+    let request = build_connect_request(&ConnectParams {
+        site: GatewaySite::Facebook,
+        line: Line::Calls,
+        auth_type: AuthType::FacebookWeb,
+        gateway_app_id: APP,
+        user_id: account,
+        device_id: &id(),
+        logging_id: Some(&id()),
+        app_stream_group: Some(GROUP),
+        cookie_header: cookies,
+        user_agent: BROWSER_USER_AGENT,
+    });
+    TungsteniteTransport::connect(&request.map_err(|_| TransportError::Handshake)?)
+}
+
+/// Keeps the socket of calls, over which both sides are told everything but the sound.
+fn run_line(mut open: impl FnMut(&Waker) -> Option<Box<dyn Transport>>, out: &Out, input: &Sender<Input>, over: &AtomicBool) {
+    for attempt in 0..TRIES {
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(500) * attempt);
+        }
+        if over.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(mut socket) = open(&out.waker) else { continue };
+        if on_line(&mut *socket, out, input, over).is_ok() {
+            socket.close();
+            return;
+        }
+    }
+    let _ = input.send(Input::Gone);
+}
+
+/// Until the call is over and everything is said, or the socket fails.
+fn on_line(socket: &mut dyn Transport, out: &Out, input: &Sender<Input>, over: &AtomicBool) -> Result<(), TransportError> {
+    let send = |socket: &mut dyn Transport, frame: Frame| match frame.encode() {
+        Ok(bytes) => socket.send(bytes),
+        Err(_) => Ok(()),
+    };
+    let (mut greeted, mut ready, mut ack) = (false, false, 0);
+    let mut ping = Instant::now() + PING;
+    let mut end = None;
+    loop {
+        if ready {
+            loop {
+                let Some(message) = lock(&out.queue).pop_front() else { break };
+                let payload = FramePayload::new(message.payload());
+                send(socket, Frame::Data(DataFrame { stream: STREAM, ack_id: ack, requires_ack: true, content_type: None, payload }))?;
+                ack = if ack == MAX_ACK_ID { 0 } else { ack + 1 };
+            }
+        }
+        let now = Instant::now();
+        if over.load(Ordering::Relaxed) {
+            // The last words have arrived, or nobody waits for that any longer.
+            let end = *end.get_or_insert(now + LAST);
+            if now >= end || ready && lock(&out.queue).is_empty() {
+                return Ok(());
+            }
+        }
+        if now >= ping {
+            send(socket, Frame::Ping)?;
+            ping = now + PING;
+        }
+        let wait = ping.saturating_duration_since(now).min(end.map_or(PING, |_| Duration::from_millis(50)));
+        let Some(bytes) = socket.recv(wait)? else { continue };
+        for frame in decode_frames(&bytes).map_err(|_| TransportError::Protocol)? {
+            // The server speaks first, whatever it says.
+            if !std::mem::replace(&mut greeted, true) {
+                send(socket, Frame::EstablishStream { stream: STREAM, parameters: FramePayload::new(b"{}".to_vec()) })?;
+            }
+            match frame {
+                Frame::EstablishStream { .. } => ready = true,
+                Frame::Ping => send(socket, Frame::Pong)?,
+                Frame::Data(data) => {
+                    if data.requires_ack {
+                        send(socket, Frame::Ack { stream: data.stream, ack_id: data.ack_id })?;
+                    }
+                    if let Some(message) = Message::read(data.payload.as_bytes()) {
+                        let _ = input.send(Input::Server(message));
+                    }
+                }
+                Frame::Drain { .. } | Frame::Deauth => return Err(TransportError::Closed { code: None }),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// A socket on the address from which `to` is reached. Nothing is sent to find that.
+fn socket(to: IpAddr) -> Option<UdpSocket> {
+    let any: IpAddr = if to.is_ipv4() { [0; 4].into() } else { [0; 16].into() };
+    let probe = UdpSocket::bind((any, 0)).ok()?;
+    probe.connect((to, 9)).ok()?;
+    let here = probe.local_addr().ok()?.ip();
+    UdpSocket::bind((here, 0)).ok()
+}
+
+/// Sockets for the sound, one for each kind of address that this device has.
+fn sockets(ring: &Ring) -> Vec<(SocketAddr, UdpSocket)> {
+    // Addresses for examples: where there is no relay, any other one tells the way out as well.
+    let relays = ring.relays.iter().flat_map(|relay| relay.addresses.iter().copied());
+    let known: Vec<IpAddr> = relays.chain([[192, 0, 2, 1].into(), [0x2001, 0xdb8, 0, 0, 0, 0, 0, 1].into()]).collect();
+    [true, false]
+        .into_iter()
+        .filter_map(|four| known.iter().find(|address| address.is_ipv4() == four))
+        .filter_map(|to| socket(*to))
+        .filter_map(|socket| Some((socket.local_addr().ok()?, socket)))
+        .collect()
+}
+
+fn listen_to(socket: UdpSocket, here: SocketAddr, input: Sender<Input>, over: Arc<AtomicBool>) {
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = thread::Builder::new().name("call-net".into()).spawn(move || {
+        let mut buffer = [0; 2048];
+        while !over.load(Ordering::Relaxed) {
+            match socket.recv_from(&mut buffer) {
+                Ok((length, from)) => {
+                    let datagram = Input::Datagram { from, to: here, bytes: buffer[..length].to_vec(), at: Instant::now() };
+                    if input.send(datagram).is_err() {
+                        return;
+                    }
+                }
+                // Also where an earlier one did not arrive. Not in a tight circle, if it stays so.
+                Err(error) if !matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => {}
+            }
+        }
+    });
+}
+
+/// Runs the call: everything that comes is one queue, so that nothing happens at the same time.
+#[allow(clippy::too_many_arguments)]
+fn run(
+    mut session: Session,
+    inputs: &Receiver<Input>,
+    input: &Sender<Input>,
+    out: &Out,
+    tell: &Sender<News>,
+    played: &Mutex<Played>,
+    muted: &AtomicBool,
+    over: &Arc<AtomicBool>,
+) {
+    let mut open: Vec<(SocketAddr, UdpSocket)> = Vec::new();
+    let (mut wanted, mut answered) = (false, false);
+    let mut rng = OsRng;
+    let mut all = Vec::new();
+    loop {
+        let now = Instant::now();
+        if wanted && !answered && !session.is_over() && let Some(ring) = session.ring() {
+            answered = true;
+            for (here, socket) in sockets(ring) {
+                if let Ok(second) = socket.try_clone() {
+                    listen_to(second, here, input.clone(), Arc::clone(over));
+                    open.push((here, socket));
+                }
+            }
+            let addresses: Vec<_> = open.iter().map(|(here, _)| *here).collect();
+            session.mute(muted.load(Ordering::Relaxed));
+            session.answer(&addresses, now, &mut rng, &mut all);
+        }
+        let until = session.turn(now, &mut rng, &mut all);
+        for one in all.drain(..) {
+            match one {
+                Do::Say(message) => {
+                    lock(&out.queue).push_back(message);
+                    out.waker.wake();
+                }
+                Do::Send { from, to, bytes } => {
+                    // What does not get through is sent again, or is late.
+                    if let Some((_, socket)) = open.iter().find(|(here, _)| *here == from) {
+                        let _ = socket.send_to(&bytes, to);
+                    }
+                }
+                Do::Play(heard) => lock(played).take(heard),
+                Do::Tell(news) => {
+                    let _ = tell.send(news);
+                }
+            }
+        }
+        if session.is_over() {
+            break;
+        }
+        let wait = until.map_or(PING, |until| until.saturating_duration_since(Instant::now()));
+        match inputs.recv_timeout(wait) {
+            Ok(Input::Server(message)) => session.hear(&message, &mut rng, &mut all),
+            Ok(Input::Datagram { from, to, bytes, at }) => session.take(from, to, &bytes, at, &mut all),
+            Ok(Input::Said(at, piece)) => session.say(&piece, at, Instant::now()),
+            Ok(Input::Answer) => {
+                wanted = true;
+                session.wanted(Instant::now());
+            }
+            Ok(Input::Leave) => session.leave(&mut rng, &mut all),
+            // Sound still goes on without it, but nothing new can be set up.
+            Ok(Input::Gone) if !answered => {
+                let _ = tell.send(News::Over(End::Failed));
+                break;
+            }
+            Ok(Input::Gone) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    over.store(true, Ordering::Relaxed);
+    out.waker.wake();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        message::{kind, tests::{from_server, ring}},
+        sound::PIECE,
+        talk::tests::{ACCOUNT, CALLER, Caller},
+        thrift::{Struct, Value},
+    };
+    use messenger_signal::KeyPair;
+    use str0m::{Candidate, Event, Output, net::{Protocol, Receive}};
+
+    /// The server, for one device: what it says and what it is told.
+    struct Server {
+        says: Receiver<Vec<u8>>,
+        told: Sender<Frame>,
+    }
+
+    impl Transport for Server {
+        fn send(&mut self, message: Vec<u8>) -> Result<(), TransportError> {
+            decode_frames(&message).unwrap().into_iter().for_each(|frame| self.told.send(frame).unwrap());
+            Ok(())
+        }
+        fn recv(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, TransportError> {
+            // It has no waker, so it looks more often.
+            match self.says.recv_timeout(timeout.min(Duration::from_millis(5))) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(RecvTimeoutError::Timeout) => Ok(None),
+                Err(RecvTimeoutError::Disconnected) => Err(TransportError::Closed { code: None }),
+            }
+        }
+        fn close(&mut self) {}
+    }
+
+    fn me() -> Myself {
+        Myself { account: ACCOUNT.into(), device: 66, identity: KeyPair::generate(&mut OsRng), known: Vec::new() }
+    }
+
+    fn frame(message: &Message) -> Vec<u8> {
+        let payload = FramePayload::new(message.payload());
+        Frame::Data(DataFrame { stream: STREAM, ack_id: 4, requires_ack: true, content_type: None, payload }).encode().unwrap()
+    }
+
+    fn requests(told: &Receiver<Frame>, kind: i64) -> Message {
+        loop {
+            let frame = told.recv_timeout(Duration::from_secs(5)).expect("a message");
+            if let Frame::Data(data) = frame && let Some(message) = Message::read(data.payload.as_bytes())
+                && message.kind() == Some(kind) && message.is_request()
+            {
+                return message;
+            }
+        }
+    }
+
+    fn until(live: &Live, wanted: News) {
+        let mut all = Vec::new();
+        while let Some(news) = live.news(Duration::from_secs(8)) {
+            if news == wanted {
+                return;
+            }
+            all.push(news);
+        }
+        panic!("no {wanted:?}, but {all:?}");
+    }
+
+    #[test]
+    fn a_call_is_answered_over_real_sockets() {
+        let (says, server) = channel();
+        let (tell, told) = channel();
+        let mut server = Some(Server { says: server, told: tell });
+        let live = Live::with(me(), CALLER.into(), move |_| server.take().map(|server| Box::new(server) as Box<dyn Transport>)).unwrap();
+        says.send(vec![10]).unwrap();
+        assert!(matches!(told.recv_timeout(Duration::from_secs(5)), Ok(Frame::EstablishStream { .. })), "it asks for its stream");
+        says.send(Frame::EstablishStream { stream: STREAM, parameters: FramePayload::new(br#"{"code":200}"#.to_vec()) }.encode().unwrap()).unwrap();
+
+        let (mut caller, offer) = Caller::new(&KeyPair::generate(&mut OsRng), Instant::now());
+        let net = UdpSocket::bind("127.0.0.1:0").unwrap();
+        net.set_read_timeout(Some(Duration::from_millis(3))).unwrap();
+        let there = net.local_addr().unwrap();
+        caller.rtc.add_local_candidate(Candidate::host(there, "udp").unwrap());
+        // The relay tells which way out to take: here none leads out.
+        let turn = Struct::new().with(1, Value::Binary(vec![127, 0, 0, 1])).with(3, Value::I32(9));
+        let relays = Struct::new().with(1, Value::List(vec![Value::Struct(turn)])).with(3, Value::text("u")).with(4, Value::text("p"));
+        let ring = ring().with(10, Value::Struct(Struct::new().with(1, Value::text(offer)))).with(20, Value::Struct(relays));
+        says.send(frame(&from_server(kind::RING, Struct::new().with(8, Value::Struct(ring))))).unwrap();
+        until(&live, News::Rings { video: false });
+        let way = Value::Struct(Struct::new().with(1, Value::text(format!("candidate:1 1 udp 2113937151 127.0.0.1 {} typ host", there.port()))));
+        let ways = Struct::new().with(6, Value::Struct(Struct::new().with(1, Value::List(vec![way]))));
+        says.send(frame(&from_server(kind::CANDIDATE, ways))).unwrap();
+        live.answer();
+        let join = requests(&told, kind::JOIN);
+        caller.answered(join.body.inner(1).unwrap().inner(14).unwrap().text(1).unwrap());
+        let line = requests(&told, kind::CANDIDATE);
+        let line = line.body.inner(6).unwrap().each(1).to_vec();
+        let Value::Struct(line) = &line[0] else { panic!("a way") };
+        assert_eq!(line.text(3), Some(&*caller.sound.to_string()));
+        caller.rtc.add_remote_candidate(Candidate::from_sdp_string(line.text(1).unwrap()).unwrap());
+
+        // Both talk for a second and a half, each a little.
+        let start = Instant::now();
+        let (mut said, mut buffer, mut loud) = (0u64, [0; 2048], false);
+        let mut encoder = Said::new().unwrap();
+        let wave = |at: u64| ((at as f64 * 0.02 * (1.0 + 0.2 * (at as f64 * 0.0003).sin())).sin() * 9000.0) as i16;
+        while start.elapsed() < Duration::from_millis(1500) {
+            while let Ok(output) = caller.rtc.poll_output() {
+                match output {
+                    Output::Timeout(_) => break,
+                    Output::Transmit(send) if send.source == there => drop(net.send_to(&send.contents, send.destination)),
+                    Output::Event(Event::MediaData(data)) => caller.heard.push(data.data.to_vec()),
+                    _ => {}
+                }
+            }
+            let now = Instant::now();
+            match net.recv_from(&mut buffer) {
+                Ok((length, source)) => {
+                    let receive = Receive { proto: Protocol::Udp, source, destination: there, contents: buffer[..length].try_into().unwrap() };
+                    caller.rtc.handle_input(str0m::Input::Receive(now, receive)).unwrap();
+                }
+                Err(_) => caller.rtc.handle_input(str0m::Input::Timeout(now)).unwrap(),
+            }
+            while start.elapsed().as_millis() as u64 * 48 > said {
+                let mut samples: Vec<i16> = (said..said + PIECE as u64).map(wave).collect();
+                live.said(&mut samples);
+                if caller.rtc.is_connected() {
+                    encoder.take(&samples, |at, piece| caller.say(piece, at, now));
+                }
+                let mut out = [0; PIECE];
+                live.play(&mut out);
+                loud |= out.iter().any(|sample| sample.abs() > 3000);
+                said += PIECE as u64;
+            }
+        }
+        until(&live, News::Talking);
+        assert!(loud, "the caller is heard");
+        assert!(caller.heard.len() > 30, "{} pieces were heard by the caller", caller.heard.len());
+
+        live.leave();
+        until(&live, News::Over(End::Left));
+        requests(&told, kind::HANG_UP);
+    }
+
+    #[test]
+    fn a_server_that_cannot_be_reached_ends_it() {
+        let (says, server) = channel();
+        drop(says);
+        let (tell, _told) = channel();
+        let mut server = Some(Server { says: server, told: tell });
+        let live = Live::with(me(), CALLER.into(), move |_| server.take().map(|server| Box::new(server) as Box<dyn Transport>)).unwrap();
+        until(&live, News::Over(End::Failed));
+    }
+}

@@ -357,7 +357,7 @@ pub(crate) mod tests {
     /// The other side of a call, whose offer is written as a phone writes it.
     pub(crate) struct Caller {
         pub(crate) rtc: Rtc,
-        sound: Mid,
+        pub(crate) sound: Mid,
         pending: Option<SdpPendingOffer>,
         pub(crate) here: SocketAddr,
         pub(crate) heard: Vec<Vec<u8>>,

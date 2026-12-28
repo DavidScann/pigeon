@@ -1422,11 +1422,13 @@ name = "messenger-call"
 version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
+ "messenger-protocol",
  "messenger-signal",
  "opus",
  "rand 0.8.8",
  "serde_json",
  "str0m",
+ "zeroize",
 ]
 
 [[package]]

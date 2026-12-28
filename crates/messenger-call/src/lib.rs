@@ -1,18 +1,21 @@
-//! Messenger calls without a browser: what is said to set one up. No I/O.
+//! Messenger calls without a browser: what is said to set one up, and what is
+//! heard. Only `live` uses the network and has threads.
 //!
 //! The form of the messages was read off calls between two accounts of ours on 2026-12-28. Nothing
 //! here is Meta's code.
 //!
+//! - `bundle`: the keys that go with a join.
+//! - `live`: a call that is really going on.
+//! - `message`: what is said, from the ring to the end.
+//! - `path`: how this device looks from outside.
+//! - `proof`: the signature by which each side knows who the other is.
 //! - `session`: one call, from the ring to the end.
 //! - `sound`: what is said and heard, encoded and played in time.
 //! - `talk`: the encrypted connection that carries the call.
 //! - `thrift`: Thrift's compact protocol, in which the messages are written.
-//! - `bundle`: the keys that go with a join.
-//! - `message`: what is said, from the ring to the end.
-//! - `path`: how this device looks from outside.
-//! - `proof`: the signature by which each side knows who the other is.
 
 pub mod bundle;
+pub mod live;
 pub mod message;
 pub mod path;
 pub mod proof;

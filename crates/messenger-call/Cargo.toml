@@ -4,12 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version = "1.89"
-description = "Messenger calls without a browser: what is said to set one up, and who says it. No I/O."
+description = "Messenger calls without a browser: what is said to set one up, and who says it, and what is heard."
 
 [dependencies]
 base64 = "=0.22.1"
+messenger-protocol = { path = "../messenger-protocol" }
 messenger-signal = { path = "../messenger-signal" }
 opus = "=0.4.0"
 rand = "=0.8.8"
 serde_json = "1.0"
 str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
+zeroize = "=1.9.2"
