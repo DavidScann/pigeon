@@ -13,7 +13,7 @@ import org.json.JSONObject;
  * crate. A call that can't go this way goes on in a {@link CallBrowser}, as if it had begun there.
  */
 final class CallDirect extends CallCarrier {
-    private static final int LOOK_MS = 1_000, SAYING_MS = 700;
+    private static final int LOOK_MS = 1_000, SAYING_MS = 700, TELL_MS = 500;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Context context;
@@ -24,7 +24,9 @@ final class CallDirect extends CallCarrier {
     private Listener listener;
     private Runnable declined;
     private String failed;
-    private boolean rang, opened, answered, sounds, muted, over;
+    private boolean rang, opened, answered, sounds, muted, over, cut;
+    /** The screen shows how long the call has lasted, and hears it from here. */
+    private final Runnable again = this::tell;
     private volatile boolean closed;
     private CallPage.Phase phase = CallPage.Phase.OPENING;
 
@@ -84,14 +86,16 @@ final class CallDirect extends CallCarrier {
             case NativeCallLine.TALKING:
                 if (!sounds) { sounds = true; sound.begin(); }
                 phase = CallPage.Phase.TALKING;
-                tell(false);
+                cut = false;
+                tell();
                 return;
             case NativeCallLine.CUT:
-                tell(true);
+                cut = true;
+                tell();
                 return;
             case NativeCallLine.CONNECTING:
                 phase = CallPage.Phase.CALLING;
-                tell(false);
+                tell();
                 return;
             default:
                 // The page can still try where this could not even hear the ring.
@@ -101,8 +105,10 @@ final class CallDirect extends CallCarrier {
         }
     }
 
-    private void tell(boolean cut) {
-        if (listener == null) return;
+    private void tell() {
+        main.removeCallbacks(again);
+        if (listener == null || over || closed) return;
+        if (phase == CallPage.Phase.TALKING) main.postDelayed(again, TELL_MS);
         CallPage.Reading now = new CallPage.Reading(phase, false, muted, null);
         now.cut = cut;
         listener.read(now);
@@ -164,6 +170,7 @@ final class CallDirect extends CallCarrier {
         if (what != CallPage.Tap.MUTE && what != CallPage.Tap.UNMUTE) return;
         muted = what == CallPage.Tap.MUTE;
         if (opened) NativeCallLine.muteNative(muted);
+        if (phase != CallPage.Phase.OPENING) tell();
     }
 
     @Override void stop() {
