@@ -115,16 +115,21 @@ pub(super) fn answered(conn: &Connection, thread: &str, id: Option<&str>) -> Res
     Ok(())
 }
 
+/// A message comes along with the activity it causes, or right after it.
+const ARRIVES_MS: i64 = 10_000;
+
 /// How far a chat is read once its newest message, at `head_ms`, was seen. A reaction and a line such as
 /// "Ada named the group" move the activity of a plain chat past that message, and the server counts them
 /// as unread. A saved reaction carries the time of its message, not its own, so that there is one has to
-/// do. Later activity that nothing saved here explains may be a message still to come: it stays unread.
+/// do. A message that was unsent at once, or a reaction to someone else, leaves nothing here to explain the
+/// activity. So only what is a few seconds old may be a message still to come, and stays unread.
 fn seen_through(conn: &Connection, account: &str, thread: &str, head_ms: i64) -> Result<i64, StorageError> {
     let activity: Option<i64> = conn.query_row(
         "SELECT last_activity_ms FROM inbox_threads WHERE thread_id=?1 AND encrypted=0 AND last_activity_ms>?2",
         params![thread, head_ms], |r| r.get(0)).optional()?;
     let Some(activity) = activity else { return Ok(head_ms) };
-    let explained = super::events::available(conn)? && conn.query_row(
+    let explained = activity.saturating_add(ARRIVES_MS) < i64::try_from(super::expiry::now_ms()).unwrap_or(i64::MAX)
+        || super::events::available(conn)? && conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM inbox_events WHERE thread_id=?1 AND timestamp_ms=?2)",
             params![thread, activity], |r| r.get(0))?
         || super::state::available(conn)? && conn.query_row(
