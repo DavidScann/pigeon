@@ -44,14 +44,31 @@ impl GatewaySite {
         }
     }
 
-    /// `wss://gateway.<site>/ws/lightspeed`, without the query.
-    pub fn socket_base(self) -> String {
-        format!("wss://gateway.{}/ws/lightspeed", self.domain())
+    /// `wss://gateway.<site>/ws/<line>`, without the query.
+    pub fn socket_base(self, line: Line) -> String {
+        format!("wss://gateway.{}/ws/{}", self.domain(), line.path())
     }
 
     /// The `Origin` header: `https://www.<site>`.
     pub fn origin(self) -> String {
         format!("https://www.{}", self.domain())
+    }
+}
+
+/// What the socket is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    LightSpeed,
+    /// Where a call rings, is answered and ends: see the `messenger-call` crate.
+    Calls,
+}
+
+impl Line {
+    fn path(self) -> &'static str {
+        match self {
+            Self::LightSpeed => "lightspeed",
+            Self::Calls => "rpsignaling",
+        }
     }
 }
 
@@ -77,6 +94,7 @@ impl AuthType {
 /// or the bootstrap page. Nothing here has a default.
 pub struct ConnectParams<'a> {
     pub site: GatewaySite,
+    pub line: Line,
     pub auth_type: AuthType,
     /// `DGWWebConfig.appId` from the bootstrap page.
     pub gateway_app_id: &'a str,
@@ -195,9 +213,12 @@ pub fn build_connect_request(params: &ConnectParams<'_>) -> Result<ConnectReques
     if let Some(group) = params.app_stream_group {
         query.push(("x-dgw-app-stream-group", group));
     }
+    if params.line == Line::Calls {
+        query.push(("x-dgw-app-useUnifiedStream", "true"));
+    }
     query.sort_by(|a, b| a.0.cmp(b.0));
 
-    let mut url = params.site.socket_base();
+    let mut url = params.site.socket_base(params.line);
     for (index, (key, value)) in query.iter().enumerate() {
         url.push(if index == 0 { '?' } else { '&' });
         form_encode_into(&mut url, key);
@@ -358,6 +379,7 @@ mod tests {
     fn params<'a>(cookie: &'a str) -> ConnectParams<'a> {
         ConnectParams {
             site: GatewaySite::Facebook,
+            line: Line::LightSpeed,
             auth_type: AuthType::FacebookWeb,
             gateway_app_id: "1000000000000001",
             user_id: "100000000000042",
@@ -405,6 +427,16 @@ mod tests {
             .unwrap()
             .1;
         assert_eq!(origin, "https://www.messenger.com");
+    }
+
+    #[test]
+    fn calls_have_a_socket_of_their_own() {
+        let mut p = params("c_user=1");
+        (p.line, p.app_stream_group) = (Line::Calls, Some("group1"));
+        let request = build_connect_request(&p).unwrap();
+        assert!(request.url().starts_with(
+            "wss://gateway.facebook.com/ws/rpsignaling?x-dgw-app-stream-group=group1&x-dgw-app-useUnifiedStream=true&x-dgw-appid="
+        ));
     }
 
     #[test]

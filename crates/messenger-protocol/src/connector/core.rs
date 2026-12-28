@@ -20,7 +20,7 @@ use crate::{
     gateway::{
         connect::build_connect_request,
         connect::{
-            AuthType, ConnectError, ConnectParams, ConnectRequest, Disposition, GatewaySite,
+            AuthType, ConnectError, ConnectParams, ConnectRequest, Disposition, GatewaySite, Line,
         },
         frame::StreamId,
         ids::{RequestIdAllocator, TaskIdAllocator, TimeIdGenerator, new_uuid_v4},
@@ -484,6 +484,7 @@ impl Connector {
         };
         Ok(build_connect_request(&ConnectParams {
             site,
+            line: Line::LightSpeed,
             auth_type: AuthType::FacebookWeb,
             gateway_app_id: &self.gateway_app_id,
             user_id: &self.user_id,
