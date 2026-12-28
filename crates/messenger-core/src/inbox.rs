@@ -451,7 +451,10 @@ impl InboxStore {
             fs::File::open(parent)?.sync_all()?;
         }
         connection.pragma_update(None, "synchronous", "FULL")?;
-        let mut store = Self::checked(connection, account)?;
+        // One that cannot be told apart is scanned, and refused for what the checks find.
+        let scan = reader::WriterScan::of(path, &connection).ok();
+        let mut store = Self::checked(connection, account, scan.as_ref().is_none_or(|scan| scan.needed))?;
+        if let Some(scan) = scan { scan.passed(); }
         // Only a validated, owned store may be migrated.
         store.migrate_threads()?;
         // Whatever came due while nothing was running goes before anything is read.
@@ -469,11 +472,11 @@ impl InboxStore {
     /// rollback journal, even from an active writer, can temporarily block it.
     pub fn open_read_only(path: &Path, account: &str) -> Result<Self, StorageError> {
         valid_id(account)?;
-        Self::checked(reader::open_read_only(path)?, account)
+        Self::checked(reader::open_read_only(path)?, account, true)
     }
 
-    fn checked(connection: Connection, account: &str) -> Result<Self, StorageError> {
-        Self::validate(&connection, account, true)?;
+    fn checked(connection: Connection, account: &str, check_integrity: bool) -> Result<Self, StorageError> {
+        Self::validate(&connection, account, check_integrity)?;
         let store = Self { connection, account: account.to_owned() };
         store.sequence_progress(account)?;
         Ok(store)

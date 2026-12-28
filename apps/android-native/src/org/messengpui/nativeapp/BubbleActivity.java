@@ -74,6 +74,9 @@ public final class BubbleActivity extends Activity {
         main.post(poll);
     }
 
+    /** Between onStart and onStop. Out of sight only news is looked at, unless something is being sent. */
+    private boolean started;
+
     /** The service has news: look now. */
     private void news() {
         main.removeCallbacks(poll);
@@ -85,7 +88,7 @@ public final class BubbleActivity extends Activity {
         main.removeCallbacks(poll);
         apply(MessengerSyncState.get());
         track();
-        main.postDelayed(poll, POLL_MS);
+        if (started || MessengerSyncState.get().sending) main.postDelayed(poll, POLL_MS);
     }
 
     private void apply(MessengerSyncState.Snapshot now) {
@@ -210,6 +213,8 @@ public final class BubbleActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        started = true;
+        news();
         gate.start();
     }
 
@@ -241,6 +246,7 @@ public final class BubbleActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        started = false;
         gate.stop();
         super.onStop();
     }

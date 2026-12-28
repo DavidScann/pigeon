@@ -1,4 +1,5 @@
-//! Reuse only a successful quick_check of the same local inbox. Each page
+//! Reuse only a successful quick_check of the same local inbox, for as long as only
+//! SQLite has written to it since, and never for longer than [`SCAN_HOLDS`]. Each page
 //! gets its own read transaction for the metadata checks, any required
 //! integrity scan, and the actual rows. The connection behind it is reused only
 //! while the change watch proves nothing touched the file; otherwise it is new.
@@ -80,13 +81,15 @@ pub struct ThreadSummaryPage {
 /// connection is kept only together with a working watch, and only for the file
 /// whose name, device, inode, size, times, link count, header and watch are all
 /// unchanged, so each read still sees the latest commit in its own transaction.
-/// Any other case, and any failed read, closes it and forgets the last successful
-/// integrity scan. Without a usable watch every read opens a new connection.
+/// Any other case, and any failed read, closes it. Without a usable watch every
+/// read opens a new connection. A new connection scans the file first unless a
+/// scan in this process still speaks for it; see [`SCANNED`]. A failed read
+/// forgets that scan.
 ///
 /// Assumes a local filesystem, ordinary SQLite DELETE-mode writers and an
 /// app-owned directory. A raw rewrite via writable mmap, remote filesystem
 /// or hostile changes that bypass OS notifications and SQLite locking are
-/// outside this contract. Without a usable watch every page runs quick_check.
+/// outside this contract.
 /// Before restarting a read, give a concurrent rollback-mode writer up to
 /// one second of capped backoff and three attempts at a full query. A slow
 /// query exhausts this budget. A journal left by a process that was killed is
@@ -169,7 +172,7 @@ struct Validated {
     db: Mutex<Connection>,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct DatabaseFile {
     path: PathBuf,
     len: u64,
@@ -205,6 +208,12 @@ impl DatabaseFile {
             changed: (metadata.ctime(), metadata.ctime_nsec()),
         })
     }
+
+    #[cfg(unix)]
+    fn links_once(&self) -> bool { self.links == 1 }
+    // Nothing tells there whether it is still the same file.
+    #[cfg(not(unix))]
+    fn links_once(&self) -> bool { false }
 
     fn same_file(&self, current: &Self) -> Result<(), StorageError> {
         if self.path != current.path {
@@ -305,6 +314,65 @@ impl DatabaseFile {
     fn watch(&self) -> Option<fs::File> {
         None
     }
+}
+
+/// How long a passed quick_check speaks for a file that only SQLite has written since.
+const SCAN_HOLDS: Duration = Duration::from_secs(10 * 60);
+/// Few apps have more than one inbox open. A file that is not remembered is only scanned again.
+const SCANS_KEPT: usize = 8;
+
+/// The files whose pages passed quick_check in this process. A commit moves the change counter in the header,
+/// and SQLite wrote only whole, checked pages with it. So the scan, which reads all of the file, is not made
+/// again for each new message, but it is for a file written in any other way, replaced, or not scanned for a
+/// while, and after every failed read.
+static SCANNED: Mutex<Vec<Scanned>> = Mutex::new(Vec::new());
+
+struct Scanned { file: DatabaseFile, counter: u32, at: Instant }
+
+impl Scanned {
+    fn speaks_for(&self, file: &DatabaseFile, counter: u32, now: Instant) -> bool {
+        file.links_once() && self.file.same_file(file).is_ok() && now.duration_since(self.at) < SCAN_HOLDS
+            && match counter.wrapping_sub(self.counter) { 0 => self.file == *file, ahead => ahead < u32::MAX / 2 }
+    }
+}
+
+/// The number that every commit of SQLite's moves on.
+fn counter(header: &[u8; 100]) -> u32 { u32::from_be_bytes([header[24], header[25], header[26], header[27]]) }
+
+fn scans() -> std::sync::MutexGuard<'static, Vec<Scanned>> {
+    SCANNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether the pages of this file have to be scanned before they are believed.
+fn needs_scan(file: &DatabaseFile, header: &[u8; 100]) -> bool {
+    let now = Instant::now();
+    !scans().iter().any(|one| one.speaks_for(file, counter(header), now))
+}
+
+/// The file was read as it is now, after a scan or with one that still speaks for it.
+fn note_scan(file: DatabaseFile, header: &[u8; 100], scanned: bool) {
+    let mut all = scans();
+    let before = all.iter().position(|one| one.file.path == file.path).map(|at| all.remove(at));
+    let at = if scanned { Instant::now() } else if let Some(before) = before { before.at } else { return };
+    if all.len() == SCANS_KEPT { all.remove(0); }
+    all.push(Scanned { file, counter: counter(header), at });
+}
+
+fn forget_scan(path: &Path) { scans().retain(|one| one.file.path != path); }
+
+/// Whether a writer that just opened the file at `path` has to scan it, and what it then leaves for the next.
+pub(super) struct WriterScan { file: DatabaseFile, header: [u8; 100], pub(super) needed: bool }
+
+impl WriterScan {
+    pub(super) fn of(path: &Path, db: &Connection) -> Result<Self, StorageError> {
+        // The header first: a commit between the two then only costs a scan.
+        let header = rollback_header(db)?;
+        let file = DatabaseFile::inspect(path)?;
+        let needed = needs_scan(&file, &header);
+        Ok(Self { file, header, needed })
+    }
+
+    pub(super) fn passed(self) { note_scan(self.file, &self.header, self.needed); }
 }
 
 fn changed() -> StorageError {
@@ -808,13 +876,15 @@ impl InboxReader {
             && let Ok(existing) = resolve_existing_path(path) && rollback_pending(&existing)? && finish_write(&existing).is_ok() {
             read = self.read_with_backoff(path, account, &fresh, std::thread::sleep);
         }
-        match read {
+        let read = match read {
             Err(e) if super::expiry::is_due_signal(&e) => {
                 drop(InboxStore::open_existing(path, account)?);
                 self.read_with_backoff(path, account, &fresh, std::thread::sleep)
             }
             other => other,
-        }
+        };
+        if read.is_err() && let Ok(existing) = resolve_existing_path(path) { forget_scan(&existing); }
+        read
     }
 
     // Only a regular rollback journal or a change to the same file can be retried.
@@ -893,7 +963,8 @@ impl InboxReader {
                 (db, header, None)
             }
         };
-        let check_integrity = validated.is_none();
+        let fresh = validated.is_none();
+        let check_integrity = fresh && needs_scan(file, &header);
         let watch = validated.or_else(|| file.watch());
         if !file.is_current(path, &db)? {
             return Ok(None);
@@ -910,6 +981,7 @@ impl InboxReader {
             return Ok(None);
         }
         tx.commit()?;
+        if fresh { note_scan(file.clone(), &header, check_integrity); }
         Ok(Some(CheckedRead {
             value,
             db,
@@ -943,11 +1015,10 @@ fn eligibility_reads_reuse_only_integrity_and_refresh_on_a_member_change() {
     for _ in 0..32 {
         assert_eq!(reader.thread_route(&file, "owner", "10").unwrap().peer, ThreadPeer::Peer("other".into()));
     }
-    let scans = INTEGRITY_SCANS.get();
-    assert_eq!(scans, if reader.validated.is_some() { 1 } else { 32 });
+    assert_eq!(INTEGRITY_SCANS.get(), 0, "the writer scanned it as it opened it");
     writer.apply_participants("owner", &[add("third")]).unwrap();
     assert_eq!(reader.thread_route(&file, "owner", "10").unwrap().peer, ThreadPeer::NotOneToOne);
-    assert_eq!(INTEGRITY_SCANS.get(), scans + 1);
+    assert_eq!(INTEGRITY_SCANS.get(), 0, "a commit needs no other scan");
     assert!(reader.thread_route(&file, "wrong", "10").is_err());
     assert!(reader.validated.is_none());
     drop(writer);
@@ -966,11 +1037,8 @@ fn repeated_pages_reuse_only_one_watched_validation() {
     INTEGRITY_SCANS.set(0);
     let read = |reader: &mut InboxReader| reader.threads_page(&file, "owner", None, 1).unwrap();
     read(&mut reader);
-    assert_eq!(INTEGRITY_SCANS.get(), 1);
-    let watching = reader.validated.is_some();
-    read(&mut reader);
-    assert_eq!(INTEGRITY_SCANS.get(), if watching { 1 } else { 2 });
-    let scans = INTEGRITY_SCANS.get();
+    read(&mut InboxReader::default());
+    assert_eq!(INTEGRITY_SCANS.get(), 0, "the writer scanned it as it opened it");
     // A mode change and a no-op both commit without adding a message.
     writer.initialize_sequence("owner", 7).unwrap();
     read(&mut reader);
@@ -978,17 +1046,32 @@ fn repeated_pages_reuse_only_one_watched_validation() {
         .apply_record("owner", 8, super::InboxRecord::NoOp { count: None })
         .unwrap();
     read(&mut reader);
-    assert_eq!(INTEGRITY_SCANS.get(), scans + 2);
+    drop(InboxStore::open_existing(&file, "owner").unwrap());
+    assert_eq!(INTEGRITY_SCANS.get(), 0, "commits need no other scan");
+    // A failed read is a reason to look again, once.
     assert!(reader.threads_page(&file, "wrong", None, 1).is_err());
     assert!(reader.validated.is_none());
+    let scans = INTEGRITY_SCANS.get();
     read(&mut reader);
-    assert_eq!(INTEGRITY_SCANS.get(), scans + 4);
+    read(&mut InboxReader::default());
+    assert_eq!(INTEGRITY_SCANS.get(), scans + 1);
+    // So is a file that was written without a commit, and a scan from long ago.
+    let bytes = fs::read(&file).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(&file, bytes).unwrap();
+    read(&mut reader);
+    assert_eq!(INTEGRITY_SCANS.get(), scans + 2);
     #[cfg(unix)]
     {
+        let now = DatabaseFile::inspect(&file).unwrap();
+        let one = Scanned { file: now.clone(), counter: 7, at: Instant::now() };
+        assert!(one.speaks_for(&now, 7, one.at) && one.speaks_for(&now, 8, one.at));
+        assert!(!one.speaks_for(&now, 6, one.at), "an older file");
+        assert!(!one.speaks_for(&now, 7, one.at + SCAN_HOLDS));
         fs::hard_link(&file, path.join("alias")).unwrap();
         read(&mut reader);
         read(&mut reader);
-        assert_eq!(INTEGRITY_SCANS.get(), scans + 6);
+        assert_eq!(INTEGRITY_SCANS.get(), scans + 4);
         assert!(reader.validated.is_none());
     }
     drop(reader);
@@ -1037,7 +1120,7 @@ fn journal_wait_is_bounded_and_restarts_validation_on_the_same_file_only() {
         .unwrap();
     assert_eq!(waits, 18);
     assert_eq!(page.messages[0].id, "committed");
-    assert_eq!(INTEGRITY_SCANS.get(), 2);
+    assert_eq!(INTEGRITY_SCANS.get(), 0);
     drop(writer);
     fs::write(&journal, b"persist").unwrap();
     waits = 0;
@@ -1071,7 +1154,7 @@ fn journal_wait_is_bounded_and_restarts_validation_on_the_same_file_only() {
         });
         assert_eq!(result.unwrap_err().code(), "storage_error");
     }
-    assert_eq!(INTEGRITY_SCANS.get(), 2);
+    assert_eq!(INTEGRITY_SCANS.get(), 0);
     fs::remove_dir_all(dir).unwrap();
 }
 

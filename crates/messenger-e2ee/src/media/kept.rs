@@ -64,8 +64,13 @@ fn read(name: &[u8]) -> Option<Vec<u8>> {
     fs::read(&path).ok()
 }
 
+/// Whether a sealed file of this length is kept, its padding and tag included.
+pub(super) fn fits(len: usize) -> bool {
+    (1..=LARGEST + 26).contains(&len)
+}
+
 fn write(name: &[u8], data: &[u8]) {
-    if data.is_empty() || data.len() > LARGEST + 26 {
+    if !fits(data.len()) {
         return;
     }
     let Some(path) = place(name) else { return };
@@ -222,6 +227,20 @@ mod tests {
         assert_eq!(sealed("WhatsApp Image Keys", &d).as_deref(), Some(&b"sealed picture"[..]));
         let other = Descriptor { key: &[8; 32], ..d };
         assert_eq!(sealed("WhatsApp Image Keys", &other), None, "the name of the file does not open it");
+
+        // The largest cacheable file and the next padded block must both open.
+        for size in [LARGEST, LARGEST + 16, MAX_BYTES] {
+            let plain = vec![7; size];
+            let info = "WhatsApp Image Keys";
+            let data = seal(info, &key, &plain).unwrap();
+            let hash = Sha256::digest(&plain);
+            let encrypted_hash = Sha256::digest(&data);
+            let file = Descriptor { key: &key, hash: &hash, encrypted_hash: &encrypted_hash, path: "/b" };
+            let (opened, extra) = crate::peak::measure(|| super::super::open_and_keep(info, &file, data));
+            assert!(opened.as_ref() == Some(&plain));
+            assert_eq!(read(&encrypted_hash).is_some(), size == LARGEST);
+            if size > LARGEST { assert!(extra < 64 * 1024, "unexpected extra allocation of {extra} bytes"); }
+        }
 
         folder().as_mut().unwrap().most = 40_000;
         for n in 0..20 {
