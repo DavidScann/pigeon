@@ -32,7 +32,7 @@ abstract class CallCarrier {
     static CallCarrier open(Context context, String account, String peer, boolean incoming, boolean video) {
         if (only != null) return only.closed() || !only.peer.equals(peer) || only.incoming != incoming ? null : only;
         Context app = context.getApplicationContext();
-        return only = incoming && !video ? new CallDirect(app, account, peer) : CallBrowser.open(app, account, peer, incoming, video);
+        return only = !video ? new CallDirect(app, account, peer, incoming) : CallBrowser.open(app, account, peer, incoming, video);
     }
 
     /** Whether one was opened and no screen has taken it. */

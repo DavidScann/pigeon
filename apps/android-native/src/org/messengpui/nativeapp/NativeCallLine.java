@@ -6,12 +6,12 @@ final class NativeCallLine {
 
     /** What {@link #newsNative} says. From {@link #ENDED} on the call is over. */
     static final int NOTHING = 0, RINGS = 1, RINGS_WITH_VIDEO = 2, NOT_FOR_US = 3, CONNECTING = 4, TALKING = 5, CUT = 6,
-            ENDED = 10, ELSEWHERE = 11, LOST = 12, UNPROVEN = 13, FAILED = 14;
+            ENDED = 10, ELSEWHERE = 11, LOST = 12, UNPROVEN = 13, FAILED = 14, UNANSWERED = 15;
 
     private NativeCallLine() {}
 
-    /** Waits for {@code peer}, who calls already. False when this device can't take calls. Reads a file. */
-    static native boolean openNative(String directory, String account, byte[] dataKey, String cookies, String peer);
+    /** Waits for {@code peer}, who calls already, or {@code calls} them. False when this device can't. Reads a file. */
+    static native boolean openNative(String directory, String account, byte[] dataKey, String cookies, String peer, boolean calls);
 
     /** Waits so long for something new. */
     static native int newsNative(int waitMs);

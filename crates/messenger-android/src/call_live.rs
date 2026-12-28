@@ -59,7 +59,7 @@ fn myself(directory: &Path, account: &str, data_key: &[u8], peer: &str) -> Optio
     })
 }
 
-/// Waits for `peer`, who calls already. False when this device cannot take calls. Reads a file.
+/// Waits for `peer`, who calls already, or calls them. False when this device cannot. Reads a file.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_openNative(
     mut env: JNIEnv<'_>,
@@ -69,6 +69,7 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_openNative(
     data_key: JByteArray<'_>,
     cookies: JString<'_>,
     peer: JString<'_>,
+    calls: jboolean,
 ) -> jboolean {
     catch_unwind(AssertUnwindSafe(|| {
         let directory = read_path(&mut env, &directory).ok()?;
@@ -77,7 +78,7 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_openNative(
         let data_key = Zeroizing::new(env.convert_byte_array(&data_key).ok()?);
         let cookies = Zeroizing::new(String::from(env.get_string(&cookies).ok()?));
         let me = myself(Path::new(&directory), &account, &data_key, &peer)?;
-        let live = Live::listen(&cookies, me, peer).ok()?;
+        let live = if calls != 0 { Live::call(&cookies, me, peer) } else { Live::listen(&cookies, me, peer) }.ok()?;
         *LIVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(live));
         Some(())
     }))

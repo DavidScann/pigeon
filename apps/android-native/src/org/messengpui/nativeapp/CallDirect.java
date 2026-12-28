@@ -1,6 +1,8 @@
 package org.messengpui.nativeapp;
 
 import android.content.Context;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.ViewGroup;
@@ -9,16 +11,19 @@ import java.util.Arrays;
 import org.json.JSONObject;
 
 /**
- * A voice call from someone that this app carries itself, without a page of Meta's: see the {@code messenger-call}
- * crate. A call that can't go this way goes on in a {@link CallBrowser}, as if it had begun there.
+ * A voice call that this app carries itself, without a page of Meta's: see the {@code messenger-call} crate. A call that can't go this way goes on in a {@link CallBrowser}, as if it had begun there.
  */
 final class CallDirect extends CallCarrier {
     private static final int LOOK_MS = 1_000, SAYING_MS = 700, TELL_MS = 500;
+    /** The server says which call it is only after a while, and until then it can't be taken back. */
+    private static final int TAKING_BACK_MS = 1_500, TONE_VOLUME = 60;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Context context;
     private final String account;
     private final CallSound sound = new CallSound();
+    /** Heard while the other person's phone rings. */
+    private ToneGenerator tone;
     private CallBrowser instead;
     private ViewGroup place;
     private Listener listener;
@@ -30,8 +35,8 @@ final class CallDirect extends CallCarrier {
     private volatile boolean closed;
     private CallPage.Phase phase = CallPage.Phase.OPENING;
 
-    CallDirect(Context app, String account, String peer) {
-        super(peer, true);
+    CallDirect(Context app, String account, String peer, boolean incoming) {
+        super(peer, incoming);
         context = app;
         this.account = account;
         new Thread(this::listen, "call-news").start();
@@ -55,7 +60,7 @@ final class CallDirect extends CallCarrier {
             byte[] signedIn = session.takeBytes(), key = device.takeBytes();
             try {
                 String cookies = new JSONObject(new String(signedIn, StandardCharsets.UTF_8)).getString("cookie");
-                return NativeCallLine.openNative(context.getNoBackupFilesDir().getPath(), account, key, cookies, peer);
+                return NativeCallLine.openNative(context.getNoBackupFilesDir().getPath(), account, key, cookies, peer, !incoming);
             } finally {
                 Arrays.fill(signedIn, (byte) 0);
                 Arrays.fill(key, (byte) 0);
@@ -65,13 +70,13 @@ final class CallDirect extends CallCarrier {
 
     private void opened() {
         opened = true;
-        if (closed) { NativeCallLine.leaveNative(); return; }
+        if (closed || over) { NativeCallLine.leaveNative(); return; }
         if (declined != null) NativeCallLine.leaveNative(); else if (answered) take();
     }
 
     private void take() {
         NativeCallLine.muteNative(muted);
-        NativeCallLine.answerNative();
+        if (incoming) NativeCallLine.answerNative();
     }
 
     private void heard(int news) {
@@ -79,11 +84,16 @@ final class CallDirect extends CallCarrier {
         switch (news) {
             case NativeCallLine.RINGS: case NativeCallLine.RINGS_WITH_VIDEO:
                 rang = true;
+                if (incoming) return;
+                phase = CallPage.Phase.CALLING;
+                ringback(true);
+                tell();
                 return;
             case NativeCallLine.NOT_FOR_US:
                 other();
                 return;
             case NativeCallLine.TALKING:
+                ringback(false);
                 if (!sounds) { sounds = true; sound.begin(); }
                 phase = CallPage.Phase.TALKING;
                 cut = false;
@@ -94,16 +104,26 @@ final class CallDirect extends CallCarrier {
                 tell();
                 return;
             case NativeCallLine.CONNECTING:
-                phase = CallPage.Phase.CALLING;
+                ringback(false);
+                phase = incoming ? CallPage.Phase.CALLING : CallPage.Phase.OPENING;
                 tell();
                 return;
             default:
                 if (news == NativeCallLine.ELSEWHERE) takenElsewhere();
                 // The page can still try where this could not even hear the ring.
                 if (news == NativeCallLine.FAILED && !rang) { other(); return; }
-                fail(news == NativeCallLine.LOST ? "Call lost" : news == NativeCallLine.ELSEWHERE ? "Answered on another device"
+                fail(news == NativeCallLine.UNANSWERED ? "No answer" : news == NativeCallLine.LOST ? "Call lost" : news == NativeCallLine.ELSEWHERE ? "Answered on another device"
                         : news == NativeCallLine.UNPROVEN || news == NativeCallLine.FAILED ? "Couldn’t connect" : "Call ended");
         }
+    }
+
+    private void ringback(boolean on) {
+        if (on == (tone != null)) return;
+        if (!on) { tone.release(); tone = null; return; }
+        try {
+            tone = new ToneGenerator(AudioManager.STREAM_VOICE_CALL, TONE_VOLUME);
+            tone.startTone(ToneGenerator.TONE_SUP_RINGTONE);
+        } catch (RuntimeException silent) { /* The screen says that it rings. */ }
     }
 
     private void tell() {
@@ -117,6 +137,7 @@ final class CallDirect extends CallCarrier {
 
     private void fail(String why) {
         over = true;
+        ringback(false);
         failed = why;
         if (listener != null) listener.over(why);
     }
@@ -125,7 +146,7 @@ final class CallDirect extends CallCarrier {
     private void other() {
         if (closed || over || instead != null) return;
         if (opened) NativeCallLine.leaveNative();
-        instead = CallBrowser.open(context, account, peer, true, false);
+        instead = CallBrowser.open(context, account, peer, incoming, false);
         if (instead == null) { fail("Couldn’t start the call"); return; }
         if (declined != null) { instead.refuse(declined); return; }
         if (place != null) instead.show(place, listener);
@@ -178,6 +199,7 @@ final class CallDirect extends CallCarrier {
         if (instead != null) { instead.stop(); return; }
         if (opened && !over) NativeCallLine.leaveNative();
         over = true;
+        ringback(false);
         if (sounds) new Thread(sound::end, "call-ends").start();
         sounds = false;
     }
@@ -188,6 +210,6 @@ final class CallDirect extends CallCarrier {
         closed = true;
         listener = null;
         main.removeCallbacksAndMessages(null);
-        if (instead != null) instead.close(then); else main.postDelayed(then, SAYING_MS);
+        if (instead != null) instead.close(then); else main.postDelayed(then, incoming || rang ? SAYING_MS : TAKING_BACK_MS);
     }
 }
