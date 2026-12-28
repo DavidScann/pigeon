@@ -198,11 +198,11 @@ Encrypted and unencrypted chats differ often; “plain” below means unencrypte
 
 | Feature | State here | Proof | Needs |
 | --- | --- | --- | --- |
-| Voice or video call a person | **partly**: confirms, then opens Meta's Messenger | `NativeInboxView.java:315` | outside |
+| Voice or video call a person | **yes** in one-to-one encrypted chats on Android. Other chats open Messenger | `CallHandoff.java`, `CallDirect.java`, `CallBrowser.java` | live |
 | Group calls, rooms, screen sharing | **no**: handed to Meta's app only | `CallHandoff.java:95`, ref “Screen sharing” | outside |
-| Incoming call rings | **partly**: encrypted calls only; answer in Meta's app | `MessageNotifier.java:92` | facts, live |
+| Incoming call rings | **yes** for encrypted calls, with Answer and Decline | `CallPlanner.java`, `MessageNotifier.java`, `CallActivity.java` | facts, live |
 | Missed call notice | **partly**: encrypted calls only | `MessageNotifier.java:153` | facts, live |
-| Call history lines and calls tab | **partly**: plain chats show server event lines; no tab | `NativeInboxAdapter.java:953`, ref “Missed call” | facts |
+| Call history lines and calls tab | **partly**. Encrypted chats show call cards and ordinary chats show event lines. There is no calls tab | `CallCard.java`, `NativeInboxAdapter.java` | facts, live |
 
 ## Notifications
 
