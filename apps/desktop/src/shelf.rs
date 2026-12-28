@@ -70,7 +70,7 @@ pub struct Shown {
 #[derive(Default)]
 pub struct Media {
     pub demo: bool,
-    folder: PathBuf,
+    pub folder: PathBuf,
     known: HashMap<String, Shown>,
     pictures: HashMap<String, Option<PathBuf>>,
     shapes: HashMap<PathBuf, f32>,
@@ -152,6 +152,14 @@ fn fetch(place: &Place, folder: &Path, home: &Path, message: &Message, token: i6
     let file = home.join(files::safe_name(said, message.kind, &staged));
     std::fs::rename(&staged, &file).map_err(|_| LOST)?;
     Ok(file)
+}
+
+/// The picture of a sticker in a chat. Waits for the network.
+pub fn sticker(place: &Place, folder: &Path, thread: &str, id: &str) -> Option<PathBuf> {
+    let row = place.chat(thread, json!({ "parts": { "message": id } })).ok()?;
+    let token = if row.flag("encrypted") { 0 } else { row.rows("parts").first()?.number("token") };
+    let message = Message { id: id.into(), thread: thread.into(), kind: Kind::Sticker, ..Message::default() };
+    fetch(place, folder, &folder.join(hashed(&format!("{id}/{token}"))), &message, token, "", None).ok()
 }
 
 impl Core {

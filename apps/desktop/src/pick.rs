@@ -186,6 +186,8 @@ impl Tray {
         let query = self.field.read(cx).text().trim().to_owned();
         let (gifs, pack, first) = (self.gifs, self.pack, !self.gifs && self.packs.is_empty());
         let place = self.core.read(cx).place.clone();
+        // An ordinary chat takes only those with a number.
+        let numbered = !self.encrypted;
         (self.busy, self.failed) = (true, false);
         if !more { self.found.clear(); }
         cx.notify();
@@ -193,7 +195,7 @@ impl Tray {
             if !query.is_empty() { cx.background_executor().timer(Duration::from_millis(300)).await; }
             let answer = engine::aside(move || {
                 let ask = |what: Value| place.chat("", what);
-                let start = first.then(|| (ask(json!({ "sticker_recents": { "catalog_only": false } })).unwrap_or_default(), ask(json!({ "sticker_tray": { "more": false } }))));
+                let start = first.then(|| (ask(json!({ "sticker_recents": { "catalog_only": numbered } })).unwrap_or_default(), ask(json!({ "sticker_tray": { "more": false } }))));
                 let found = if gifs { ask(json!({ "gif_search": { "query": query } })).map(|found| (false, things(&found))) }
                     else if !query.is_empty() { ask(json!({ "sticker_search": { "query": query } })).map(|found| (false, things(&found))) }
                     else if let Some(pack) = pack { ask(json!({ "sticker_pack": { "pack": pack, "more": more } })).map(paged) }
@@ -220,6 +222,7 @@ impl Tray {
     fn send(&mut self, what: What, window: &mut Window, cx: &mut Context<Self>) {
         let mut item = Item::new(&self.thread, what, String::new());
         item.reply = self.reply.take();
+        item.sealed = self.encrypted;
         self.core.update(cx, |core, cx| core.send(item, cx));
         over::close(window, cx);
         (self.sent.clone())(window, cx);

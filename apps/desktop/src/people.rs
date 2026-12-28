@@ -208,7 +208,11 @@ impl People {
         cx.notify();
         let (thread, message, sealed) = (chat.id.clone(), message.clone(), chat.encrypted);
         let gif = message.kind == Kind::Gif;
-        if message.kind == Kind::Sticker { return self.core.update(cx, |core, cx| core.send(Item::new(&thread, What::Copied(message.thread.clone(), message.id.clone()), String::new()), cx)); }
+        if message.kind == Kind::Sticker { 
+            let mut item = Item::new(&thread, What::Copied(message.thread.clone(), message.id.clone()), String::new());
+            item.sealed = sealed;
+            return self.core.update(cx, |core, cx| core.send(item, cx));
+        }
         let tokens: Vec<i64> = self.core.read(cx).media.of(&message.id).map(|shown| shown.parts.iter().map(|part| part.0).collect()).unwrap_or_default();
         if message.kind.filed() {
             for token in if tokens.is_empty() { vec![0] } else { tokens } {

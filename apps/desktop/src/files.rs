@@ -281,6 +281,20 @@ pub fn outgoing(file: &Path, outbox: &Path, sealed: bool, gif: bool) -> Option<V
     Some(out)
 }
 
+/// What the core is told of a sticker sent as its picture, which has to be WebP.
+pub fn sticker(file: &Path, outbox: &Path) -> Option<Value> {
+    let (path, (width, height)) = if known(&head(file))?.1 == "image/webp" {
+        (file.to_owned(), image::ImageReader::open(file).ok()?.with_guessed_format().ok()?.into_dimensions().ok()?)
+    } else {
+        let picture = decode(file)?.0;
+        let picture = if picture.width().max(picture.height()) > 480 { picture.thumbnail(480, 480) } else { picture }.into_rgba8();
+        let to = outbox.join(format!("{:016x}.webp", rand::random::<u64>()));
+        picture.save_with_format(&to, ImageFormat::WebP).ok()?;
+        (to, picture.dimensions())
+    };
+    Some(json!({ "path": path, "name": "sticker.webp", "mime": "image/webp", "width": width, "height": height, "sticker": true }))
+}
+
 /// A copy of a picture, no larger than this and without what a camera notes in it.
 pub fn smaller(file: &Path, folder: &Path, side: u32) -> Option<PathBuf> {
     let to = folder.join(format!("{:016x}.jpg", rand::random::<u64>()));
@@ -346,6 +360,20 @@ mod tests {
             ("", Kind::Image, "Photo.jpg"), ("holiday", Kind::Image, "holiday.jpg"), ("holiday.jpg", Kind::Image, "holiday.jpg")] {
             assert_eq!(safe_name(said, kind, &photo), name, "{said}");
         }
+    }
+
+    #[test]
+    fn a_sticker_is_sent_as_webp() {
+        let folder = Folder::new("sticker");
+        let still = folder.0.join("still.sticker");
+        image::RgbaImage::from_pixel(600, 300, image::Rgba([9, 8, 7, 0])).save_with_format(&still, ImageFormat::Png).unwrap();
+        let out = sticker(&still, &folder.0).unwrap();
+        assert_eq!((&out["mime"], &out["width"], &out["height"], &out["sticker"]), (&json!("image/webp"), &json!(480), &json!(240), &json!(true)));
+        let made = PathBuf::from(out["path"].as_str().unwrap());
+        assert_eq!(decode(&made).unwrap().0.into_rgba8().get_pixel(3, 3).0[3], 0, "the ground stays clear");
+        assert_eq!(sticker(&made, &folder.0).unwrap()["path"], json!(made), "one that is WebP goes as it is");
+        std::fs::write(&still, b"no picture").unwrap();
+        assert!(sticker(&still, &folder.0).is_none());
     }
 
     #[test]

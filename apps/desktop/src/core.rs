@@ -107,6 +107,8 @@ pub struct Item {
     /// How far an upload is.
     pub part: Option<f32>,
     request: Option<i64>,
+    /// Its chat is encrypted from end to end.
+    pub sealed: bool,
     /// It goes with others as one message, once all of them are uploaded.
     pub joined: bool,
     /// It is uploaded and waits for them.
@@ -118,7 +120,7 @@ pub struct Item {
 impl Item {
     pub fn new(thread: &str, what: What, text: String) -> Self {
         Self { id: rand::random(), thread: thread.into(), text, mentions: Vec::new(), reply: None, what, way: Way::Waiting, at: now_ms(), part: None,
-            request: None, joined: false, held: false, saved: None, settled: 0 }
+            request: None, sealed: false, joined: false, held: false, saved: None, settled: 0 }
     }
 
     /// The name of what it goes with as one message.
@@ -140,15 +142,39 @@ impl Item {
         }
     }
 
-    fn hand(&self, place: &Place) -> Answer {
+    /// `folder` holds the files of chats, `outbox` those on their way. May wait for the network.
+    fn hand(&self, place: &Place, folder: &Path, outbox: &Path) -> Answer {
         let reply = self.reply.as_ref().map(|quote| &quote.id);
+        // An encrypted chat takes no sticker by its number: its picture is sent, as from a phone.
+        let pictured = |file: Option<PathBuf>| {
+            let file = file.ok_or("fetch")?;
+            let mut made = crate::files::sticker(&file, outbox).ok_or("fetch");
+            if let Ok(made) = &mut made { made["reply"] = json!(reply); }
+            let copy = made.as_ref().ok().map(|made| PathBuf::from(made.text("path")));
+            let answer = made.map_err(String::from).and_then(|made| place.chat(&self.thread, json!({ "file": { "file": made } })));
+            // The core has read it by now.
+            for file in [Some(file), copy].into_iter().flatten() { if file.parent() == Some(outbox) { let _ = std::fs::remove_file(file); } }
+            answer
+        };
+        match &self.what {
+            What::Sticker(sticker) if self.sealed => return pictured([true, false].into_iter().find_map(|moving| {
+                let to = outbox.join(format!("{:016x}.sticker", rand::random::<u64>()));
+                place.chat("", json!({ "sticker_picture": { "sticker": sticker, "moving": moving, "to": to } })).ok().map(|_| to)
+            })),
+            What::Copied(source, message) => {
+                let copied = if self.sealed { Err("none".into()) } else { place.chat(&self.thread, json!({ "copy_sticker": { "source": source, "message": message, "reply": reply } })) };
+                // One without a number, as from an encrypted chat, goes as its picture too.
+                return if copied.as_ref().is_err_and(|why: &String| why == "none") { pictured(crate::shelf::sticker(place, folder, source, message)) } else { copied };
+            }
+            _ => {}
+        }
         place.chat(&self.thread, match &self.what {
             What::Text => json!({ "text": { "text": self.text, "reply": reply, "mentions": self.mentions.iter()
                 .map(|(person, at, length)| json!({ "person": person, "at": at, "length": length })).collect::<Vec<_>>() } }),
             What::Large(size) => json!({ "large_emoji": { "emoji": self.text, "size": size } }),
             What::File(file) => { let mut file = file.clone(); file["reply"] = json!(reply); json!({ "file": { "file": file } }) }
             What::Sticker(sticker) => json!({ "listed_sticker": { "sticker": sticker, "reply": reply } }),
-            What::Copied(source, message) => json!({ "copy_sticker": { "source": source, "message": message, "reply": reply } }),
+            What::Copied(..) => unreachable!("handed over above"),
         })
     }
 }
@@ -908,13 +934,13 @@ impl Core {
         if waiting.is_empty() || self.pumping || self.demo { return; }
         if !ready { return self.give_up(cx); }
         self.pumping = true;
-        let place = self.place.clone();
+        let (place, folder, outbox) = (self.place.clone(), self.media.folder.clone(), self.outbox());
         let handed = engine::aside(move || {
             let mut held = HashSet::new();
             let mut answers = Vec::new();
             for item in waiting {
                 if held.contains(&item.thread) { continue; }
-                let answer = item.hand(&place);
+                let answer = item.hand(&place, &folder, &outbox);
                 if answer.is_err() { held.insert(item.thread); }
                 answers.push((item.id, answer));
             }
