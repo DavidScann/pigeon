@@ -38,6 +38,8 @@ fn number(news: News) -> jint {
         News::Connecting => 4,
         News::Talking => 5,
         News::Cut => 6,
+        News::Shows(true) => 7,
+        News::Shows(false) => 8,
         News::Over(End::Ended | End::Left) => 10,
         News::Over(End::Elsewhere) => 11,
         News::Over(End::Lost) => 12,
@@ -78,7 +80,7 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_openNative(
         let data_key = Zeroizing::new(env.convert_byte_array(&data_key).ok()?);
         let cookies = Zeroizing::new(String::from(env.get_string(&cookies).ok()?));
         let me = myself(Path::new(&directory), &account, &data_key, &peer)?;
-        let live = if calls != 0 { Live::call(&cookies, me, peer) } else { Live::listen(&cookies, me, peer) }.ok()?;
+        let live = if calls != 0 { Live::call(&cookies, me, peer, false) } else { Live::listen(&cookies, me, peer) }.ok()?;
         *LIVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(live));
         Some(())
     }))

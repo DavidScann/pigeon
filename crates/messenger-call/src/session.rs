@@ -9,8 +9,8 @@ use rand::{CryptoRng, RngCore};
 
 use crate::{
     bundle,
-    message::{Answer, Event, Leave, Message, Over, Ring, Side, State, kind},
-    talk::{Asked, Description, Fault, Heard, Me, Step, Talk, hears},
+    message::{Answer, Event, Leave, Message, Over, Ring, Side, State, Tracks, kind, shows},
+    talk::{Asked, Description, Fault, Heard, Me, Seen, Step, Talk, hears},
 };
 
 /// How long the ring may take to come after the call was answered, and the connection after that.
@@ -31,6 +31,8 @@ pub enum News {
     Talking,
     /// Nothing gets through for now.
     Cut,
+    /// Whether the other person's camera is on.
+    Shows(bool),
     Over(End),
 }
 
@@ -55,6 +57,11 @@ pub enum Do {
     Say(Message),
     Send { from: SocketAddr, to: SocketAddr, bytes: Vec<u8> },
     Play(Heard),
+    Show(Seen),
+    /// The next picture of ours has to need none before it.
+    Refresh,
+    /// So many bits a second get through, for our pictures.
+    Rate(u32),
     Tell(News),
 }
 
@@ -79,8 +86,32 @@ impl End {
     }
 }
 
-fn described<'a>(description: &'a Description, muted: bool, keys: &'a [u8]) -> Answer<'a> {
-    Answer { description: &description.text, track: &description.track, muted, keys }
+/// What this side sends.
+#[derive(Default)]
+struct Ours {
+    sound: String,
+    picture: Option<String>,
+    muted: bool,
+    camera: bool,
+    /// What the other side was told last of the two.
+    told: (bool, bool),
+}
+
+impl Ours {
+    fn now(&self) -> (bool, bool) {
+        (self.muted, self.camera && self.picture.is_some())
+    }
+
+    fn tracks(&self) -> Tracks<'_> {
+        Tracks { sound: &self.sound, muted: self.muted, picture: self.picture.as_deref().map(|picture| (picture, self.camera)) }
+    }
+
+    fn describe<'a>(&'a mut self, description: &'a Description, keys: &'a [u8]) -> Answer<'a> {
+        self.sound.clone_from(&description.track);
+        self.picture.clone_from(&description.picture);
+        self.told = self.now();
+        Answer { description: &description.text, tracks: self.tracks(), keys }
+    }
 }
 
 /// Where the call stands with the server.
@@ -103,7 +134,8 @@ pub struct Session {
     asked: Option<Asked>,
     rings: bool,
     talk: Option<Talk>,
-    muted: bool,
+    ours: Ours,
+    shows: bool,
     until: Option<Instant>,
     cut: Option<Instant>,
     over: bool,
@@ -111,7 +143,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(me: Myself, peer: String) -> Self {
-        Self { me, peer, line: None, asked: None, rings: false, talk: None, muted: false, until: None, cut: None, over: false }
+        Self { me, peer, line: None, asked: None, rings: false, talk: None, ours: Ours::default(), shows: false, until: None, cut: None, over: false }
     }
 
     pub fn is_over(&self) -> bool {
@@ -147,6 +179,7 @@ impl Session {
             let side = Side::of(&ring, rng);
             let room = Some(ring.room.clone());
             self.line = Some(Line { ring: Some(ring), side, room, ways: Vec::new(), leaves: false });
+            self.shows = video;
             out.push(Do::Tell(if ours { News::Rings { video } } else { News::NotForUs }));
         }
         let Some(line) = &mut self.line else { return };
@@ -172,8 +205,27 @@ impl Session {
         if line.room.as_deref() != Some(message.room()) {
             return;
         }
-        if message.is_request() {
+        // Its own answer goes with a new offer.
+        let offer = match &event {
+            Event::Offer(offer) => self.talk.as_mut().map(|talk| (talk, offer)),
+            _ => None,
+        };
+        if let Some((talk, offer)) = offer {
+            match talk.offered(offer, &self.peer, &self.me.known, self.me.named(), rng) {
+                Ok(answer) => out.push(Do::Say(line.side.agreed(message, &answer))),
+                Err(Fault::Unproven) => {
+                    out.push(Do::Say(line.side.leave(Leave::Failed, rng)));
+                    return self.end(End::Unproven, out);
+                }
+                // What goes on goes on without it.
+                Err(_) => out.push(Do::Say(line.side.received(message))),
+            }
+        } else if message.is_request() {
             out.push(Do::Say(line.side.received(message)));
+        }
+        if let Some(shows) = shows(message, &self.peer).filter(|shows| *shows != self.shows) {
+            self.shows = shows;
+            out.push(Do::Tell(News::Shows(shows)));
         }
         match event {
             Event::Candidates(ways) => match &mut self.talk {
@@ -185,7 +237,7 @@ impl Session {
             Event::States(states) if self.asked.is_some() && !self.rings => {
                 if states.iter().any(|(person, state)| *person == self.peer && *state == State::Ringing) {
                     self.rings = true;
-                    out.push(Do::Tell(News::Rings { video: false }));
+                    out.push(Do::Tell(News::Rings { video: self.ours.camera }));
                 }
             }
             Event::Refused { kind: kind::JOIN, .. } => self.end(End::Failed, out),
@@ -218,7 +270,8 @@ impl Session {
             }
         };
         let Some(keys) = bundle::keys(me.identity, me.device, rng) else { return self.end(End::Failed, out) };
-        out.push(Do::Say(line.side.join(described(&description, self.muted, &keys), rng)));
+        out.push(Do::Say(line.side.join(self.ours.describe(&description, &keys), rng)));
+        talk.camera(self.ours.camera);
         line.ways.drain(..).for_each(|way| talk.way(&way));
         self.talk = Some(talk);
         self.until = Some(now + PATIENCE);
@@ -235,7 +288,7 @@ impl Session {
             return self.end(End::Failed, out);
         };
         let mut side = Side::calling(&self.me.account, &self.peer, rng);
-        out.push(Do::Say(side.call(described(&description, self.muted, &keys), rng)));
+        out.push(Do::Say(side.call(self.ours.describe(&description, &keys), rng)));
         self.line = Some(Line { ring: None, side, room: None, ways: Vec::new(), leaves: false });
         self.asked = Some(asked);
         self.until = Some(now + PATIENCE);
@@ -247,6 +300,10 @@ impl Session {
         match asked.answered(answer, &self.peer, &self.me.known, now, rng) {
             Ok(mut talk) => {
                 line.ways.drain(..).for_each(|way| talk.way(&way));
+                if !talk.has_pictures() {
+                    self.ours.picture = None;
+                }
+                talk.camera(self.ours.now().1);
                 self.talk = Some(talk);
                 self.until = Some(now + PATIENCE);
                 out.push(Do::Tell(News::Connecting));
@@ -258,9 +315,44 @@ impl Session {
         }
     }
 
-    /// Only for what the join says. Who is muted says nothing: see [`crate::sound::Said`].
+    /// Only for what the other side is told. Who is muted says nothing: see [`crate::sound::Said`].
     pub fn mute(&mut self, muted: bool) {
-        self.muted = muted;
+        self.ours.muted = muted;
+    }
+
+    /// The camera is on, or off again.
+    pub fn camera(&mut self, on: bool) {
+        self.ours.camera = on;
+        if let Some(talk) = &mut self.talk {
+            talk.camera(self.ours.now().1);
+        }
+    }
+
+    /// Shows an encoded picture: see [`Talk::show`].
+    pub fn show(&mut self, picture: &[u8], at: u64, now: Instant) {
+        if let Some(talk) = self.talk.as_mut().filter(|_| self.ours.camera) {
+            let _ = talk.show(picture, at, now);
+        }
+    }
+
+    /// Asks for a picture that needs none before it.
+    pub fn refresh(&mut self) {
+        if let Some(talk) = &mut self.talk {
+            talk.refresh();
+        }
+    }
+
+    /// This device is in another network, with sockets at `addresses`.
+    pub fn moved(&mut self, addresses: &[SocketAddr], now: Instant, rng: &mut impl RngCore, out: &mut Vec<Do>) {
+        if let Some(asked) = &mut self.asked {
+            asked.moved(addresses);
+            if let Some(line) = self.line.as_mut().filter(|line| line.room.is_some()) {
+                out.extend(asked.ways().iter().map(|way| Do::Say(line.side.candidate(way, &asked.medium(), 0, rng))));
+            }
+        }
+        if let Some(talk) = &mut self.talk {
+            let _ = talk.moved(addresses, now, rng);
+        }
     }
 
     /// Ends the call from here. One from someone that was not answered is declined.
@@ -300,6 +392,10 @@ impl Session {
     pub fn turn(&mut self, now: Instant, rng: &mut impl RngCore, out: &mut Vec<Do>) -> Option<Instant> {
         let mut until = self.until;
         if let (Some(talk), Some(line)) = (&mut self.talk, &mut self.line) {
+            if self.ours.told != self.ours.now() {
+                self.ours.told = self.ours.now();
+                out.push(Do::Say(line.side.changed(self.ours.tracks(), rng)));
+            }
             loop {
                 match talk.next(now) {
                     Ok(Step::Wait(next)) => {
@@ -323,7 +419,9 @@ impl Session {
                         out.push(Do::Tell(News::Cut));
                     }
                     Ok(Step::Heard(heard)) => out.push(Do::Play(heard)),
-                    Ok(Step::Seen(_) | Step::Fresh | Step::Rate(_)) => {}
+                    Ok(Step::Seen(seen)) => out.push(Do::Show(seen)),
+                    Ok(Step::Fresh) => out.push(Do::Refresh),
+                    Ok(Step::Rate(rate)) => out.push(Do::Rate(rate)),
                     // The server says it too, with the reason, but not always first.
                     Ok(Step::Closed) => {
                         self.end(End::Ended, out);
@@ -558,6 +656,27 @@ mod tests {
         assert_eq!((said(&out), news(&out)), (vec![(kind::HANG_UP, true)], vec![News::Over(End::Left)]));
         let Do::Say(end) = &out[0] else { panic!("an end") };
         assert_eq!((end.room(), end.body.inner(5).unwrap().number(1)), ("ROOM:5", Some(1)));
+    }
+
+    #[test]
+    fn a_camera_goes_on_in_the_middle_of_a_call() {
+        let (mut session, _, now) = talking();
+        let mut out = Vec::new();
+        session.turn(now, &mut OsRng, &mut out);
+        assert!(said(&out).iter().all(|(kind, _)| *kind != kind::CHANGE), "nothing changed");
+        out.clear();
+        session.camera(true);
+        session.turn(now, &mut OsRng, &mut out);
+        session.turn(now, &mut OsRng, &mut out);
+        assert_eq!(said(&out).iter().filter(|said| **said == (kind::CHANGE, true)).count(), 1, "said once");
+
+        let track = Struct::new().with(1, Value::Bool(true)).with(4, Value::text(CALLER)).with(5, Value::I32(1));
+        let tracks = Struct::new().with(1, Value::Map(vec![(Value::text("t"), Value::Struct(track))]));
+        let theirs = from_server(kind::MEDIA, Struct::new().with(3, Value::Struct(Struct::new().with(7, Value::Struct(tracks)))));
+        out.clear();
+        session.hear(&theirs, now, &mut OsRng, &mut out);
+        session.hear(&theirs, now, &mut OsRng, &mut out);
+        assert_eq!(news(&out), [News::Shows(true)]);
     }
 
     #[test]

@@ -16,6 +16,8 @@ pub mod kind {
     pub const RING: i64 = 4;
     pub const DISMISS: i64 = 5;
     pub const STATE: i64 = 6;
+    /// Of our own media.
+    pub const CHANGE: i64 = 9;
     pub const NOTIFY: i64 = 21;
     pub const HAPPENED: i64 = 23;
 }
@@ -47,6 +49,11 @@ const WEB: i32 = 5;
 const DIRECT: i32 = 2;
 const E2EE_ONLY: i32 = 2;
 const CONNECTED: i32 = 1;
+/// What a track carries.
+const SOUND: i32 = 0;
+const PICTURES: i32 = 1;
+/// Our first change comes after what the call began with, which the server counts too.
+const FIRST_CHANGE: i64 = 5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
@@ -149,11 +156,26 @@ impl Ring {
 
 /// Whether a track of pictures is on.
 fn shows_video(status: &Struct) -> bool {
-    let Some(Value::Map(tracks)) = status.get(1) else { return false };
-    tracks.iter().any(|(_, track)| match track {
-        Value::Struct(track) => track.flag(1) == Some(true) && track.number(5) == Some(1),
-        _ => false,
+    pictures(status).any(|track| track.flag(1) == Some(true))
+}
+
+fn pictures(status: &Struct) -> impl Iterator<Item = &Struct> {
+    let tracks = match status.get(1) {
+        Some(Value::Map(tracks)) => &tracks[..],
+        _ => &[],
+    };
+    tracks.iter().filter_map(|(_, track)| match track {
+        Value::Struct(track) if track.number(5) == Some(i64::from(PICTURES)) => Some(track),
+        _ => None,
     })
+}
+
+/// Whether the camera of `person` is on, where the message says so.
+pub fn shows(message: &Message, person: &str) -> Option<bool> {
+    let status = message.body.inner(3).filter(|_| message.kind() == Some(kind::MEDIA))?.inner(7)?;
+    let mut theirs = pictures(status).filter(|track| track.text(4) == Some(person)).peekable();
+    theirs.peek()?;
+    Some(theirs.any(|track| track.flag(1) == Some(true)))
 }
 
 fn relays(info: &Struct) -> Vec<Relay> {
@@ -298,15 +320,40 @@ pub struct Side {
     server: String,
     session: String,
     sequence: i64,
+    changes: i64,
+}
+
+/// What this side sends, each as its description names it.
+#[derive(Debug, Clone, Copy)]
+pub struct Tracks<'a> {
+    pub sound: &'a str,
+    pub muted: bool,
+    /// The camera and whether it is on, unless there can be no pictures.
+    pub picture: Option<(&'a str, bool)>,
+}
+
+impl Tracks<'_> {
+    fn each(&self) -> impl Iterator<Item = (&str, bool, i32)> {
+        [(self.sound, !self.muted, SOUND)].into_iter().chain(self.picture.map(|(picture, on)| (picture, on, PICTURES)))
+    }
+
+    /// Which of them are on.
+    fn on(&self) -> Value {
+        Value::Map(self.each().map(|(track, on, _)| (Value::text(track), Value::Bool(on))).collect())
+    }
+
+    fn status(&self) -> Value {
+        let track = |on, what| Struct::new().with(1, Value::Bool(on)).with(5, Value::I32(what)).with(6, Value::I32(0)).with(8, Value::I32(0));
+        let tracks = self.each().map(|(name, on, what)| (Value::text(name), Value::Struct(track(on, what)))).collect();
+        Value::Struct(Struct::new().with(1, Value::Map(tracks)))
+    }
 }
 
 /// The description of this side, an answer or an offer, with what a join says beside it.
 #[derive(Debug, Clone, Copy)]
 pub struct Answer<'a> {
     pub description: &'a str,
-    /// The microphone's track, as `description` names it.
-    pub track: &'a str,
-    pub muted: bool,
+    pub tracks: Tracks<'a>,
     /// The keys for a call that would come to run over a server: see [`crate::bundle`].
     pub keys: &'a [u8],
 }
@@ -322,13 +369,14 @@ impl Side {
             server: ring.server.clone(),
             session: number(rng),
             sequence: 0,
+            changes: FIRST_CHANGE,
         }
     }
 
     /// The side that calls. The server gives the room with its answer to [`Side::call`].
     pub fn calling(account: &str, peer: &str, rng: &mut impl RngCore) -> Self {
         let (account, peer) = (account.into(), peer.into());
-        Self { account, peer, room: String::new(), server: String::new(), session: number(rng), sequence: 0 }
+        Self { account, peer, room: String::new(), server: String::new(), session: number(rng), sequence: 0, changes: FIRST_CHANGE }
     }
 
     /// Takes the room from the answer to [`Side::call`]. False where there is none.
@@ -382,6 +430,28 @@ impl Side {
         Message { header, body }
     }
 
+    /// The answer to a new offer, which [`Side::received`] would only say arrived.
+    pub fn agreed(&mut self, message: &Message, answer: &str) -> Message {
+        let mut reply = self.received(message);
+        let version = message.body.inner(3).and_then(|media| media.number(2)).unwrap_or_default();
+        let answer = Struct::new().with(1, Value::text(answer));
+        let media = Struct::new().with(1, Value::I64(version)).with(2, Value::Struct(answer));
+        reply.body = Struct::new().with(4, Value::Struct(media));
+        reply
+    }
+
+    /// Says that the microphone or the camera was turned on or off.
+    pub fn changed(&mut self, tracks: Tracks<'_>, rng: &mut impl RngCore) -> Message {
+        let version = self.changes;
+        self.changes += 1;
+        let media = Struct::new().with(1, tracks.on()).with(2, tracks.status());
+        let change = Struct::new()
+            .with(1, Value::I64(version))
+            .with(2, Value::I64(version))
+            .with(3, Value::List(vec![Value::Struct(media)]));
+        self.request(kind::CHANGE, Struct::new().with(15, Value::Struct(change)), rng)
+    }
+
     /// Takes the call.
     pub fn join(&mut self, answer: Answer<'_>, rng: &mut impl RngCore) -> Message {
         self.come_in(answer, false, rng)
@@ -404,11 +474,6 @@ impl Side {
         let context = Struct::new()
             .with(1, Value::Struct(Struct::new().with(2, topic())))
             .with(3, Value::Struct(Struct::new().with(1, Value::Struct(context))));
-        let track = Struct::new()
-            .with(1, Value::Bool(!answer.muted))
-            .with(5, Value::I32(0))
-            .with(6, Value::I32(0))
-            .with(8, Value::I32(0));
         let keys = Struct::new().with(1, Value::I32(1)).with(2, Value::Binary(answer.keys.to_vec()));
         let keys = Struct::new()
             .with(1, Value::Map(vec![(Value::text("E2eeState"), Value::Struct(keys))]))
@@ -419,10 +484,10 @@ impl Side {
         let join = Struct::new().with(1, Value::Struct(if calls { description() } else { Struct::new() })).with(2, Value::Set(able));
         let join = if calls { join.with(3, Value::Set(vec![Value::text(&*self.peer)])) } else { join };
         let join = join
-            .with(4, Value::Map(vec![(Value::text(answer.track), Value::Bool(!answer.muted))]))
+            .with(4, answer.tracks.on())
             .with(5, Value::text(ABLE))
             .with(9, Value::List(vec![Value::Struct(context)]))
-            .with(13, Value::Struct(Struct::new().with(1, Value::Map(vec![(Value::text(answer.track), Value::Struct(track))]))));
+            .with(13, answer.tracks.status());
         let join = if calls { join } else { join.with(14, Value::Struct(description())) };
         let join = join
             .with(15, Value::Struct(keys))
@@ -525,7 +590,7 @@ pub(crate) mod tests {
         let mut rng = StdRng::seed_from_u64(1);
         let mut side = Side::of(&read(ring()).unwrap(), &mut rng);
         let ringing = side.received(&from_server(kind::RING, Struct::new()));
-        let answer = Answer { description: "v=0", track: "mic", muted: true, keys: &[1, 2] };
+        let answer = Answer { description: "v=0", tracks: Tracks { sound: "mic", muted: true, picture: None }, keys: &[1, 2] };
         let join = side.join(answer, &mut rng);
         let path = side.candidate("candidate:1", "0", 0, &mut rng);
         let end = side.leave(Leave::Declined, &mut rng);
@@ -551,10 +616,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_camera_is_told_of_and_heard_of() {
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut side = Side::of(&read(ring()).unwrap(), &mut rng);
+        let tracks = |on| Tracks { sound: "mic", muted: false, picture: Some(("cam", on)) };
+        let version = |message: &Message| message.body.inner(15).unwrap().number(1);
+        let on = side.changed(tracks(true), &mut rng);
+        assert_eq!((on.kind(), version(&on), version(&side.changed(tracks(false), &mut rng))), (Some(kind::CHANGE), Some(5), Some(6)));
+        let Some(Value::Struct(media)) = on.body.inner(15).unwrap().each(3).first() else { panic!("media") };
+        assert!(shows_video(media.inner(2).unwrap()));
+        assert_eq!(media.get(1), Some(&Value::Map(vec![(text("mic"), Value::Bool(true)), (text("cam"), Value::Bool(true))])));
+
+        let track = |person, what, on| Value::Struct(Struct::new().with(1, Value::Bool(on)).with(4, text(person)).with(5, Value::I32(what)));
+        let said = |tracks: Vec<Value>| {
+            let tracks = tracks.into_iter().map(|track| (text("t"), track)).collect();
+            let media = Struct::new().with(2, Value::I64(7)).with(7, Value::Struct(Struct::new().with(1, Value::Map(tracks))));
+            from_server(kind::MEDIA, Struct::new().with(3, Value::Struct(media)))
+        };
+        assert_eq!(shows(&said(vec![track("20", 0, true), track("20", 1, true)]), "20"), Some(true));
+        assert_eq!(shows(&said(vec![track("20", 0, true), track("20", 1, false)]), "20"), Some(false));
+        assert_eq!(shows(&said(vec![track("20", 0, true), track("30", 1, true)]), "20"), None, "nothing of theirs");
+        let answer = side.agreed(&said(Vec::new()), "v=0").body;
+        assert_eq!((answer.inner(4).unwrap().number(1), answer.inner(4).unwrap().inner(2).unwrap().text(1)), (Some(7), Some("v=0")));
+    }
+
+    #[test]
     fn a_call_names_whom_it_is_for_and_gets_its_room() {
         let mut rng = StdRng::seed_from_u64(1);
         let mut side = Side::calling("10", "20", &mut rng);
-        let call = side.call(Answer { description: "v=0", track: "mic", muted: false, keys: &[1, 2] }, &mut rng);
+        let call = side.call(Answer { description: "v=0", tracks: Tracks { sound: "mic", muted: false, picture: Some(("cam", true)) }, keys: &[1, 2] }, &mut rng);
         assert!(call.is_request() && call.room().is_empty() && call.header.get(head::SERVER).is_none());
         let said = call.body.inner(1).unwrap();
         assert_eq!((said.inner(1).unwrap().text(1), said.get(14)), (Some("v=0"), None));

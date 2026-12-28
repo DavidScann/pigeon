@@ -5,8 +5,8 @@ use std::{
     collections::VecDeque,
     net::{IpAddr, SocketAddr, UdpSocket},
     sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
     thread,
@@ -28,6 +28,7 @@ use crate::{
     message::{Message, Relay},
     session::{Do, End, Myself, News, Session},
     sound::{NoCodec, Played, Said},
+    talk::Seen,
 };
 
 /// Meta's name for the web client, which is how this is signed in.
@@ -38,6 +39,10 @@ const STREAM: StreamId = StreamId(0);
 const PING: Duration = Duration::from_secs(15);
 /// How often the socket is opened again when it closes.
 const TRIES: u32 = 4;
+/// One that was open for so long had not failed.
+const STEADY: Duration = Duration::from_secs(10);
+/// How many pictures may wait to be shown. Beyond that nobody looks, or cannot keep up.
+const WAITING: usize = 60;
 /// How long the last words may take.
 const LAST: Duration = Duration::from_secs(2);
 
@@ -46,6 +51,14 @@ enum Input {
     Datagram { from: SocketAddr, to: SocketAddr, bytes: Vec<u8>, at: Instant },
     /// A piece of the microphone's sound, encoded.
     Said(u64, Vec<u8>),
+    /// A picture of the camera, encoded.
+    Shown(u64, Vec<u8>),
+    Mute(bool),
+    Camera(bool),
+    /// The other side's pictures can't be read any more.
+    Refresh,
+    /// This device is in another network.
+    Moved,
     Answer,
     Leave,
     /// The server cannot be reached.
@@ -56,7 +69,19 @@ enum Input {
 #[derive(Clone)]
 struct Out {
     queue: Arc<Mutex<VecDeque<Message>>>,
+    /// Whether the socket is one of a network that is gone.
+    stale: Arc<AtomicBool>,
     waker: Waker,
+}
+
+/// What the other side shows, until it is taken, and what it says of our pictures.
+#[derive(Default)]
+struct Pictures {
+    coming: Mutex<VecDeque<Seen>>,
+    came: Condvar,
+    /// Whether the next of ours has to need none before it.
+    refresh: AtomicBool,
+    rate: AtomicU32,
 }
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -69,21 +94,22 @@ pub struct Live {
     news: Mutex<Receiver<News>>,
     played: Arc<Mutex<Played>>,
     said: Mutex<Said>,
-    muted: Arc<AtomicBool>,
+    muted: AtomicBool,
+    pictures: Arc<Pictures>,
 }
 
 impl Live {
     /// Waits for `peer` to call: they already do, as another connection said. `cookies` are the session's.
     pub fn listen(cookies: &str, me: Myself, peer: String) -> Result<Self, NoCodec> {
-        Self::begin(cookies, me, peer, false)
+        Self::begin(cookies, me, peer, None)
     }
 
-    /// Calls `peer`.
-    pub fn call(cookies: &str, me: Myself, peer: String) -> Result<Self, NoCodec> {
-        Self::begin(cookies, me, peer, true)
+    /// Calls `peer`, with the camera on or not.
+    pub fn call(cookies: &str, me: Myself, peer: String, video: bool) -> Result<Self, NoCodec> {
+        Self::begin(cookies, me, peer, Some(video))
     }
 
-    fn begin(cookies: &str, me: Myself, peer: String, calls: bool) -> Result<Self, NoCodec> {
+    fn begin(cookies: &str, me: Myself, peer: String, calls: Option<bool>) -> Result<Self, NoCodec> {
         let account = me.account.clone();
         let cookies = zeroize::Zeroizing::new(cookies.to_owned());
         // Who is in the call goes by this name, also when the socket is another one by then.
@@ -98,26 +124,28 @@ impl Live {
     fn with(
         me: Myself,
         peer: String,
-        calls: bool,
+        calls: Option<bool>,
         open: impl FnMut(&Waker) -> Option<Box<dyn Transport>> + Send + 'static,
     ) -> Result<Self, NoCodec> {
         let (input, inputs) = channel();
         let (tell, news) = channel();
-        let out = Out { queue: Arc::default(), waker: Waker::new() };
+        let out = Out { queue: Arc::default(), stale: Arc::default(), waker: Waker::new() };
         let played = Arc::new(Mutex::new(Played::new()?));
         let live = Self {
             input: input.clone(),
             news: Mutex::new(news),
             played: Arc::clone(&played),
             said: Mutex::new(Said::new()?),
-            muted: Arc::default(),
+            muted: AtomicBool::default(),
+            pictures: Arc::default(),
         };
         let over = Arc::new(AtomicBool::new(false));
         let (line, line_over, line_input) = (out.clone(), Arc::clone(&over), input.clone());
         let name = |name: &str| thread::Builder::new().name(name.into());
         name("call-line").spawn(move || run_line(open, &line, &line_input, &line_over)).map_err(|_| NoCodec)?;
-        let muted = Arc::clone(&live.muted);
-        name("call").spawn(move || run(Session::new(me, peer), calls, &inputs, &input, &out, &tell, &played, &muted, &over)).map_err(|_| NoCodec)?;
+        let pictures = Arc::clone(&live.pictures);
+        let ends = Ends { input, out, tell, played, pictures, over };
+        name("call").spawn(move || run(Session::new(me, peer), calls, &inputs, &ends)).map_err(|_| NoCodec)?;
         Ok(live)
     }
 
@@ -137,6 +165,44 @@ impl Live {
 
     pub fn mute(&self, muted: bool) {
         self.muted.store(muted, Ordering::Relaxed);
+        let _ = self.input.send(Input::Mute(muted));
+    }
+
+    /// Whether the camera is on. Its pictures come by [`Live::show`].
+    pub fn camera(&self, on: bool) {
+        let _ = self.input.send(Input::Camera(on));
+    }
+
+    /// Takes an encoded picture of the camera, `at` parts of [`crate::talk::PICTURE_CLOCK`] after the first.
+    pub fn show(&self, picture: &[u8], at: u64) {
+        let _ = self.input.send(Input::Shown(at, picture.to_vec()));
+    }
+
+    /// Whether the camera's next picture has to need none before it. Said once.
+    pub fn wants_refresh(&self) -> bool {
+        self.pictures.refresh.swap(false, Ordering::Relaxed)
+    }
+
+    /// How many bits a second the camera's pictures may have. 0 while that is not known.
+    pub fn rate(&self) -> u32 {
+        self.pictures.rate.load(Ordering::Relaxed)
+    }
+
+    /// Waits for the next picture of the other side.
+    pub fn seen(&self, wait: Duration) -> Option<Seen> {
+        let coming = lock(&self.pictures.coming);
+        let (mut coming, _) = self.pictures.came.wait_timeout_while(coming, wait, |coming| coming.is_empty()).ok()?;
+        coming.pop_front()
+    }
+
+    /// The other side's pictures can't be read before one that needs none before it.
+    pub fn refresh(&self) {
+        let _ = self.input.send(Input::Refresh);
+    }
+
+    /// This device is in another network now.
+    pub fn moved(&self) {
+        let _ = self.input.send(Input::Moved);
     }
 
     /// Takes what the microphone hears.
@@ -179,19 +245,26 @@ fn connect(account: &str, device: &str, cookies: &str) -> Result<TungsteniteTran
 
 /// Keeps the socket of calls, over which both sides are told everything but the sound.
 fn run_line(mut open: impl FnMut(&Waker) -> Option<Box<dyn Transport>>, out: &Out, input: &Sender<Input>, over: &AtomicBool) {
-    for attempt in 0..TRIES {
+    let mut attempt = 0;
+    while attempt < TRIES {
         if attempt > 0 {
             thread::sleep(Duration::from_millis(500) * attempt);
         }
         if over.load(Ordering::Relaxed) {
             return;
         }
+        attempt += 1;
+        out.stale.store(false, Ordering::Relaxed);
         let Some(mut socket) = open(&out.waker) else { continue };
+        let since = Instant::now();
         match on_line(&mut *socket, out, input, over) {
             Ok(()) => return socket.close(),
             // The session has ended: asking again only looks like a break-in.
             Err(TransportError::Closed { code }) if classify_close(code) == Disposition::Permanent => break,
             Err(_) => {}
+        }
+        if since.elapsed() > STEADY {
+            attempt = 0;
         }
     }
     let _ = input.send(Input::Gone);
@@ -207,6 +280,9 @@ fn on_line(socket: &mut dyn Transport, out: &Out, input: &Sender<Input>, over: &
     let mut ping = Instant::now() + PING;
     let mut end = None;
     loop {
+        if out.stale.load(Ordering::Relaxed) {
+            return Err(TransportError::Closed { code: None });
+        }
         if ready {
             loop {
                 let Some(message) = lock(&out.queue).pop_front() else { break };
@@ -296,37 +372,61 @@ fn listen_to(socket: UdpSocket, here: SocketAddr, input: Sender<Input>, over: Ar
     });
 }
 
-/// Runs the call: everything that comes is one queue, so that nothing happens at the same time.
-#[allow(clippy::too_many_arguments)]
-fn run(
-    mut session: Session,
-    calls: bool,
-    inputs: &Receiver<Input>,
-    input: &Sender<Input>,
-    out: &Out,
-    tell: &Sender<News>,
-    played: &Mutex<Played>,
-    muted: &AtomicBool,
-    over: &Arc<AtomicBool>,
-) {
-    let mut open: Vec<(SocketAddr, UdpSocket)> = Vec::new();
+/// Where what comes of a call goes.
+struct Ends {
+    input: Sender<Input>,
+    out: Out,
+    tell: Sender<News>,
+    played: Arc<Mutex<Played>>,
+    pictures: Arc<Pictures>,
+    over: Arc<AtomicBool>,
+}
+
+/// One of the sockets that carry sound and pictures.
+struct Open {
+    here: SocketAddr,
+    socket: UdpSocket,
+    /// Whether nobody listens to it any more.
+    closed: Arc<AtomicBool>,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Opens a socket for each kind of address that this device has now, and listens to them.
+fn listening(relays: &[Relay], input: &Sender<Input>) -> Vec<Open> {
+    let listening = |(here, socket): (SocketAddr, UdpSocket)| {
+        let closed = Arc::new(AtomicBool::new(false));
+        listen_to(socket.try_clone().ok()?, here, input.clone(), Arc::clone(&closed));
+        Some(Open { here, socket, closed })
+    };
+    sockets(relays).into_iter().filter_map(listening).collect()
+}
+
+/// Runs the call: everything that comes is one queue, so that nothing happens at the same time. `calls` is whether
+/// a call of ours has the camera on, or `None` for one from someone.
+fn run(mut session: Session, calls: Option<bool>, inputs: &Receiver<Input>, ends: &Ends) {
+    let Ends { input, out, tell, played, pictures, over } = ends;
+    let mut open: Vec<Open> = Vec::new();
+    let mut relays: Vec<Relay> = Vec::new();
+    if let Some(video) = calls {
+        session.camera(video);
+    }
     let (mut wanted, mut answered) = (false, false);
     let mut rng = OsRng;
     let mut all = Vec::new();
     loop {
         let now = Instant::now();
         let ring = session.ring().filter(|_| wanted);
-        if (calls || ring.is_some()) && !answered && !session.is_over() {
+        if (calls.is_some() || ring.is_some()) && !answered && !session.is_over() {
             answered = true;
-            for (here, socket) in sockets(ring.map_or(&[], |ring| &ring.relays)) {
-                if let Ok(second) = socket.try_clone() {
-                    listen_to(second, here, input.clone(), Arc::clone(over));
-                    open.push((here, socket));
-                }
-            }
-            let addresses: Vec<_> = open.iter().map(|(here, _)| *here).collect();
-            session.mute(muted.load(Ordering::Relaxed));
-            if calls { session.call(&addresses, now, &mut rng, &mut all) } else { session.answer(&addresses, now, &mut rng, &mut all) }
+            relays = ring.map(|ring| ring.relays.clone()).unwrap_or_default();
+            open = listening(&relays, input);
+            let addresses: Vec<_> = open.iter().map(|one| one.here).collect();
+            if calls.is_some() { session.call(&addresses, now, &mut rng, &mut all) } else { session.answer(&addresses, now, &mut rng, &mut all) }
         }
         let until = session.turn(now, &mut rng, &mut all);
         for one in all.drain(..) {
@@ -337,11 +437,21 @@ fn run(
                 }
                 Do::Send { from, to, bytes } => {
                     // What does not get through is sent again, or is late.
-                    if let Some((_, socket)) = open.iter().find(|(here, _)| *here == from) {
-                        let _ = socket.send_to(&bytes, to);
+                    if let Some(one) = open.iter().find(|one| one.here == from) {
+                        let _ = one.socket.send_to(&bytes, to);
                     }
                 }
                 Do::Play(heard) => lock(played).take(heard),
+                Do::Show(seen) => {
+                    let mut coming = lock(&pictures.coming);
+                    if coming.len() >= WAITING {
+                        coming.clear();
+                    }
+                    coming.push_back(seen);
+                    pictures.came.notify_one();
+                }
+                Do::Refresh => pictures.refresh.store(true, Ordering::Relaxed),
+                Do::Rate(rate) => pictures.rate.store(rate, Ordering::Relaxed),
                 Do::Tell(news) => {
                     let _ = tell.send(news);
                 }
@@ -355,6 +465,20 @@ fn run(
             Ok(Input::Server(message)) => session.hear(&message, Instant::now(), &mut rng, &mut all),
             Ok(Input::Datagram { from, to, bytes, at }) => session.take(from, to, &bytes, at, &mut all),
             Ok(Input::Said(at, piece)) => session.say(&piece, at, Instant::now()),
+            Ok(Input::Shown(at, picture)) => session.show(&picture, at, Instant::now()),
+            Ok(Input::Mute(muted)) => session.mute(muted),
+            Ok(Input::Camera(on)) => session.camera(on),
+            Ok(Input::Refresh) => session.refresh(),
+            Ok(Input::Moved) => {
+                // The old ones belong to a network that is gone, also where the address is the same.
+                if answered {
+                    open = listening(&relays, input);
+                    out.stale.store(true, Ordering::Relaxed);
+                    out.waker.wake();
+                    let addresses: Vec<_> = open.iter().map(|one| one.here).collect();
+                    session.moved(&addresses, Instant::now(), &mut rng, &mut all);
+                }
+            }
             Ok(Input::Answer) => {
                 wanted = true;
                 session.wanted(Instant::now());
@@ -451,7 +575,7 @@ mod tests {
             fn close(&mut self) {}
         }
         let (tell, opened) = channel();
-        let live = Live::with(me(), CALLER.into(), false, move |_| {
+        let live = Live::with(me(), CALLER.into(), None, move |_| {
             tell.send(()).unwrap();
             Some(Box::new(Refuses) as Box<dyn Transport>)
         })
@@ -465,7 +589,7 @@ mod tests {
         let (says, server) = channel();
         let (tell, told) = channel();
         let mut server = Some(Server { says: server, told: tell });
-        let live = Live::with(me(), CALLER.into(), false, move |_| server.take().map(|server| Box::new(server) as Box<dyn Transport>)).unwrap();
+        let live = Live::with(me(), CALLER.into(), None, move |_| server.take().map(|server| Box::new(server) as Box<dyn Transport>)).unwrap();
         says.send(vec![10]).unwrap();
         assert!(matches!(told.recv_timeout(Duration::from_secs(5)), Ok(Frame::EstablishStream { .. })), "it asks for its stream");
         says.send(Frame::EstablishStream { stream: STREAM, parameters: FramePayload::new(br#"{"code":200}"#.to_vec()) }.encode().unwrap()).unwrap();
@@ -542,7 +666,7 @@ mod tests {
         drop(says);
         let (tell, _told) = channel();
         let mut server = Some(Server { says: server, told: tell });
-        let live = Live::with(me(), CALLER.into(), false, move |_| server.take().map(|server| Box::new(server) as Box<dyn Transport>)).unwrap();
+        let live = Live::with(me(), CALLER.into(), None, move |_| server.take().map(|server| Box::new(server) as Box<dyn Transport>)).unwrap();
         until(&live, News::Over(End::Failed));
     }
 }
