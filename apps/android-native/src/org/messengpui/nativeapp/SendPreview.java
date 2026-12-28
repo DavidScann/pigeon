@@ -46,6 +46,8 @@ final class SendPreview {
     }
 
     private static final int EDGE = 1600, STRIP_DP = 56;
+    /** Pictures kept large: the one on show and the last ones before it. */
+    private static final int LARGE = 3;
     private static final int INK = Color.WHITE, MUTED = 0xCCFFFFFF, FIELD = 0xFF2C2C2E, SCRIM = 0x99000000;
 
     private final Activity activity;
@@ -55,6 +57,8 @@ final class SendPreview {
     private final Host host;
     final List<MediaSends.Item> items;
     private final List<ImageView> strip = new ArrayList<>();
+    /** Lately on show, the newest last. */
+    private final List<MediaSends.Item> large = new ArrayList<>();
     private Dialog dialog;
     private ImageView picture;
     private TextView words, note, hd, once, edit, remove;
@@ -198,6 +202,8 @@ final class SendPreview {
     }
 
     private void looked(MediaSends.Item item) {
+        // Read too late to be looked at.
+        if (closed && item.look != null) item.look = item.look.within(MediaSends.ROW_EDGE);
         if (closed || !items.contains(item)) return;
         refresh();
     }
@@ -223,9 +229,14 @@ final class SendPreview {
         if (asked != item) {
             // The one on show is read once more, large. The others wait for their turn.
             asked = item;
+            large.remove(item);
+            large.add(item);
+            if (large.size() > LARGE) large.remove(0);
             if (item.draft != null) redrawn(item);
             else if (look == null || look.edge < EDGE) sends.look(item, EDGE, found -> looked(item));
         }
+        for (MediaSends.Item each : items)
+            if (each.look != null && !large.contains(each)) each.look = each.look.within(MediaSends.ROW_EDGE);
         Bitmap shown = look == null ? null : look.picture;
         picture.setImageBitmap(shown);
         boolean film = look != null && look.video(), still = look != null && look.mime.startsWith("image/");
@@ -292,6 +303,10 @@ final class SendPreview {
     private void ended() {
         if (closed) return;
         closed = true;
+        // The row over the message box shows them small.
+        for (MediaSends.Item each : items) if (each.look != null) each.look = each.look.within(MediaSends.ROW_EDGE);
+        // Once the window has let go of its picture too.
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(AwayMemory::collect, 3000);
         host.closed(words());
     }
 
