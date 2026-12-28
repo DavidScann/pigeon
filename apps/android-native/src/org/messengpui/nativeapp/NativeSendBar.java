@@ -247,14 +247,15 @@ final class NativeSendBar {
             }
             @Override public InputConnection onCreateInputConnection(EditorInfo info) {
                 InputConnection own = super.onCreateInputConnection(info);
-                return features == null ? own : PictureInput.connection(own, info, NativeSendBar.this::takePictures);
+                return features == null ? own : PictureInput.connection(own, info, 
+                        (pictures, release) -> takeFiles(pictures, true, release));
             }
             @Override public boolean onTextContextMenuItem(int item) {
                 if (item == android.R.id.paste && features != null) {
-                    List<Uri> pictures = PictureInput.pasted(getContext());
-                    if (!pictures.isEmpty()) {
-                        // Consumed even when refused: the address of a picture is not something to type.
-                        takePictures(pictures, () -> { });
+                    PictureInput.Pasted files = PictureInput.pasted(getContext());
+                    if (files != null) {
+                        // Consumed even when refused: the address of a file is not something to type.
+                        takeFiles(files.files, files.pictures, () -> { });
                         return true;
                     }
                 }
@@ -542,8 +543,8 @@ final class NativeSendBar {
     }
 
     /** A picture from the keyboard or the clipboard, for the chat that is open now. */
-    private boolean takePictures(List<Uri> pictures, Runnable release) {
-        return features.pictures(thread, this, pictures, release);
+    private boolean takeFiles(List<Uri> files, boolean pictures, Runnable release) {
+        return features.pasted(thread, this, files, pictures, release);
     }
 
     private ComposerPanel.Keys panelKeys() {

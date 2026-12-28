@@ -31,6 +31,9 @@ public final class MessageActionsTest {
         // As WebChatTools.canForward answers: text with words, or a part that can be fetched.
         f.forwardable = kind == NativeInbox.KIND_TEXT ? !body.trim().isEmpty() || card != null
                 : kind != NativeInbox.KIND_OTHER;
+        // As WebChatTools.canCopyFile answers.
+        f.copyable = kind == NativeInbox.KIND_IMAGE || kind == NativeInbox.KIND_VIDEO
+                || kind == NativeInbox.KIND_AUDIO || kind == NativeInbox.KIND_DOCUMENT;
         f.tools = true;
         f.removal = MessageActions.FOR_YOU;
         return f;
@@ -78,7 +81,9 @@ public final class MessageActionsTest {
         boolean text = s.kind == NativeInbox.KIND_TEXT;
         boolean words = !s.body.isEmpty();
         if (sends) out.append("REPLY,");
-        if (words) out.append("COPY,");
+        boolean file = s.name.contains("photo") || s.name.equals("video") || s.name.equals("audio")
+                || s.name.equals("file");
+        if (words || file) out.append("COPY,");
         // A line about what came has nothing to send on, whatever the caller thought.
         if (s.kind < NativeInbox.KIND_VIEW_ONCE && s.kind != NativeInbox.KIND_OTHER) out.append("FORWARD,");
         if (own && modifies && text && (s.card == null || words)) out.append("EDIT,");
@@ -144,6 +149,16 @@ public final class MessageActionsTest {
         same("", names(MessageActions.available(new MessageActions.Facts())), "nothing known");
     }
 
+    /** Copy takes the words when there are some. */
+    private static void copying() {
+        MessageActions.Facts photo = facts(NativeInbox.KIND_IMAGE, "", null, false);
+        same(false, MessageActions.copiesText(photo.kind, photo.body), "a photo is copied itself");
+        same(true, MessageActions.copiesText(NativeInbox.KIND_IMAGE, "words"), "a caption is copied");
+        same(false, MessageActions.copiesText(NativeInbox.KIND_DOCUMENT, "notes.txt"), "a file is, not its name");
+        photo.copyable = false;
+        same("REPLY,FORWARD,PIN,REMOVE_FOR_YOU", names(MessageActions.available(photo)), "a photo out of reach");
+    }
+
     private static void pins() {
         MessageActions.Facts pinned = facts(NativeInbox.KIND_TEXT, "words", null, false);
         pinned.pinned = true;
@@ -183,15 +198,15 @@ public final class MessageActionsTest {
         layout(own, 4, false, "REPLY,COPY,FORWARD", "EDIT,UNSEND,SHARE,PIN,REMOVE_FOR_YOU", "own text, four");
         layout(own, 2, false, "REPLY", "COPY,FORWARD,EDIT,UNSEND,SHARE,PIN,REMOVE_FOR_YOU", "own text, two");
         MessageActions.Facts received = facts(NativeInbox.KIND_IMAGE, "", null, false);
-        layout(received, 6, false, "REPLY,FORWARD", "PIN,REMOVE_FOR_YOU", "received photo");
+        layout(received, 6, false, "REPLY,COPY,FORWARD", "PIN,REMOVE_FOR_YOU", "received photo");
 
         // More is absent when everything fits and nothing belongs under it.
         received.removal = MessageActions.NO_REMOVAL;
-        layout(received, 6, false, "REPLY,FORWARD", "", "nothing for More");
-        layout(received, 2, false, "REPLY,FORWARD", "", "exactly full");
+        layout(received, 6, false, "REPLY,COPY,FORWARD", "", "nothing for More");
+        layout(received, 3, false, "REPLY,COPY,FORWARD", "", "exactly full");
         // While the chat has not said how it removes a message, the place is kept.
-        layout(received, 6, true, "REPLY,FORWARD", "", "removal unknown");
-        layout(received, 2, true, "REPLY", "FORWARD", "removal unknown, full");
+        layout(received, 6, true, "REPLY,COPY,FORWARD", "", "removal unknown");
+        layout(received, 2, true, "REPLY", "COPY,FORWARD", "removal unknown, full");
 
         same(6, MessageActions.capacity(411, 1f), "a phone");
         same(3, MessageActions.capacity(360, 2f), "large text");
@@ -253,6 +268,7 @@ public final class MessageActionsTest {
 
     public static void main(String[] args) {
         everyKind();
+        copying();
         pins();
         underMore();
         quickReactions();

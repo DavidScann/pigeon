@@ -40,6 +40,8 @@ final class MessageActions {
         /** The send bar can edit or unsend in this chat now. */
         boolean modifiable;
         boolean forwardable;
+        /** Its photo, video or file can be fetched now, to be copied. */
+        boolean copyable;
         /** This phone can copy, share and remove. */
         boolean tools;
         boolean reminders;
@@ -81,7 +83,7 @@ final class MessageActions {
         if (!actionable(f)) return out;
         boolean linked = f.card != null && f.card.openable();
         if (f.sendable) out.add(Action.REPLY);
-        if (f.tools && NativeInboxController.hasQueryText(f.body)) out.add(Action.COPY);
+        if (f.tools && (NativeInboxController.hasQueryText(f.body) || f.copyable)) out.add(Action.COPY);
         if (f.tools && f.forwardable && !NativeInbox.Message.unshown(f.kind)) out.add(Action.FORWARD);
         // A card without words of its own has no text to edit.
         if (f.own && f.modifiable && f.kind == NativeInbox.KIND_TEXT && (f.card == null || !f.body.isEmpty())) {
@@ -98,6 +100,12 @@ final class MessageActions {
         if (f.tools && f.removal == FOR_YOU) out.add(Action.REMOVE_FOR_YOU);
         if (f.tools && f.removal == FROM_DEVICE) out.add(Action.REMOVE_FROM_DEVICE);
         return out;
+    }
+
+    /** Copy takes the words of a message that has some, and its file otherwise. A document's are only its name. */
+    static boolean copiesText(int kind, String body) {
+        return kind != NativeInbox.KIND_DOCUMENT && kind != NativeInbox.KIND_AUDIO
+                && NativeInboxController.hasQueryText(body);
     }
 
     /** What a card is shared as: its text and link. */

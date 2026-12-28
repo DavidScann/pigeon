@@ -7,8 +7,8 @@ import java.io.OutputStream;
 import java.security.SecureRandom;
 
 /**
- * The one file being handed to another app. It has a fresh random address, lives in an app-private cache
- * directory, and is erased by the next share, after {@link #LIFETIME_MS}, at process start and at sign-out.
+ * One file being handed to another app. It has a fresh random address, lives in an app-private cache
+ * directory, and is erased by the next one, after {@link #LIFETIME_MS}, at process start and at sign-out.
  * No Android classes, host-tested.
  */
 final class ShareOut {
@@ -82,6 +82,8 @@ final class ShareOut {
                 || query != null || fragment != null || !("/" + live.token).equals(encodedPath)) return null;
         return live;
     }
+
+    synchronized Live live() { return live; }
 
     /** Forgets the address and deletes every file, leftovers of an earlier process included. */
     synchronized void erase(File directory) {

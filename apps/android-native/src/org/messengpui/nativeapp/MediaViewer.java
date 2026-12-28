@@ -56,9 +56,10 @@ final class MediaViewer {
         boolean loop(long session, NativeInbox.Message row);
         Drawable picture(MediaData data, int edge);
         boolean canForward(NativeInbox.Message row);
-        /** The next four leave {@code data} to the viewer, and take a share of what they keep. */
+        /** The next five leave {@code data} to the viewer, and take a share of what they keep. */
         void forward(NativeInbox.Message row, NativeWebSession.Part part, MediaData data, boolean loop);
         void share(NativeInbox.Message row, NativeWebSession.Part part, MediaData data, AttachmentExport copy);
+        void copy(NativeInbox.Message row, NativeWebSession.Part part, MediaData data, AttachmentExport copy);
         void gallery(MediaData data, AttachmentExport copy);
         void export(NativeInbox.Message row, NativeWebSession.Part part, MediaData data, AttachmentExport copy);
         void showInChat(NativeInbox.Message row);
@@ -859,7 +860,14 @@ final class MediaViewer {
     private void overflow(View anchor) {
         PopupMenu menu = new PopupMenu(anchor.getContext(), anchor);
         Shown shown = load.held();
-        if (shown != null && (shown.data != null || shown.pieces != null)) menu.getMenu().add("Save a copy").setOnMenuItemClickListener(i -> {
+        boolean loaded = shown != null && (shown.data != null || shown.pieces != null);
+        if (loaded) menu.getMenu().add("Copy").setOnMenuItemClickListener(i -> {
+            MediaAlbum.Item item = album.current();
+            if (load.held() == shown && item != null)
+                whole(shown, () -> host.copy(item.row, shown.part, shown.data, copy(shown)));
+            return true;
+        });
+        if (loaded) menu.getMenu().add("Save a copy").setOnMenuItemClickListener(i -> {
             // The entry can have changed while the menu was open.
             MediaAlbum.Item item = album.current();
             if (load.held() != shown || item == null) return true;

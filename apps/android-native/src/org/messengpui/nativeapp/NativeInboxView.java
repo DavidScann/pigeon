@@ -231,6 +231,9 @@ final class NativeInboxView {
         default boolean openLink(TextView message, float x, float y) { return false; }
         /** Puts message text on the clipboard. */
         default void copy(String text) {}
+        /** Whether the photo, video or file of this message can go on the clipboard. */
+        default boolean canCopyFile(NativeInbox.Message row) { return false; }
+        default void copyFile(NativeInbox.Message row) {}
         /** Offers message text to another app. */
         default void shareText(String text) {}
         /** Hands over the way to open a chat at one of its messages. */
@@ -258,9 +261,12 @@ final class NativeInboxView {
         default void voiceSend() {}
         /** The microphone is being held: start a recording that lasts until it is let go. False when none started. */
         default boolean voiceHold(String thread, NativeSendBar bar) { return false; }
-        /** Pictures from the keyboard or clipboard. True when taken: {@code release} then runs after the copy. */
-        default boolean pictures(String thread, NativeSendBar bar, java.util.List<android.net.Uri> from,
-                Runnable release) { return false; }
+        /**
+         * Files from the keyboard or clipboard, or only {@code pictures}. True when taken: {@code release} then
+         * runs after the copy.
+         */
+        default boolean pasted(String thread, NativeSendBar bar, java.util.List<android.net.Uri> from,
+                boolean pictures, Runnable release) { return false; }
         /** Report just the visible head. The session checks the account, route and sharing switches. */
         default void viewed(String thread, String messageId) {}
         /**
@@ -2352,6 +2358,7 @@ final class NativeInboxView {
         facts.sendable = canReactTo(message);
         facts.modifiable = sendBar != null && sendBar.visible() && !stale() && sendBar.canModify(message.threadId);
         facts.forwardable = features != null && features.canForward(message);
+        facts.copyable = features != null && features.canCopyFile(message);
         facts.tools = features != null;
         facts.reminders = features != null && features.reminders() && !message.unsaved && !stale();
         facts.removal = removal;
@@ -2429,7 +2436,11 @@ final class NativeInboxView {
             controller.release(message.id);
         }
         switch (chosen) {
-            case COPY: features.copy(message.body); return;
+            case COPY:
+                if (!MessageActions.copiesText(message.kind, message.body) && features.canCopyFile(message))
+                    features.copyFile(message);
+                else features.copy(message.body);
+                return;
             case SHARE: features.shareText(MessageActions.shareText(message.body, message.card)); return;
             case FORWARD: features.forward(message); return;
             case COPY_LINK: features.copy(message.card.url); return;
