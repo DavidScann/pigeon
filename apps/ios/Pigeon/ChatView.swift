@@ -27,8 +27,10 @@ struct ChatView: View {
     private var look: Look {
         let theme = keep.saved.themes?[spot.id] ?? chat.theme ?? 0
         var look = Look.usual
-        if theme > 0, let found = looks.themes.first(where: { $0.id == theme }) { look = Look(found, dark: scheme == .dark) }
+        if let color = keep.saved.colors?[spot.id] { look = Look(color: color) }
+        else if theme > 0, let found = looks.themes.first(where: { $0.id == theme }) { look = Look(found, dark: scheme == .dark) }
         else if let color = chat.color, color != 0 { look = Look(color: color) }
+        if let photo = keep.saved.photos?[spot.id] { look = look.over(photo: photo) }
         look.emoji = keep.saved.emoji?[spot.id] ?? chat.emoji ?? "👍"
         return look
     }
@@ -70,6 +72,10 @@ struct ChatView: View {
             guard let message = chat.message(id), !message.event, !message.unsent else { return }
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             held = message
+        }
+        touches.ground = {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            sheet = .theme
         }
         touches.twice = { id in
             guard writable, let message = chat.message(id), !message.event, !message.unsent else { return }
@@ -289,8 +295,13 @@ struct Backdrop: View {
             if let picture = looks.pictures[look.picture] {
                 GeometryReader { space in Image(uiImage: picture).resizable().scaledToFill().frame(width: space.size.width, height: space.size.height).clipped() }
             }
+            if !look.photo.isEmpty, let photo = looks.photo, photo.name == look.photo {
+                GeometryReader { space in Image(uiImage: photo.image).resizable().scaledToFill().frame(width: space.size.width, height: space.size.height).clipped() }
+                Color.black.opacity(0.38)
+            }
         }
         .ignoresSafeArea()
+        .task(id: look.photo) { await looks.showPhoto(look.photo) }
         .onAppear { looks.want(look.picture) }
         .onChange(of: look.picture) { looks.want($0) }
         .accessibilityHidden(true)

@@ -11,9 +11,37 @@ import SwiftUI
     @Published private(set) var themes: [Theme] = []
     @Published private(set) var pictures: [String: UIImage] = [:]
     @Published private(set) var reading = false
+    /// The photo behind the chat that was opened last.
+    @Published private(set) var photo: (name: String, image: UIImage)?
     private var asked = Set<String>(), refreshed = false
+    private var folder: URL?
 
-    func close() { (themes, pictures, asked, refreshed) = ([], [:], [], false) }
+    /// Photos lie in the folder of the account, which is not backed up and goes at sign-out.
+    func open(_ account: URL) {
+        folder = account.appendingPathComponent("chat-photos")
+        if let folder { try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+    }
+
+    func close() { (themes, pictures, asked, refreshed, photo, folder) = ([], [:], [], false, nil, nil) }
+
+    /// Keeps a smaller copy of a photo and says its name.
+    func keepPhoto(_ data: Data) async -> String? {
+        guard let folder, let image = await Pictures.load(data, edge: 2400), let jpeg = image.jpegData(compressionQuality: 0.88) else { return nil }
+        let name = UUID().uuidString + ".jpg"
+        guard (try? jpeg.write(to: folder.appendingPathComponent(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil else { return nil }
+        return name
+    }
+
+    func dropPhoto(_ name: String) {
+        if photo?.name == name { photo = nil }
+        if let folder { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
+    }
+
+    func showPhoto(_ name: String) async {
+        guard !name.isEmpty, photo?.name != name, let folder else { return }
+        guard let image = await Pictures.load(folder.appendingPathComponent(name), edge: 2400), !Task.isCancelled else { return }
+        photo = (name, image)
+    }
 
     /// The list kept on this device first. The server's only when a theme is missing from it or it is to be chosen from.
     func load(needing id: Int? = nil, choosing: Bool = false) async {
@@ -64,6 +92,8 @@ struct Look: Equatable {
     var other: Fill?
     var back: [Int] = []
     var picture = ""
+    /// A photo of the person's own, on this device.
+    var photo = ""
     var emoji = "👍"
 
     var accent: Color { Color(argb: own.colors[0]) }
@@ -88,6 +118,15 @@ struct Look: Equatable {
 
     /// One color of our own bubbles, as an older chat colors them.
     init(color: Int) { own = Self.fill([color]) }
+
+    static let colors = [(0x0060df, "Ocean blue"), (0x7436c9, "Violet"), (0xb62061, "Berry"), (0x006c58, "Pine"), (0xb3410a, "Sunset"), (0x343a48, "Graphite")]
+
+    /// The same with a photo behind the messages. It is dimmed, and white words go on it.
+    func over(photo: String) -> Look {
+        var look = self
+        (look.back, look.picture, look.photo) = ([0xff2a2a2a], "", photo)
+        return look
+    }
 
     private static func whole(_ color: Int) -> Int { color & 0xffffff | 0xff000000 }
 

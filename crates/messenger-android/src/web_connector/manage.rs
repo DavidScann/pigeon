@@ -2263,35 +2263,6 @@ mod jni_boundary {
         .unwrap_or(ptr::null_mut())
     }
 
-    /// The themes a chooser may offer, as ID and ARGB colour pairs. Null when the
-    /// inbox cannot be read. Call off the main thread.
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_themesNative(
-        mut env: JNIEnv<'_>,
-        _class: JClass<'_>,
-        inbox: JString<'_>,
-        account: JString<'_>,
-    ) -> jobjectArray {
-        catch_unwind(AssertUnwindSafe(|| {
-            let path = read_path(&mut env, &inbox).ok()?;
-            let account = identifier(&mut env, &account).ok()?;
-            let saved = {
-                let _writer = super::super::inbox_write_lock();
-                READER
-                    .with_borrow_mut(|r| r.theme_choices(Path::new(&path), &account))
-                    .ok()?
-            };
-            let values: Vec<String> = super::offered_themes(saved)
-                .into_iter()
-                .flat_map(|(id, color)| [id.to_string(), color.to_string()])
-                .collect();
-            strings(&mut env, &values)
-        }))
-        .ok()
-        .flatten()
-        .unwrap_or(ptr::null_mut())
-    }
-
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_stateNative(
         env: JNIEnv<'_>,

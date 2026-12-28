@@ -17,6 +17,7 @@ public class Drawable {
     public void setBounds(int left, int top, int right, int bottom) { bounds.set(left, top, right, bottom); }
     public Rect getBounds() { return bounds; }
     public void draw(Canvas canvas) {}
+    public boolean getPadding(Rect padding) { return false; }
     public void setAlpha(int value) {}
     public void setColorFilter(android.graphics.ColorFilter filter) {}
     public int getOpacity() { return 0; }

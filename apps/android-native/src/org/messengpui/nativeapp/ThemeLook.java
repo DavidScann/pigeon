@@ -9,6 +9,8 @@ import java.util.Map;
  */
 final class ThemeLook {
     private static final int WHITE = 0xffffffff, BLACK = 0xff000000;
+    /** What a picture of the person's own begins with; every other one is an address. */
+    private static final String PHOTO = "photo:";
 
     /** The colors of one side's bubbles and the text color on them. */
     static final class Fill {
@@ -74,10 +76,17 @@ final class ThemeLook {
         this.picture = picture;
     }
 
-    static ThemeLook of(ChatTheme theme, boolean night) {
+    static ThemeLook of(ChatTheme theme, boolean night) { return of(theme, 0, night, null); }
+
+    /** Of a theme, or for null of one color, with the photo that lies behind the messages, or null. */
+    static ThemeLook of(ChatTheme theme, int color, boolean night, String photo) {
         Palette palette = night ? Palette.DARK : Palette.LIGHT;
-        return NativeLook.wornNative(theme.line, night, palette.background, palette.incoming);
+        return NativeLook.wornNative(theme == null ? null : theme.line, color, night, palette.background,
+                palette.incoming, photo == null ? null : PHOTO + photo);
     }
+
+    /** The name of the person's own photo behind the messages, or null. */
+    String photo() { return picture.startsWith(PHOTO) ? picture.substring(PHOTO.length()) : null; }
 
     /** Times and names keep their usual quieter color where it is readable on the whole background. */
     int onGround(int usual) {

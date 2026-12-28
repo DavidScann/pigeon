@@ -16,11 +16,8 @@ import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
-import android.text.SpannableString;
-import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.TextWatcher;
-import android.text.style.ForegroundColorSpan;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
@@ -65,7 +62,6 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private final BiConsumer<TextView, String> avatar;
     /** For the people picker, which must not fetch a picture. */
     private final BiConsumer<TextView, String> savedAvatar;
-    private ThemeScreen catalogue;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private ChatManageFlow flow;
@@ -391,8 +387,6 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         });
     }
 
-    void themes(ThemeScreen list) { catalogue = list; }
-
     void people(BiConsumer<String, String> open) { openPerson = open; }
 
     void closeMembers() { dismiss(memberScreen); }
@@ -422,9 +416,6 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                 break;
             case QUICK_EMOJI:
                 quickEmoji(thread);
-                break;
-            case THEME:
-                theme(thread);
                 break;
             case MUTE:
                 mute(thread, chat);
@@ -599,52 +590,14 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                 }));
     }
 
-    /** The server's theme list, or without one the themes seen in saved chats. */
-    private void theme(String thread) {
-        if (!flow.offer()) return;
-        if (catalogue == null) {
-            seenThemes(thread);
-            return;
-        }
-        catalogue.list(names -> {
-            if (!usable()) return;
-            if (names.isEmpty()) {
-                seenThemes(thread);
-                return;
-            }
-            List<Long> ids = new ArrayList<>(names.keySet());
-            CharSequence[] entries = new CharSequence[ids.size()];
-            for (int i = 0; i < entries.length; i++) entries[i] = catalogue.row(ids.get(i), names.get(ids.get(i)));
-            ask(new ChatQuestion(activity).setTitle("Theme for everyone")
-                    .setItems(entries, (d, index) -> {
-                        if (usable()) flow.start(
-                                ChatManageFlow.Command.theme(thread, Long.toString(ids.get(index))), null);
-                    })
-                    .setNegativeButton("Cancel", null).create());
-        });
-    }
+    /** Whether a change can be made now; says why where it cannot. */
+    boolean offers() { return usable() && flow.offer(); }
 
-    /** Only themes already seen in saved chats, and the default, each shown by its color. */
-    private void seenThemes(String thread) {
-        background(() -> NativeChatManager.themesNative(path, account), null, themes -> {
-            if (themes == null || themes.length < 2) {
-                status("Themes cannot be read right now.");
-                return;
-            }
-            CharSequence[] entries = new CharSequence[themes.length / 2];
-            for (int i = 0; i < entries.length; i++) {
-                int color = Integer.parseInt(themes[i * 2 + 1]);
-                String label = "●  " + (i == 0 ? "Default blue" : String.format("Color #%06X", color & 0xFFFFFF));
-                SpannableString entry = new SpannableString(label);
-                entry.setSpan(new ForegroundColorSpan(color), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                entries[i] = entry;
-            }
-            ask(new ChatQuestion(activity).setTitle("Theme for everyone (seen in your chats)")
-                    .setItems(entries, (d, index) -> {
-                        if (usable()) flow.start(ChatManageFlow.Command.theme(thread, themes[index * 2]), null);
-                    })
-                    .setNegativeButton("Cancel", null).create());
-        });
+    /** The chat's theme for everyone in it, as {@link ThemeSheet} had it chosen. */
+    void theme(String thread, long id, Runnable refresh) {
+        if (!usable()) return;
+        changed = refresh;
+        flow.start(ChatManageFlow.Command.theme(thread, Long.toString(id)), null);
     }
 
     private void pickPhoto(String thread) {

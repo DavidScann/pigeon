@@ -244,6 +244,23 @@ impl Worn {
     }
 }
 
+/// Stands for a photo of the person's own until it is there. The photo is dimmed, and white words go on it.
+pub const PHOTO_GROUND: u32 = 0x2a2a2a;
+
+impl Worn {
+    /// A chat with one color and no theme.
+    pub fn plain(color: u32, usual: Usual) -> Self {
+        let own = fill(&[color]);
+        let colors = Colors { plain: own.stops[0], own: own.stops.clone(), ..Colors::default() };
+        Self { accent_ink: own.ink, own, ..Self::new(&colors, usual) }
+    }
+
+    /// The same with a photo of the person's own behind the messages. The header and the message box stay as they are.
+    pub fn over_photo(self) -> Self {
+        Self { back: vec![PHOTO_GROUND], picture: String::new(), ground_ink: WHITE, quote_ink: better(&[over(self.quote, PHOTO_GROUND, QUOTED)]), ..self }
+    }
+}
+
 /// Whether words of this color read on all of a background: there they keep it.
 pub fn reads_on(ink: u32, back: &[u32]) -> bool { lowest(ink, back) >= READABLE }
 
@@ -352,6 +369,20 @@ mod tests {
     #[test]
     fn the_colors_to_choose_from_carry_white_words() {
         for (color, name) in COLORS { assert_eq!(Look::plain(Some(color), true).own, Fill { stops: vec![color], ink: WHITE }, "{name}"); }
+    }
+
+    #[test]
+    fn a_photo_goes_behind_a_color_and_behind_a_theme() {
+        let usual = Usual { dark: false, ground: WHITE, incoming: 0xeff0f2 };
+        let plain = Worn::plain(0x0060df, usual);
+        assert_eq!((plain.accent, plain.accent_ink, plain.own.clone(), plain.bar, plain.back.len()), (0x0060df, WHITE, Fill { stops: vec![0x0060df], ink: WHITE }, WHITE, 0));
+        let photo = plain.clone().over_photo();
+        assert_eq!((photo.ground_ink, photo.back.as_slice(), photo.bar, photo.foot, &photo.own), (WHITE, &[PHOTO_GROUND][..], plain.bar, plain.foot, &plain.own));
+        assert!(contrast(photo.quote_ink, over(photo.quote, PHOTO_GROUND, QUOTED)) >= 4.5);
+        let side = "-16744193\t-65281,-256\t\t-526345,-1\thttps://p.example/x\t";
+        let theme = Theme::read(&format!("42\tPale\t{side}\t{side}")).unwrap().worn(usual);
+        let over = theme.clone().over_photo();
+        assert_eq!((theme.ground_ink, over.ground_ink, over.picture.as_str(), over.bar, over.own), (BLACK, WHITE, "", theme.bar, theme.own));
     }
 
     #[test]

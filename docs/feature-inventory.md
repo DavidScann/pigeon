@@ -170,7 +170,8 @@ Encrypted and unencrypted chats differ often; “plain” below means unencrypte
 | Search in the conversation | **yes**: words in any order, with or without accents; older messages from the server in plain chats, encrypted ones as far as they are saved | `inbox_match.rs`, `ServerSearch.java` | live |
 | Change theme for everyone | **yes**: seen working in an encrypted chat on December 24 | `ChatManager.java:361` | live in plain chats |
 | Theme backgrounds, gradients, header, system bars and message box, in light and dark | **yes** | `ThemeScreen.java:103` | live |
-| Chat color on this device only | **yes** | `WebChatTools.java:766` | — |
+| Chat color or theme on this device only, and a photo behind the chat | **yes**; on iPhone written, not tried | `ThemeSheet.java`, `Details.swift` | — |
+| Theme sheet with previews, from holding the ground of a chat or its details | **yes** | `ThemeSheet.java`, `ThemePreview.java`, `GroundHold.java` | emulator |
 | Change quick reaction | **yes**: Messenger took it in an encrypted chat on December 24 | `ChatDetails.java:123` | live in plain chats |
 | Nicknames | **yes** | `ChatDetails.java:125` | live, facts |
 | Media, files and links | **partly**: saved ones, and in plain chats older ones asked of the server while you scroll; not seen working live | `SharedMediaScreen.java`, `web_connector/shared_media.rs` | live |

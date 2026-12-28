@@ -83,7 +83,7 @@ final class GroupPhoto {
     }
 
     /** What the stored orientation asks for, about the middle of a square of side {@code edge}. */
-    private static Matrix turn(int orientation, int edge) {
+    static Matrix turn(int orientation, int edge) {
         Matrix matrix = new Matrix();
         float middle = edge / 2f;
         switch (orientation) {

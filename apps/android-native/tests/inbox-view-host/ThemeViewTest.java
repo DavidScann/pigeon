@@ -159,6 +159,8 @@ public final class ThemeViewTest {
             return single.containsKey(id) ? new String[]{ single.get(id) } : null;
         }
         @Override public long named(String thread) { return named.containsKey(thread) ? named.get(thread) : 0; }
+        int plain = BLUE;
+        @Override public int plain(String thread) { return plain; }
     }
 
     private static String listed(long id, String name, int color) {
@@ -179,6 +181,30 @@ public final class ThemeViewTest {
         kept.onServer = new String[]{ listed(2, "two", BLUE), listed(3, "", RED) };
         check(themes.fetch() && themes.list().keySet().toString().equals("[2, 3]"), "the new list takes its place");
         check(themes.names().get(2L).equals("two") && themes.names().get(3L).equals("Theme 2"), "each has a name");
+    }
+
+    private static void aPhotoLiesBehindWhateverTheChatWears() {
+        Kept kept = new Kept();
+        kept.onPhone = new String[]{ listed(1, "one", RED) };
+        ChatThemes themes = new ChatThemes(kept, kept);
+        themes.photo(GROUP, 12);
+        ThemeLook plain = themes.look(GROUP, false, false);
+        check("12".equals(plain.photo()) && plain.accent == BLUE && plain.other == null, "with no theme, the usual bubbles");
+        check(plain.groundInk == 0xffffffff && plain.onGround(Palette.LIGHT.subtle) == 0xffffffff, "white words on it, also by day");
+        check(plain.bar == Palette.LIGHT.background && plain.box == Palette.LIGHT.background, "the header and the box stay");
+        check(themes.look(GROUP, false, false) == plain, "the same while nothing changes");
+        kept.plain = PALE;
+        check(themes.look(GROUP, false, true).accent == PALE, "a new color shows");
+        kept.named.put(GROUP, 1L);
+        check(themes.look(GROUP, false, false).accent == RED && "12".equals(themes.look(GROUP, false, false).photo()), "everyone's theme before it");
+        check(themes.look(GROUP, false, true).accent == PALE, "or this phone's color");
+        themes.photo(GROUP, 13);
+        check("13".equals(themes.look(GROUP, true, false).photo()), "another photo is another look");
+        themes.photo(GROUP, 0);
+        check(themes.look(GROUP, false, false).photo() == null && themes.look(GROUP, false, true) == null, "without it all is as before");
+        kept.wornOnPhone = new String[]{ listed(1, "one", RED), listed(8, "made", BLUE) };
+        themes = new ChatThemes(kept, kept);
+        check(themes.unlisted().size() == 1 && themes.unlisted().get(0).id == 8, "a theme made for a chat stands apart");
     }
 
     private static void aChatWearsThisPhonesChoiceThenEveryones() {
@@ -409,6 +435,7 @@ public final class ThemeViewTest {
         theListIsKeptAndAFailedAnswerChangesNothing();
         aListKeptWithoutThePartsIsWornAndReadAgain();
         aChatWearsThisPhonesChoiceThenEveryones();
+        aPhotoLiesBehindWhateverTheChatWears();
         backgroundPicturesAreKeptAFewAndSpareData();
         aThemedChatsRowsWearIt();
         rowsLeaveTheirGroundClearOverABackdrop();

@@ -185,12 +185,14 @@ public final class ChatDetailsTest {
                         || item.option == ChatManageFlow.Option.DELETE || item.option == ChatManageFlow.Option.LEAVE;
                 check(item.danger == harmful, "danger color for " + item.label);
             }
+            // The sheet of themes says itself whether one can be chosen for everyone.
+            today.remove(ChatManageFlow.Option.THEME);
             check(sorted(offered).equals(sorted(today)), "the same account choices as the old menu " + shape);
             EnumMap<ChatDetails.Action, Integer> expected = new EnumMap<>(ChatDetails.Action.class);
             for (ChatDetails.Action action : new ChatDetails.Action[] {ChatDetails.Action.AUDIO_CALL,
                     ChatDetails.Action.VIDEO_CALL, ChatDetails.Action.SEARCH, ChatDetails.Action.MEDIA,
                     ChatDetails.Action.MESSENGER, ChatDetails.Action.DEVICE_MUTE,
-                    ChatDetails.Action.DEVICE_COLOR, ChatDetails.Action.DEVICE_EMOJI}) expected.put(action, 1);
+                    ChatDetails.Action.THEME, ChatDetails.Action.DEVICE_EMOJI}) expected.put(action, 1);
             if (chat.inGroup() && !chat.held()) expected.put(ChatDetails.Action.POLL, 1);
             if (chat.known() && !chat.held()) expected.put(ChatDetails.Action.PINNED, 1);
             if (chat.encrypted && chat.known() && !chat.held()) expected.put(ChatDetails.Action.KEYS, 1);
@@ -204,7 +206,7 @@ public final class ChatDetailsTest {
             for (ChatDetails.Section section : details.sections) check(!section.rows.isEmpty(), "no empty heading");
             for (ChatDetails.Section section : details.sections)
                 for (ChatDetails.Item row : section.rows) {
-                    if (row.id != ChatDetails.Id.THEME && row.id != ChatDetails.Id.QUICK_REACTION) continue;
+                    if (row.id != ChatDetails.Id.QUICK_REACTION) continue;
                     check(row.note.endsWith(ChatDetails.THIS_DEVICE) == (row.action != null),
                             "the row says whom it affects " + shape);
                 }
@@ -354,18 +356,18 @@ public final class ChatDetailsTest {
 
     private static void twoVersionsSayWhomTheyAffect() {
         ChatDetails open = of(direct());
-        check(labels(row(open, ChatDetails.Id.THEME).choices).equals(Arrays.asList(
-                "Chat color on this device only", "Theme for everyone in the chat")), "theme choices");
+        check(row(open, ChatDetails.Id.THEME).action == ChatDetails.Action.THEME
+                && row(open, ChatDetails.Id.THEME).choices.isEmpty(), "one sheet holds the themes");
         check(labels(row(open, ChatDetails.Id.QUICK_REACTION).choices).equals(Arrays.asList(
                 "Quick reaction on this device only", "Quick reaction for everyone in the chat")), "emoji choices");
         check(THUMB.equals(row(open, ChatDetails.Id.QUICK_REACTION).note),
                 "the current emoji is shown");
         check(labels(row(open, ChatDetails.Id.MUTE).choices).equals(Arrays.asList(
                 "Mute messages on this device only", "Mute on your account (all devices)")), "mute choices");
-        check(row(of(chat("1", "15", "1", "1", "0", "8", "0", "0")), ChatDetails.Id.THEME).choices.size() == 2,
+        check(row(of(chat("1", "15", "1", "1", "0", "8", "0", "0")), ChatDetails.Id.QUICK_REACTION).choices.size() == 2,
                 "an encrypted chat has both versions");
         ChatDetails held = of(chat("1", "15", "1", "1", "1", "8", "0", "0"));
-        check(row(held, ChatDetails.Id.THEME).action == ChatDetails.Action.DEVICE_COLOR
+        check(row(held, ChatDetails.Id.QUICK_REACTION).action == ChatDetails.Action.DEVICE_EMOJI
                 && row(held, ChatDetails.Id.MUTE).action == ChatDetails.Action.DEVICE_MUTE,
                 "a waiting encrypted chat has only this device's versions");
     }

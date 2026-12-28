@@ -17,6 +17,9 @@ import SwiftUI
         var muted: [String: Double]? = [:]
         var emoji: [String: String]? = [:]
         var themes: [String: Int]? = [:]
+        /// A color in place of a theme, and the file of a photo behind the messages.
+        var colors: [String: Int]? = [:]
+        var photos: [String: String]? = [:]
         var searches: [String]? = []
         /// Messages up to here were told of, or were there before there was anything to tell.
         var toldUntil: Double?
@@ -65,7 +68,16 @@ import SwiftUI
 
     func mute(_ thread: String, until: Double?) { change { $0.muted = Self.set($0.muted, thread, until) } }
     func setEmoji(_ emoji: String?, _ thread: String) { change { $0.emoji = Self.set($0.emoji, thread, emoji) } }
-    func setTheme(_ theme: Int?, _ thread: String) { change { $0.themes = Self.set($0.themes, thread, theme) } }
+
+    /// Whether this device shows a chat in a way of its own.
+    func dressed(_ thread: String) -> Bool { saved.themes?[thread] != nil || saved.colors?[thread] != nil || saved.photos?[thread] != nil }
+
+    /// A theme or a color on this device, one in place of the other. With neither, the chat's own theme is back.
+    func dress(_ thread: String, theme: Int? = nil, color: Int? = nil) {
+        change { $0.themes = Self.set($0.themes, thread, theme); $0.colors = Self.set($0.colors, thread, color) }
+    }
+
+    func setPhoto(_ photo: String?, _ thread: String) { change { $0.photos = Self.set($0.photos, thread, photo) } }
 
     func searched(_ words: String) {
         change { $0.searches = Array(([words] + ($0.searches ?? []).filter { $0.caseInsensitiveCompare(words) != .orderedSame }).prefix(8)) }

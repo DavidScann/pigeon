@@ -32,6 +32,9 @@ public class ListView extends ViewGroup {
         syntheticFirstChild = new View(context);
     }
     public void setDivider(Drawable divider) {}
+    private Drawable selector = new Drawable() {};
+    public Drawable getSelector() { return selector; }
+    public void setSelector(Drawable value) { selector = value; }
     public void setItemsCanFocus(boolean value) {}
     public void setVerticalScrollBarEnabled(boolean value) {}
     private AbsListView.OnScrollListener scrolled;

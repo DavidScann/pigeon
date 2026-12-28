@@ -646,8 +646,8 @@ public final class ChatManageFlowTest {
                 && emoji.action == 14 && emoji.name.equals("🌻") && theme.action == 16
                 && theme.ids.length == 1 && theme.ids[0].equals("900000000000001")
                 && photo.action == 15 && photo.photo.length == 3 && emoji.photo == null, "the native fields");
-        check(emoji.message.contains("Everyone") && theme.message.contains("Everyone")
-                && photo.message.contains("Everyone") && photo.message.contains("without end-to-end"),
+        check(theme.title == null, "a theme was seen in a preview, and asks nothing");
+        check(emoji.message.contains("Everyone") && photo.message.contains("Everyone") && photo.message.contains("without end-to-end"),
                 "each says who sees it");
         ChatManageFlow.Command pin = ChatManageFlow.Command.pin("42", "mid.1", true);
         ChatManageFlow.Command unpin = ChatManageFlow.Command.pin("42", "mid.1", false);
@@ -655,7 +655,7 @@ public final class ChatManageFlowTest {
                 && pin.ids.length == 0 && pin.title != null && unpin.title != null
                 && pin.message.startsWith("Everyone in the chat can see pinned messages")
                 && pin.button.equals("Pin") && unpin.button.equals("Unpin"), "what a pin sends and asks");
-        for (ChatManageFlow.Command command : Arrays.asList(emoji, theme, photo, pin, unpin)) {
+        for (ChatManageFlow.Command command : Arrays.asList(emoji, photo, pin, unpin)) {
             Harness off = new Harness();
             off.sending = false;
             check(!off.flow.offer() && ChatManageFlow.SENDING_OFF.equals(off.last()), "no picker when off");
@@ -681,6 +681,9 @@ public final class ChatManageFlowTest {
             check(h.sent.size() == 1 && h.outcomes.equals(Arrays.asList(ChatManageFlow.Outcome.UNKNOWN)),
                     "sent once, unanswered is unknown");
         }
+        Harness seen = new Harness();
+        seen.start(theme);
+        check(seen.questions == 0 && seen.sent.size() == 1, "the theme goes out as it was chosen");
         // A photo is given time for the upload before the task.
         Harness h = new Harness();
         h.start(photo);
@@ -694,6 +697,9 @@ public final class ChatManageFlowTest {
     }
 
     private static void photoShapes() {
+        // Behind a chat a photo stays whole, and is decoded no smaller than it is kept.
+        check(ChatPhoto.sample(1000, 2000) == 1 && ChatPhoto.sample(8160, 6120) == 2 && ChatPhoto.sample(12240, 16320) == 4
+                && ChatPhoto.sample(0, 5) == 0 && ChatPhoto.sample(40000, 5) == 0, "a photo behind a chat");
         check(GroupPhoto.sampleSize(800, 600) == 1 && GroupPhoto.sampleSize(4000, 3000) == 2
                 && GroupPhoto.sampleSize(8000, 6000) == 4, "decoded near the size needed");
         for (int[] size : new int[][]{ { 32768, 32768 }, { 32768, 1000 }, { 500, 32768 }, { 12000, 12000 } }) {

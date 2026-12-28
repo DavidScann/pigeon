@@ -356,6 +356,8 @@ final class NativeInboxView {
          * {@code search} opens find in that conversation.
          */
         void details(String thread, Runnable refresh, Runnable search);
+        /** The ground of an open chat was held: opens the choice of its theme. {@code refresh} runs after a change. */
+        default void customize(String thread, Runnable refresh) {}
         /** Opens the short menu of a chat held in the list, from which the details screen opens too. */
         default void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {}
         /** A chat was just opened: a mark left on it on this device goes. */
@@ -855,6 +857,7 @@ final class NativeInboxView {
                 if (features != null) features.placed();
             }, () -> jumping = null);
             rows.watchCover(features == null ? null : features::rest);
+            if (features != null) rows.watchGround(this::customize);
         }
         if (tabbed) {
             tabs = new MainTabs(context, palette, features::tabIcon, this::pressTab);
@@ -885,6 +888,13 @@ final class NativeInboxView {
         if (displayed == null || !current() || displayed.screen != Screen.HISTORY) return;
         hideKeyboard();
         openDetails(displayed.selectedThreadId);
+    }
+
+    /** The ground of the open chat was held. */
+    private void customize() {
+        if (displayed == null || !current() || displayed.screen != Screen.HISTORY) return;
+        hideKeyboard();
+        features.customize(displayed.selectedThreadId, chatRefresh(displayed.selectedThreadId));
     }
 
     /** The details screen of one chat, also to bring it back after a rotation. */
@@ -1368,6 +1378,7 @@ final class NativeInboxView {
             focusMessage(litWindow);
         }
         rows.keepsEnd(history && state.selectedMessageId == null);
+        rows.holds(history);
         placeButton();
         if (attach) composer.attach();
         if (kept != null && overlay != null && kept != choosing) {
@@ -2904,6 +2915,10 @@ final class NativeInboxView {
         private Runnable onVisible;
         private Runnable onEdge, onPlace, onTouch, onCover;
         private PullRefresh pull;
+        private GroundHold ground;
+        private boolean holds;
+        /** The mark on the row under a finger, while an open chat goes without it. */
+        private Drawable lit;
         private boolean posted;
         /**
          * While a finger rests on a row the rows stay as they are: a new message would otherwise end a long
@@ -2953,6 +2968,25 @@ final class NativeInboxView {
         }
 
         void watchEdges(Runnable observer) { onEdge = observer; }
+
+        void watchGround(Runnable held) { ground = new GroundHold(this, held); }
+
+        /** Marks no row under a finger: a message is no wider than its bubble. It takes the room the usual mark does. */
+        private Drawable unlit() {
+            lit = getSelector();
+            return new GradientDrawable() {
+                @Override public boolean getPadding(android.graphics.Rect padding) {
+                    return lit != null ? lit.getPadding(padding) : super.getPadding(padding);
+                }
+            };
+        }
+
+        /** Whether the rows are an open chat, whose ground can be held. */
+        void holds(boolean value) {
+            if (value != holds) setSelector(value ? unlit() : lit);
+            holds = value;
+            if (!value && ground != null) ground.end();
+        }
 
         /** Runs when another window comes over the list, or the screen goes away. */
         void watchCover(Runnable cover) { onCover = cover; }
@@ -3057,11 +3091,15 @@ final class NativeInboxView {
         @Override public void onWindowFocusChanged(boolean focused) {
             super.onWindowFocusChanged(focused);
             if (focused) checkAfterLayout();
-            else if (onCover != null) onCover.run();
+            else {
+                if (ground != null) ground.end();
+                if (onCover != null) onCover.run();
+            }
         }
 
         @Override protected void onScrollChanged(int x, int y, int oldX, int oldY) {
             super.onScrollChanged(x, y, oldX, oldY);
+            if (ground != null) ground.moved(android.os.SystemClock.uptimeMillis());
             checkAfterLayout();
         }
 
@@ -3116,6 +3154,7 @@ final class NativeInboxView {
                     && Math.hypot(event.getX() - restX, event.getY() - restY)
                             > ViewConfiguration.get(getContext()).getScaledTouchSlop())) letGo();
             try {
+                if (ground != null && holds && ground.touch(event)) return cancelRows(event);
                 return touched(event);
             } finally {
                 // The row posts its click; the rows may change only after it ran.
@@ -3128,10 +3167,15 @@ final class NativeInboxView {
             if (pulling == PullRefresh.Touch.PASS) return super.dispatchTouchEvent(event);
             if (pulling == PullRefresh.Touch.CLAIMED) {
                 // The row under the finger lets go, so that a pull never opens or holds it.
-                MotionEvent cancel = MotionEvent.obtain(event);
-                cancel.setAction(MotionEvent.ACTION_CANCEL);
-                try { super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
+                return cancelRows(event);
             }
+            return true;
+        }
+
+        private boolean cancelRows(MotionEvent event) {
+            MotionEvent cancel = MotionEvent.obtain(event);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            try { super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
             return true;
         }
 
