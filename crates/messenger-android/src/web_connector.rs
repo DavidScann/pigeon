@@ -1212,6 +1212,9 @@ static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
 
 fn sessions() -> MutexGuard<'static, HashMap<u64, Arc<Shared>>> { lock(SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))) }
 
+/// Exact also where numbers are floating point, as in JSON.
+fn first_request(handle: u64) -> u64 { (handle & 0xf_ffff) << 32 | 1 }
+
 /// Starts the single background session. Any earlier session is stopped first.
 /// Returns 0 when the stored record is not a valid web session.
 /// `e2ee_key` is the 32-byte data key for the encrypted chat state; without it that client stays off.
@@ -1219,6 +1222,8 @@ pub(crate) fn start(record: &[u8], inbox: PathBuf, allow_send: bool, e2ee_key: O
     let Ok(cookies) = WebSessionCookies::from_android_record(record) else { return 0 };
     let shared = Arc::new(Shared::new(allow_send));
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+    // No request of one session has the number of another's, so late news never settles the wrong one.
+    shared.next_request.store(first_request(handle), Ordering::Relaxed);
     {
         let mut all = sessions();
         for (_, old) in all.drain() {
@@ -2297,6 +2302,13 @@ mod tests {
             sender_id: Some(100000000000002), timestamp_ms: Some(1_700_000_000_500), text: text.map(Into::into),
             sticker_id: None, edit_count: None, is_admin_message: false, is_unsent: false, reply_to_message_id: None, quote: None, forwarded: false, hot_emoji_size: None, has_attachments: false,
             mentions: vec![] }
+    }
+
+    #[test]
+    fn sessions_never_share_the_number_of_a_request() {
+        let (one, next, far) = (first_request(1), first_request(2), first_request(u64::MAX));
+        assert!(one > 0 && next - one > 1 << 31);
+        assert!(far < 1 << 53, "a JSON number holds it exactly");
     }
 
     #[test]
