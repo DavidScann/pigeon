@@ -188,8 +188,15 @@ impl Talk {
         let mut text = String::with_capacity(answer.len() + proof.len());
         let mut said = false;
         for line in answer.lines() {
-            // Ways are told one by one: more come later.
-            if line.starts_with("a=candidate:") || line == "a=end-of-candidates" {
+            // Ways are told one by one: more come later. The rest is what no client of Meta's says.
+            if line.starts_with("a=candidate:")
+                || matches!(line, "a=end-of-candidates" | "a=extmap-allow-mixed")
+                || line.starts_with("a=ssrc:") && line.contains(" msid:")
+            {
+                continue;
+            }
+            if line.starts_with("o=") {
+                text += &format!("o=- {} 2 IN IP4 127.0.0.1\r\n", self::name(rng));
                 continue;
             }
             if line.starts_with("m=") && !said {
