@@ -16,7 +16,7 @@ use std::{
 use messenger_protocol::{
     connector::{Transport, TransportError, TungsteniteTransport, wake::Waker},
     gateway::{
-        connect::{AuthType, ConnectParams, GatewaySite, Line, build_connect_request},
+        connect::{AuthType, ConnectParams, Disposition, GatewaySite, Line, build_connect_request, classify_close},
         frame::{DataFrame, Frame, FramePayload, MAX_ACK_ID, StreamId, decode_frames},
         ids::new_uuid_v4,
     },
@@ -172,9 +172,11 @@ fn run_line(mut open: impl FnMut(&Waker) -> Option<Box<dyn Transport>>, out: &Ou
             return;
         }
         let Some(mut socket) = open(&out.waker) else { continue };
-        if on_line(&mut *socket, out, input, over).is_ok() {
-            socket.close();
-            return;
+        match on_line(&mut *socket, out, input, over) {
+            Ok(()) => return socket.close(),
+            // The session has ended: asking again only looks like a break-in.
+            Err(TransportError::Closed { code }) if classify_close(code) == Disposition::Permanent => break,
+            Err(_) => {}
         }
     }
     let _ = input.send(Input::Gone);
@@ -417,6 +419,28 @@ mod tests {
             all.push(news);
         }
         panic!("no {wanted:?}, but {all:?}");
+    }
+
+    #[test]
+    fn an_ended_session_is_not_tried_again() {
+        struct Refuses;
+        impl Transport for Refuses {
+            fn send(&mut self, _: Vec<u8>) -> Result<(), TransportError> {
+                Ok(())
+            }
+            fn recv(&mut self, _: Duration) -> Result<Option<Vec<u8>>, TransportError> {
+                Err(TransportError::Closed { code: Some(4003) })
+            }
+            fn close(&mut self) {}
+        }
+        let (tell, opened) = channel();
+        let live = Live::with(me(), CALLER.into(), move |_| {
+            tell.send(()).unwrap();
+            Some(Box::new(Refuses) as Box<dyn Transport>)
+        })
+        .unwrap();
+        until(&live, News::Over(End::Failed));
+        assert_eq!(opened.try_iter().count(), 1);
     }
 
     #[test]
