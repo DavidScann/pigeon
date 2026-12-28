@@ -118,6 +118,8 @@ impl Played {
     /// What has not come by then is not coming: the other side paused, or it is lost.
     const GIVE_UP: usize = 200 * MS;
     const MADE_UP: usize = 60 * MS;
+    /// So much more than need be is not caught up little by little: some of it is left out.
+    const TOO_MUCH: usize = 200 * MS;
 
     pub fn new() -> Result<Self, NoCodec> {
         Ok(Self {
@@ -183,6 +185,8 @@ impl Played {
             let wait = self.uneven.wait();
             match first {
                 Some((at, came)) if self.kept() >= wait || now.saturating_duration_since(came).as_millis() as usize * MS >= wait => {
+                    // A speaker that was late begins with what is said now.
+                    let at = if self.kept() > wait + Self::TOO_MUCH { self.skip() } else { at };
                     self.next = Some(at);
                     self.made_up = 0;
                     (self.least, self.over) = (usize::MAX, 0);
@@ -217,6 +221,17 @@ impl Played {
         }
     }
 
+    /// Leaves out what is held back beyond need. Gives the time of the piece that comes next then.
+    fn skip(&mut self) -> u64 {
+        while self.pieces.len() > 1 && self.kept() > self.uneven.wait() {
+            self.pieces.pop_first();
+            if self.next.is_some() {
+                self.next = self.pieces.keys().next().copied();
+            }
+        }
+        self.next.or(self.pieces.keys().next().copied()).unwrap_or_default()
+    }
+
     fn decode(&mut self, next: u64) {
         let Some((_, heard)) = self.pieces.pop_first() else { return };
         let mut samples = vec![0; LONGEST];
@@ -232,7 +247,9 @@ impl Played {
         self.least = self.least.min(self.kept());
         self.over += length;
         if self.over >= 500 * MS {
-            if self.least > self.uneven.wait() + 20 * MS {
+            if self.least > self.uneven.wait() + Self::TOO_MUCH {
+                self.skip();
+            } else if self.least > self.uneven.wait() + 20 * MS {
                 shorten(&mut samples);
             }
             // Again soon, as long as it is too much.
@@ -396,6 +413,20 @@ mod tests {
         assert!(holes(&heard) <= 100, "{}", holes(&heard));
         let end = held[held.len() - 10..].iter().max().unwrap();
         assert!(*end <= 90, "{end} ms held back at the end: {held:?}");
+    }
+
+    #[test]
+    fn a_speaker_that_is_late_plays_what_is_said_now() {
+        let mut played = Played::new().unwrap();
+        let start = Instant::now();
+        for (at, sound) in pieces(&voice(3 * CLOCK as usize / 2)) {
+            played.take(Heard { at, came: start + Duration::from_millis(at / MS as u64), sound: sound.into() });
+        }
+        assert!(played.held() > Duration::from_secs(1));
+        let mut out = [0; 10 * MS];
+        played.play(&mut out, start + Duration::from_millis(1500));
+        assert!(played.held() <= Duration::from_millis(60), "{:?}", played.held());
+        assert!(loud(&out) > 0.0);
     }
 
     #[test]
