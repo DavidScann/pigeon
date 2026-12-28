@@ -45,7 +45,11 @@ const LINES: &[Line] = &[
     ("g5", "102", "9", "I'll bring the snacks", 60, MessageKind::Text),
     ("g6", "102", "", "Hero.", 58, MessageKind::Text),
     ("a1", "103", "", "You were right about that album", 190, MessageKind::Text),
-    ("a2", "103", "9", "Right? I knew you'd like it 🎶", 185, MessageKind::Text),
+    ("a2", "103", "9", "Right? I knew you'd like it 🎶", 189, MessageKind::Text),
+    ("a3", "103", "9", "", 188, MessageKind::Image),
+    ("a4", "103", "", "Is that the cover?", 187, MessageKind::Text),
+    ("a5", "103", "", "", 186, MessageKind::Sticker),
+    ("a6", "103", "9", "That's the one, all right.", 185, MessageKind::Text),
     ("j1", "104", "10", "", 405, MessageKind::Video),
     ("j2", "104", "10", "That sunset was incredible.", 400, MessageKind::Text),
     ("s1", "105", "", "👍", 1500, MessageKind::Text),
@@ -87,7 +91,7 @@ fn rest(store: &mut InboxStore, me: &str, now: u64, changes: &[InboxChange]) -> 
     store.apply_admins(me, &[me, "8"].map(|person| AdminUpdate::Set { thread_id: "102".into(), contact_id: person.into(), admin: true }))?;
     store.set_thread_folders(me, &[("107".into(), ThreadFolder::Requests), ("108".into(), ThreadFolder::Archived)])?;
     store.mark_sets(me, &[("m5", 0), ("m6", 1)].map(|(id, index)| SetPlace { thread_id: "101".into(), message_id: id.into(), set_id: "PAIR".into(), index }))?;
-    store.link_replies(me, &[("101", "m8", "m3"), ("102", "g6", "g5")]
+    store.link_replies(me, &[("101", "m8", "m3"), ("102", "g6", "g5"), ("103", "a4", "a3"), ("103", "a6", "a5")]
         .map(|(chat, id, target)| ReplyLink { thread_id: chat.into(), message_id: id.into(), target_id: target.into() }))?;
     let event = |chat: &str, id: &str, who: &str, body: &str, ago: u64| InboxMessage { id: id.into(), thread_id: chat.into(), sender_id: who.into(),
         body: body.into(), timestamp_ms: now - ago * MINUTE };

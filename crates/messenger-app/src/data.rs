@@ -152,6 +152,18 @@ pub struct Quote {
     pub own: bool,
 }
 
+impl Quote {
+    /// The photo, film, GIF or sticker it answers, to load its picture by. `known` is the original where the chat has it
+    /// at hand. One further up is told by the words that stand for it, which begin with what kind it is.
+    pub fn pictured(&self, thread: &str, known: Option<&Message>) -> Option<Message> {
+        if self.id.is_empty() { return None; }
+        if let Some(known) = known { return (known.kind.pictured() && !known.unsent).then(|| known.clone()); }
+        let first = self.text.lines().next()?;
+        let kind = [Kind::Image, Kind::Video, Kind::Gif, Kind::Sticker].into_iter().find(|kind| kind.label() == Some(first))?;
+        Some(Message { id: self.id.clone(), thread: thread.into(), kind, own: self.own, ..Message::default() })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub title: String,
@@ -462,6 +474,22 @@ mod tests {
         assert_eq!(line("call:c", "Audio call · No answer").call(), Some(PastCall { title: "Audio call", detail: Some("No answer"), video: false, missed: false }));
         assert_eq!(line("e1", "Noah named the group Video call · 1").call(), None);
         assert_eq!(Message { event: false, ..line("call:d", "Audio call") }.call(), None);
+    }
+
+    #[test]
+    fn a_quote_knows_the_picture_it_answers() {
+        let quote = |id: &str, text: &str| Quote { id: id.into(), text: text.into(), name: None, own: false };
+        let kind = |text: &str, known: Option<&Message>| quote("a", text).pictured("t", known).map(|message| message.kind);
+        for (text, is) in [("📷 Photo", Some(Kind::Image)), ("📷 Photo\nLook", Some(Kind::Image)), ("🎥 Video", Some(Kind::Video)), ("GIF", Some(Kind::Gif)),
+            ("Sticker", Some(Kind::Sticker)), ("🎤 Voice message", None), ("Stickers are fun", None), ("", None)] { assert_eq!(kind(text, None), is, "{text}"); }
+        let told = quote("a", "Sticker").pictured("t", None).unwrap();
+        assert_eq!((told.id.as_str(), told.thread.as_str()), ("a", "t"));
+        assert_eq!(quote("", "📷 Photo").pictured("t", None), None);
+        // The original itself knows better than the words.
+        let known = |kind, unsent| Message { id: "a".into(), kind, unsent, ..Message::default() };
+        assert_eq!(kind("📷 Photo", Some(&known(Kind::Sticker, false))), Some(Kind::Sticker));
+        assert_eq!(kind("Sticker", Some(&known(Kind::Text, false))), None);
+        assert_eq!(kind("📷 Photo", Some(&known(Kind::Image, true))), None);
     }
 
     #[test]
