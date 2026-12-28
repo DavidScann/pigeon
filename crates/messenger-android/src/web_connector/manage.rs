@@ -187,7 +187,9 @@ enum Target {
     Group(Vec<i64>),
     /// Unblock a person from the list of blocked people, who may have no saved chat.
     Unblock(i64),
-    /// The same from the list of restricted people.
+    /// Block a person who is known here, such as from a group, and may have no saved chat.
+    Block(i64),
+    /// The same as [`Self::Unblock`] from the list of restricted people.
     Unrestrict(i64),
 }
 
@@ -598,10 +600,11 @@ fn confirmed_by(command: &mut Command, account: i64, records: &[Record]) -> bool
     if matches!(command.target, Target::Unrestrict(_)) {
         return false;
     }
-    if let Target::Unblock(contact) = command.target {
+    if let Target::Block(contact) | Target::Unblock(contact) = command.target {
+        let block = matches!(command.target, Target::Block(_));
         return records.iter().any(|r| {
             matches!(r, Record::UserBlockStatus(row)
-                if row.success && row.contact_id == contact && row.action == 0)
+                if row.success && row.contact_id == contact && row.action == i64::from(block))
         });
     }
     let Target::Chat { key, action } = &command.target else {
@@ -1142,6 +1145,24 @@ impl Shared {
         self.queue(Target::Unblock(contact), false, Vec::new(), Stage::Queued, None)
     }
 
+    /// Queue a block of someone whose name is saved here and who is not blocked, with or without a
+    /// chat. As [`Self::queue_unblock`].
+    pub(crate) fn queue_block(&self, contact: i64) -> Option<u64> {
+        if !self.sending_allowed() || !self.live() || contact <= 0 {
+            return None;
+        }
+        let (path, account) = self.inbox.get()?;
+        let id = contact.to_string();
+        let person = {
+            let _writer = inbox_write_lock();
+            InboxReader::default().person(path, account, &id).ok()?
+        };
+        if person.name.is_empty() || person.blocked || id == *account {
+            return None;
+        }
+        self.queue(Target::Block(contact), false, Vec::new(), Stage::Queued, None)
+    }
+
     /// Queue an unrestrict of someone on the list of restricted people, who may have no saved
     /// chat. As [`Self::queue_unblock`].
     pub(crate) fn queue_unrestrict(&self, contact: i64) -> Option<u64> {
@@ -1426,6 +1447,11 @@ impl Shared {
             Target::Unblock(contact) => (blocked_listed(store, account, *contact)
                 || self.messenger_blocked(*contact))
                 .then(|| gateway.block(*contact, false))
+                .flatten(),
+            Target::Block(contact) => store
+                .is_blocked(account, &contact.to_string())
+                .is_ok_and(|blocked| !blocked)
+                .then(|| gateway.block(*contact, true))
                 .flatten(),
             // Only someone still saved as restricted.
             Target::Unrestrict(contact) => store

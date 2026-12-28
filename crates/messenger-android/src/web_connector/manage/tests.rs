@@ -1661,3 +1661,25 @@ fn a_chat_without_a_row_takes_only_what_names_its_person() {
         assert!(!permitted(&info, OWN, &action));
     }
 }
+
+#[test]
+fn a_person_without_a_chat_is_blocked_once_and_only_by_the_servers_status() {
+    let mut f = Fixture::new();
+    let named = |id: &str| messenger_core::sqlite::inbox::ContactName { contact_id: id.into(), name: Some("Ada".into()) };
+    f.store.upsert_contacts(OWN, &[named("11"), named(OWN)]).unwrap();
+    for nobody in [7, 12, 0, -1] {
+        assert_eq!(f.shared.queue_block(nobody), None, "the account, a stranger and no one");
+    }
+    let request = f.shared.queue_block(11).unwrap();
+    f.dispatch(0);
+    f.dispatch(1);
+    assert_eq!(f.gateway.sent, ["block 11 true"]);
+    for row in [status(11, 1, false), status(11, 0, true), status(12, 1, true)] {
+        f.observe(&[row]);
+        assert_eq!(f.state(request), "sent");
+    }
+    f.observe(&[status(11, 1, true)]);
+    assert_eq!(f.state(request), "done");
+    f.store.set_blocked(OWN, &[("11".into(), true)]).unwrap();
+    assert_eq!(f.shared.queue_block(11), None, "already");
+}
