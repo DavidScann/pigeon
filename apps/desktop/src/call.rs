@@ -2,7 +2,7 @@
 //! over a row of keys. What it shows and does is in `calls.rs`.
 
 use crate::{
-    ID, calls::{Call, Phase}, core::Core, engine, files, frame, icons::icon, look::{faded, solid}, motion::{CALM, Comes, QUICK, eased}, parts::{self, tip}, reach::Reach, scale::{self, px},
+    ID, calls::{Call, Phase}, core::{Core, Shared}, devices::Devices, engine, files, frame, icons::icon, look::{faded, solid}, motion::{CALM, Comes, QUICK, eased}, parts::{self, tip}, reach::Reach, scale::{self, px},
     shell::{NextKey, PreviousKey},
 };
 use gpui::{
@@ -39,7 +39,7 @@ pub fn show(call: &Entity<Call>, cx: &mut App) {
         let there = opened.await.is_ok();
         cx.update(|cx| {
             if !there { call.update(cx, |call, cx| call.leave(cx)); }
-            if cx.global::<crate::core::Shared>().0.read(cx).call.as_ref() != Some(&call) { shut(cx); }
+            if cx.global::<Shared>().0.read(cx).call.as_ref() != Some(&call) { shut(cx); }
         });
     }).detach();
 }
@@ -57,6 +57,8 @@ pub struct Stage {
     paper: Option<(Bounds<Pixels>, Rc<Sheet>)>,
     /// When the pointer moved last or a key was pressed.
     moved: Instant,
+    /// Where one chooses the devices, while it is open.
+    devices: Option<Entity<Devices>>,
     _seen: Subscription,
 }
 
@@ -78,13 +80,21 @@ impl Stage {
                 });
             }).detach();
         }
-        Self { focus, pixels: vec![parts::ground_of(&whom.name); 32 * 32], paper: None, moved: Instant::now(), _seen: cx.observe(&call, |_, _, cx| cx.notify()), call }
+        Self { focus, pixels: vec![parts::ground_of(&whom.name); 32 * 32], paper: None, moved: Instant::now(), devices: None, _seen: cx.observe(&call, |_, _, cx| cx.notify()), call }
     }
 
     fn stirs(&mut self, cx: &mut Context<Self>) {
         let hidden = self.moved.elapsed() >= REST;
         self.moved = Instant::now();
         if hidden { cx.notify(); }
+    }
+
+    fn choose(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.stirs(cx);
+        self.devices = open.then(|| { let core = cx.global::<Shared>().0.clone(); cx.new(|cx| Devices::new(&core, cx)) });
+        // What had the keys in there is gone.
+        if !open { window.focus(&self.focus, cx); }
+        cx.notify();
     }
 
     /// The paper for the window as it is, around a picture there.
@@ -192,7 +202,7 @@ impl Render for Stage {
         let (middle, radius) = ([wide * factor / 2., high * factor * 0.36], large * factor / 2.);
         let sheet = self.sheet(Bounds { origin: point(gpui::px(0.), gpui::px(0.)), size: window.viewport_size() }, middle, radius);
         let ground = solid(sheet.ground);
-        let hidden = shows && !over && self.moved.elapsed() >= REST;
+        let hidden = shows && !over && self.devices.is_none() && self.moved.elapsed() >= REST;
         let (white, clear) = (solid(0xffffff), rgba(KEY));
         let kept = |on: bool| if on { (white, ground) } else { (clear, white) };
         let act = |change: fn(&mut Call, &mut Context<Call>)| { let call = self.call.clone(); move |_: &mut Window, cx: &mut App| call.update(cx, change) };
@@ -223,6 +233,16 @@ impl Render for Stage {
             .when(flips, |this| this.child(key("flip", "refresh", "Switch camera", clear, white, act(Call::flip))))
             .child(key("end", "hang-up", "End call", solid(RED), white, act(Call::leave)))
             .when(over, |this| this.opacity(0.4));
+        // Below the bar with the name, where there is one.
+        let bar = frame::bar(&whom.name, white, window);
+        let top = if bar.is_some() { 44. } else { 16. };
+        let gear = (!over).then(|| div().absolute().top(px(top)).right(px(20.)).child(circle("devices", "settings", "Audio and video", 40., clear, white).tooltip(tip("Audio and video"))
+            .on_click(cx.listener(|this, _, window, cx| { let open = this.devices.is_none(); this.choose(open, window, cx); }))));
+        let colors = parts::paint(cx);
+        let devices = self.devices.clone().filter(|_| !over).map(|devices| div().absolute().top_0().left_0().size_full().occlude().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| this.choose(false, window, cx)))
+            .child(div().absolute().top(px(top + 48.)).right(px(20.)).child(div().id("chooses").role(Role::Dialog).aria_label("Audio and video").w(px(340.0_f32.min(wide - 40.))).max_h(px(high - top - 68.)).overflow_y_scroll()
+                .occlude().on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .px(px(16.)).py(px(8.)).rounded(px(16.)).bg(colors.popup).text_color(colors.ink).shadow_lg().child(devices).comes("chooses-comes", QUICK, 0., -8.))));
         let small = if wide < 560. { (96., 128.) } else { (224., 126.) };
         let head = shows.then(|| div().absolute().top_0().left_0().w_full().px(px(20.)).pt(px(16.)).pb(px(40.)).bg(linear_gradient(180., linear_color_stop(rgba(0x000000a0), 0.), linear_color_stop(rgba(0x00000000), 1.)))
             .child(div().text_size(px(18.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).truncate().child(whom.name.clone())).child(div().text_size(px(14.)).child(words.clone())).children(trouble.map(|words| div().text_size(px(14.)).child(words))));
@@ -230,7 +250,7 @@ impl Render for Stage {
         div().id("call").relative().size_full().overflow_hidden().bg(ground).text_color(white).text_size(px(15.)).line_height(px(20.)).font(crate::letters::font()).track_focus(&self.focus).key_context("Call")
             .on_action(cx.listener(|this, _: &NextKey, window, cx| { this.stirs(cx); window.focus_next(cx); }))
             .on_action(cx.listener(|this, _: &PreviousKey, window, cx| { this.stirs(cx); window.focus_prev(cx); }))
-            .on_key_down(cx.listener(|this, _, _, cx| this.stirs(cx)))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| if event.keystroke.key == "escape" && this.devices.is_some() { this.choose(false, window, cx) } else { this.stirs(cx) }))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.stirs(cx)))
             .child(body)
             // At the edge of what is seen of the other person, above the keys.
@@ -238,9 +258,10 @@ impl Render for Stage {
                 .child(img(mine).size_full().rounded(px(12.)).object_fit(ObjectFit::Cover))
                 // Two dark pictures would run into each other.
                 .child(div().absolute().top_0().left_0().size_full().rounded(px(12.)).border_1().border_color(rgba(0xffffff40)))))
-            .child(div().absolute().top_0().left_0().size_full().children(head).child(keys)
+            .child(div().absolute().top_0().left_0().size_full().children(head).child(keys).children(gear)
                 .with_animation(("keys", u64::from(hidden)), eased(QUICK), move |this, part| this.opacity(if hidden { 1. - part } else { part })))
-            .children(frame::bar(&whom.name, white, window).map(|bar| div().absolute().top_0().left_0().w_full().child(bar)))
+            .children(devices)
+            .children(bar.map(|bar| div().absolute().top_0().left_0().w_full().child(bar)))
     }
 }
 
