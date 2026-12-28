@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use zeroize::{Zeroize, Zeroizing};
@@ -246,6 +246,8 @@ pub struct Core {
     /// Another look at the inbox is wanted after the one under way.
     reading: Option<bool>,
     pumping: bool,
+    /// Taken back while messages are handed over.
+    dropped: Arc<Mutex<HashSet<u64>>>,
     changing: bool,
     swept: i64,
     toasts: u64,
@@ -297,7 +299,7 @@ impl Core {
             phase: "starting".into(), sealed: "off".into(), expired: false, typing: HashMap::new(), active: HashMap::new(), open: None, items: Vec::new(),
             chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), worn: HashMap::new(), theme_asked: HashMap::new(), stories: Stories::default(), pace: Pace::default(), restore: Restore::default(), asking: None, trying: false, toast: None,
             in_front: true, covered: false, to_themes: false, demo, life: next_life(), folder: PathBuf::new(), secrets: None, cursor: None, signature: String::new(), appearance: -1, failures: 0, registered: false,
-            reading: None, pumping: false, changing: false, swept: 0, toasts: 0, acts: HashMap::new(), themes_asked: false, syncing: false, synced: false, restore_looked: false, watching: None,
+            reading: None, pumping: false, dropped: Arc::default(), changing: false, swept: 0, toasts: 0, acts: HashMap::new(), themes_asked: false, syncing: false, synced: false, restore_looked: false, watching: None,
             rings: Rings::default(), call: None, last_call: None,
         };
         if demo { core.start_demo(cx); } else { core.read_vault(cx); }
@@ -920,6 +922,7 @@ impl Core {
                 self.ask(cx, move |place| { let _ = place.chat("", json!({ "cancel_upload": { "request": request } })); }).detach();
             }
         }
+        if self.pumping && let Ok(mut dropped) = self.dropped.lock() { dropped.insert(id); }
         self.drop_items(|item| item.id == id);
         self.settle_sets(cx);
         self.pump(cx);
@@ -962,11 +965,12 @@ impl Core {
         if !ready { return self.give_up(cx); }
         self.pumping = true;
         let (place, folder, outbox) = (self.place.clone(), self.media.folder.clone(), self.outbox());
+        let (session, dropped) = (place.session, self.dropped.clone());
         let handed = engine::aside(move || {
             let mut held = HashSet::new();
             let mut answers = Vec::new();
             for item in waiting {
-                if held.contains(&item.thread) { continue; }
+                if held.contains(&item.thread) || dropped.lock().is_ok_and(|dropped| dropped.contains(&item.id)) { continue; }
                 let answer = item.hand(&place, &folder, &outbox);
                 if answer.is_err() { held.insert(item.thread); }
                 answers.push((item.id, answer));
@@ -977,9 +981,17 @@ impl Core {
             let handed = handed.await.unwrap_or_default();
             let _ = this.update(cx, |core, cx| {
                 core.pumping = false;
+                if let Ok(mut dropped) = core.dropped.lock() { dropped.clear(); }
+                let same = core.place.session == session;
                 for (id, answer) in handed {
-                    let Some(item) = core.items.iter_mut().find(|item| item.id == id) else { continue };
+                    let Some(item) = core.items.iter_mut().find(|item| item.id == id) else {
+                        // Taken back just as it was handed over. A file that is still uploaded stops.
+                        if same && let Ok(answer) = answer { core.ask(cx, move |place| { let _ = place.chat("", json!({ "cancel_upload": { "request": answer.number("request") } })); }).detach(); }
+                        continue;
+                    };
                     match answer {
+                        // Of a session that ended, no news will come.
+                        Ok(_) if !same => item.way = Way::Unsure,
                         Ok(answer) => (item.request, item.way) = (Some(answer.number("request")), Way::Sending),
                         Err(why) if ["refused", "no_session", "read_only", "read"].contains(&why.as_str()) => {}
                         Err(_) => item.way = Way::Failed,
@@ -1067,12 +1079,13 @@ impl Core {
     /// Asks for a change of one message, and says `failed` when it did not happen.
     pub fn act(&mut self, message: &Message, what: Value, failed: &'static str, cx: &mut Context<Self>) {
         let (id, thread) = (message.id.clone(), message.thread.clone());
+        let session = self.place.session;
         let asked = self.ask(cx, move |place| place.chat(&thread, what));
         self.go(cx, async move |this, cx| {
             let asked = asked.await;
             let _ = this.update(cx, |core, cx| match asked {
-                Ok(answer) => { core.acts.insert(answer.number("request"), (id, failed)); }
-                Err(_) => { core.chosen.remove(&id); core.say(failed, cx); cx.emit(News::Outbox); }
+                Ok(answer) if core.place.session == session => { core.acts.insert(answer.number("request"), (id, failed)); }
+                _ => { core.chosen.remove(&id); core.say(failed, cx); cx.emit(News::Outbox); }
             });
         }).detach();
     }
