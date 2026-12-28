@@ -201,7 +201,9 @@ struct ChatView: View {
         held = nil
         switch action {
         case .reply: draft.reply(to: message)
-        case .copy: UIPasteboard.general.string = message.body
+        case .copy:
+            // The words of a document are only its name.
+            if message.body.isEmpty || message.kind == .document || message.kind == .audio { Task { await Saving.clip(message, model.media) } } else { UIPasteboard.general.string = message.body }
         case .forward: sheet = .forward(message)
         case .edit: draft.edit(message)
         case .unsend: asked = Question(title: "Unsend for everyone?", text: "Others may have already seen or forwarded this message.", button: "Unsend", danger: true) {

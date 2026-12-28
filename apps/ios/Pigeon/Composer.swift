@@ -161,7 +161,7 @@ struct Composer: View {
             }
             HStack(alignment: .bottom, spacing: 0) {
                 MessageBox(text: $draft.text, mentions: $draft.mentions, query: $draft.query, focused: $draft.focused, accent: UIColor(look.accent),
-                           pasted: { pick([$0]) }, hand: draft.hand)
+                           pasted: { pick($0) }, hand: draft.hand)
                     .background(alignment: .leading) { if draft.text.isEmpty { Text("Message").foregroundStyle(.secondary).padding(.leading, 13).allowsHitTesting(false).accessibilityHidden(true) } }
                 if draft.editing == nil {
                     Button { sheet = .stickers(gifs: false) } label: { Image(systemName: "face.smiling").font(.system(size: 21)).frame(width: 34, height: 36) }.accessibilityLabel("Stickers and GIFs")
