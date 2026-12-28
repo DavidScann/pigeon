@@ -472,7 +472,6 @@ impl Place<'_> {
     fn send_file(&self, file: Outgoing) -> Answer {
         use messenger_e2ee::media::{MAX_BYTES, Upload, kind_for, mp4_seconds};
         use messenger_protocol::e2ee_message::MediaKind;
-        use std::os::unix::fs::FileExt;
         let shared = self.shared()?;
         let Outgoing { path, name, mime, caption, width, height, thumbnail, shape, voice, gif, sticker, once, reply, set } = file;
         let pictured = matches!(mime.as_str(), "image/jpeg" | "image/webp" | "image/png" | "image/gif" | "video/mp4");
@@ -498,7 +497,7 @@ impl Place<'_> {
         if self.kind() != SEND_ENCRYPTED { return Err("read_only"); }
         let kind = kind_for(&mime, sticker, gif, voice).ok_or("file")?;
         let seconds = if kind == MediaKind::Video {
-            mp4_seconds(length, |at, buffer| source.read_exact_at(buffer, at).is_ok())
+            mp4_seconds(length, |at, buffer| super::transfers::read_exact_at(&source, buffer, at))
         } else { 0 };
         // For audio: what it sounds like, in the place of a small picture.
         let thumbnail = match (&shape[..], thumbnail) {
