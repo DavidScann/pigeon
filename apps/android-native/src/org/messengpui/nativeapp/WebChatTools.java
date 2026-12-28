@@ -523,6 +523,8 @@ final class WebChatTools implements NativeInboxView.Features {
         catch (UnsatisfiedLinkError | RuntimeException unavailable) { return 0; }
     }
 
+    @Override public boolean emoticons() { return Emoticons.on(activity); }
+
     @Override public CharSequence links(String text) { return ChatLinks.mark(text); }
 
     @Override public void addresses(TextView message) {

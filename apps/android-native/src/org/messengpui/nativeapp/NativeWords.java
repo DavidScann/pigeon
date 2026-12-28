@@ -31,4 +31,11 @@ final class NativeWords {
     static native int emojiNative(String text);
     /** Whether it is one complete emoji without anything beside it. */
     static native boolean singleEmojiNative(String text);
+    /**
+     * The emoji for the emoticon that {@code before} ends with, or with {@code closed} for the one before its last
+     * character: the emoticon's length as one character, then the emoji. Null where there is none.
+     */
+    static native String emoticonNative(String before, boolean closed);
+    /** Where each ":3" starts that is drawn as a face. */
+    static native int[] catsNative(String text);
 }

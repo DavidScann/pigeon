@@ -52,6 +52,11 @@ final class NativeSendBar {
     private final NativeSendFlow flow;
     private final LinearLayout root;
     private final EditText input;
+    /** Where the one character just typed ends, or -1. */
+    private int typed = -1;
+    /** The text once the sign after a new emoji is deleted, and then what the emoji between these two places was typed as. */
+    private String afterDelete, given;
+    private int givenAt, givenEnd;
     /** What TalkBack calls the box. The visible hint is the same short word for every chat. */
     private String inputLabel;
     /** Whether the box is empty and so keeps its hint on one line. */
@@ -284,8 +289,11 @@ final class NativeSendBar {
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
                 if (beforeChange != null) mentions = Mentions.edited(mentions, beforeChange, s, start, before, count);
                 beforeChange = null;
+                typed = !replacing && count == before + 1 ? start + count : -1;
             }
             @Override public void afterTextChanged(Editable s) {
+                // The change it makes comes here again.
+                if (!replacing && turned()) return;
                 if (!replacing) {
                     restyle();
                     if (!inserting) suggest();
@@ -990,7 +998,42 @@ final class NativeSendBar {
         linkRow.text(ready() && encrypted() && !editing() && !carrying() && mentions.isEmpty() ? input.getText().toString() : null);
     }
 
+    /** Turns the emoticon before a space or sign just typed into its emoji, or back when that is deleted at once. */
+    private boolean turned() {
+        String now = input.getText().toString(), deleted = afterDelete, signs = given;
+        int at = givenAt, end = typed;
+        afterDelete = null;
+        if (deleted != null && deleted.equals(now)) {
+            input.getText().replace(at, givenEnd, signs);
+            input.setSelection(at + signs.length());
+            return true;
+        }
+        return end > 0 && end == input.getSelectionEnd() && turn(now, end, true);
+    }
+
+    /** Turns the emoticon that ends at {@code end}, or one character before that when it is {@code closed}. */
+    private boolean turn(String now, int end, boolean closed) {
+        if (features == null || !features.emoticons()) return false;
+        String found = NativeWords.emoticonNative(now.substring(0, end), closed);
+        if (found == null) return false;
+        String emoji = found.substring(1);
+        int to = closed ? end - 1 : end, from = to - found.charAt(0);
+        // A name can end in one.
+        for (Mentions.Span span : mentions) if (span.start < to && span.end() > from) return false;
+        input.getText().replace(from, to, emoji);
+        int moved = end + emoji.length() - (to - from);
+        input.setSelection(moved);
+        if (closed) {
+            given = now.substring(from, end);
+            givenAt = from;
+            givenEnd = from + emoji.length();
+            afterDelete = now.substring(0, from) + emoji + now.substring(end);
+        }
+        return true;
+    }
+
     private void replaceInput(String value) {
+        afterDelete = null;
         replacing = true;
         try { input.setText(value); }
         finally { replacing = false; }
@@ -1489,6 +1532,8 @@ final class NativeSendBar {
         // What was held is what goes: a chat or a symbol that changed meanwhile sends nothing.
         if (size > 0 && (!sizes() || flow.generation() != sizedIn || !quickEmoji.equals(sizedEmoji))) return;
         if (!ready() || recording || choosing || !(editing() ? flow.canSend() : flow.canWrite())) return;
+        // The last one has nothing typed after it.
+        if (editTarget == null) turn(input.getText().toString(), input.getText().length(), false);
         String text = input.getText().toString();
         if (editTarget != null) {
             // An edit needs text; an empty box saves nothing. One press, one request, never repeated.

@@ -33,10 +33,10 @@ final class EmojiText {
         return value != null && NativeWords.singleEmojiNative(value);
     }
 
-    /** Whether {@code text} is one to three emoji and nothing else (spaces between them are allowed). */
+    /** Whether {@code text} is one to three emoji and nothing else (spaces between them are allowed), or ":3". */
     static boolean isBig(String text) {
         int count = count(text);
-        return count >= 1 && count <= BIG_MAX;
+        return count >= 1 && count <= BIG_MAX || CatFace.alone(text);
     }
 
     /** The number of emoji in {@code text}, or -1 when anything in it is not an emoji or a space. */

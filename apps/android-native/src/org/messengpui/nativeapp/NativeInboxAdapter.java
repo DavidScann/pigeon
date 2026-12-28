@@ -1304,7 +1304,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             if (said.mentions != null && !said.unsent && shown.startsWith(caption)) {
                 text = MentionStyle.marked(text, caption.length(), said.mentions);
             }
-            body.setText(text);
+            body.setText(said.unsent ? text : CatFace.marked(text));
             if (features != null && !said.unsent) features.addresses(body);
             // An unsent message is a notice, not text: quieter than the rest.
             body.setTextColor(fill != null ? fill.ink
@@ -1930,12 +1930,12 @@ final class NativeInboxAdapter extends BaseAdapter {
             bubble.shade(big || look == null ? null : ownShade);
             body.setTextSize(big ? 16 * EmojiText.bigScale(row.heldSize) : 16);
             body.setTextColor(big ? onGround(palette.ink) : look == null ? inkOnAccent() : look.own.ink);
-            body.setText(said);
+            body.setText(CatFace.marked(said));
             body.setContentDescription("You. " + said + (row.unsure() ? ". " + UNSURE : row.unsent() ? ". " + UNSENT
                     : row.later() ? ". " + LATER : row.confirmed() ? ". Sent" : ". Sending"));
             boolean drawn = row.picture instanceof Drawable, file = drawn && row.thing != NativeSendFlow.Thing.STICKER;
             boolean captioned = file && !row.words.isEmpty();
-            if (captioned) body.setText(row.words);
+            if (captioned) body.setText(CatFace.marked(row.words));
             body.setVisibility(drawn && !captioned ? View.GONE : View.VISIBLE);
             frame.setVisibility(drawn ? View.VISIBLE : View.GONE);
             if (drawn) size((Drawable) row.picture, file, captioned);

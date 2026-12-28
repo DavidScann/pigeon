@@ -182,6 +182,7 @@ final class SettingsScreen implements SettingsList.Host {
             case OWN_ACTIVE: return ChatHeaderIcon.Icon.PERSON;
             case SEE_ACTIVE: return ChatHeaderIcon.Icon.PERSON;
             case STORIES: return ChatHeaderIcon.Icon.CHATS;
+            case EMOTICONS: return ChatHeaderIcon.Icon.FACE;
             case SAVE_PHOTOS: return ChatHeaderIcon.Icon.PHOTOS;
             case APP_LOCK: case LOCK_AFTER: return ChatHeaderIcon.Icon.LOCK;
             case RESTORE: return ChatHeaderIcon.Icon.ARCHIVE;

@@ -22,6 +22,9 @@ public class Paint {
     public void setTextSize(float value) {}
     public float measureText(String text) { return text.length() * 6; }
     public Typeface setTypeface(Typeface face) { return face; }
+    public static class FontMetricsInt { public int top, ascent, descent, bottom, leading; }
+    public int getFontMetricsInt(FontMetricsInt into) { return 12; }
+    public float getTextSize() { return 12; }
     public float ascent() { return -10; }
     public float descent() { return 2; }
     public void setAlpha(int value) {}

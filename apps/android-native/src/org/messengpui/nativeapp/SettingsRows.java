@@ -16,7 +16,7 @@ import java.util.List;
  */
 final class SettingsRows {
     enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, APP_ICON, SOUNDS, BACKGROUND, LINKS, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
-            CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, BLOCKED, RESTRICTED, DELIVERY, OWN_LINK,
+            CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, EMOTICONS, BLOCKED, RESTRICTED, DELIVERY, OWN_LINK,
             OWN_ACTIVE, SEE_ACTIVE, STORIES, RESTORE, VERSION, SETTINGS }
 
     /** Also the titles of the screens these two rows open. */
@@ -62,6 +62,7 @@ final class SettingsRows {
     static final String ANDROID_SAVER_NOTE = DATA_SAVER_NOTE + ". On because of Android’s Data Saver.";
     static final String SAVE_PHOTOS_NOTE = "Save photos you receive";
     static final String SAVE_PHOTOS_OLD = SAVE_PHOTOS_NOTE + ". Needs Android 10 or later.";
+    static final String EMOTICONS_ROW = "Convert emoticons", EMOTICONS_NOTE = "Turn :) into \uD83D\uDE42 as you type";
     static final String NO_SCREEN_LOCK = "Set a screen lock on this phone to use app lock.";
 
     /** What the signed-in screen knows right now. */
@@ -79,6 +80,8 @@ final class SettingsRows {
         boolean dataSaver, androidSaver;
         /** "Save photos" as chosen, and whether this Android can do it without a permission. */
         boolean savePhotos, canSavePhotos;
+        /** ":)" becomes an emoji as it is typed, on unless turned off. */
+        boolean emoticons = true;
         /** "See when others are active", on unless turned off. */
         boolean seeActive = true;
         /** "Notes and stories", off unless turned on. */
@@ -165,6 +168,7 @@ final class SettingsRows {
         preferences.add(toggle(Id.SAVE_PHOTOS, "Save photos",
                 facts.canSavePhotos ? SAVE_PHOTOS_NOTE : SAVE_PHOTOS_OLD,
                 facts.canSavePhotos && facts.savePhotos, open && facts.canSavePhotos));
+        preferences.add(toggle(Id.EMOTICONS, EMOTICONS_ROW, EMOTICONS_NOTE, facts.emoticons, open));
         sections.add(new Section(PREFERENCES, preferences));
         if (facts.account && open) {
             // Not known yet, or not readable: off and not to be pressed, with what this app has always said.
