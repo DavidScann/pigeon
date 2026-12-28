@@ -1,4 +1,6 @@
 //! Pigeon for the desktop. One window over the core that the phone apps have too.
+// No console window beside the app on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 /// Control, or Command on a Mac.
 macro_rules! main_key {
@@ -78,7 +80,6 @@ fn main() -> anyhow::Result<()> {
     // Facebook's page runs in a process of its own, which ends with everything it holds.
     if first.as_deref() == Some(login::ARGUMENT) { return login::run(); }
     let demo = cfg!(feature = "demo") && first.as_deref() == Some("--demo");
-    #[cfg(unix)]
     if !demo && frame::runs_already() { return Ok(()); }
     let app = gpui_platform::application().with_assets(icons::Icons).with_quit_mode(QuitMode::Explicit);
     app.on_reopen(frame::show);
@@ -117,7 +118,6 @@ fn open(demo: bool, cx: &mut App) {
         frame::show(cx);
         core.update(cx, |core, cx| core.show_thread(&thread, cx));
     });
-    #[cfg(unix)]
     if !demo { frame::listen(cx); }
     frame::show(cx);
 }

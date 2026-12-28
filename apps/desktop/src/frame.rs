@@ -83,6 +83,42 @@ pub fn listen(cx: &mut App) {
     cx.spawn(async move |cx| while told.next().await.is_some() { cx.update(show); }).detach();
 }
 
+/// Windows has no sockets in files that a new process could call, so the port is written there instead. Whoever
+/// answers says who it is, as another program may have the port by now.
+#[cfg(windows)]
+const HELLO: &[u8; 6] = b"pigeon";
+
+#[cfg(windows)]
+pub fn runs_already() -> bool {
+    use std::io::Read;
+    let answer = || {
+        let port: u16 = std::fs::read_to_string(file("running")?).ok()?.parse().ok()?;
+        let wait = std::time::Duration::from_millis(500);
+        let mut there = std::net::TcpStream::connect_timeout(&(std::net::Ipv4Addr::LOCALHOST, port).into(), wait).ok()?;
+        there.set_read_timeout(Some(wait)).ok()?;
+        let mut said = [0; HELLO.len()];
+        there.read_exact(&mut said).ok()?;
+        Some(said == *HELLO)
+    };
+    answer() == Some(true)
+}
+
+#[cfg(windows)]
+pub fn listen(cx: &mut App) {
+    use std::io::Write;
+    let Some(file) = file("running") else { return };
+    let Ok(listener) = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)) else { return };
+    let Ok(address) = listener.local_addr() else { return };
+    let _ = file.parent().map(std::fs::create_dir_all);
+    if std::fs::write(file, address.port().to_string()).is_err() { return; }
+    let (tell, mut told) = futures::channel::mpsc::unbounded();
+    std::thread::spawn(move || for start in listener.incoming() {
+        let Ok(mut start) = start else { return };
+        if start.write_all(HELLO).is_ok() && tell.unbounded_send(()).is_err() { return; }
+    });
+    cx.spawn(async move |cx| while told.next().await.is_some() { cx.update(show); }).detach();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

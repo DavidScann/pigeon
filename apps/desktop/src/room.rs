@@ -980,7 +980,7 @@ fn event_scrolled(room: &Room) -> bool { room.list.is_scrolled_to_end() == Some(
 /// Where to put a file of a message: asked with the system's own dialog.
 pub fn save(core: &Entity<Core>, message: &Message, token: i64, cx: &mut App) {
     core.update(cx, |core, cx| core.with_file(message, token, cx, |_, file, cx| {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default();
         let downloads = Some(home.join("Downloads")).filter(|folder| folder.is_dir()).unwrap_or(home);
         let name = file.file_name().map(|name| name.to_string_lossy().into_owned());
         let asked = cx.prompt_for_new_path(&downloads, name.as_deref());

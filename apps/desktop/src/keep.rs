@@ -134,6 +134,9 @@ pub fn any() -> bool {
 
 pub fn base() -> std::io::Result<PathBuf> {
     let home = || std::env::var_os("HOME").map(PathBuf::from).ok_or(std::io::ErrorKind::NotFound);
+    if cfg!(windows) {
+        return Ok(std::env::var_os("LOCALAPPDATA").map(PathBuf::from).ok_or(std::io::ErrorKind::NotFound)?.join("Pigeon"));
+    }
     if cfg!(target_os = "macos") { return Ok(home()?.join("Library/Application Support/Pigeon")); }
     match std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|path| path.is_absolute()) {
         Some(data) => Ok(data.join("pigeon")),
