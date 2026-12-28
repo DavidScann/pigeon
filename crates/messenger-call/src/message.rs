@@ -190,6 +190,14 @@ pub enum Over {
     Other(i64),
 }
 
+/// Where someone called stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Ringing,
+    In,
+    Other(i64),
+}
+
 /// What a message means for the call.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -200,6 +208,10 @@ pub enum Event {
     Candidates(Vec<String>),
     /// A new session description: the media changed.
     Offer(String),
+    /// How the other side would take the call, or takes it.
+    Answer(String),
+    /// Where each person of the call stands.
+    States(Vec<(String, State)>),
     Over(Over),
     Nothing,
 }
@@ -222,13 +234,37 @@ impl Event {
                 3 => Over::Lost,
                 other => Over::Other(other),
             }),
-            kind::MEDIA => match message.body.inner(3).and_then(|media| media.inner(4)).and_then(|offer| offer.text(1)) {
-                Some(offer) if !offer.is_empty() => Self::Offer(offer.into()),
-                _ => Self::Nothing,
-            },
+            kind::MEDIA => {
+                let media = message.body.inner(3);
+                let description = |field| {
+                    let text = media.and_then(|media| media.inner(field)).and_then(|description| description.text(1));
+                    text.filter(|text| !text.is_empty()).map(String::from)
+                };
+                // The answer itself, or the whole description again after a change.
+                match (description(4), description(9).or_else(|| description(6))) {
+                    (Some(offer), _) => Self::Offer(offer),
+                    (None, Some(answer)) => Self::Answer(answer),
+                    _ => Self::Nothing,
+                }
+            }
+            kind::STATE => Self::States(message.body.inner(11).map(states).unwrap_or_default()),
             _ => Self::Nothing,
         }
     }
+}
+
+fn states(news: &Struct) -> Vec<(String, State)> {
+    let Some(Value::Map(people)) = news.get(2) else { return Vec::new() };
+    let state = |(person, state): &(Value, Value)| {
+        let (Value::Binary(person), Value::Struct(state)) = (person, state) else { return None };
+        let state = match state.number(1)? {
+            7 => State::Ringing,
+            9 => State::In,
+            other => State::Other(other),
+        };
+        Some((String::from_utf8(person.clone()).ok()?, state))
+    };
+    people.iter().filter_map(state).collect()
 }
 
 /// The topic of a notice and its version. One that brings several is answered by its first.
@@ -262,7 +298,7 @@ pub struct Side {
     sequence: i64,
 }
 
-/// The description of this side, with what a join says beside it.
+/// The description of this side, an answer or an offer, with what a join says beside it.
 #[derive(Debug, Clone, Copy)]
 pub struct Answer<'a> {
     pub description: &'a str,
@@ -287,15 +323,29 @@ impl Side {
         }
     }
 
+    /// The side that calls. The server gives the room with its answer to [`Side::call`].
+    pub fn calling(account: &str, peer: &str, rng: &mut impl RngCore) -> Self {
+        let (account, peer) = (account.into(), peer.into());
+        Self { account, peer, room: String::new(), server: String::new(), session: number(rng), sequence: 0 }
+    }
+
+    /// Takes the room from the answer to [`Side::call`]. False where there is none.
+    pub fn placed(&mut self, answer: &Message) -> bool {
+        self.room = answer.room().into();
+        self.server = answer.header.text(head::SERVER).unwrap_or_default().into();
+        !self.room.is_empty() && !self.server.is_empty()
+    }
+
     fn header(&mut self, kind: i64, transaction: String) -> Struct {
         let sequence = self.sequence;
         self.sequence += 1;
-        Struct::new()
+        let header = Struct::new()
             .with(head::KIND, Value::I32(kind as i32))
             .with(head::ROOM, Value::text(&*self.room))
             .with(head::TRANSACTION, Value::text(transaction))
-            .with(head::RETRY, Value::I16(0))
-            .with(head::SERVER, Value::text(&*self.server))
+            .with(head::RETRY, Value::I16(0));
+        let header = if self.server.is_empty() { header } else { header.with(head::SERVER, Value::text(&*self.server)) };
+        header
             .with(head::SEQUENCE, Value::I64(sequence))
             .with(head::SESSION, Value::text(&*self.session))
             .with(head::PLACE, Value::I32(ROOM))
@@ -332,10 +382,20 @@ impl Side {
 
     /// Takes the call.
     pub fn join(&mut self, answer: Answer<'_>, rng: &mut impl RngCore) -> Message {
+        self.come_in(answer, false, rng)
+    }
+
+    /// Calls the other person, with the offer as the description.
+    pub fn call(&mut self, offer: Answer<'_>, rng: &mut impl RngCore) -> Message {
+        self.come_in(offer, true, rng)
+    }
+
+    fn come_in(&mut self, answer: Answer<'_>, calls: bool, rng: &mut impl RngCore) -> Message {
+        let server = (!calls).then_some(&self.server);
         let context = serde_json::json!({
             "call_trigger": null, "callable_post_id": null, "calling_tags": 2, "group_thread_id": null,
             "ig_thread_id": null, "link_url": null, "live_broadcast_id": null, "meeting_id": null,
-            "peer_id": self.peer, "server_info_data": self.server,
+            "peer_id": self.peer, "server_info_data": server,
         });
         let topic = || Value::text("joining_context");
         let context = Struct::new().with(1, topic()).with(2, Value::text(context.to_string()));
@@ -353,14 +413,16 @@ impl Side {
             .with(4, Value::Map(Vec::new()));
         // New states of the participants, a whole description on every change, and direct media.
         let able = [3, 4, 5, 6, 8].map(Value::I32).to_vec();
-        let join = Struct::new()
-            .with(1, Value::Struct(Struct::new()))
-            .with(2, Value::Set(able))
+        let description = || Struct::new().with(1, Value::text(answer.description));
+        let join = Struct::new().with(1, Value::Struct(if calls { description() } else { Struct::new() })).with(2, Value::Set(able));
+        let join = if calls { join.with(3, Value::Set(vec![Value::text(&*self.peer)])) } else { join };
+        let join = join
             .with(4, Value::Map(vec![(Value::text(answer.track), Value::Bool(!answer.muted))]))
             .with(5, Value::text(ABLE))
             .with(9, Value::List(vec![Value::Struct(context)]))
-            .with(13, Value::Struct(Struct::new().with(1, Value::Map(vec![(Value::text(answer.track), Value::Struct(track))]))))
-            .with(14, Value::Struct(Struct::new().with(1, Value::text(answer.description))))
+            .with(13, Value::Struct(Struct::new().with(1, Value::Map(vec![(Value::text(answer.track), Value::Struct(track))]))));
+        let join = if calls { join } else { join.with(14, Value::Struct(description())) };
+        let join = join
             .with(15, Value::Struct(keys))
             .with(17, Value::Struct(Struct::new().with(1, Value::I32(E2EE_ONLY)).with(2, Value::Bool(false)).with(3, Value::I32(0))))
             .with(19, Value::I32(DIRECT))
@@ -481,6 +543,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_call_names_whom_it_is_for_and_gets_its_room() {
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut side = Side::calling("10", "20", &mut rng);
+        let call = side.call(Answer { description: "v=0", track: "mic", muted: false, keys: &[1, 2] }, &mut rng);
+        assert!(call.is_request() && call.room().is_empty() && call.header.get(head::SERVER).is_none());
+        let said = call.body.inner(1).unwrap();
+        assert_eq!((said.inner(1).unwrap().text(1), said.get(14)), (Some("v=0"), None));
+        assert_eq!(said.get(3), Some(&Value::Set(vec![text("20")])));
+        let Some(Value::Struct(topic)) = said.each(9).first() else { panic!("context") };
+        let context: serde_json::Value = serde_json::from_slice(topic.inner(3).unwrap().inner(1).unwrap().bytes(2).unwrap()).unwrap();
+        assert_eq!((&context["peer_id"], &context["server_info_data"]), (&"20".into(), &serde_json::Value::Null));
+        assert!(side.placed(&from_server(kind::JOIN, Struct::new())));
+        let end = side.leave(Leave::HungUp, &mut rng);
+        assert_eq!((end.room(), end.header.text(head::SERVER)), ("ROOM:5", Some("abc")));
+        assert!(!side.placed(&Message { header: Struct::new(), body: Struct::new() }));
+    }
+
+    #[test]
     fn a_request_is_answered_by_its_kind() {
         let mut side = Side::of(&read(ring()).unwrap(), &mut StdRng::seed_from_u64(1));
         let mut body = |kind, field, inner| side.received(&from_server(kind, Struct::new().with(field, Value::Struct(inner)))).body;
@@ -514,6 +594,13 @@ pub(crate) mod tests {
         let line = Value::Struct(Struct::new().with(1, text("candidate:1")));
         let paths = Struct::new().with(6, Value::Struct(Struct::new().with(1, Value::List(vec![line]))));
         assert_eq!(Event::of(&from_server(kind::CANDIDATE, paths)), Event::Candidates(vec!["candidate:1".into()]));
+        let described = |field| Event::of(&from_server(kind::MEDIA, Struct::new().with(3, Value::Struct(
+            Struct::new().with(field, Value::Struct(Struct::new().with(1, text("v=0"))))))));
+        assert_eq!([4, 6, 9, 7].map(described), [Event::Offer("v=0".into()), Event::Answer("v=0".into()), Event::Answer("v=0".into()), Event::Nothing]);
+        let person = |id: &str, state| (text(id), Value::Struct(Struct::new().with(1, Value::I32(state))));
+        let people = Struct::new().with(2, Value::Map(vec![person("20", 7), person("10", 9), person("30", 6)]));
+        assert_eq!(Event::of(&from_server(kind::STATE, Struct::new().with(11, Value::Struct(people)))),
+            Event::States(vec![("20".into(), State::Ringing), ("10".into(), State::In), ("30".into(), State::Other(6))]));
         assert_eq!(Event::of(&from_server(99, Struct::new())), Event::Nothing);
     }
 
