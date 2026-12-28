@@ -347,7 +347,7 @@ impl Side {
             .with(5, Value::I32(0))
             .with(6, Value::I32(0))
             .with(8, Value::I32(0));
-        let keys = Struct::new().with(1, Value::I64(1)).with(2, Value::Binary(answer.keys.to_vec()));
+        let keys = Struct::new().with(1, Value::I32(1)).with(2, Value::Binary(answer.keys.to_vec()));
         let keys = Struct::new()
             .with(1, Value::Map(vec![(Value::text("E2eeState"), Value::Struct(keys))]))
             .with(4, Value::Map(Vec::new()));
@@ -472,6 +472,10 @@ pub(crate) mod tests {
         let Some(Value::Struct(topic)) = said.each(9).first() else { panic!("context") };
         let context: serde_json::Value = serde_json::from_slice(topic.inner(3).unwrap().inner(1).unwrap().bytes(2).unwrap()).unwrap();
         assert_eq!((&context["peer_id"], &context["server_info_data"]), (&"20".into(), &"abc".into()));
+        // A receiver leaves out a number of another width, and an iPhone then leaves the call.
+        let Some(Value::Map(states)) = said.inner(15).unwrap().get(1) else { panic!("states") };
+        let Value::Struct(keys) = &states[0].1 else { panic!("keys") };
+        assert_eq!((&states[0].0, keys.get(1)), (&text("E2eeState"), Some(&Value::I32(1))));
         assert_eq!(end.body.inner(5).unwrap().number(1), Some(0));
         assert_eq!(Message::read(&join.payload()), Some(join));
     }
