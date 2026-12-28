@@ -5,8 +5,9 @@
 //! do not show where to continue. Ranges that touch are joined; asking for
 //! older messages always continues from the bottom of the newest one.
 
-use super::{InboxStore, StorageError, error, read_progress, state, valid_id};
+use super::{InboxReader, InboxStore, StorageError, error, read_progress, state, valid_id};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use std::path::Path;
 
 pub(super) const DDL: &str = "CREATE TABLE inbox_history_spans(thread_id TEXT NOT NULL,min_ms INTEGER NOT NULL CHECK(min_ms>0),min_id TEXT NOT NULL,max_ms INTEGER NOT NULL CHECK(max_ms>=min_ms),more INTEGER NOT NULL CHECK(more IN (0,1)),PRIMARY KEY(thread_id,min_ms)) STRICT";
 /// Separate stretches kept for one chat. The oldest are forgotten first,
@@ -274,6 +275,27 @@ impl InboxStore {
     }
 }
 
+impl InboxReader {
+    /// Where the saved stretch around `at_ms` starts and ends, zero for the first and the newest message of
+    /// the chat; the newest stretch without a time. Zeros too where nothing is known about holes.
+    pub fn history_edges(&mut self, path: &Path, account: &str, thread: &str, at_ms: Option<i64>)
+        -> Result<(i64, i64), StorageError> {
+        valid_id(thread)?;
+        self.read_checked(path, account, |tx| {
+            read_progress(tx, account)?;
+            if !state::exact(tx, "inbox_history_spans", DDL)? || !plain(tx, thread)? {
+                return Ok((0, 0));
+            }
+            let spans = spans(tx, thread)?;
+            let Some(newest) = spans.first() else { return Ok((0, 0)) };
+            let start = |span: &HistorySpan| if span.more { span.min_ms } else { 0 };
+            let Some(at) = at_ms.filter(|at| *at < newest.min_ms) else { return Ok((start(newest), 0)) };
+            Ok(spans.iter().find(|span| (span.min_ms..=span.max_ms).contains(&at))
+                .map_or((at, at), |span| (start(span), span.max_ms)))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,5 +455,21 @@ mod tests {
             .remove_plain("7", &[PlainRemoval::Thread { thread: "42" }])
             .unwrap();
         assert!(f.all().is_empty());
+    }
+
+    #[test]
+    fn a_reader_learns_where_the_holes_are() {
+        let mut f = Fixture::new();
+        let path = f.0.join("db");
+        let edges = |at| InboxReader::default().history_edges(&path, "7", "42", at).unwrap();
+        assert_eq!(edges(None), (0, 0), "nothing is known");
+        f.save(100, 200, true);
+        f.save(900, 990, true);
+        assert_eq!(edges(None), (900, 0));
+        assert_eq!(edges(Some(2_000)), (900, 0), "what came since goes on to the newest");
+        assert_eq!(edges(Some(150)), (100, 200));
+        assert_eq!(edges(Some(500)), (500, 500), "one that was saved alone");
+        f.save(1, 900, false);
+        assert_eq!(edges(None), (0, 0), "all of it is here");
     }
 }

@@ -62,7 +62,17 @@ pub(crate) enum Ask {
     Newer { cursor: String, limit: usize },
     Heading {},
     Info {},
+    /// Those that are not saved here are asked for, once in a session; `coming` while they may still arrive.
     Pins {},
+    /// Looks a message up that is not saved here, and what became of it: 0 while it is looked up, 1 once it is saved,
+    /// 2 when it cannot be had.
+    Find { message: String },
+    Found { message: String },
+    /// Where the saved stretch around a time starts and ends, zero for the first and the newest message of the
+    /// chat. Without a time, the newest stretch.
+    Edges { at_ms: Option<i64> },
+    /// Asks for what is missing next to the stretch around `at_ms`, or only looks when that is zero.
+    Around { top_ms: i64, at_ms: i64, bottom_ms: i64 },
     ReactionPeople { message: String, after: Option<String> },
     Earlier { message: String },
     Gallery { tab: i32, cursor: Option<String>, limit: usize },
@@ -579,9 +589,23 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
         Ask::Look {} => Ok(json!({ "look": place.look() })),
         Ask::Pins {} => {
             let pins = reader().pins(inbox, account, thread).map_err(|_| "read")?;
-            Ok(json!({ "rows": pins.iter().map(|pin| json!({ "id": pin.message_id, "message": pin.message.as_ref().map(|m| json!({
+            let shared = place.shared().ok();
+            if let Some(shared) = shared.as_ref().filter(|_| pins.iter().any(|pin| pin.message.is_none())) { shared.ask_new_pins(thread); }
+            Ok(json!({ "coming": shared.is_some_and(|shared| shared.pins_loading(thread)), "rows": pins.iter().map(|pin| json!({ "id": pin.message_id, "message": pin.message.as_ref().map(|m| json!({
                 "sender": m.sender_id, "sender_name": m.sender_name, "body": m.body, "kind": format!("{:?}", m.kind), "at": m.timestamp_ms,
             })) })).collect::<Vec<_>>() }))
+        }
+        Ask::Find { message } => Ok(json!({ "state": if place.shared()?.ask_message(thread, &message) { 0 } else { 2 } })),
+        Ask::Found { message } => Ok(json!({ "state": match place.shared()?.message_found(&message) { None => 0, Some(true) => 1, Some(false) => 2 } })),
+        Ask::Edges { at_ms } => {
+            let (from_ms, to_ms) = reader().history_edges(inbox, account, thread, at_ms).map_err(|_| "read")?;
+            Ok(json!({ "from_ms": from_ms, "to_ms": to_ms }))
+        }
+        Ask::Around { top_ms, at_ms, bottom_ms } => {
+            let shared = place.shared()?;
+            if at_ms > 0 { shared.ask_around(thread, top_ms, at_ms, bottom_ms, Instant::now()); }
+            let (state, from_ms, to_ms) = shared.around_state(thread);
+            Ok(json!({ "state": state as i32, "from_ms": from_ms, "to_ms": to_ms }))
         }
         Ask::ReactionPeople { message, after } => {
             let people = reader().reaction_people(inbox, account, thread, &message, after.as_deref(), None).map_err(|_| "read")?;
