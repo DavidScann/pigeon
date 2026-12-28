@@ -19,6 +19,8 @@ pub const TALL: f32 = 132.;
 /// How long a photo stays before the next one comes.
 const STAYS: f32 = 6.;
 const BEAT: Duration = Duration::from_millis(33);
+/// Longer than this, the button is held and not clicked.
+const CLICK: Duration = Duration::from_millis(250);
 
 fn picture(core: &Entity<Core>, person: &Person, size: f32, ground: gpui::Rgba, cx: &mut App) -> Div {
     if person.own { return person_face(core, &person.id, &person.name, size, cx); }
@@ -298,6 +300,9 @@ impl Render for Sheet {
     }
 }
 
+/// Whether a story stays paused after the button was down on it this long.
+fn pauses(pressed: Duration, paused: bool) -> bool { !paused && pressed < CLICK }
+
 /// The stories of one person after another. A photo stays a few seconds and a video to its end, unless one writes or holds it.
 pub struct Page {
     core: Entity<Core>,
@@ -310,6 +315,8 @@ pub struct Page {
     past: f32,
     beat: Instant,
     held: bool,
+    /// Since when the button is down on it, and whether it was paused then.
+    pressed: Option<(Instant, bool)>,
     asking: bool,
     answers: Option<Entity<Answers>>,
     film: Option<(Entity<Film>, [Subscription; 2])>,
@@ -333,7 +340,7 @@ impl Page {
                 cx.background_executor().timer(BEAT).await;
                 if this.update_in(cx, |page: &mut Self, window, cx| page.tick(window, cx)).is_err() { return; }
             });
-            let mut page = Self { core, people, who, at: 0, cards: Vec::new(), past: 0., beat: Instant::now(), held: false, asking: false, answers: None, film: None, asked: false, outside: false, focus: focus.clone(), _clock: clock };
+            let mut page = Self { core, people, who, at: 0, cards: Vec::new(), past: 0., beat: Instant::now(), held: false, pressed: None, asking: false, answers: None, film: None, asked: false, outside: false, focus: focus.clone(), _clock: clock };
             page.enter(true, window, cx);
             page
         });
@@ -350,8 +357,21 @@ impl Page {
         self.show(window, cx);
     }
 
+    fn press(&mut self, cx: &mut Context<Self>) {
+        self.pressed = Some((Instant::now(), self.held));
+        self.held = true;
+        cx.notify();
+    }
+
+    /// Held, it goes on when let go. A click pauses it, or lets it go on.
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        let Some((since, paused)) = self.pressed.take() else { return };
+        self.held = pauses(since.elapsed(), paused);
+        cx.notify();
+    }
+
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        (self.past, self.asking, self.film, self.asked, self.outside) = (0., false, None, false, false);
+        (self.past, self.held, self.pressed, self.asking, self.film, self.asked, self.outside) = (0., false, None, false, None, false, false);
         let person = self.person(cx);
         self.answers = match (person, self.cards.get(self.at)) { (Some(person), Some(card)) if !person.own => Some(Answers::new(&self.core, &person, card, Some(self.focus.clone()), window, cx)), _ => None };
         window.focus(&self.focus, cx);
@@ -460,10 +480,11 @@ impl Render for Page {
             .child(div().flex().items_center().gap(px(10.)).child(picture(&self.core, &person, 36., gpui::rgb(0x111111), cx))
                 .child(div().flex_1().min_w_0().flex().gap(px(6.)).child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(if person.own { "Your story".to_owned() } else { person.name.clone() })).child(div().flex_none().opacity(0.8).child(ago(card.at * 1000, now_ms()))))
                 .when(self.held, |this| this.child(div().flex_none().text_size(px(12.)).child("Paused")))
-                .when(person.own, |this| this.child(round("delete-story", "trash", 34., white, None, "Delete").on_click(cx.listener(|this, _, _, cx| { this.asking = true; cx.notify(); })))));
+                .when(person.own, |this| this.child(div().flex_none().on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(round("delete-story", "trash", 34., white, None, "Delete").on_click(cx.listener(|this, _, _, cx| { this.asking = true; cx.notify(); }))))));
         let words = card.words();
         let shown = div().id("story-card").relative().w(px(broad)).h(px(tall)).flex_none().rounded(px(16.)).overflow_hidden().bg(gpui::rgb(0x111111)).flex().items_center().justify_center()
-            .on_click(|_, _, cx| cx.stop_propagation())
+            // The click ends here, and the button coming up with it, so it lets go as well.
+            .on_click(cx.listener(|this, _, _, cx| { cx.stop_propagation(); this.let_go(cx); }))
             .map(|this| match file {
                 Some(file) => this.child(div().size_full().child(crate::sharp::fitting(file, px(broad), px(tall), |_| {}).size_full().rounded(px(16.)).object_fit(ObjectFit::Contain)).with_animation(gpui::ElementId::Name(format!("shown-{}", card.id).into()), eased(CALM), |this, part| this.opacity(part))),
                 None => this.child(dots("story", white, 9.)),
@@ -471,13 +492,13 @@ impl Render for Page {
             .when_some(film, |this, film| this.child(div().absolute().top_0().left_0().size_full().bg(gpui::rgb(0x111111)).child(img(film).size_full().rounded(px(16.)).object_fit(ObjectFit::Contain))))
             // Until it is here, its still.
             .when(card.sort == Sort::Video && self.film.is_none() && !self.outside, |this| this.child(div().absolute().px(px(14.)).py(px(10.)).rounded_full().bg(gpui::rgba(0x00000099)).child(dots("story-film", white, 8.))))
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| { this.held = true; cx.notify(); }))
-            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| { this.held = false; cx.notify(); }))
-            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| { this.held = false; cx.notify(); }))
-            .when(self.outside, |this| this.child(div().absolute().child(round("play-story", "play", 72., white, Some(gpui::rgba(0x00000099)), "Open in another app").on_click(cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.play(&played, true, window, cx) })))))
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.press(cx)))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.let_go(cx)))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.let_go(cx)))
+            .when(self.outside, |this| this.child(div().absolute().on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(round("play-story", "play", 72., white, Some(gpui::rgba(0x00000099)), "Open in another app").on_click(cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.play(&played, true, window, cx) })))))
             .when(!words.is_empty(), |this| this.child(div().absolute().bottom_0().left_0().w_full().px(px(16.)).py(px(14.)).bg(gpui::black().opacity(0.5)).text_center().child(words)))
             .child(head)
-            .when(self.asking, |this| this.child(div().absolute().bottom_0().left_0().w_full().p(px(16.)).bg(gpui::black().opacity(0.8)).flex().flex_col().gap(px(12.)).child("Delete this photo from your story?").child(div().flex().gap(px(8.))
+            .when(self.asking, |this| this.child(div().absolute().bottom_0().left_0().w_full().on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()).p(px(16.)).bg(gpui::black().opacity(0.8)).flex().flex_col().gap(px(12.)).child("Delete this photo from your story?").child(div().flex().gap(px(8.))
                 .child(wide("keep-story", "Cancel", white.opacity(0.2), white).flex_1().on_click(cx.listener(|this, _, _, cx| { this.asking = false; cx.notify(); })))
                 .child(wide("drop-story", "Delete", gpui::rgb(0xd0353f), white).flex_1().on_click(cx.listener(move |this, _, window, cx| {
                     let what = json!({ "delete_story": { "story": own_card.id } });
@@ -489,5 +510,17 @@ impl Render for Page {
             .child(div().flex().flex_col().gap(px(12.)).child(shown).when_some(self.answers.clone(), |this, answers| this.child(div().id("answers").w(px(broad)).on_click(|_, _, cx| cx.stop_propagation()).child(answers))))
             .child(round("story-on", "chevron-right", 44., white, ground, "Next").on_click(cx.listener(|this, _, window, cx| { cx.stop_propagation(); this.turn(true, window, cx) })))
             .child(div().absolute().top_0().right_0().child(round("close", "x", 40., white, ground, "Close").on_click(|_, window, cx| { cx.stop_propagation(); over::close(window, cx); })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_pauses_a_story_and_the_next_one_lets_it_go_on() {
+        let (click, hold) = (Duration::from_millis(80), Duration::from_secs(1));
+        assert!(pauses(click, false) && !pauses(click, true));
+        assert!(!pauses(hold, false) && !pauses(hold, true));
     }
 }
