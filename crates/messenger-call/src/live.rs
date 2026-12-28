@@ -3,7 +3,7 @@
 
 use std::{
     collections::VecDeque,
-    net::{IpAddr, SocketAddr, UdpSocket},
+    net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket},
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -37,6 +37,8 @@ const APP: &str = "2220391788200892";
 const GROUP: &str = "group1";
 const STREAM: StreamId = StreamId(0);
 const PING: Duration = Duration::from_secs(15);
+/// Meta's server that says how a device looks from outside, for a call that no ring names a relay of.
+const OUTSIDE: (&str, u16) = ("stun.fbsbx.com", 3478);
 /// How often the socket is opened again when it closes.
 const TRIES: u32 = 4;
 /// One that was open for so long had not failed.
@@ -59,6 +61,8 @@ enum Input {
     Refresh,
     /// This device is in another network.
     Moved,
+    /// Servers that say how this device looks from outside.
+    Outside(Vec<SocketAddr>),
     Answer,
     Leave,
     /// The server cannot be reached.
@@ -114,11 +118,21 @@ impl Live {
         let cookies = zeroize::Zeroizing::new(cookies.to_owned());
         // Who is in the call goes by this name, also when the socket is another one by then.
         let device = new_uuid_v4(&mut OsRng);
-        Self::with(me, peer, calls, move |waker| {
+        let live = Self::with(me, peer, calls, move |waker| {
             let mut socket = connect(&account, &device, &cookies).ok()?;
             socket.wake_with(waker.clone());
             Some(Box::new(socket))
-        })
+        })?;
+        if calls.is_some() {
+            let input = live.input.clone();
+            // Without it the call goes on: the two may be in one network.
+            let _ = thread::Builder::new().name("call-outside".into()).spawn(move || {
+                if let Ok(servers) = OUTSIDE.to_socket_addrs() {
+                    let _ = input.send(Input::Outside(servers.collect()));
+                }
+            });
+        }
+        Ok(live)
     }
 
     fn with(
@@ -469,6 +483,7 @@ fn run(mut session: Session, calls: Option<bool>, inputs: &Receiver<Input>, ends
             Ok(Input::Mute(muted)) => session.mute(muted),
             Ok(Input::Camera(on)) => session.camera(on),
             Ok(Input::Refresh) => session.refresh(),
+            Ok(Input::Outside(servers)) => session.outside(servers),
             Ok(Input::Moved) => {
                 // The old ones belong to a network that is gone, also where the address is the same.
                 if answered {
