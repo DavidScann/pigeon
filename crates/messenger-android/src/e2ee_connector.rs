@@ -5120,6 +5120,7 @@ mod tests {
             body: "synthetic".into(), timestamp_ms: 1 };
         web_connector::persist(&mut store, &account, &[], &[theirs], &mut sequence).unwrap();
         assert_eq!(web_connector::send_kind(&path, &account, PEER), web_connector::SEND_ENCRYPTED);
+        assert_eq!(web_connector::removals::removal_kind(&path, &account, PEER), web_connector::removals::REMOVAL_DEVICE);
         let mut sender = Scripted::new(confirmed_now());
         let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job(1, PEER, "synthetic mine"));
         assert!(matches!(state, E2eeSend::Confirmed));

@@ -468,6 +468,10 @@ fn a_chat_known_by_its_messages_alone_can_be_answered() {
     let page = InboxReader::default().thread_metas_page(&db.path(), ME, None, 10).unwrap();
     assert_eq!((page.threads[0].kind, page.threads[0].encrypted, page.threads[0].name.as_deref()), (15, true, Some("Ada")));
 
+    let info = InboxReader::default().chat_info(&db.path(), ME, peer).unwrap().unwrap();
+    assert_eq!((info.described, info.kind, info.encrypted, info.peer.as_deref()), (false, 15, true, Some(peer)));
+    assert_eq!(info.members[0].name.as_deref(), Some("Ada"));
+
     // A plain chat, a group and a chat someone else wrote in are not taken for one.
     from("mid.1", "100000000000002", "100000000000002");
     from("3", "100000000000003", ME);

@@ -434,7 +434,7 @@ impl Place<'_> {
             "mute_until_ms": info.mute_until_ms, "folder": folder(info.folder), "peer": info.peer, "blocked": info.blocked,
             "restricted": info.restricted, "admin": info.admin, "invite": info.invite, "approval": info.approval,
             "disappearing": info.disappearing, "timer": super::expiry::chat_setting(self.inbox, self.account, self.thread),
-            "sealed_settings": super::manage::SEALED_SETTINGS,
+            "sealed_settings": super::manage::sealed_settings(&info),
             "members": info.members.iter().map(|m| json!({ "id": m.contact_id, "name": m.name, "nickname": m.nickname, "admin": m.admin })).collect::<Vec<_>>(),
         });
         out["send_kind"] = self.kind().into();
