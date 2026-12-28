@@ -101,7 +101,6 @@ pub struct Talk {
     name: String,
     asking: Vec<Asking>,
     steps: VecDeque<Step>,
-    started: Instant,
     /// When something last came, once connected.
     heard_from: Option<Instant>,
     cut: bool,
@@ -210,7 +209,7 @@ impl Talk {
                 Asking { from: *from, relays, transaction, next: now, left: ASK_TIMES }
             })
             .collect();
-        let mut talk = Self { rtc, sound, codec, name, asking, steps: VecDeque::new(), started: now, heard_from: None, cut: false };
+        let mut talk = Self { rtc, sound, codec, name, asking, steps: VecDeque::new(), heard_from: None, cut: false };
         for address in addresses {
             let way = Candidate::host(*address, "udp").map_err(|_| Fault::Broken)?;
             talk.tell(&way);
@@ -328,9 +327,9 @@ impl Talk {
         writer.write(self.codec, now, time, sound).map_err(|_| Fault::Broken)
     }
 
-    /// How long ago this began.
-    pub fn age(&self, now: Instant) -> Duration {
-        now.saturating_duration_since(self.started)
+    /// The medium that the ways are for, as the descriptions name it.
+    pub fn medium(&self) -> String {
+        self.sound.to_string()
     }
 
     /// Tells the other side over the connection that it ends. What [`Talk::next`] says after this is the last.
@@ -340,7 +339,7 @@ impl Talk {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rand::rngs::OsRng;
     use str0m::{
@@ -348,24 +347,24 @@ mod tests {
         media::{Direction, MediaKind},
     };
 
-    const CALLER: &str = "20";
-    const ACCOUNT: &str = "10";
+    pub(crate) const CALLER: &str = "20";
+    pub(crate) const ACCOUNT: &str = "10";
 
-    fn at(address: &str) -> SocketAddr {
+    pub(crate) fn at(address: &str) -> SocketAddr {
         address.parse().unwrap()
     }
 
     /// The other side of a call, whose offer is written as a phone writes it.
-    struct Caller {
-        rtc: Rtc,
+    pub(crate) struct Caller {
+        pub(crate) rtc: Rtc,
         sound: Mid,
         pending: Option<SdpPendingOffer>,
-        here: SocketAddr,
-        heard: Vec<Vec<u8>>,
+        pub(crate) here: SocketAddr,
+        pub(crate) heard: Vec<Vec<u8>>,
     }
 
     impl Caller {
-        fn new(identity: &KeyPair, now: Instant) -> (Self, String) {
+        pub(crate) fn new(identity: &KeyPair, now: Instant) -> (Self, String) {
             let here = at("10.0.0.1:1000");
             let mut rtc = RtcConfig::new()
                 .set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags()))
@@ -387,12 +386,12 @@ mod tests {
             (Self { rtc, sound, pending: Some(pending), here, heard: Vec::new() }, offer)
         }
 
-        fn answered(&mut self, description: &str) {
+        pub(crate) fn answered(&mut self, description: &str) {
             let answer = SdpAnswer::from_sdp_string(&description.replace(FORM.0, FORM.1)).unwrap();
             self.rtc.sdp_api().accept_answer(self.pending.take().unwrap(), answer).unwrap();
         }
 
-        fn say(&mut self, sound: &[u8], time: u64, now: Instant) {
+        pub(crate) fn say(&mut self, sound: &[u8], time: u64, now: Instant) {
             let writer = self.rtc.writer(self.sound).unwrap();
             let codec = writer.payload_params().next().unwrap().pt();
             writer.write(codec, now, MediaTime::new(time, str0m::media::Frequency::FORTY_EIGHT_KHZ), sound).unwrap();

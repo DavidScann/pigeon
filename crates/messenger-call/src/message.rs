@@ -386,7 +386,7 @@ fn number(rng: &mut impl RngCore) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rand::{SeedableRng, rngs::StdRng};
 
@@ -394,7 +394,7 @@ mod tests {
         Value::text(text)
     }
 
-    fn from_server(kind: i64, body: Struct) -> Message {
+    pub(crate) fn from_server(kind: i64, body: Struct) -> Message {
         let header = Struct::new()
             .with(head::KIND, Value::I32(kind as i32))
             .with(head::ROOM, text("ROOM:5"))
@@ -405,7 +405,7 @@ mod tests {
         Message { header, body }
     }
 
-    fn ring() -> Struct {
+    pub(crate) fn ring() -> Struct {
         let turn = Struct::new().with(1, Value::Binary(vec![192, 0, 2, 1])).with(2, Value::Binary(vec![1; 16])).with(3, Value::I32(40003));
         let edge = Struct::new().with(2, Value::Binary(vec![1, 2, 3, 4]));
         Struct::new()
