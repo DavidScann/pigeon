@@ -264,19 +264,26 @@ struct Composer: View {
             if !found.isEmpty || all {
                 ScrollView {
                     VStack(spacing: 0) {
-                        if all { row("everyone", "", Image(systemName: "at.circle.fill")) }
-                        ForEach(found.prefix(20)) { row($0.shown, $0.id, nil) }
+                        if all { row("everyone", "Mention everyone in this chat", "everyone", "", Image(systemName: "at.circle.fill")) }
+                        ForEach(found.prefix(20)) { row($0.shown, $0.name == $0.shown ? "" : $0.name, called($0), $0.id, nil) }
                     }
                 }
                 .frame(maxHeight: 200).fixedSize(horizontal: false, vertical: true)
             }
         }
 
-        private func row(_ name: String, _ id: String, _ image: Image?) -> some View {
-            Button { choose(id, name) } label: {
+        /// The chat's name for them, unless only their own fits what was typed.
+        private func called(_ member: Info.Member) -> String { query.isEmpty || fits(member.shown) || !fits(member.name) ? member.shown : member.name }
+
+        private func row(_ name: String, _ under: String, _ written: String, _ id: String, _ image: Image?) -> some View {
+            Button { choose(id, written) } label: {
                 HStack {
                     if let image { image.font(.system(size: 30)).frame(width: 32, height: 32) } else { Face(person: id, name: name, size: 32) }
-                    Text(name)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(name)
+                        if !under.isEmpty { Text(under).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    .lineLimit(1)
                     Spacer()
                 }
                 .padding(.horizontal, 16).padding(.vertical, 6).contentShape(Rectangle())
