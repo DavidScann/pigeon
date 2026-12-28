@@ -215,6 +215,9 @@ fn answered(room: &Room, reply: &Quote, cx: &mut Context<Room>) -> Option<AnyEle
             .child(div().size(px(32.)).rounded_full().bg(gpui::black().opacity(0.55)).flex().items_center().justify_center().child(icon("play", px(16.), gpui::white()))))).into_any_element())
 }
 
+/// How wide what one says can be, so that it is clear whose it is.
+fn widest(room: &Room) -> f32 { (room.pane * 0.68).min(564.) }
+
 fn quote(room: &Room, id: &str, reply: &Quote, own: bool, by: &str, cx: &mut Context<Room>) -> AnyElement {
     let colors = paint(cx);
     let ink = ground_ink(&room.look, colors.quiet);
@@ -224,7 +227,7 @@ fn quote(room: &Room, id: &str, reply: &Quote, own: bool, by: &str, cx: &mut Con
         .on_click(cx.listener(move |room, _, _, cx| if !target.is_empty() { room.jump(target.clone(), cx) }))
         .child(div().px(px(12.)).flex().items_center().gap(px(5.)).text_size(px(12.)).text_color(ink).child(icon("reply", px(12.), ink)).child(by.to_owned()))
         // It goes a little under the answer. More would show as empty space beside a short one.
-        .child(picture.unwrap_or_else(|| div().max_w_full().px(px(12.)).pt(px(6.)).pb(px(13.)).mb(px(-8.)).rounded(px(ROUND)).bg(faded(colors.incoming, if room.look.themed() { 0.75 } else { 0.55 })).text_size(px(13.)).text_color(colors.quiet)
+        .child(picture.unwrap_or_else(|| div().max_w(px(widest(room))).px(px(12.)).pt(px(6.)).pb(px(13.)).mb(px(-8.)).rounded(px(ROUND)).bg(faded(colors.incoming, if room.look.themed() { 0.75 } else { 0.55 })).text_size(px(13.)).text_color(colors.quiet)
             .child(div().line_clamp(2).child(text)).into_any_element())).into_any_element()
 }
 
@@ -258,7 +261,7 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
             .child(message.body.clone()).when_some(message.poll.as_ref(), |this, one| this.child(div().text_left().text_size(px(15.)).child(poll(one, cx))))).into_any_element();
     }
     let own = message.own;
-    let wide = (room.pane * 0.68).min(564.);
+    let wide = widest(room);
     let group = SharedString::from(format!("row-{}", message.id));
 
     let mut stack: Vec<AnyElement> = Vec::new();
@@ -436,7 +439,7 @@ fn waiting(room: &Room, item: &Item, cx: &mut Context<Room>) -> AnyElement {
     let act = |name: &'static str, words: &'static str| div().id((name, id)).text_color(solid(room.look.keys)).font_weight(FontWeight::SEMIBOLD).cursor_pointer().reach(gpui::Role::Button, words, solid(room.look.keys)).child(words);
     div().w_full().pt(px(3.)).px(px(14.)).flex().flex_col().items_end().gap(px(3.))
         .when_some(item.reply.as_ref(), |this, reply| this.child(quote(room, &id.to_string(), reply, true, &format!("You replied to {}", if reply.own { "yourself" } else { reply.name.as_deref().unwrap_or("a message") }), cx)))
-        .child(div().max_w(px(564.)).when(!stuck && item.way != Way::Sent, |this| this.opacity(0.75)).child(body))
+        .child(div().max_w(px(widest(room))).when(!stuck && item.way != Way::Sent, |this| this.opacity(0.75)).child(body))
         .child(div().px(px(12.)).flex().gap(px(10.)).text_size(px(11.)).text_color(if item.way == Way::Failed && !room.look.themed() { colors.danger.into() } else { ink }).child(way_words(item.way))
             .when(stuck, |this| this.child(act("again", if item.way == Way::Failed { "Try again" } else { "Send again" }).on_click(cx.listener(move |room, _, _, cx| room.core.update(cx, |core, cx| core.send_again(id, cx)))))
                 .child(act("drop", "Dismiss").on_click(cx.listener(move |room, _, _, cx| room.core.update(cx, |core, cx| core.forget(id, cx)))))))
