@@ -92,7 +92,7 @@ final class NativeSendBar {
     private final ComposerPanel panel;
     private final ComposerFold fold = new ComposerFold();
     /** True while a voice note is being recorded; the host drives this through {@link #voiceState}. */
-    private boolean recording, replacing, choosing;
+    private boolean recording, replacing, turning, choosing;
     private final Palette palette;
     private int accent;
     /** The open chat's theme, or null; and the grounds that change with it. */
@@ -289,7 +289,7 @@ final class NativeSendBar {
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
                 if (beforeChange != null) mentions = Mentions.edited(mentions, beforeChange, s, start, before, count);
                 beforeChange = null;
-                typed = !replacing && count == before + 1 ? start + count : -1;
+                typed = !replacing && !turning && count == before + 1 ? start + count : -1;
             }
             @Override public void afterTextChanged(Editable s) {
                 // The change it makes comes here again.
@@ -1004,8 +1004,7 @@ final class NativeSendBar {
         int at = givenAt, end = typed;
         afterDelete = null;
         if (deleted != null && deleted.equals(now)) {
-            input.getText().replace(at, givenEnd, signs);
-            input.setSelection(at + signs.length());
+            swap(at, givenEnd, signs, at + signs.length());
             return true;
         }
         return end > 0 && end == input.getSelectionEnd() && turn(now, end, true);
@@ -1020,9 +1019,7 @@ final class NativeSendBar {
         int to = closed ? end - 1 : end, from = to - found.charAt(0);
         // A name can end in one.
         for (Mentions.Span span : mentions) if (span.start < to && span.end() > from) return false;
-        input.getText().replace(from, to, emoji);
-        int moved = end + emoji.length() - (to - from);
-        input.setSelection(moved);
+        swap(from, to, emoji, end + emoji.length() - (to - from));
         if (closed) {
             given = now.substring(from, end);
             givenAt = from;
@@ -1030,6 +1027,20 @@ final class NativeSendBar {
             afterDelete = now.substring(0, from) + emoji + now.substring(end);
         }
         return true;
+    }
+
+    private void swap(int from, int to, String words, int cursor) {
+        turning = true;
+        try { input.getText().replace(from, to, words); }
+        finally { turning = false; }
+        input.setSelection(cursor);
+        // An emoji is as long as ":)", so the keyboard is not told by the cursor. It would delete half of it.
+        input.post(() -> {
+            InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (keyboard == null) return;
+            if (android.os.Build.VERSION.SDK_INT >= 33) keyboard.invalidateInput(input);
+            else keyboard.restartInput(input);
+        });
     }
 
     private void replaceInput(String value) {
