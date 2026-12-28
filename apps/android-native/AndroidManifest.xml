@@ -134,7 +134,7 @@
         <!-- A call has a process and a task of its own: the browser behind it is gone when it ends. -->
         <activity android:name=".CallActivity" android:exported="false" android:process=":call" android:theme="@style/SessionTheme"
             android:launchMode="singleTask" android:taskAffinity="moe.saltcute.pigeon.call" android:excludeFromRecents="true"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode" />
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|fontWeightAdjustment|locale|layoutDirection|touchscreen|mcc|mnc|colorMode" />
         <service android:name=".CallRingingService" android:exported="false" android:process=":call" />
         <service android:name=".CallService" android:exported="false" android:process=":call" android:foregroundServiceType="microphone|camera" />
         <service android:name=".MessengerSyncService" android:exported="false" android:foregroundServiceType="remoteMessaging" />

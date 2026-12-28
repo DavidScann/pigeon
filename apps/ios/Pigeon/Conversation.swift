@@ -79,7 +79,7 @@ struct Line: Identifiable, Equatable {
             }
             loaded = true
             model.outbox.read(rows)
-            if seen, let newest = rows.first, UIApplication.shared.applicationState == .active {
+            if seen, let newest = rows.first, model.shows(spot.id) {
                 await model.viewed(spot.id, newest.id)
                 _ = try? await model.ask("seen", ["message": newest.id], in: spot.id)
             }

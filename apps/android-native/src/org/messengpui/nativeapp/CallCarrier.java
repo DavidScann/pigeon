@@ -30,10 +30,16 @@ abstract class CallCarrier {
 
     /** What carries the call, begun if it was not yet. Null if there can be none. */
     static CallCarrier open(Context context, String account, String peer, boolean incoming, boolean video) {
-        if (only != null) return only.closed() || !only.peer.equals(peer) || only.incoming != incoming ? null : only;
+        if (only != null && !over()) return only.closed() || !only.peer.equals(peer) || only.incoming != incoming ? null : only;
         Context app = context.getApplicationContext();
         return only = new CallDirect(app, account, peer, incoming, video);
     }
+
+    /** Whether there is none, or one that only still says goodbye. That goes on beside the next. */
+    static boolean over() { return only == null || only.closed() && only.alone(); }
+
+    /** Whether no call goes on or rings here. */
+    static boolean quiet() { return only == null || only.closed(); }
 
     /** Whether one was opened and no screen has taken it. */
     static boolean unused() { return only != null && !only.taken(); }
@@ -48,9 +54,14 @@ abstract class CallCarrier {
         if (told != null) told.run();
     }
 
-    static void closeOnly(Runnable then) { if (only == null) then.run(); else only.close(then); }
+    static void closeOnly(Runnable then) { if (only == null) then.run(); else only.end(then); }
+
+    /** Closes this. {@code then} runs only if no other call began meanwhile, as it may end the process. */
+    final void end(Runnable then) { close(() -> { if (only == this) then.run(); }); }
 
     abstract boolean closed();
+    /** Whether it leaves nothing in this process that a call after it would meet. */
+    abstract boolean alone();
     abstract boolean taken();
     abstract boolean refuse(Runnable done);
 

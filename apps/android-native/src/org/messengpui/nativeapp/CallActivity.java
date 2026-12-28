@@ -65,6 +65,7 @@ public final class CallActivity extends Activity {
             hangUp();
         }
     };
+    private boolean released;
     private long talkingSince, talkingFrom;
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag") // Older versions have no such flag; the sender names this app.
@@ -73,8 +74,11 @@ public final class CallActivity extends Activity {
         super.onCreate(state);
         String peer = getIntent().getStringExtra(EXTRA_PEER);
         // One that Android closed for want of memory is over. It never calls again by itself.
-        if (state != null || current != null || CallHandoff.links(peer).isEmpty()) { finish(); return; }
+        CallActivity last = current;
+        if (state != null || last != null && !last.closing || CallHandoff.links(peer).isEmpty()) { finish(); return; }
         current = this;
+        // The screen of the last call can still be on its way out.
+        if (last != null) last.release();
         token = String.valueOf(getIntent().getStringExtra(EXTRA_TOKEN));
         incoming = getIntent().hasExtra(EXTRA_TOKEN);
         wanted = getIntent().getBooleanExtra(EXTRA_VIDEO, false);
@@ -108,6 +112,12 @@ public final class CallActivity extends Activity {
     /** Answered from the notification while this screen rings. One call at a time. */
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (closing && !released && intent.hasExtra(EXTRA_PEER) && !isFinishing()) {
+            // Called again while this still says goodbye: the next call gets a screen of its own.
+            finish();
+            startActivity(new Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return;
+        }
         if (ringing && intent.getBooleanExtra(EXTRA_ANSWER, false) && token.equals(intent.getStringExtra(EXTRA_TOKEN))) answer();
     }
 
@@ -129,7 +139,8 @@ public final class CallActivity extends Activity {
         closing = left = true;
         browser.leave();
         // Later than that service ever closes it, in case it never ran.
-        new Handler(Looper.getMainLooper()).postDelayed(() -> { if (current == null) CallCarrier.closeOnly(CallActivity::gone); }, 90_000);
+        CallCarrier rings = browser;
+        new Handler(Looper.getMainLooper()).postDelayed(() -> { if (current == null) rings.end(CallActivity::gone); }, 90_000);
         finish();
     }
 
@@ -323,20 +334,27 @@ public final class CallActivity extends Activity {
 
     @Override protected void onDestroy() {
         super.onDestroy();
-        if (current != this) return;
-        closing = true;
+        if (token != null) release();
+    }
+
+    /** Lets go of the call, once. */
+    private void release() {
+        if (released) return;
+        released = closing = true;
+        if (current == this) current = null;
         main.removeCallbacksAndMessages(null);
         try { unregisterReceiver(ringOver); } catch (IllegalArgumentException never) { /* It did not ring here. */ }
         if (nearEar != null && nearEar.isHeld()) nearEar.release();
         if (audio != null) audio.end();
         CallService.stop(this);
         // Without one the browser's data was not touched, and is not this process's to touch.
-        if (left) { current = null; return; }
-        if (browser == null) gone(); else browser.close(CallActivity::gone);
+        if (left) return;
+        if (browser == null) { if (CallCarrier.quiet()) gone(); } else browser.end(CallActivity::gone);
     }
 
+    /** The process ends with its last call. */
     static void gone() {
-        current = null;
+        if (current != null) return;
         android.os.Process.killProcess(android.os.Process.myPid());
     }
 

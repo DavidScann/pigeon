@@ -37,6 +37,8 @@ final class CallDirect extends CallCarrier {
     private Listener listener;
     private Runnable declined;
     private String failed;
+    /** Its line is open, or could not be opened. Before that it could still end the line of a call after it. */
+    private boolean begun;
     private boolean rang, opened, answered, sounds, muted, over, cut;
     /** The screen shows how long the call has lasted, and hears it from here. */
     private final Runnable again = this::tell;
@@ -53,7 +55,7 @@ final class CallDirect extends CallCarrier {
 
     private void listen() {
         boolean open = begin();
-        main.post(() -> { if (open) opened(); else other(); });
+        main.post(() -> { begun = true; if (open) opened(); else other(); });
         while (open && !closed) {
             int news = NativeCallLine.newsNative(LOOK_MS);
             if (news != NativeCallLine.NOTHING) main.post(() -> heard(news));
@@ -190,6 +192,7 @@ final class CallDirect extends CallCarrier {
     }
 
     @Override boolean closed() { return closed; }
+    @Override boolean alone() { return begun && instead == null; }
     @Override boolean taken() { return listener != null; }
 
     @Override boolean refuse(Runnable done) {

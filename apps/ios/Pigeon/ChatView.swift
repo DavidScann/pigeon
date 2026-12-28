@@ -58,6 +58,8 @@ struct ChatView: View {
         .task(id: model.revision) { await chat.read(model) }
         .task(id: chat.theme) { await looks.load(needing: keep.saved.themes?[spot.id] ?? chat.theme) }
         .onChange(of: scene) { if $0 == .active { Task { await chat.read(model) } } }
+        // Unlocked, or back from another page: what came meanwhile is seen now.
+        .onChange(of: model.shows(spot.id)) { if $0 { Task { await chat.read(model) } } }
         .onAppear { open() }
         .onDisappear { draft.save(keep, spot.id); draft.composing(false, model, spot.id) }
         .fullScreenCover(item: $viewed) { message in Viewer(start: message, chat: chat, reply: { if writable { draft.reply(to: $0) } }) }

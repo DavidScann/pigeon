@@ -420,6 +420,8 @@ public final class MessengerSyncService extends Service {
     }
 
     private long triedOn;
+    /** A call that only shows while another is under way here. */
+    private CallPlanner.Ring waits;
 
     private void refreshNotification(String status) {
         String phase = "", error = "";
@@ -467,6 +469,12 @@ public final class MessengerSyncService extends Service {
             if (!over.isEmpty()) CallActivity.callOver(this, over);
         }
         CallPlanner.Step step = calls.plan(snapshot, System.currentTimeMillis());
+        // The call that kept this one from ringing is over: now it can be answered.
+        if (waits != null && !calls.ringing(waits.token)) waits = null;
+        if (waits != null && step.idle() && !CallService.busy(this)) {
+            MessageNotifier.cancelCall(this);
+            step.ring = waits;
+        }
         if (step.idle()) return;
         if (step.cancel) {
             MessageNotifier.cancelCall(this);
@@ -481,7 +489,7 @@ public final class MessengerSyncService extends Service {
             String[] named = lookup(step.ring.thread);
             synchronized (calls) {
                 if (!stopped && !MessengerSyncState.signingOut && calls.ringing(step.ring.token))
-                    MessageNotifier.ring(this, step.ring, shownCaller(named[1]), named[0], named[2] == null ? null : account);
+                    waits = MessageNotifier.ring(this, step.ring, shownCaller(named[1]), named[0], named[2] == null ? null : account) ? step.ring : null;
             }
         }
     }

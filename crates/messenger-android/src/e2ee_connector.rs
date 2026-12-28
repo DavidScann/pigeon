@@ -1017,6 +1017,7 @@ impl Shared {
                     && !stopping(self) && !self.e2ee.finished.load(Ordering::Acquire) {
                 let (reply, answer) = mpsc::channel();
                 lock(&self.e2ee.commands).push_front(Command::SignOut { timeout, reply });
+                self.e2ee.waker.wake();
                 Some(answer)
             } else { None };
             (status.e2ee.registered, answer)
@@ -1030,11 +1031,13 @@ impl Shared {
         let mut erased = true;
         if let Some(store) = store {
             self.e2ee.stop.store(true, Ordering::Release);
+            self.e2ee.waker.wake();
             let deadline = std::time::Instant::now() + STOP_WAIT;
             while !self.e2ee.finished.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
             }
-            erased = store.erase().is_ok();
+            // The thread may still be in a slow send, and would save what it did.
+            erased = store.close().is_ok();
         }
         outcome.code() | if erased { 0 } else { LOCAL_ERASE_FAILED }
     }
@@ -3783,11 +3786,12 @@ mod tests {
     #[test]
     fn sign_out_removes_the_device_then_erases_local_state() {
         let dir = scratch("sign-out");
-        let store = EncryptedFileStore::new(&dir, &ACCOUNT.to_string(), &[1; KEY_BYTES]).unwrap();
-        assert_eq!(store.path().file_name().unwrap(), "e2ee-device-100000000000001.bin");
+        let store = || EncryptedFileStore::new(&dir, &ACCOUNT.to_string(), &[1; KEY_BYTES]).unwrap();
+        assert_eq!(store().path().file_name().unwrap(), "e2ee-device-100000000000001.bin");
         let wait = Duration::from_millis(100);
         for (outcome, code) in [(Some(SignOutOutcome::Removed), 1), (Some(SignOutOutcome::Refused), 3), (None, 4)] {
             let shared = std::sync::Arc::new(Shared::new(false));
+            let store = store();
             store.write(b"synthetic").unwrap();
             registered(&shared, E2eePhase::Online, Some(&store));
             let responder = answer_one(std::sync::Arc::clone(&shared), outcome);
@@ -3803,11 +3807,12 @@ mod tests {
     #[test]
     fn sign_out_without_a_connection_reports_it_and_still_erases() {
         let dir = scratch("sign-out-offline");
-        let store = EncryptedFileStore::new(&dir, &ACCOUNT.to_string(), &[1; KEY_BYTES]).unwrap();
+        let store = || EncryptedFileStore::new(&dir, &ACCOUNT.to_string(), &[1; KEY_BYTES]).unwrap();
         let wait = Duration::from_millis(50);
         // Registered, but the client is failed, connecting, or its thread has ended.
         for (phase, finished) in [(E2eePhase::Failed, false), (E2eePhase::Connecting, false), (E2eePhase::Online, true)] {
             let shared = Shared::new(false);
+            let store = store();
             store.write(b"synthetic").unwrap();
             registered(&shared, phase, Some(&store));
             shared.e2ee.finished.store(finished || phase != E2eePhase::Online, Ordering::Release);
@@ -3817,6 +3822,7 @@ mod tests {
         }
         // Not registered: nothing to remove, but a leftover state file is still erased.
         let shared = Shared::new(false);
+        let store = store();
         store.write(b"synthetic").unwrap();
         *lock(&shared.e2ee.store) = Some(store.clone());
         shared.e2ee.finished.store(true, Ordering::Release);

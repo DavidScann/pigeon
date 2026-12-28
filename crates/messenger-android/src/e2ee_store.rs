@@ -18,7 +18,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 use zeroize::Zeroizing;
 
@@ -42,6 +42,8 @@ pub(crate) enum StoreFailure {
     UnsupportedVersion,
     /// The key does not open the file, or the file was changed. AES-GCM cannot tell them apart.
     AuthenticationFailed,
+    /// The account was signed out.
+    Closed,
     Io,
 }
 
@@ -52,6 +54,7 @@ impl StoreFailure {
             Self::Corrupt => "state_corrupt",
             Self::UnsupportedVersion => "state_unsupported_version",
             Self::AuthenticationFailed => "state_wrong_key",
+            Self::Closed => "state_closed",
             Self::Io => "state_io",
         }
     }
@@ -63,6 +66,8 @@ pub(crate) struct EncryptedFileStore {
     path: PathBuf,
     account: String,
     key: Arc<Zeroizing<[u8; KEY_BYTES]>>,
+    /// Set at sign-out. A thread that is still busy then cannot bring a file back.
+    closed: Arc<Mutex<bool>>,
 }
 
 impl EncryptedFileStore {
@@ -73,7 +78,7 @@ impl EncryptedFileStore {
             return Err(StoreFailure::BadInput);
         }
         Ok(Self { path: directory.join(format!("e2ee-device-{account}.bin")), account: account.to_owned(),
-            key: Arc::new(Zeroizing::new(key)) })
+            key: Arc::new(Zeroizing::new(key)), closed: Arc::default() })
     }
 
     #[cfg(test)]
@@ -83,7 +88,7 @@ impl EncryptedFileStore {
     /// never becomes a file name, and moving a file to a different ID fails closed.
     pub(crate) fn media(&self, id: &str) -> Self {
         let name = Self::media_name(&self.account, id);
-        Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone() }
+        Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone(), closed: self.closed.clone() }
     }
 
     fn media_name(account: &str, id: &str) -> String {
@@ -101,27 +106,42 @@ impl EncryptedFileStore {
             return Err(StoreFailure::BadInput);
         }
         let name = Self::media_name(account, id);
-        Self::erase_files(&directory.join(&name), &directory.join(format!("{name}.tmp")))
+        let opened = Self::erase_opened(directory, id);
+        Self::erase_files(&directory.join(&name), &directory.join(format!("{name}.tmp"))).and(opened)
+    }
+
+    /// The opened copy that the desktop and iPhone apps keep, with its smaller pictures: a folder of its
+    /// own for each file. An encrypted message has one, numbered 0. They name it by the same hash, one in
+    /// base 16 and the other in base 36.
+    fn erase_opened(directory: &Path, id: &str) -> Result<(), StoreFailure> {
+        let hash = format!("{id}/0").bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
+        for name in [format!("{hash:016x}"), base36(hash)] {
+            match fs::remove_dir_all(directory.join("media").join(name)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(StoreFailure::Io),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Disjoint from the hex-only descriptor filenames, and erased with media on sign-out.
     pub(crate) fn plain_links(&self) -> Self {
         let name = format!("media-{}-plain-links-v1", self.account);
-        Self {path:self.path.with_file_name(&name),account:name,key:self.key.clone()}
+        Self {path:self.path.with_file_name(&name),account:name,key:self.key.clone(),closed:self.closed.clone()}
     }
 
     /// This phone's place in the account's secure storage, or the request to get one. Named so
     /// that signing out erases it with the media.
     pub(crate) fn history_device(&self) -> Self {
         let name = format!("media-{}-history-device-v1", self.account);
-        Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone() }
+        Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone(), closed: self.closed.clone() }
     }
 
     /// Says that what is saved of a chat was compared with the secure storage once. A higher
     /// `revision` has every chat compared again.
     pub(crate) fn history_compared(&self, revision: u32, thread: &str) -> Self {
         let name = format!("{}-compared-{revision}", Self::media_name(&self.account, thread));
-        Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone() }
+        Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone(), closed: self.closed.clone() }
     }
 
     /// Neither a thread ID nor the route becomes a path component. The name also
@@ -129,7 +149,7 @@ impl EncryptedFileStore {
     #[cfg(any(target_os = "android", feature = "host-jni", test))]
     pub(crate) fn draft(&self, route: u8, thread: &str) -> Self {
         let name = Self::draft_name(&self.account, route, thread);
-        Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone() }
+        Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone(), closed: self.closed.clone() }
     }
 
     fn draft_name(account: &str, route: u8, thread: &str) -> String {
@@ -194,6 +214,8 @@ impl EncryptedFileStore {
         let aad = self.associated_data(&header);
         let sealed = self.cipher().encrypt(Nonce::from_slice(&header[MAGIC.len() + 1..]), Payload { msg: plaintext, aad: &aad })
             .map_err(|_| StoreFailure::Io)?;
+        let closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        if *closed { return Err(StoreFailure::Closed); }
         let temporary = self.temporary();
         let written = (|| -> std::io::Result<()> {
             let mut options = OpenOptions::new();
@@ -212,6 +234,13 @@ impl EncryptedFileStore {
         Ok(())
     }
 
+    /// Erases the file for good: nothing is written through this handle or one made from it after that.
+    pub(crate) fn close(&self) -> Result<(), StoreFailure> {
+        let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        *closed = true;
+        self.erase()
+    }
+
     /// Removes the file and any leftover temporary. A missing file is not an error.
     pub(crate) fn erase(&self) -> Result<(), StoreFailure> {
         Self::erase_files(&self.path, &self.temporary())
@@ -227,6 +256,16 @@ impl EncryptedFileStore {
         }
         sync_directory(path.parent()).map_err(|_| StoreFailure::Io)
     }
+}
+
+fn base36(mut number: u64) -> String {
+    let mut digits = Vec::new();
+    loop {
+        digits.push(b"0123456789abcdefghijklmnopqrstuvwxyz"[(number % 36) as usize]);
+        number /= 36;
+        if number == 0 { break; }
+    }
+    digits.iter().rev().map(|digit| char::from(*digit)).collect()
 }
 
 fn sync_directory(directory: Option<&Path>) -> std::io::Result<()> {
@@ -407,6 +446,39 @@ mod tests {
         }
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         assert!(!format!("{:?}", store(&dir, 9)).contains("09"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_busy_thread_brings_nothing_back_after_sign_out() {
+        let dir = scratch("closed");
+        let busy = store(&dir, 1);
+        let other = busy.clone();
+        busy.write(b"synthetic").unwrap();
+        other.close().unwrap();
+        assert_eq!(busy.write(b"later"), Err(StoreFailure::Closed));
+        assert_eq!(busy.media("m").write(b"later"), Err(StoreFailure::Closed));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        // The next login has a handle of its own.
+        store(&dir, 1).write(b"synthetic").unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_opened_copy_of_a_message_goes_with_its_descriptor() {
+        let dir = scratch("opened");
+        // As `hashed("m/0")` of the desktop app and `home("m/0")` of the iPhone app name them.
+        let hash = 0xcbf2_9ce4_8422_2325_u64;
+        let hash = b"m/0".iter().fold(hash, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3));
+        let mine = [format!("{hash:016x}"), base36(hash)];
+        for name in mine.iter().map(String::as_str).chain(["another"]) {
+            fs::create_dir_all(dir.join("media").join(name)).unwrap();
+            fs::write(dir.join("media").join(name).join("photo.jpg"), b"synthetic").unwrap();
+        }
+        EncryptedFileStore::erase_media(&dir, ACCOUNT, "m").unwrap();
+        for name in &mine { assert!(!dir.join("media").join(name).exists()); }
+        assert!(dir.join("media/another/photo.jpg").exists());
+        assert_eq!((base36(0), base36(35), base36(36), base36(u64::MAX)), ("0".into(), "z".into(), "10".into(), "3w5e11264sgsf".into()));
         let _ = fs::remove_dir_all(&dir);
     }
 }

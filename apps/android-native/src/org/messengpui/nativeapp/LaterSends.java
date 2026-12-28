@@ -22,7 +22,8 @@ final class LaterSends {
     /** Everything with something still to go, and who sees to it. */
     private static final Map<NativeSendFlow.Tracking, NativeSendFlow> GOING = new LinkedHashMap<>();
     private static final Map<NativeSendFlow.Tracking, String> OWNERS = new LinkedHashMap<>();
-    private static final Set<String> READ = new HashSet<>();
+    /** Whose file is being read or was, and whose was: only then may it be written. */
+    private static final Set<String> ASKED = new HashSet<>(), READ = new HashSet<>();
     private static final Map<String, String> WRITTEN = new LinkedHashMap<>();
     private static Context app;
     private static volatile boolean waiting;
@@ -45,10 +46,13 @@ final class LaterSends {
                 app = process;
                 MessengerSyncState.listen(() -> { if (waiting) { MAIN.removeCallbacks(TURN); MAIN.post(TURN); } });
             }
-            if (MessengerSyncState.signingOut || !READ.add(account)) return;
+            if (MessengerSyncState.signingOut || !ASKED.add(account)) return;
             NativeChatDrafts.outbox(process, account, null, saved -> {
+                if (MessengerSyncState.signingOut || !ASKED.contains(account)) return;
                 List<NativeSendFlow.Saved> texts = SavedSends.decode(saved);
-                if (texts.isEmpty() || MessengerSyncState.signingOut) return;
+                READ.add(account);
+                // Something can have been sent while this was read.
+                if (texts.isEmpty()) { save(account); return; }
                 NativeSendFlow.Tracking tracked = of(account);
                 tracked.restore(texts);
                 changed(account, tracked);
@@ -104,6 +108,7 @@ final class LaterSends {
         SHARED.clear();
         GOING.clear();
         OWNERS.clear();
+        ASKED.clear();
         READ.clear();
         WRITTEN.clear();
         waiting = false;

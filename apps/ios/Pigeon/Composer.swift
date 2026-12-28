@@ -16,6 +16,8 @@ import UniformTypeIdentifiers
     let hand = MessageBox.Hand()
     private var waitingReply: String?
     private var before: Keep.Draft?
+    /// The message that was being answered before an edit began.
+    private var answered: Message?
     private var composed = false
 
     var words: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -24,13 +26,17 @@ import UniformTypeIdentifiers
     func stopReplying() { replying = nil }
 
     func edit(_ message: Message) {
-        before = Keep.Draft(text: text, mentions: mentions, reply: nil)
+        // From one edit to the next, what was written before the first one stays.
+        if editing == nil {
+            before = Keep.Draft(text: text, mentions: mentions, reply: replying?.id ?? waitingReply)
+            answered = replying
+        }
         (replying, editing, text, mentions, focused) = (nil, message, message.body, [], true)
     }
 
     func stopEditing() {
         guard editing != nil else { return }
-        (editing, text, mentions, before) = (nil, before?.text ?? "", before?.mentions ?? [], nil)
+        (editing, text, mentions, replying, before, answered) = (nil, before?.text ?? "", before?.mentions ?? [], answered, nil, nil)
     }
 
     func load(_ keep: Keep, _ thread: String) {
@@ -40,7 +46,7 @@ import UniformTypeIdentifiers
 
     /// The message a kept draft answers, once the chat was read.
     func found(_ rows: [Message]) {
-        guard let id = waitingReply, replying == nil, let message = rows.first(where: { $0.id == id }) else { return }
+        guard editing == nil, let id = waitingReply, replying == nil, let message = rows.first(where: { $0.id == id }) else { return }
         (replying, waitingReply) = (message, nil)
     }
 
