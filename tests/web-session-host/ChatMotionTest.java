@@ -285,6 +285,8 @@ public final class ChatMotionTest {
                 "the least recently used goes first");
         files.put("c", new byte[10], era);
         check(files.bytes() == 13, "replacing does not count twice");
+        files.keep(java.util.Collections.singleton("a"));
+        check(files.bytes() == 3 && files.get("a") != null && files.get("c") == null, "only what is on screen stays");
         files.clear();
         check(files.bytes() == 0 && files.get("a") == null, "cleared");
         files.put("late", mine, era);

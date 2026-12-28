@@ -245,6 +245,18 @@ final class ChatMotion<V> {
 
         synchronized int bytes() { return bytes; }
 
+        /** Lets go of all but these. */
+        synchronized void keep(java.util.Set<String> keys) {
+            Iterator<Map.Entry<String, byte[]>> all = held.entrySet().iterator();
+            while (all.hasNext()) {
+                Map.Entry<String, byte[]> one = all.next();
+                if (keys.contains(one.getKey())) continue;
+                byte[] out = one.getValue();
+                all.remove();
+                forget(out);
+            }
+        }
+
         synchronized void clear() {
             era++;
             for (byte[] file : held.values()) Arrays.fill(file, (byte)0);

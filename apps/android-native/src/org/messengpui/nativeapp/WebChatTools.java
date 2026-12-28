@@ -57,6 +57,7 @@ final class WebChatTools implements NativeInboxView.Features {
     /** The copies that run or wait, each with the box that says how far it is. Main thread only. */
     private final java.util.Map<LargeAttachment.Watch, AlertDialog> preparing = new java.util.HashMap<>();
     private final ChatMedia media;
+    private final AwayMemory away;
     private final NativeChatDrafts drafts;
     private volatile boolean disposed;
     private AlertDialog dialog;
@@ -247,6 +248,7 @@ final class WebChatTools implements NativeInboxView.Features {
             @Override public int seconds(long session, NativeInbox.Message row) { return source.seconds(session, row); }
         }, sounds, activity::runOnUiThread);
         media = new ChatMedia(activity, account, source, facts);
+        away = new AwayMemory(activity, media::away, media::chatClosed);
         videos = new VideoSends(activity, this);
         stickerSaver = new DataSaver(activity);
         presence = new ChatPresence(activity);
@@ -366,6 +368,7 @@ final class WebChatTools implements NativeInboxView.Features {
         sounding.close();
         facts.close();
         sounds.shutdown();
+        away.dispose();
         media.dispose();
         drafts.dispose();
         for (java.util.Map.Entry<LargeAttachment.Watch, AlertDialog> one : new ArrayList<>(preparing.entrySet())) {
@@ -1487,6 +1490,7 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public void opened(String thread) {
+        away.opened();
         looks.opened(thread);
         String path = inboxPath();
         try {
@@ -2104,6 +2108,7 @@ final class WebChatTools implements NativeInboxView.Features {
         closeHistory();
         sounding.stop();
         media.forgetMotion();
+        away.closed();
     }
 
     @Override public void sentPicture(String thread, String id, android.graphics.drawable.Drawable picture) {
