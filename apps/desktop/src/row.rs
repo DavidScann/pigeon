@@ -220,10 +220,11 @@ fn quote(room: &Room, id: &str, reply: &Quote, own: bool, by: &str, cx: &mut Con
     let ink = ground_ink(&room.look, colors.quiet);
     let (target, text) = (reply.id.clone(), reply.text.clone());
     let picture = answered(room, reply, cx);
-    div().id(gpui::ElementId::Name(format!("quote-{id}").into())).flex().flex_col().gap(px(3.)).when(own, |this| this.items_end()).cursor_pointer().max_w_full().rounded(px(8.)).reach(gpui::Role::Button, format!("{by}: {text}"), ink)
+    div().id(gpui::ElementId::Name(format!("quote-{id}").into())).flex().flex_col().gap(px(3.)).map(|this| if own { this.items_end() } else { this.items_start() }).cursor_pointer().max_w_full().rounded(px(8.)).reach(gpui::Role::Button, format!("{by}: {text}"), ink)
         .on_click(cx.listener(move |room, _, _, cx| if !target.is_empty() { room.jump(target.clone(), cx) }))
         .child(div().px(px(12.)).flex().items_center().gap(px(5.)).text_size(px(12.)).text_color(ink).child(icon("reply", px(12.), ink)).child(by.to_owned()))
-        .child(picture.unwrap_or_else(|| div().max_w_full().px(px(12.)).pt(px(7.)).pb(px(20.)).mb(px(-16.)).rounded(px(ROUND)).bg(faded(colors.incoming, if room.look.themed() { 0.75 } else { 0.55 })).text_size(px(13.)).text_color(colors.quiet)
+        // It goes a little under the answer. More would show as empty space beside a short one.
+        .child(picture.unwrap_or_else(|| div().max_w_full().px(px(12.)).pt(px(6.)).pb(px(13.)).mb(px(-8.)).rounded(px(ROUND)).bg(faded(colors.incoming, if room.look.themed() { 0.75 } else { 0.55 })).text_size(px(13.)).text_color(colors.quiet)
             .child(div().line_clamp(2).child(text)).into_any_element())).into_any_element()
 }
 
