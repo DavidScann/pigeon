@@ -4446,7 +4446,7 @@ public final class NativeInboxViewTest {
                     && "Mention everyone in this chat".contentEquals(((TextView) all.getChildAt(1)).getText()), "everyone");
             input.typeForTest("hi @sam");
             check(list.getChildCount() == 1 && asked[0] == 1, "filtered by the other name, read once");
-            check("Mention Sammy".equals(list.getChildAt(0).getContentDescription().toString()), "labelled row");
+            check("Mention Sammy, Sam Sample".equals(list.getChildAt(0).getContentDescription().toString()), "labelled row");
             list.getChildAt(0).performClick();
             check(input.getText().toString().equals("hi @Sammy ") && input.getSelectionEnd() == 10, "name inserted");
             check(list.getVisibility() == View.GONE && asked[0] == 1, "not offered again");
@@ -4473,12 +4473,21 @@ public final class NativeInboxViewTest {
             session.outcomes.put(3L, new NativeSendFlow.Outcome("confirmed", null, 0));
             h.view.refreshSend();
 
+            // Typed by their own name, that is the name written.
+            input.typeForTest("@sample");
+            list.getChildAt(0).performClick();
+            check(input.getText().toString().equals("@Sam Sample "), "the name typed: " + input.getText());
+            send.performClick();
+            check(session.sent.get(3).equals(SECOND.threadId + "|mention|null|@Sam Sample |[8][0, 11]"), session.sent.toString());
+            session.outcomes.put(4L, new NativeSendFlow.Outcome("confirmed", null, 0));
+            h.view.refreshSend();
+
             // A chat with nobody to name, such as a one-to-one.
             offered.set(0, new java.util.ArrayList<>());
             input.typeForTest("@sam");
             check(list.getVisibility() == View.GONE, "nothing offered");
             send.performClick();
-            check(session.sent.get(3).equals(SECOND.threadId + "|@sam"), "exactly the typed text");
+            check(session.sent.get(4).equals(SECOND.threadId + "|@sam"), "exactly the typed text");
         }
     }
 
