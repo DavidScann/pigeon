@@ -93,7 +93,7 @@ fn open(demo: bool, cx: &mut App) {
     motion::follow_system(cx);
     cx.bind_keys([
         KeyBinding::new(main_key!("k"), Find, None), KeyBinding::new(main_key!("f"), Find, None), KeyBinding::new(main_key!("n"), Write, None), KeyBinding::new(main_key!(","), Preferences, None),
-        KeyBinding::new(main_key!("c"), input::Copy, Some("Pigeon")), KeyBinding::new(main_key!("q"), Quit, None), KeyBinding::new("escape", shell::Close, Some("Pigeon")),
+        KeyBinding::new(main_key!("c"), input::Copy, Some("Pigeon")), KeyBinding::new(main_key!("v"), input::Paste, Some("Pigeon")), KeyBinding::new(main_key!("q"), Quit, None), KeyBinding::new("escape", shell::Close, Some("Pigeon")),
         KeyBinding::new("alt-down", NextChat, None), KeyBinding::new("alt-up", PreviousChat, None), KeyBinding::new("ctrl-tab", NextChat, None), KeyBinding::new("ctrl-shift-tab", PreviousChat, None),
         // Plus is on the key of the equals sign on many keyboards, and has one of its own on others.
         KeyBinding::new(main_key!("="), Larger, None), KeyBinding::new(main_key!("+"), Larger, None), KeyBinding::new(main_key!("shift-="), Larger, None), KeyBinding::new(main_key!("shift-+"), Larger, None),

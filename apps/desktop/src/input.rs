@@ -211,8 +211,17 @@ impl TextBox {
         true
     }
 
-    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = crate::clip::take(cx) else { return };
+    pub fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rows > 1 && let Some(coming) = crate::clip::take_other(window, cx) {
+            return cx.spawn_in(window, async move |this, cx| {
+                let item = coming.await;
+                let _ = this.update_in(cx, |this, window, cx| if let Some(item) = item.or_else(|| crate::clip::take(cx)) { this.take(item, window, cx) });
+            }).detach();
+        }
+        if let Some(item) = crate::clip::take(cx) { self.take(item, window, cx); }
+    }
+
+    fn take(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
         // A picture copied from a page comes with its address as text; the picture is what was meant.
         let other = item.entries().iter().any(|entry| !matches!(entry, ClipboardEntry::String(_)));
         if other && self.rows > 1 { cx.emit(Typed::Pasted(item)); }

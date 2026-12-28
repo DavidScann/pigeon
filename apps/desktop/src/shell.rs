@@ -206,6 +206,13 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Usual, _, cx| this.zoom(None, cx)))
             // The message box had nothing to copy.
             .on_action(cx.listener(|this, _: &crate::input::Copy, _, cx| if let Some(room) = &this.room { room.read(cx).selected().inspect(|text| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))); }))
+            // To the message box, as typing goes there.
+            .on_action(cx.listener(|this, paste: &crate::input::Paste, window, cx| if this.focus.is_focused(window) && let Some(room) = &this.room {
+                let field = room.read(cx).field.clone();
+                let focus = field.focus_handle(cx);
+                window.focus(&focus, cx);
+                field.update(cx, |field, cx| field.paste(paste, window, cx));
+            }))
             .on_action(|_: &NextKey, window, cx| over::turn(false, window, cx))
             .on_action(|_: &PreviousKey, window, cx| over::turn(true, window, cx))
             .on_action(|_: &Close, window, cx| { over::close(window, cx); })
