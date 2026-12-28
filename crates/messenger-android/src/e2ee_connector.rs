@@ -23,13 +23,13 @@ use messenger_e2ee::{
     client::{Client, ClientConfig, ClientError},
     device::{DeviceState, RegistrationStatus},
     diagnostics::Phase as ClientPhase,
-    events::{ClientClose, ClientEvent, DecryptFailed, IncomingMessage},
+    events::{ClientClose, ClientEvent, DecryptFailed, IncomingMessage, OfflineStage},
     group_notice::GroupNotice,
     failure::Action,
     http::ReqwestPost,
     prekeys::Activity,
     media::{self, Upload},
-    registration::{CatRefresh, RegistrationError, RegistrationOptions, WebSession, refresh_cat, register},
+    registration::{CatRefresh, RegistrationError, RegistrationOptions, WebSession, refresh_cat, register, renew},
     outgoing::Disappearing,
     send::{NotSentReason, SendOutcome, SendReport},
 };
@@ -2511,7 +2511,7 @@ pub(crate) enum Next {
     Reconnect,
     /// Wait out the backoff, force a token refresh, then connect again.
     RefreshThenReconnect,
-    /// Give up with this code. A removed device is never registered again on its own.
+    /// Give up with this code. A removed device is registered again on its own only for a newer login.
     Stop(&'static str),
 }
 
@@ -2525,6 +2525,9 @@ pub(crate) fn next_step(action: &Action) -> Next {
 
 /// Only a network or handshake failure is worth another try; the rest will not change by waiting.
 pub(crate) fn retry_connect(error: &ClientError) -> bool { matches!(error, ClientError::Transport(_)) }
+
+/// How long a device that is to be renewed waits to hear that nothing is left for it.
+const CATCH_UP: Duration = Duration::from_secs(60);
 
 /// A connection that stayed up this long counts as healthy: the next failure starts the backoff over.
 const HEALTHY: Duration = Duration::from_secs(60);
@@ -2583,10 +2586,14 @@ enum Ended {
     /// The status already says why, or the session is stopping.
     Finished,
     Closed { action: Action, detail: String, online_for: Duration },
+    /// Everything that waited for the device is here, and a newer login asks for a new one.
+    Outlived,
 }
 
 /// Connects, and connects again after any close the server's own advice allows, until the session
 /// stops, the device is signed out or removed, or something that waiting will not fix happens.
+/// A device from before the current login is renewed once it has caught up: it still gets messages,
+/// but others refuse its calls. Whatever comes of that, texting goes on.
 /// Device state is reloaded from the store for each attempt: the client consumes the state it is
 /// given and saves it as it goes, so the stored copy is the current one.
 fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStore, web: &mut WebSession,
@@ -2595,6 +2602,8 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
     let mut state = Some(state);
     let mut sink = Sink { store: open_inbox(shared, inbox, account), sequence: 0 };
     let (mut failures, mut force_refresh, mut first) = (0u32, false, true);
+    let login = web.cookies.logged_in_at();
+    let mut may_renew = true;
     loop {
         lock(&shared.status).e2ee.phase = E2eePhase::Connecting;
         if !first { lock(&shared.status).e2ee.reconnects += 1; }
@@ -2628,6 +2637,7 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
         }
         // Active, as the official clients are while open: the server pushes new messages only to an
         // active device and holds them for a passive one until its next connect (seen live).
+        let outlived = may_renew && login.is_some_and(|login| device.outlived_by(login));
         let config = ClientConfig { poll_interval: POLL, activity: Activity::Active, waker: shared.e2ee.waker.clone(), ..ClientConfig::default() };
         let attempt = std::time::Instant::now();
         match Client::connect_websocket(device, Box::new(store.clone()), &cat, config) {
@@ -2645,10 +2655,22 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
             }
             Ok(mut client) => {
                 drop(cat);
-                match session(shared, &mut client, &mut sink, inbox, account) {
+                match session(shared, &mut client, &mut sink, inbox, account, outlived) {
                     Ended::Finished => return,
+                    Ended::Outlived => {
+                        // Not again on this run, unless the server turns the old device away.
+                        may_renew = false;
+                        state = renew_device(shared, &store, account_id, web, http).ok();
+                        continue;
+                    }
                     Ended::Closed { action, detail, online_for } => {
                         let lasted = attempt.elapsed();
+                        // The new login may already have cost the account its old devices.
+                        if matches!(action, Action::RegisterNewDevice | Action::StopLoggedOut)
+                            && let Ok(renewed) = renew_device(shared, &store, account_id, web, http) {
+                            state = Some(renewed);
+                            continue;
+                        }
                         let mut status = lock(&shared.status);
                         status.e2ee.note_detail(&format!("closed after {} s: {detail}", lasted.as_secs()));
                         match next_step(&action) {
@@ -2669,6 +2691,32 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
         failures = failures_after(failures, Duration::ZERO);
         if !wait_to_reconnect(shared, backoff(failures)) { return; }
     }
+}
+
+/// Registers the stored device again for the login of `web`, if it is older than that.
+fn renew_device(shared: &Shared, store: &EncryptedFileStore, account: u64, web: &mut WebSession, http: &ReqwestPost)
+    -> Result<DeviceState, ()> {
+    let Ok(Some(mut device)) = load_state(store, account) else { return Err(()) };
+    lock(&shared.status).e2ee.phase = E2eePhase::Connecting;
+    let result = renew(&mut device, &mut store.clone(), http, web, &RegistrationOptions::default(), unix_now(), &mut OsRng);
+    let detail = match &result {
+        Ok(_) => "registration: renewed for the new login".to_owned(),
+        Err(RegistrationError::AlreadyRegistered) => return Err(()),
+        Err(error) => format!("renewal: {error}"),
+    };
+    lock(&shared.status).e2ee.note_detail(&detail);
+    match result {
+        // The client stores the device again as it goes.
+        Ok(_) | Err(RegistrationError::ResultNotPersisted { .. }) => Ok(device),
+        Err(_) => Err(()),
+    }
+}
+
+/// Whether a device that is to be renewed may be left now: nothing is still on its way to it, and
+/// nobody is waiting for it.
+fn may_leave(shared: &Shared, caught_up: bool, online_for: Duration) -> bool {
+    (caught_up || online_for >= CATCH_UP) && lock(&shared.e2ee.commands).is_empty() && lock(&shared.uploads).is_empty()
+        && lock(&shared.status).e2ee.call.is_none()
 }
 
 fn resolve_media(shared: &Shared, store: &InboxStore, thread: &str, id: &str) -> Option<(MediaKind, Zeroizing<Vec<u8>>)> {
@@ -2746,10 +2794,12 @@ pub(crate) fn persist_restored(shared: &Shared, store: &mut InboxStore, account:
     Ok(saved.inserted + attached + usize::from(saved.lined))
 }
 
-/// Pumps one connection until it closes, saving what arrives.
+/// Pumps one connection until it closes, saving what arrives. A device that is `outlived` is left
+/// as soon as it has caught up.
 fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeWebSocket>, sink: &mut Sink,
-    inbox: &std::path::Path, account: &str) -> Ended {
+    inbox: &std::path::Path, account: &str, outlived: bool) -> Ended {
     let mut online_since: Option<std::time::Instant> = None;
+    let mut caught_up = false;
     let mut hosts = media::DownloadHosts::default();
     let mut devices_asked: Option<std::time::Instant> = None;
     // The chat already looked up for on this connection.
@@ -2857,6 +2907,7 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                     }
                     ClientEvent::Closed { reason, action, code } => closed = Some((reason, action, code)),
                     ClientEvent::ChatActivity(activity) => activities.push(activity),
+                    ClientEvent::Offline(OfflineStage::Complete { .. }) => caught_up = true,
                     other => {
                         if let ClientEvent::Message(msg) = &other {
                             if !msg.from_me && matches!(msg.content, Content::Text(_) | Content::ExtendedText(_) | Content::Media(_) | Content::Share(_) | Content::Unshown(_) | Content::Place(_) | Content::Poll(_) | Content::Contact(_) | Content::Bump(_) | Content::ViewOnce { .. }) {
@@ -2975,6 +3026,10 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
             return Ended::Closed { action, detail, online_for: online_since.map_or(Duration::ZERO, |at| at.elapsed()) };
         }
         if client.diagnostics().phase() == ClientPhase::Closed { return Ended::Finished; }
+        if outlived && online_since.is_some_and(|at| may_leave(shared, caught_up, at.elapsed())) {
+            let _ = client.close();
+            return Ended::Outlived;
+        }
     }
 }
 
@@ -3651,12 +3706,24 @@ mod tests {
     fn a_close_is_retried_only_when_the_server_advice_allows() {
         assert_eq!(next_step(&Action::Reconnect), Next::Reconnect);
         assert_eq!(next_step(&Action::RefreshCatThenReconnect), Next::RefreshThenReconnect);
-        // A removed device is never registered again on its own.
+        // Whether a newer login renews a removed device is asked before giving up.
         assert_eq!(next_step(&Action::RegisterNewDevice), Next::Stop("device_removed"));
         assert_eq!(next_step(&Action::StopLoggedOut), Next::Stop("logged_out"));
         assert_eq!(next_step(&Action::Stop), Next::Stop("closed"));
         assert!(retry_connect(&ClientError::Transport(messenger_protocol::connector::TransportError::Closed { code: None })));
         for error in [ClientError::NotRegistered, ClientError::NotOnline, ClientError::Closed] { assert!(!retry_connect(&error)); }
+    }
+
+    #[test]
+    fn a_device_is_left_for_renewal_only_when_nothing_waits() {
+        let shared = Shared::new(false);
+        assert!(!may_leave(&shared, false, Duration::from_secs(59)));
+        assert!(may_leave(&shared, false, CATCH_UP) && may_leave(&shared, true, Duration::ZERO));
+        lock(&shared.e2ee.commands).push_back(Command::Register);
+        assert!(!may_leave(&shared, true, CATCH_UP));
+        lock(&shared.e2ee.commands).clear();
+        lock(&shared.status).e2ee.call = Some((1, 2, false));
+        assert!(!may_leave(&shared, true, CATCH_UP));
     }
 
     #[test]

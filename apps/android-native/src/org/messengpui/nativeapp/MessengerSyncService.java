@@ -397,7 +397,8 @@ public final class MessengerSyncService extends Service {
     /**
      * Encrypted chats are part of the app, so a new login registers this phone for them by itself. Tried a few
      * times for each login at most, and never again once it worked: a phone that is then removed from the
-     * account's devices stays removed until the person asks, on the Connection page.
+     * account's devices stays removed until the person logs in again, which the shared code sees by itself,
+     * or asks on the Connection page.
      */
     private void registerOnce(String status) {
         if (keyUnavailable || MessengerSyncState.signingOut) return;
