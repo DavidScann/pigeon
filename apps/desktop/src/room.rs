@@ -514,10 +514,11 @@ impl Room {
         };
         if sendable { items.push(item("reply", "Reply", does(|room, message, window, cx| room.reply(message, window, cx)))); }
         let part = token.unwrap_or_else(|| crate::row::first_token(self, message, cx));
+        // The words of a document are only its name.
         if matches!(message.kind, Kind::Image | Kind::Gif) && (token.is_some() || !text) {
             let (core, message) = (self.core.clone(), message.clone());
             items.push(item("copy", "Copy", move |window, cx| copy(&core, &message, part, window, cx)));
-        } else if message.kind.filed() && (token.is_some() || !text) && crate::clip::gives_files(window) {
+        } else if message.kind.filed() && (token.is_some() || !text || matches!(message.kind, Kind::Document | Kind::Audio)) && crate::clip::gives_files(window) {
             let (core, message) = (self.core.clone(), message.clone());
             items.push(item("copy", "Copy", move |window, cx| copy(&core, &message, part, window, cx)));
         } else if text { items.push(item("copy", "Copy", does(|room, message, _, cx| {
