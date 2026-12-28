@@ -30,14 +30,16 @@ import SwiftUI
         view.addGestureRecognizer(double)
     }
 
-    private func find(_ touch: UIGestureRecognizer, wide: Bool) -> String? {
-        let point = touch.location(in: nil)
+    private func find(_ touch: UIGestureRecognizer, slack: CGFloat = 0, moved: CGPoint = .zero) -> String? {
+        let now = touch.location(in: nil), point = CGPoint(x: now.x - moved.x, y: now.y - moved.y)
         return marks.allObjects.first { mark in
             guard mark.window != nil else { return false }
-            let frame = mark.convert(mark.bounds, to: nil)
-            return wide ? frame.minY <= point.y && point.y <= frame.maxY : frame.contains(point)
+            return mark.convert(mark.bounds, to: nil).insetBy(dx: -slack, dy: -slack).contains(point)
         }?.id
     }
+
+    /// The message a swipe began on. Beside the messages there is nothing to pull.
+    private func start(_ pan: UIPanGestureRecognizer) -> String? { find(pan, slack: 8, moved: pan.translation(in: nil)) }
 
     /// A swipe to the right that is not mostly up or down. It may well be slanted.
     func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
@@ -45,14 +47,14 @@ import SwiftUI
         let speed = pan.velocity(in: nil), way = pan.translation(in: nil)
         // The edge belongs to going back.
         guard pan.location(in: nil).x - way.x > 24 else { return false }
-        return speed.x > 0 && abs(speed.x) > abs(speed.y) * 0.8 && find(pan, wide: true) != nil
+        return speed.x > 0 && abs(speed.x) > abs(speed.y) * 0.8 && start(pan) != nil
     }
 
     @objc private func panned() {
         switch pan.state {
         case .began:
             ready = false
-            if let id = find(pan, wide: true) { pulled = (id, 0) }
+            if let id = start(pan) { pulled = (id, 0) }
         case .changed:
             guard let id = pulled?.id else { return }
             let way = max(0, pan.translation(in: nil).x), by = way < 72 ? way : 72 + (way - 72) * 0.2
@@ -69,12 +71,12 @@ import SwiftUI
     }
 
     @objc private func held(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began, let id = find(gesture, wide: false) else { return }
+        guard gesture.state == .began, let id = find(gesture) else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         hold(id)
     }
 
-    @objc private func doubled(_ gesture: UITapGestureRecognizer) { if let id = find(gesture, wide: false) { twice(id) } }
+    @objc private func doubled(_ gesture: UITapGestureRecognizer) { if let id = find(gesture) { twice(id) } }
 
     fileprivate final class Mark: UIView {
         var id = ""

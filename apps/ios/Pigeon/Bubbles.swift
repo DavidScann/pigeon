@@ -54,11 +54,11 @@ struct MessageRow: View, Equatable {
                 if message.pinned { Label("Pinned", systemImage: "pin.fill").font(.caption2).foregroundStyle(look.groundInk).padding(.horizontal, 12) }
                 if let reply = message.reply { QuoteView(reply: reply, message: message, look: look) }
                 MessageBody(line: line, look: look, tap: tap)
-                    .background(Touches.Place(id: line.id, touches: touches))
                     .overlay(alignment: message.own ? .bottomLeading : .bottomTrailing) { reactions }
                     .padding(.bottom, reacted.isEmpty ? 0 : 16)
                 foot
             }
+            .background(Touches.Place(id: line.id, touches: touches))
             if !message.own { Spacer(minLength: 48) }
         }
         .accessibilityElement(children: .contain)
