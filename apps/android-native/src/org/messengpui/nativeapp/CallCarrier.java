@@ -14,6 +14,9 @@ abstract class CallCarrier {
         void over(String why);
     }
 
+    /** What to do once another device of this account has taken the call that rings, or null. Runs once at most. */
+    static Runnable elsewhere;
+
     /** One at a time, and none after it in the same process: what a browser holds in memory goes with that. */
     private static CallCarrier only;
 
@@ -37,6 +40,13 @@ abstract class CallCarrier {
 
     /** Tells the caller no, then runs {@code done}. False when there is nothing to decline. */
     static boolean decline(Runnable done) { return only != null && only.incoming && !only.closed() && only.refuse(done); }
+
+    /** Another device has the call: it is over here, and was not missed. */
+    static void takenElsewhere() {
+        Runnable told = elsewhere;
+        elsewhere = null;
+        if (told != null) told.run();
+    }
 
     static void closeOnly(Runnable then) { if (only == null) then.run(); else only.close(then); }
 

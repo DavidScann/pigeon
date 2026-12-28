@@ -134,9 +134,11 @@ public final class CallActivity extends Activity {
     }
 
     /** The ringing is the main process's, which also keeps account of missed calls. */
-    private void tell(String action) {
+    private void tell(String action) { tell(this, action, token); }
+
+    static void tell(Context context, String action, String token) {
         try {
-            startService(new Intent(this, MessengerSyncService.class).setAction(action).putExtra(CallOpenActivity.EXTRA_TOKEN, token));
+            context.startService(new Intent(context, MessengerSyncService.class).setAction(action).putExtra(CallOpenActivity.EXTRA_TOKEN, token));
         } catch (RuntimeException notRunning) { /* Then nothing rings either. */ }
     }
 

@@ -98,6 +98,7 @@ final class CallDirect extends CallCarrier {
                 tell();
                 return;
             default:
+                if (news == NativeCallLine.ELSEWHERE) takenElsewhere();
                 // The page can still try where this could not even hear the ring.
                 if (news == NativeCallLine.FAILED && !rang) { other(); return; }
                 fail(news == NativeCallLine.LOST ? "Call lost" : news == NativeCallLine.ELSEWHERE ? "Answered on another device"

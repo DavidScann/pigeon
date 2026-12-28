@@ -92,7 +92,7 @@ final class MessageNotifier {
         Intent own = account == null || peer == null ? null
                 : CallActivity.incoming(context, account, call.thread, peer, title, call.token, call.until, call.video);
         boolean busy = CallService.busy(context);
-        if (own != null && !busy) CallRingingService.begin(context, account, peer, call.video);
+        if (own != null && !busy) CallRingingService.begin(context, account, peer, call.token, call.video);
         manager.notify(CALL_ID, incomingCall(context, call, title, peer, left, own, busy, official(context) != null));
     }
 
