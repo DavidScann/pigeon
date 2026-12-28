@@ -1,16 +1,20 @@
-# Builds an unsigned IPA. Mac builds are slow, so only on a tag:
+# ios-check.yml only looks for mistakes in the Swift code, in about a minute.
+# This one builds an unsigned IPA. For a release build, push a numbered tag.
 #   git tag ios-1 && git push origin ios-1
 name: iOS
 on:
   push:
-    tags: ["ios-*"]
+    tags: ["ios-[0-9]*"]
+    # A tag never finds what an earlier build kept. A branch does, so a build during work is asked for with
+    # "[build]" in the commit message, or "[test]" for the simulator part alone.
+    branches: ["feat/ios"]
 permissions:
   contents: read
-concurrency:
-  group: ios
-  cancel-in-progress: true
 jobs:
   build:
+    if: startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '[build]') || contains(github.event.head_commit.message, '[test]')
+    # Of the job, not the workflow: a push without "[build]" must not stop a build.
+    concurrency: { group: ios, cancel-in-progress: true }
     runs-on: macos-26
     timeout-minutes: 40
     env:
@@ -25,7 +29,9 @@ jobs:
             target/aarch64-apple-ios*/release/build
             target/aarch64-apple-ios*/release/deps
             target/aarch64-apple-ios*/release/.fingerprint
-            target/release
+            target/release/build
+            target/release/deps
+            target/release/.fingerprint
           key: ios-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: ios-${{ hashFiles('Cargo.lock') }}-
       - name: Tools
@@ -35,8 +41,10 @@ jobs:
           xcodebuild -version
           command -v xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
       - name: App for iPhone
+        if: ${{ !contains(github.event.head_commit.message, '[test]') }}
         run: apps/ios/build.sh device
       - uses: actions/upload-artifact@v4
+        if: ${{ !contains(github.event.head_commit.message, '[test]') }}
         with: { name: Pigeon-ipa, path: apps/ios/Generated/Pigeon.ipa, if-no-files-found: error }
       - name: App for the simulator
         run: apps/ios/build.sh simulator

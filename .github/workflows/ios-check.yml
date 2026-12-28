@@ -1,0 +1,29 @@
+# Checks the Swift code without building anything. Push a tag to run it.
+#   git tag ios-check-1 && git push origin ios-check-1
+name: iOS check
+on:
+  push:
+    tags: ["ios-check-*"]
+permissions:
+  contents: read
+concurrency:
+  group: ios-check
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift
+        run: |
+          cd apps/ios
+          check() {
+            local out=$1; shift
+            if xcrun -sdk iphoneos swiftc -typecheck -continue-building-after-errors -target arm64-apple-ios16.0 -swift-version 5 -parse-as-library \
+              -import-objc-header ../../crates/messenger-ios/include/pigeon.h "$@" Pigeon/*.swift > "$out" 2>&1; then echo passed > "$out.end"; else echo "failed ($?)" > "$out.end"; fi
+          }
+          check phone & check demo -D DEMO & wait
+          sort -u phone demo | grep -E '^[^ ].*(error|warning):' || true
+          echo "== phone: $(cat phone.end), $(wc -l < phone) lines; demo: $(cat demo.end), $(wc -l < demo) lines"
+          [ "$(cat phone.end demo.end | sort -u)" = passed ] || { head -c 3000 phone; exit 1; }
