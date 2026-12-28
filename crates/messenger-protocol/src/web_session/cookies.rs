@@ -132,6 +132,10 @@ impl fmt::Display for CookieError {
 
 impl std::error::Error for CookieError {}
 
+/// Numbers outside 2010 to 2100 are not a login time.
+const MIN_LOGIN_TIME: i64 = 1_262_304_000;
+const MAX_LOGIN_TIME: i64 = 4_102_444_800;
+
 /// A validated Meta web session. Deliberately not `Clone`, `Display` or
 /// `Serialize`; persistence goes through [`Self::to_storage_json`].
 pub struct WebSessionCookies {
@@ -162,6 +166,14 @@ impl WebSessionCookies {
             jar.add(name, Zeroizing::new(value.to_owned()))?;
         }
         jar.finish()
+    }
+
+    /// When the person logged in, in Unix seconds: the fourth part of `xs`. `None` when the
+    /// cookie does not say so in the known way.
+    pub fn logged_in_at(&self) -> Option<i64> {
+        let part = if self.xs.contains(':') { self.xs.split(":").nth(3) } else { self.xs.split("%3A").nth(3) };
+        let at = part?.parse().ok()?;
+        (MIN_LOGIN_TIME..MAX_LOGIN_TIME).contains(&at).then_some(at)
     }
 
     /// Parse a flat JSON object of string values: `{"c_user":"1","xs":"…"}`.
@@ -844,6 +856,21 @@ mod tests {
             WebSessionCookies::from_storage_json(br#"{"schema_version":"1"}"#).unwrap_err(),
             CookieError::MalformedJson
         );
+    }
+
+    #[test]
+    fn the_login_time_is_read_only_from_a_cookie_of_the_known_shape() {
+        let at = |xs: &str| {
+            WebSessionCookies::from_cookie_header(&format!("c_user=100000000000001; xs={xs}; datr=d"))
+                .unwrap()
+                .logged_in_at()
+        };
+        assert_eq!(at("12%3Asynthetic-xs%3A2%3A1700000000%3A-1%3A-1"), Some(1_700_000_000));
+        assert_eq!(at("12:synthetic-xs:2:1700000000"), Some(1_700_000_000));
+        for other in ["synthetic-xs", "12:synthetic-xs:2", "12:synthetic-xs:2:-1", "12:synthetic-xs:2:soon",
+            "12:synthetic-xs:2:17", "12:synthetic-xs:2:1700000000000"] {
+            assert_eq!(at(other), None, "{other}");
+        }
     }
 
     #[test]
