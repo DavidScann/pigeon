@@ -3,6 +3,8 @@ package org.messengpui.nativeapp;
 import android.content.Context;
 import android.media.AudioManager;
 import android.media.ToneGenerator;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.ViewGroup;
@@ -30,6 +32,7 @@ final class CallDirect extends CallCarrier {
     /** This side's camera while it is on. */
     private CallCamera camera;
     private CallPictures pictures;
+    private Network network;
     private ViewGroup place;
     private Listener listener;
     private Runnable declined;
@@ -79,8 +82,17 @@ final class CallDirect extends CallCarrier {
         if (closed || over) { NativeCallLine.leaveNative(); return; }
         if (declined != null) { NativeCallLine.leaveNative(); return; }
         if (pictures != null) pictures.begin();
+        try { context.getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(networks, main); } catch (RuntimeException unknown) { /* It stays where it is. */ }
         if (answered) take();
     }
+
+    /** From Wi-Fi to mobile data, or back. The first one named is where it began. */
+    private final ConnectivityManager.NetworkCallback networks = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network now) {
+            if (network != null && !network.equals(now) && !closed && !over) NativeCallLine.movedNative();
+            network = now;
+        }
+    };
 
     private void take() {
         NativeCallLine.muteNative(muted);
@@ -268,6 +280,7 @@ final class CallDirect extends CallCarrier {
         closed = true;
         listener = null;
         letGo();
+        try { context.getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networks); } catch (RuntimeException never) { /* It did not come so far. */ }
         main.removeCallbacksAndMessages(null);
         if (instead != null) instead.close(then); else main.postDelayed(then, incoming || rang ? SAYING_MS : TAKING_BACK_MS);
     }

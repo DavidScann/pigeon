@@ -48,4 +48,7 @@ final class NativeCallLine {
 
     /** The other person's pictures can't be read before one that needs none before it. */
     static native void refreshNative();
+
+    /** This device is in another network now. */
+    static native void movedNative();
 }
