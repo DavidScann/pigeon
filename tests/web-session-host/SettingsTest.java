@@ -54,7 +54,7 @@ public final class SettingsTest {
 
     private static final String PLAIN = "Preferences: [Dark mode = System] [Notifications & sounds = On]";
 
-    private static final String SAVER = " [Data saver off] [Save photos off disabled]";
+    private static final String SAVER = " [Data saver off] [Save photos off disabled] [Convert emoticons = Turn :) into \uD83D\uDE42 as you type on]";
 
     private static final String TRIAL = "\nExperimental: [Notes and stories = Show them above your chats off]";
     private static final String ACTIVE = "\nActive status: [Active Status off disabled] [See when others are active on]";
@@ -85,14 +85,14 @@ public final class SettingsTest {
     private static void eachState() {
         SettingsRows.Facts live = facts(Connection.LIVE, true, true);
         live.sending = live.sharing = true;
-        expect(live, PLAIN + " [Notification previews on] [Data saver off] [Save photos off disabled]\n"
+        expect(live, PLAIN + " [Notification previews on] [Data saver off] [Save photos off disabled] [Convert emoticons = Turn :) into \uD83D\uDE42 as you type on]\n"
                 + "Privacy & safety: [Typing and read receipts on] [Allow sending on]\n"
                 + "Account: [Connection = Connected] [Log out]", "live");
 
         live.sending = false;
         live.sharing = false;
         live.previews = false;
-        expect(live, PLAIN + " [Notification previews off] [Data saver off] [Save photos off disabled]\n"
+        expect(live, PLAIN + " [Notification previews off] [Data saver off] [Save photos off disabled] [Convert emoticons = Turn :) into \uD83D\uDE42 as you type on]\n"
                 + "Privacy & safety: [Typing and read receipts off disabled] [Allow sending off]\n"
                 + "Account: [Connection = Connected] [Log out]", "sending off");
 
@@ -114,14 +114,14 @@ public final class SettingsTest {
 
         SettingsRows.Facts leaving = facts(Connection.SIGNING_OUT, true, true);
         leaving.dark = DarkMode.Choice.ON;
-        expect(leaving, "Preferences: [Dark mode = On disabled] [Notifications & sounds = On disabled] [Data saver off disabled] [Save photos off disabled]\n"
+        expect(leaving, "Preferences: [Dark mode = On disabled] [Notifications & sounds = On disabled] [Data saver off disabled] [Save photos off disabled] [Convert emoticons = Turn :) into \uD83D\uDE42 as you type on disabled]\n"
                 + "Account: [Connection = Logging out\u2026 disabled] [Log out disabled]", "while logging out");
 
         SettingsRows.Facts quiet = facts(Connection.LIVE, false, false);
         quiet.notifications = false;
         quiet.dark = DarkMode.Choice.OFF;
         quiet.appIcon = "Outline";
-        expect(quiet, "Preferences: [Dark mode = Off] [App icon = Outline] [Notifications & sounds = Off in Android settings] [Data saver off] [Save photos off disabled]\n"
+        expect(quiet, "Preferences: [Dark mode = Off] [App icon = Outline] [Notifications & sounds = Off in Android settings] [Data saver off] [Save photos off disabled] [Convert emoticons = Turn :) into \uD83D\uDE42 as you type on]\n"
                 + "Account: [Connection = Connected] [Log out]", "notifications off in Android");
     }
 
@@ -149,10 +149,10 @@ public final class SettingsTest {
         if (build.id != SettingsRows.Id.VERSION || !build.note.equals("0.1-abcd1234") || build.enabled)
             throw new AssertionError("the build is the last row, only to be read");
         facts.version = "";
-        expect(facts, PLAIN + " [Data saver off] [Save photos = Save photos you receive off]\nAccount: [Connection = Connected] [Log out]",
+        expect(facts, PLAIN + " [Data saver off] [Save photos = Save photos you receive off] [Convert emoticons = Turn :) into \uD83D\uDE42 as you type on]\nAccount: [Connection = Connected] [Log out]",
                 "off by default");
         facts.savePhotos = true;
-        expect(facts, PLAIN + " [Data saver off] [Save photos = Save photos you receive on]\nAccount: [Connection = Connected] [Log out]", "on");
+        expect(facts, PLAIN + " [Data saver off] [Save photos = Save photos you receive on] [Convert emoticons = Turn :) into \uD83D\uDE42 as you type on]\nAccount: [Connection = Connected] [Log out]", "on");
         facts.canSavePhotos = false;
         expect(facts, PLAIN + SAVER + "\nAccount: [Connection = Connected] [Log out]", "not before Android 10");
         for (SettingsRows.Section section : SettingsRows.of(facts))
