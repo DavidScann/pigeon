@@ -4,21 +4,41 @@
 use std::{
     io::{Read, Write},
     net::TcpStream,
-    os::unix::net::UnixStream,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
+/// The two ends that a wake goes through.
+#[cfg(unix)]
+type End = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type End = TcpStream;
+
+#[cfg(unix)]
+fn ends() -> std::io::Result<(End, End)> { End::pair() }
+
+/// Windows can only wait on network sockets, so the two ends meet over the computer's own loopback.
+#[cfg(windows)]
+fn ends() -> std::io::Result<(End, End)> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let near = End::connect(listener.local_addr()?)?;
+    let (far, from) = listener.accept()?;
+    // Another program of this computer could have come first.
+    if from != near.local_addr()? { return Err(std::io::ErrorKind::ConnectionAborted.into()); }
+    near.set_nodelay(true)?;
+    Ok((near, far))
+}
+
 /// A cheap handle that any thread may wake. A wake that comes before the wait ends that wait too.
 #[derive(Clone, Debug, Default)]
-pub struct Waker(Option<Arc<(UnixStream, UnixStream)>>);
+pub struct Waker(Option<Arc<(End, End)>>);
 
 impl Waker {
     /// Without file handles to spare this one never wakes, and waits end by their timeout as before.
     pub fn new() -> Self {
-        Self(UnixStream::pair().ok().and_then(|(near, far)| {
+        Self(ends().ok().and_then(|(near, far)| {
             near.set_nonblocking(true).ok()?;
             far.set_nonblocking(true).ok()?;
             Some(Arc::new((near, far)))
@@ -50,7 +70,7 @@ pub fn wait(tcp: &TcpStream, waker: &Waker, until: Instant) -> std::io::Result<W
         if waker.taken() { return Ok(Wait::Woken); }
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() { return Ok(Wait::TimedOut); }
-        let left = Timespec { tv_sec: left.as_secs() as i64, tv_nsec: left.subsec_nanos().into() };
+        let left = Timespec { tv_sec: left.as_secs() as i64, tv_nsec: left.subsec_nanos() as _ };
         let result = match &waker.0 {
             Some(ends) => {
                 let mut fds = [PollFd::new(tcp, PollFlags::IN), PollFd::new(&ends.1, PollFlags::IN)];
