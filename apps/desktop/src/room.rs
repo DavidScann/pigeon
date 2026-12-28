@@ -42,6 +42,28 @@ const MOVES: Duration = Duration::from_millis(300);
 #[derive(Clone)]
 struct Named { id: String, name: String, under: String, written: String }
 
+/// A place further back in a chat, read both ways from the message it was opened at. Between it and the
+/// newest messages some may be missing.
+#[derive(Clone)]
+struct Back {
+    id: String,
+    at: i64,
+    older: usize,
+    newer: usize,
+    /// Whether newer ones than those shown are saved without a hole.
+    later: bool,
+}
+
+/// What was read of a chat's messages, newest first.
+struct Stretch {
+    rows: Vec<Message>,
+    /// Where the older saved ones go on.
+    more: Option<String>,
+    later: bool,
+    /// The times where messages are missing, before and after what is saved around here, or zero.
+    holes: (i64, i64),
+}
+
 pub struct Room {
     pub core: Entity<Core>,
     pub spot: Spot,
@@ -70,7 +92,13 @@ pub struct Room {
     /// When older messages could not be had last.
     refused: i64,
     reading: Option<bool>,
+    back: Option<Back>,
+    holes: (i64, i64),
+    /// Newer rows are on their way below the last one, which stays where it is.
+    below: bool,
     seek: Option<String>,
+    /// The one sought is saved, and near enough to read back to it.
+    near: bool,
     pub marked: Option<String>,
     marking: Option<Task<()>>,
     away: bool,
@@ -103,11 +131,12 @@ impl Room {
         field.update(cx, |field, cx| field.set(&draft, window, cx));
         let list = ListState::new(1, ListAlignment::Bottom, px(600.));
         list.set_scroll_handler({ let this = cx.weak_entity(); move |event, _, cx| {
-            let (start, away) = (event.visible_range.start, !event.is_scrolled || event.visible_range.end + 1 < event.count);
+            let (start, end, away) = (event.visible_range.start, event.visible_range.end + 4 > event.count, !event.is_scrolled || event.visible_range.end + 1 < event.count);
             let this = this.clone();
             cx.defer(move |cx| { let _ = this.update(cx, |room: &mut Self, cx| {
                 if room.away != (away && event_scrolled(room)) { room.away = !room.away; cx.notify(); }
                 if start < 4 { room.reached_top(cx); }
+                if end { room.reached_end(cx); }
             }); });
         } });
         let subs = vec![
@@ -122,7 +151,7 @@ impl Room {
         ];
         let mut room = Self {
             core: core.clone(), spot, info: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), pins: Vec::new(), pins_open: false,
-            loaded: false, arranged: false, more: None, complete: false, fetching: false, count: 60, asked_at: String::new(), refused: 0, reading: None, seek: None, marked: None, marking: None, away: false,
+            loaded: false, arranged: false, more: None, complete: false, fetching: false, count: 60, asked_at: String::new(), refused: 0, reading: None, back: None, holes: (0, 0), below: false, seek: None, near: false, marked: None, marking: None, away: false,
             field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, grown: 0, growing: None, selection: Default::default(), _subs: subs,
         };
         room.read(cx);
@@ -145,7 +174,9 @@ impl Room {
     fn read_from(&mut self, from: Option<String>, cx: &mut Context<Self>) {
         if let Some(again) = &mut self.reading { *again = true; return; }
         self.reading = Some(false);
-        let (thread, count, here) = (self.spot.id.clone(), self.count, self.rows.len());
+        let (thread, count, here, back) = (self.spot.id.clone(), self.count, self.rows.len(), self.back.clone());
+        // What lies behind a hole is only left out while the hole can be filled.
+        let online = self.core.read(cx).online();
         let read = self.core.read(cx).ask(cx, move |place| {
             let pages = |mut cursor: Option<String>, count: usize| {
                 let mut rows = Vec::new();
@@ -156,43 +187,88 @@ impl Room {
                     if cursor.is_none() || rows.len() >= count { return (rows, cursor, true); }
                 }
             };
+            let holes = |at: Option<i64>| place.chat(&thread, json!({ "edges": { "at_ms": at } })).map_or((0, 0), |found| (found.number("from_ms"), found.number("to_ms")));
+            let newest = |from: Option<String>, count: usize| {
+                let (mut rows, mut more, whole) = pages(from, count);
+                let holes = (holes(None).0, 0);
+                if online && holes.0 > 0 && rows.last().is_some_and(|row| row.at < holes.0) { rows.retain(|row| row.at >= holes.0); more = None; }
+                (Stretch { rows, more, later: false, holes }, whole)
+            };
             // A place that is no longer good is no matter: then all are read.
-            if from.is_some() && let (rows, more, true) = pages(from, count.saturating_sub(here)) { return (None, None, rows, more, true); }
+            if from.is_some() && let (stretch, true) = newest(from, count.saturating_sub(here)) { return (None, None, stretch, true); }
             let info = place.chat(&thread, json!({ "info": {} })).ok().map(|row| Info::read(&row));
-            let pins = place.chat(&thread, json!({ "pins": {} })).ok().map(|found| found.rows("rows").iter().map(|row| {
+            let pins = place.chat(&thread, json!({ "pins": {} })).ok().map(|found| (found.flag("coming"), found.rows("rows").iter().map(|row| {
+                if row["message"].is_null() { return (row.text("id").to_owned(), "Pinned message".into(), if found.flag("coming") { "Loading…" } else { "Not loaded yet" }.into()); }
                 let message = Message::read(&row["message"], &place.account);
                 let words = message.short();
                 (row.text("id").to_owned(), message.sender_name.clone().unwrap_or_else(|| if message.own { "You".into() } else { crate::data::NOBODY.into() }),
                     if words.is_empty() { "Attachment".into() } else { words })
-            }).collect::<Vec<_>>());
-            let (rows, more, _) = pages(None, count);
-            (info, pins, rows, more, false)
+            }).collect::<Vec<_>>()));
+            let stretch = back.and_then(|back| {
+                let page = place.chat(&thread, json!({ "from": { "message": back.id, "limit": back.older.clamp(1, 100) } })).ok()?;
+                let read = |page: &Value| page.rows("rows").iter().map(|row| Message::read(row, &place.account)).collect::<Vec<_>>();
+                let (mut rows, mut more, mut newer, mut above) = (read(&page), page.words("cursor"), page.words("newer"), 0);
+                if more.is_some() && rows.len() < back.older {
+                    let (older, on, _) = pages(more, back.older - rows.len());
+                    rows.extend(older);
+                    more = on;
+                }
+                while above < back.newer && let Some(cursor) = newer.take() {
+                    let page = place.chat(&thread, json!({ "newer": { "cursor": cursor, "limit": (back.newer - above).clamp(1, 100) } })).ok()?;
+                    let mut found = read(&page);
+                    above += found.len();
+                    newer = page.words("newer").filter(|_| !found.is_empty());
+                    found.append(&mut rows);
+                    rows = found;
+                }
+                let (holes, mut later) = (holes(Some(back.at)), newer.is_some());
+                if holes.0 > 0 && rows.last().is_some_and(|row| row.at < holes.0) { rows.retain(|row| row.at >= holes.0); more = None; }
+                if holes.1 > 0 && rows.first().is_some_and(|row| row.at > holes.1) { rows.retain(|row| row.at <= holes.1); later = false; }
+                Some(Stretch { rows, more, later, holes })
+            }).unwrap_or_else(|| newest(None, count).0);
+            (info, pins, stretch, false)
         });
         cx.spawn(async move |this, cx| {
-            let (info, pins, rows, more, older) = read.await;
+            let (info, pins, stretch, older) = read.await;
             let _ = this.update(cx, |room, cx| {
                 if let Some(info) = info { room.info = Some(info); }
-                if let Some(pins) = pins { room.pins = pins; }
-                if older { room.rows.extend(rows); } else { room.rows = rows; }
-                (room.more, room.loaded) = (more, true);
+                let mut coming = false;
+                if let Some(pins) = pins { (coming, room.pins) = pins; }
+                if older { room.rows.extend(stretch.rows); } else { room.rows = stretch.rows; }
+                (room.more, room.holes, room.loaded) = (stretch.more, stretch.holes, true);
+                if let Some(back) = &mut room.back { back.later = stretch.later; }
                 room.core.update(cx, |core, cx| {
                     core.read_rows(&room.rows);
-                    if !older && core.in_front && let Some(newest) = room.rows.first() { core.viewed(&room.spot.id, &newest.id, cx); }
+                    if !older && room.back.is_none() && core.in_front && let Some(newest) = room.rows.first() { core.viewed(&room.spot.id, &newest.id, cx); }
                 });
                 room.arrange(cx);
+                room.below = false;
                 let again = room.reading.take() == Some(true);
                 room.seek_on(cx);
+                // Nothing is saved for a pin that cannot be had, so what stands in its place is read again.
+                if coming { room.once_more(cx); }
                 if again { room.read(cx); }
-                // Too few to scroll through, so nothing else would ever ask for what came before them.
+                // Too few to scroll through, so nothing else would ever ask for what came before or after them.
+                else if let Some(place) = room.back.as_ref().and_then(|back| room.rows.iter().position(|row| row.id == back.id)) {
+                    if place < 15 { room.reached_end(cx); }
+                    if room.rows.len() - place < 15 { room.reached_top(cx); }
+                }
                 else if room.rows.len() < 20 { room.reached_top(cx); }
                 cx.notify();
             });
         }).detach();
     }
 
+    fn once_more(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |room, cx| room.read(cx));
+        }).detach();
+    }
+
     /// The window is looked at again.
     pub fn noticed(&mut self, cx: &mut Context<Self>) {
-        if let Some(newest) = self.rows.first() { self.core.update(cx, |core, cx| core.viewed(&self.spot.id, &newest.id, cx)); }
+        if self.back.is_none() && let Some(newest) = self.rows.first() { self.core.update(cx, |core, cx| core.viewed(&self.spot.id, &newest.id, cx)); }
     }
 
     /// Makes the entries of the list from what is here, and tells the list only of what changed.
@@ -200,11 +276,12 @@ impl Room {
         let core = self.core.read(cx);
         let mut next = vec![Entry::Top];
         next.extend(lines(&self.rows, self.spot.group, when::now_ms()).into_iter().map(|line| Entry::Line(Rc::new(line))));
-        let items: Vec<_> = core.items.iter().filter(|item| item.thread == self.spot.id && !item.saved.as_ref().is_some_and(|id| self.rows.iter().any(|row| row.id == *id)))
+        let back = self.back.is_some();
+        let items: Vec<_> = core.items.iter().filter(|item| !back && item.thread == self.spot.id && !item.saved.as_ref().is_some_and(|id| self.rows.iter().any(|row| row.id == *id)))
             .map(|item| Entry::Item(Rc::new(item.clone()))).collect();
-        if !items.is_empty() && let Some(Entry::Line(line)) = next.last_mut() && line.status.is_some() { Rc::make_mut(line).status = None; }
+        if (back || !items.is_empty()) && let Some(Entry::Line(line)) = next.last_mut() && line.status.is_some() { Rc::make_mut(line).status = None; }
         next.extend(items);
-        if core.typing.get(&self.spot.id).is_some_and(|names| !names.is_empty()) { next.push(Entry::Typing); }
+        if !back && core.typing.get(&self.spot.id).is_some_and(|names| !names.is_empty()) { next.push(Entry::Typing); }
         if next == self.entries { return; }
         let same = next.iter().zip(&self.entries).take_while(|(a, b)| a == b).count();
         let room = next.len().min(self.entries.len()) - same;
@@ -215,7 +292,7 @@ impl Room {
         let hold = self.list.is_scrolled_to_end() == Some(false) && top.item_ix < out.end && same <= 1 && tail > 0;
         let kept = self.entries.len() - top.item_ix.max(out.end);
         // Own messages moved in when they were sent, and a chat that opens is there at once.
-        if self.arranged && came <= 4 && (tail == 0 || tail == 1 && next.last() == Some(&Entry::Typing)) {
+        if self.arranged && !self.below && came <= 4 && (tail == 0 || tail == 1 && next.last() == Some(&Entry::Typing)) {
             let now = Instant::now();
             self.came.retain(|_, until| *until > now);
             for entry in &next[same..next.len() - tail] {
@@ -231,6 +308,8 @@ impl Room {
             }
         }
         self.arranged = self.loaded;
+        // At its end the list would go on to the new end.
+        if self.below && top.item_ix >= self.entries.len() { self.list.scroll_by(-self.list.viewport_bounds().size.height); }
         self.list.splice(out, came);
         self.entries = next;
         if hold { self.list.scroll_to(ListOffset { item_ix: self.entries.len() - kept, offset_in_item: px(0.) }); }
@@ -262,8 +341,13 @@ impl Room {
     /// The oldest row is near: more of the saved ones, else the server's.
     fn reached_top(&mut self, cx: &mut Context<Self>) {
         if !self.loaded || self.reading.is_some() || self.fetching { return; }
+        if let Some(back) = &mut self.back {
+            if self.more.is_some() { back.older += 80; self.read(cx); }
+            else if self.holes.0 > 0 { let at = back.at; self.fill(self.holes.0, at, at, cx); }
+            return;
+        }
         if self.more.is_some() { self.count += 80; return self.read_from(self.more.clone(), cx); }
-        let Some((id, at)) = self.rows.last().map(|oldest| (oldest.id.clone(), oldest.at)) else { return };
+        let Some((id, at)) = self.rows.last().map(|oldest| (format!("{}:{}", oldest.id, self.holes.0), if self.holes.0 > 0 { self.holes.0 } else { oldest.at })) else { return };
         if self.complete || self.asked_at == id || when::now_ms() - self.refused < REST_MS || !self.core.read(cx).online() { return; }
         self.asked_at = id;
         self.fetching = true;
@@ -287,11 +371,48 @@ impl Room {
         }).detach();
     }
 
-    /// Goes to a message, reading back until it is there.
+    /// The newest row of a place further back is near: what follows it, until the chat goes on to its end.
+    fn reached_end(&mut self, cx: &mut Context<Self>) {
+        if !self.loaded || self.reading.is_some() || self.fetching { return; }
+        let Some(back) = &mut self.back else { return };
+        if back.later { back.newer += 80; }
+        else if self.holes.1 > 0 { let at = back.at; return self.fill(at, at, i64::MAX, cx); }
+        else { (self.back, self.count) = (None, self.rows.len().max(60)); }
+        self.below = true;
+        self.read(cx);
+    }
+
+    /// Asks for a page of what is missing around a place further back.
+    fn fill(&mut self, top: i64, at: i64, bottom: i64, cx: &mut Context<Self>) {
+        if when::now_ms() - self.refused < REST_MS || !self.core.read(cx).online() { return; }
+        self.fetching = true;
+        cx.notify();
+        let (core, thread) = (self.core.clone(), self.spot.id.clone());
+        cx.spawn(async move |this, cx| {
+            let ask = |at: i64, cx: &mut gpui::AsyncApp| core.update(cx, |core, _| core.ask_far(&thread, json!({ "around": { "top_ms": top, "at_ms": at, "bottom_ms": bottom } })));
+            let mut state = ask(at, cx).await.map_or(4, |answer| answer.number("state"));
+            for _ in 0..100 {
+                if state != 1 { break; }
+                cx.background_executor().timer(Duration::from_millis(300)).await;
+                state = ask(0, cx).await.map_or(4, |answer| answer.number("state"));
+            }
+            let _ = this.update(cx, |room, cx| {
+                room.fetching = false;
+                if !matches!(state, 2 | 3 | 5) { room.refused = when::now_ms(); }
+                else if let Some(back) = room.back.as_mut().filter(|back| back.at == at) {
+                    if bottom > at { back.newer += 60; room.below = true; } else { back.older += 60; }
+                }
+                room.read(cx);
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    /// Goes to a message: reads back until it is there, or opens the chat around it.
     pub fn jump(&mut self, id: String, cx: &mut Context<Self>) {
         self.core.update(cx, |core, cx| { core.covered = false; cx.notify(); });
-        self.seek = Some(id);
-        if self.loaded { self.seek_on(cx); }
+        (self.seek, self.near) = (Some(id), false);
+        if self.loaded && self.reading.is_none() { self.seek_on(cx); }
     }
 
     fn seek_on(&mut self, cx: &mut Context<Self>) {
@@ -304,11 +425,50 @@ impl Room {
                 let _ = this.update(cx, |room, cx| { room.marked = None; cx.notify(); });
             }));
             cx.notify();
-        } else if self.more.is_some() && self.count < 6_000 { self.seek = Some(id); self.count += 400; self.read_from(self.more.clone(), cx); }
-        else { self.core.update(cx, |core, cx| core.say("This message hasn’t loaded yet.", cx)); }
+        } else if self.near && self.back.is_none() && self.more.is_some() && self.count < 2_000 { self.seek = Some(id); self.count += 400; self.read_from(self.more.clone(), cx); }
+        else if self.back.as_ref().is_some_and(|back| back.id == id) { self.lost(cx); }
+        else { self.look_up(id, cx); }
     }
 
-    pub fn to_end(&mut self, cx: &mut Context<Self>) { self.list.scroll_to_end(); self.away = false; cx.notify(); }
+    fn lost(&mut self, cx: &mut Context<Self>) { self.core.update(cx, |core, cx| core.say("Couldn’t load this message.", cx)); }
+
+    /// Finds out where a message is that is not among the rows, and asks for it when it is not saved.
+    fn look_up(&mut self, id: String, cx: &mut Context<Self>) {
+        let (core, thread) = (self.core.clone(), self.spot.id.clone());
+        cx.spawn(async move |this, cx| {
+            let ask = |what: Value, cx: &mut gpui::AsyncApp| core.update(cx, |core, _| core.ask_far(&thread, what));
+            let from = json!({ "from": { "message": id, "limit": 1 } });
+            let time = |answer: crate::engine::Answer| answer.ok().and_then(|page| page.rows("rows").first().map(|row| row.number("at")));
+            let mut at = time(ask(from.clone(), cx).await);
+            if at.is_none() {
+                let mut state = ask(json!({ "find": { "message": id } }), cx).await.map_or(2, |answer| answer.number("state"));
+                if state == 0 { core.update(cx, |core, cx| core.say("Loading message…", cx)); }
+                for _ in 0..200 {
+                    if state != 0 { break; }
+                    cx.background_executor().timer(Duration::from_millis(200)).await;
+                    state = ask(json!({ "found": { "message": id } }), cx).await.map_or(2, |answer| answer.number("state"));
+                }
+                if state == 1 { at = time(ask(from, cx).await); }
+            }
+            let beyond = match at { Some(at) => ask(json!({ "edges": { "at_ms": at } }), cx).await.map_or(0, |answer| answer.number("to_ms")), None => 0 };
+            let _ = this.update(cx, |room, cx| {
+                // Another one was asked for meanwhile.
+                if room.seek.is_some() { return; }
+                let Some(at) = at else { return room.lost(cx) };
+                let near = beyond == 0 && !room.near && room.back.is_none() && room.more.is_some();
+                if !near { room.back = Some(Back { id: id.clone(), at, older: 60, newer: 60, later: false }); }
+                (room.seek, room.near) = (Some(id), near);
+                if near && room.reading.is_none() { room.seek_on(cx); } else { room.read(cx); }
+            });
+        }).detach();
+    }
+
+    pub fn to_end(&mut self, cx: &mut Context<Self>) {
+        if self.back.take().is_some() { self.count = 60; self.seek = None; self.read(cx); }
+        self.list.scroll_to_end();
+        self.away = false;
+        cx.notify();
+    }
 
     // Writing
 
@@ -784,6 +944,8 @@ impl Room {
         let ink = ground_ink(&self.look, colors.quiet);
         let base = div().w_full().flex().flex_col().items_center().text_color(ink);
         if !self.loaded || self.fetching || self.more.is_some() { return base.h(px(56.)).justify_center().child(dots("older", ink, 7.)).into_any_element(); }
+        // This is not where the chat starts.
+        if self.holes.0 > 0 { return base.h(px(56.)).into_any_element(); }
         let title = self.title();
         // The stages in which a PIN, or another try, can bring back what is missing.
         let missing = self.spot.encrypted && matches!(self.core.read(cx).restore.stage, 2 | 7 | 8 | 9);
@@ -846,7 +1008,7 @@ impl Render for Room {
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_2().border_color(colors.accent))
             .child(self.header(window, cx)).children(self.pinned(cx))
             .child(div().relative().flex_1().min_h_0().follow_list(&self.list).children(self.backdrop(cx)).child(rows)
-                .when(self.away, |this| this.child(div().absolute().bottom(px(14.)).left_0().w_full().flex().justify_center()
+                .when(self.away || self.back.is_some(), |this| this.child(div().absolute().bottom(px(14.)).left_0().w_full().flex().justify_center()
                     .child(round("end", "arrow-down", 38., solid(self.look.keys), Some(colors.popup), "Go to the newest message").shadow_md().on_click(cx.listener(|room, _, _, cx| room.to_end(cx)))))))
             .child(composer)
     }
