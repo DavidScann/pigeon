@@ -41,6 +41,8 @@ pub const SIGNED_PREKEY_ID: u32 = 1;
 pub const INITIAL_PREKEYS: u32 = 812;
 /// One-time prekeys generated per later top-up.
 pub const TOP_UP_PREKEYS: u32 = 50;
+/// How often one login may try to renew the device.
+const MAX_RENEWALS: u8 = 3;
 /// One-time prekey ids are three bytes on the wire.
 pub const MAX_PREKEY_ID: u32 = 0x00FF_FFFF;
 /// Processed message ids remembered for de-duplication.
@@ -146,6 +148,12 @@ pub struct DeviceState {
     retry_prekeys: VecDeque<u32>,
     #[serde(default)]
     sent_messages: SentMessages,
+    /// The time of the login this device was registered under.
+    #[serde(default)]
+    login: Option<i64>,
+    /// The newest login that tried to renew the device, and how often it did.
+    #[serde(default)]
+    renewal: Option<(i64, u8)>,
 }
 
 impl fmt::Debug for DeviceState {
@@ -231,6 +239,8 @@ impl DeviceState {
             unsaved: VecDeque::new(),
             retry_prekeys: VecDeque::new(),
             sent_messages: SentMessages::default(),
+            login: None,
+            renewal: None,
         };
         state.generate_prekeys(INITIAL_PREKEYS, rng);
         state
@@ -383,6 +393,55 @@ impl DeviceState {
         self.status = RegistrationStatus::NotRegistered;
     }
 
+    /// Notes the login the device is registered under.
+    pub(crate) fn set_login(&mut self, login: Option<i64>) {
+        self.login = login;
+    }
+
+    /// Whether the login at `login` came after the one this device was registered under. Others
+    /// refuse calls with such a device, so the official apps register again at each login.
+    /// False once that login has tried often enough.
+    pub fn outlived_by(&self, login: i64) -> bool {
+        let since = self.login.or(self.icdc.as_ref().map(|icdc| icdc.timestamp));
+        self.status == RegistrationStatus::Registered
+            && since.is_some_and(|since| login > since)
+            && !matches!(self.renewal, Some((at, tries)) if at == login && tries >= MAX_RENEWALS)
+    }
+
+    /// Counts one try to renew the device for the login at `login`. Store it before trying.
+    pub fn count_renewal(&mut self, login: i64) {
+        let tries = self.renewal.filter(|(at, _)| *at == login).map_or(0, |(_, tries)| tries);
+        self.renewal = Some((login, tries.saturating_add(1)));
+    }
+
+    /// The same device, ready to be registered again. It keeps the identity its contacts know and
+    /// what it remembers of messages. Its UUID is new: for a known one the server gives the old
+    /// device number back, and others then go on refusing calls (seen live). What was tied to the old device number starts over: the
+    /// sessions, our own sender keys and the one-time prekeys, whose ids are not used twice.
+    pub fn renewed<R: RngCore + CryptoRng>(&self, rng: &mut R) -> Self {
+        let mut next = self.clone();
+        if let Some(own) = self.own_jid() {
+            let own = sender_key_slot("", &address_of(&own));
+            next.sender_keys.retain(|slot, _| !slot.ends_with(&own));
+        }
+        let mut raw_noise: [u8; 32] = random_array(rng);
+        next.noise_key = PrivateKey::from_raw(raw_noise);
+        raw_noise.zeroize();
+        next.facebook_uuid = random_uuid(rng);
+        next.status = RegistrationStatus::NotRegistered;
+        next.wa_device_id = None;
+        next.icdc = None;
+        next.sessions.clear();
+        next.sender_key_holders.clear();
+        next.group_changed.clear();
+        next.group_audience.clear();
+        next.retry_prekeys.clear();
+        next.one_time_prekeys.clear();
+        next.uploaded_up_to = next.next_prekey_id - 1;
+        next.generate_prekeys(INITIAL_PREKEYS, rng);
+        next
+    }
+
     pub(crate) fn mark_registered(&mut self, wa_device_id: u16, icdc: IcdcRecord) {
         self.wa_device_id = Some(wa_device_id);
         self.icdc = Some(icdc);
@@ -457,6 +516,11 @@ impl DeviceState {
 
     pub fn mark_prekeys_uploaded(&mut self, up_to: u32) {
         self.uploaded_up_to = self.uploaded_up_to.max(up_to);
+    }
+
+    /// Whether the server has none of the one-time prekeys held here.
+    pub(crate) fn none_uploaded(&self) -> bool {
+        self.one_time_prekeys.first_key_value().is_none_or(|(id, _)| *id > self.uploaded_up_to)
     }
 
     pub fn uploaded_up_to(&self) -> u32 {
@@ -901,6 +965,76 @@ mod tests {
         assert_eq!(back.sender_key_count(), 1);
         assert_eq!(back.icdc().unwrap().seq, 3);
         assert!(back.remote_identity(&alice).is_some());
+    }
+
+    fn registered(at: i64) -> DeviceState {
+        let mut state = fresh();
+        state.mark_prekeys_uploaded(INITIAL_PREKEYS);
+        state.mark_registered(7, IcdcRecord { seq: 0, timestamp: at, devices: Vec::new() });
+        state
+    }
+
+    #[test]
+    fn a_device_is_outlived_by_a_newer_login_for_a_few_tries() {
+        assert!(!fresh().outlived_by(2_000));
+        // Registered before logins were noted: the time of registration stands in.
+        let mut state = registered(1_000);
+        assert!(!state.outlived_by(900) && state.outlived_by(1_001));
+        // A clock that runs behind does not matter once the login is known.
+        state.set_login(Some(1_500));
+        assert!(!state.outlived_by(1_500) && state.outlived_by(1_501));
+        for _ in 0..MAX_RENEWALS {
+            assert!(state.outlived_by(2_000));
+            state.count_renewal(2_000);
+        }
+        let mut back = DeviceState::from_bytes(&state.to_bytes()).unwrap();
+        assert!(!back.outlived_by(2_000) && back.outlived_by(3_000));
+        back.count_renewal(3_000);
+        assert!(back.outlived_by(3_000));
+    }
+
+    #[test]
+    fn a_state_from_before_logins_were_noted_still_loads() {
+        let mut json: serde_json::Value = serde_json::from_slice(&registered(1_000).to_bytes()).unwrap();
+        for field in ["login", "renewal"] {
+            json.as_object_mut().unwrap().remove(field).unwrap();
+        }
+        assert!(DeviceState::from_bytes(json.to_string().as_bytes()).unwrap().outlived_by(1_001));
+    }
+
+    #[test]
+    fn a_renewed_device_keeps_its_identity_and_starts_the_rest_over() {
+        let mut old = registered(1_000);
+        let (alice, own) = (ProtocolAddress::new("42", 3), address_of(&old.own_jid().unwrap()));
+        let key = *old.identity_public();
+        {
+            let mut stores = old.stores();
+            stores.identities.save_identity(&alice, &key).unwrap();
+            stores.sessions.store_session(&alice, &SessionRecord::default()).unwrap();
+            for sender in [&alice, &own] {
+                stores.sender_keys.store_sender_key("grp@g.us", sender, &SenderKeyRecord::new()).unwrap();
+            }
+        }
+        old.note_group_message("grp@g.us", &["42:3@msgr".to_owned()], true);
+        old.retry_prekey(&mut OsRng);
+        old.remember_message("m1");
+        let mut new = old.renewed(&mut OsRng);
+        assert_eq!((new.status(), new.wa_device_id()), (RegistrationStatus::NotRegistered, None));
+        assert_eq!(new.identity_public(), old.identity_public());
+        assert_eq!(new.registration_id(), old.registration_id());
+        assert_ne!(new.facebook_uuid(), old.facebook_uuid());
+        assert_eq!(new.signed_prekey().signature, old.signed_prekey().signature);
+        assert_ne!(new.noise_key_pair().public(), old.noise_key_pair().public());
+        assert!(new.has_seen("m1") && new.remote_identity(&alice).is_some());
+        assert_eq!((new.session_count(), new.sender_key_count()), (0, 1));
+        assert!(!new.may_resend_group("grp@g.us", "42:3@msgr", 1));
+        // All its one-time prekeys are new, and none is at the server.
+        assert!(new.none_uploaded());
+        let ids: Vec<u32> = new.pending_prekeys(usize::MAX).iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids.len(), INITIAL_PREKEYS as usize);
+        assert!(ids.iter().all(|id| old.one_time_prekey(*id).is_none()));
+        new.mark_prekeys_uploaded(*ids.last().unwrap());
+        assert!(!new.none_uploaded());
     }
 
     #[test]

@@ -635,7 +635,7 @@ impl<T: Transport> Client<T> {
         if self.device.pending_prekeys(1).is_empty() {
             self.device.generate_prekeys(TOP_UP_PREKEYS, &mut OsRng);
         }
-        let limit = if self.device.uploaded_up_to() == 0 {
+        let limit = if self.device.none_uploaded() {
             INITIAL_PREKEYS
         } else {
             TOP_UP_PREKEYS

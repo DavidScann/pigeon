@@ -30,8 +30,13 @@
 //! token has expired and the request cannot be built. A 401 from
 //! `fb_register_v2` is a refusal, not a cue to retry: the call may create a
 //! device, so it is never repeated.
+//!
+//! A new login outlives the device of the one before: others then refuse its calls. [`renew`]
+//! registers it again, a few times for each login at most.
 
-use crate::device::{DeviceState, IcdcRecord, RegistrationStatus, StateStore, StoreError, persist};
+use crate::device::{
+    DeviceState, IcdcRecord, MemoryStateStore, RegistrationStatus, StateStore, StoreError, persist,
+};
 use crate::jid::Jid;
 use messenger_protocol::{
     connector::HttpError,
@@ -356,6 +361,7 @@ pub fn register<R: RngCore + CryptoRng>(
                     devices: Vec::new(),
                 },
             );
+            state.set_login(web.cookies.logged_in_at());
             persist(state, store).map_err(|error| RegistrationError::ResultNotPersisted {
                 wa_device_id,
                 error,
@@ -377,6 +383,36 @@ pub fn register<R: RngCore + CryptoRng>(
         }
         Err(error) => Err(RegistrationError::Uncertain(Uncertain::Response(error))),
     }
+}
+
+/// Registers a device again that a newer login has outlived (see [`DeviceState::outlived_by`]),
+/// under the identity it has. `state` and `store` keep the old device until the server has given
+/// the new one, so a failure leaves them as they were, apart from the count of tries, which is
+/// stored before anything is sent.
+pub fn renew<R: RngCore + CryptoRng>(
+    state: &mut DeviceState,
+    store: &mut dyn StateStore,
+    http: &dyn E2eeHttp,
+    web: &mut WebSession,
+    options: &RegistrationOptions,
+    now_unix: i64,
+    rng: &mut R,
+) -> Result<RegistrationOutcome, RegistrationError> {
+    let login = web.cookies.logged_in_at().filter(|login| state.outlived_by(*login));
+    let Some(login) = login else {
+        return Err(RegistrationError::AlreadyRegistered);
+    };
+    state.count_renewal(login);
+    persist(state, store).map_err(RegistrationError::MarkerNotPersisted)?;
+    let mut next = state.renewed(rng);
+    // The marker of an attempt must not replace a device that still works.
+    let outcome = register(&mut next, &mut MemoryStateStore::new(), http, web, options, now_unix, rng)?;
+    *state = next;
+    persist(state, store).map_err(|error| RegistrationError::ResultNotPersisted {
+        wa_device_id: outcome.wa_device_id,
+        error,
+    })?;
+    Ok(outcome)
 }
 
 /// Why [`abandon_attempt`] did nothing.
@@ -586,6 +622,73 @@ mod tests {
             RegistrationError::AlreadyRegistered
         );
         assert_eq!(http.urls().len(), 1);
+    }
+
+    fn login(at: i64) -> WebSession {
+        let mut web = web_session(NOW + 10_000);
+        web.cookies = WebSessionCookies::from_cookie_header(&format!(
+            "c_user={ACCOUNT}; xs=1%3Asynthetic-xs%3A2%3A{at}; datr=synthetic-datr"
+        ))
+        .unwrap();
+        web
+    }
+
+    fn renew_at(
+        state: &mut DeviceState,
+        store: &mut MemoryStateStore,
+        http: &FakeHttp,
+        at: i64,
+    ) -> Result<RegistrationOutcome, RegistrationError> {
+        renew(state, store, http, &mut login(at), &RegistrationOptions::default(), NOW, &mut OsRng)
+    }
+
+    #[test]
+    fn a_failed_renewal_keeps_the_old_device_and_is_tried_a_few_times() {
+        let mut store = MemoryStateStore::new();
+        let mut state = new_state();
+        let first = FakeHttp::new(&store, happy(3));
+        run(&mut state, &mut store, &first, &mut login(NOW)).unwrap();
+        let noise = *state.noise_key_pair().public();
+        let http = FakeHttp::new(&store, Box::new(|_| Err(HttpError::Timeout)));
+        for _ in 0..3 {
+            let error = renew_at(&mut state, &mut store, &http, NOW + 60).unwrap_err();
+            assert!(matches!(error, RegistrationError::Uncertain(_)));
+            state = store.load_state().unwrap().unwrap();
+            assert_eq!((state.status(), state.wa_device_id()), (RegistrationStatus::Registered, Some(3)));
+            assert_eq!(*state.noise_key_pair().public(), noise);
+        }
+        assert_eq!(renew_at(&mut state, &mut store, &http, NOW + 60), Err(RegistrationError::AlreadyRegistered));
+        assert_eq!(http.urls().len(), 3);
+        // Nothing is sent when the try cannot be counted.
+        store.fail_saves(true);
+        assert!(matches!(renew_at(&mut state, &mut store, &http, NOW + 90), Err(RegistrationError::MarkerNotPersisted(_))));
+        assert_eq!(http.urls().len(), 3);
+    }
+
+    #[test]
+    fn a_renewed_device_is_registered_with_the_same_identity_under_the_new_login() {
+        let mut store = MemoryStateStore::new();
+        let mut state = new_state();
+        let http = FakeHttp::new(&store, happy(3));
+        run(&mut state, &mut store, &http, &mut login(NOW - 60)).unwrap();
+        // The login counts, not the later moment of registering.
+        assert!(!state.outlived_by(NOW - 60) && state.outlived_by(NOW - 59));
+
+        let http_again = FakeHttp::new(&store, happy(9));
+        renew_at(&mut state, &mut store, &http_again, NOW + 60).unwrap();
+        // Only the UUID differs: with the old one the server gives the old number back.
+        let sent = |http: &FakeHttp| -> (Vec<String>, String) {
+            let body = http.log.borrow()[0].body.clone();
+            let (uuid, rest) = body.split('&').map(str::to_owned).partition(|pair: &String| pair.starts_with("device_id="));
+            let uuid: Vec<String> = uuid;
+            (rest, uuid.concat())
+        };
+        let (first, again) = (sent(&http), sent(&http_again));
+        assert_eq!(first.0, again.0);
+        assert_ne!(first.1, again.1);
+        let kept = store.load_state().unwrap().unwrap();
+        assert_eq!(kept.wa_device_id(), Some(9));
+        assert!(!kept.outlived_by(NOW + 60));
     }
 
     #[test]
