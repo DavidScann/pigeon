@@ -1939,8 +1939,8 @@ final class WebChatTools implements NativeInboxView.Features {
                 }).setNegativeButton("Cancel",null).create());
     }
 
-    /** The sheet of themes. */
-    void customize(String thread, Runnable refresh) {
+    /** The sheet of themes, from a long press on the ground of the chat or from its details. */
+    @Override public void customize(String thread, Runnable refresh) {
         if (disposed || thread == null || MessengerSyncState.signingOut || themeSheet != null && themeSheet.showing()) return;
         manager.load(thread, chat -> {
             if (disposed || activity.isFinishing() || activity.isDestroyed() || themeSheet != null && themeSheet.showing()) return;

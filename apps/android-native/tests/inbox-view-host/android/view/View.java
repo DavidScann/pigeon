@@ -284,6 +284,7 @@ public class View implements Drawable.Callback {
     public boolean isEnabled() { return enabled; }
     public void setClickable(boolean value) { clickable = value; }
     public boolean isClickable() { return clickable; }
+    public boolean isLongClickable() { return longClickable; }
     public void setFocusable(boolean value) { focusable = value; }
     public boolean isFocusable() { return focusable; }
     public int getTop() { return top; }

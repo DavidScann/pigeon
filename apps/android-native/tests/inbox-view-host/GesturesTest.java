@@ -30,6 +30,8 @@ public final class GesturesTest {
         nothingToReactToDoesNotWait();
         aFlickIsNeverATap();
         aLinkAndAFileOpenAtOnce();
+        holdingTheGroundOpensTheThemes();
+        rowsThatStillMoveAreOnlyStopped();
         aSwipeOnlyOpensTheActions();
         aSwipeLeavesScrollingAndTheEdges();
         aRightToLeftSwipeGoesTheOtherWay();
@@ -68,6 +70,7 @@ public final class GesturesTest {
         @Override public void pick(String thread, NativeSendBar bar) {}
         @Override public int accent(String thread) { return Palette.LIGHT.outgoing; }
         @Override public void details(String thread, Runnable refresh, Runnable search) {}
+        @Override public void customize(String thread, Runnable refresh) { did.add("theme " + thread); }
         @Override public void dispose() {}
         @Override public long mediaStamp(NativeInbox.Message row) { return parts; }
         @Override public boolean openLink(TextView message, float x, float y) {
@@ -246,6 +249,55 @@ public final class GesturesTest {
             touch(row, MotionEvent.ACTION_UP, 100, 400, 150);
             check(last[0] == MotionEvent.ACTION_CANCEL, "one that left before any movement was told does not");
         }
+    }
+
+    private static void holdingTheGroundOpensTheThemes() {
+        try (Screen s = new Screen(CHAT)) {
+            touch(s.h.rows, MotionEvent.ACTION_DOWN, 100, 900, 1000);
+            s.h.rows.runDelayed();
+            check(s.phone.did.isEmpty(), "the list of chats has no ground to hold");
+            touch(s.h.rows, MotionEvent.ACTION_UP, 100, 900, 1500);
+            android.graphics.drawable.Drawable lit = s.h.rows.getSelector();
+            s.open(text("m1", false, null));
+            check(s.h.rows.getSelector() != lit, "no row of a chat lights up under a finger");
+            touch(s.h.rows, MotionEvent.ACTION_DOWN, 100, 900, 2000);
+            check(s.h.rows.runDelayed() && s.phone.did.equals(Arrays.asList("theme " + THREAD)), "a long press: " + s.phone.did);
+            touch(s.h.rows, MotionEvent.ACTION_UP, 100, 900, 2600);
+            s.h.rows.runDelayed();
+            check(s.phone.did.size() == 1, "once");
+            s.phone.did.clear();
+            touch(s.h.rows, MotionEvent.ACTION_DOWN, 100, 900, 3000);
+            touch(s.h.rows, MotionEvent.ACTION_MOVE, 104, 903, 3100);
+            touch(s.h.rows, MotionEvent.ACTION_MOVE, 104, 930, 3200);
+            s.h.rows.runDelayed();
+            touch(s.h.rows, MotionEvent.ACTION_UP, 104, 930, 3600);
+            touch(s.h.rows, MotionEvent.ACTION_DOWN, 100, 900, 4000);
+            touch(s.h.rows, MotionEvent.ACTION_UP, 100, 900, 4100);
+            s.h.rows.runDelayed();
+            check(s.phone.did.isEmpty(), "scrolling and tapping are not: " + s.phone.did);
+
+            LinearLayout row = s.row("m1", null);
+            for (int i = 0; i < row.getChildCount(); i++) row.getChildAt(i).layout(0, 0, 0, 0);
+            row.getChildAt(BODY).layout(52, 20, 112, 60);
+            check(!GroundHold.ground(row, 60, 30), "the message is not ground");
+            check(GroundHold.ground(row, 160, 30) && GroundHold.ground(row, 60, 70), "beside and under it is");
+            row.getChildAt(0).layout(0, 0, 360, 20);
+            check(GroundHold.ground(row, 100, 10), "and so is the time over it");
+        }
+    }
+
+    private static void rowsThatStillMoveAreOnlyStopped() {
+        android.widget.ListView rows = new android.widget.ListView(new android.content.Context());
+        int[] held = {0};
+        GroundHold hold = new GroundHold(rows, () -> held[0]++);
+        hold.moved(5000);
+        hold.touch(new MotionEvent(MotionEvent.ACTION_DOWN, 10, 10, 5050, 1));
+        rows.runDelayed();
+        check(held[0] == 0, "a finger that stops the rows holds nothing");
+        hold.touch(new MotionEvent(MotionEvent.ACTION_DOWN, 10, 10, 5200, 1));
+        check(!hold.touch(new MotionEvent(MotionEvent.ACTION_MOVE, 11, 10, 5300, 1)), "the rows still hear of it");
+        rows.runDelayed();
+        check(held[0] == 1 && hold.touch(new MotionEvent(MotionEvent.ACTION_UP, 11, 10, 5700, 1)), "once it is long they do not");
     }
 
     private static void aLinkAndAFileOpenAtOnce() {
