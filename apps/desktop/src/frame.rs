@@ -3,7 +3,7 @@
 
 use crate::{ID, core::Shared, keep, shell::Shell};
 use futures::StreamExt;
-use gpui::{App, AppContext, Bounds, Pixels, Window, WindowBounds, WindowDecorations, WindowOptions, TitlebarOptions, point, px, size};
+use gpui::{AnyElement, App, Bounds, Decorations, MouseButton, Pixels, Rgba, Window, WindowBounds, WindowDecorations, WindowOptions, TitlebarOptions, div, point, prelude::*, px, size};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -32,6 +32,17 @@ impl Frame {
         let bounds = Bounds::new(point(px(self.x), px(self.y)), size(px(self.width.max(SMALLEST.0)), px(self.height.max(SMALLEST.1))));
         (screens.iter().any(|screen| screen.contains(&bounds.center())).then_some(bounds), bounds.size)
     }
+}
+
+/// Where the system draws no title bar, as in GNOME.
+pub fn bar(title: &str, ink: Rgba, window: &Window) -> Option<AnyElement> {
+    use crate::scale::px;
+    if !matches!(window.window_decorations(), Decorations::Client { .. }) || cfg!(target_os = "macos") { return None; }
+    let key = |id: &'static str, name: &'static str, says: &'static str| crate::parts::round(id, name, 26., ink, None, says);
+    Some(div().id("bar").flex_none().h(px(34.)).px(px(12.)).flex().items_center().justify_between().text_color(ink).text_size(px(13.))
+        .on_mouse_down(MouseButton::Left, |event, window, _| if event.click_count == 2 { window.zoom_window() } else { window.start_window_move() })
+        .child(title.to_owned()).child(div().flex().gap(px(6.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(key("minimize", "chevron-down", "Minimise").on_click(|_, window, _| window.minimize_window())).child(key("shut", "x", "Close").on_click(|_, window, _| window.remove_window()))).into_any_element())
 }
 
 /// Brings the window forward, or opens it when there is none.

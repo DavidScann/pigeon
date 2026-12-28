@@ -7,7 +7,7 @@ use crate::{
 use crate::reach::Reach;
 use crate::scale::{self, px};
 use gpui::{
-    Anchor, AnimationExt, AnyElement, ClickEvent, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Subscription, Task, Window, WindowAppearance, actions, div, prelude::*, };
+    Anchor, AnimationExt, AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Subscription, Task, Window, WindowAppearance, actions, div, prelude::*, };
 
 use std::time::Duration;
 
@@ -172,17 +172,6 @@ impl Shell {
             .child(quiet("You’ll log in on Facebook. Pigeon never sees your password."))
             .into_any_element()
     }
-
-    /// Where the system draws no title bar, as in GNOME.
-    fn bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !matches!(window.window_decorations(), Decorations::Client { .. }) || cfg!(target_os = "macos") { return None; }
-        let colors = paint(cx);
-        let key = |id: &'static str, name: &'static str, says: &'static str| crate::parts::round(id, name, 26., colors.quiet, None, says);
-        Some(div().id("bar").flex_none().h(px(34.)).px(px(12.)).flex().items_center().justify_between().text_color(colors.quiet).text_size(px(13.))
-            .on_mouse_down(MouseButton::Left, |event, window, _| if event.click_count == 2 { window.zoom_window() } else { window.start_window_move() })
-            .child("Pigeon").child(div().flex().gap(px(6.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(key("minimize", "chevron-down", "Minimise").on_click(|_, window, _| window.minimize_window())).child(key("shut", "x", "Close").on_click(|_, window, _| window.remove_window()))).into_any_element())
-    }
 }
 
 impl Render for Shell {
@@ -230,7 +219,7 @@ impl Render for Shell {
                 field.update(cx, |field, cx| field.insert(typed, window, cx));
                 cx.stop_propagation();
             }))
-            .child(self.glide.hears()).children(self.bar(window, cx)).child(div().flex_1().min_h_0().child(body))
+            .child(self.glide.hears()).children(crate::frame::bar("Pigeon", colors.quiet, window)).child(div().flex_1().min_h_0().child(body))
             .children(self.drag.is_some().then(|| self.dragging(cx)))
             .child(self.over.clone())
             .when_some(toast, |this, words| this.child(div().absolute().bottom(px(84.)).left_0().w_full().flex().justify_center()
