@@ -79,7 +79,8 @@ impl Chats {
                     .map(|page| page.rows("rows").iter().map(|row| Chat::read(row, &place.account)).collect::<Vec<_>>()).unwrap_or_default();
                 let said = place.chat("", json!({ "search": { "query": query, "limit": 40 } })).ok()
                     .map(|page| page.rows("rows").iter().map(|row| Message::read(row, &place.account)).collect::<Vec<_>>()).unwrap_or_default();
-                let names = read_list(&place, List::Chats, None, 200).map(|found| found.0.into_iter().map(|chat| (chat.id, chat.name)).collect()).unwrap_or_default();
+                // Only a message found needs the name of its chat.
+                let names = if said.is_empty() { HashMap::new() } else { read_list(&place, List::Chats, None, 200).map(|found| found.0.into_iter().map(|chat| (chat.id, chat.name)).collect()).unwrap_or_default() };
                 (chats, said, names)
             }));
             let (found, said, names) = read.await;
