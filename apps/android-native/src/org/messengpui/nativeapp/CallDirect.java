@@ -6,12 +6,13 @@ import android.media.ToneGenerator;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import org.json.JSONObject;
 
 /**
- * A voice call that this app carries itself, without a page of Meta's: see the {@code messenger-call} crate. A call that can't go this way goes on in a {@link CallBrowser}, as if it had begun there.
+ * A call that this app carries itself, without a page of Meta's: see the {@code messenger-call} crate. A call that can't go this way goes on in a {@link CallBrowser}, as if it had begun there.
  */
 final class CallDirect extends CallCarrier {
     private static final int LOOK_MS = 1_000, SAYING_MS = 700, TELL_MS = 500;
@@ -22,9 +23,13 @@ final class CallDirect extends CallCarrier {
     private final Context context;
     private final String account;
     private final CallSound sound = new CallSound();
+    private final boolean video;
     /** Heard while the other person's phone rings. */
     private ToneGenerator tone;
     private CallBrowser instead;
+    /** This side's camera while it is on. */
+    private CallCamera camera;
+    private CallPictures pictures;
     private ViewGroup place;
     private Listener listener;
     private Runnable declined;
@@ -35,10 +40,11 @@ final class CallDirect extends CallCarrier {
     private volatile boolean closed;
     private CallPage.Phase phase = CallPage.Phase.OPENING;
 
-    CallDirect(Context app, String account, String peer, boolean incoming) {
+    CallDirect(Context app, String account, String peer, boolean incoming, boolean video) {
         super(peer, incoming);
         context = app;
         this.account = account;
+        this.video = video;
         new Thread(this::listen, "call-news").start();
     }
 
@@ -60,7 +66,7 @@ final class CallDirect extends CallCarrier {
             byte[] signedIn = session.takeBytes(), key = device.takeBytes();
             try {
                 String cookies = new JSONObject(new String(signedIn, StandardCharsets.UTF_8)).getString("cookie");
-                return NativeCallLine.openNative(context.getNoBackupFilesDir().getPath(), account, key, cookies, peer, !incoming);
+                return NativeCallLine.openNative(context.getNoBackupFilesDir().getPath(), account, key, cookies, peer, !incoming, video);
             } finally {
                 Arrays.fill(signedIn, (byte) 0);
                 Arrays.fill(key, (byte) 0);
@@ -71,11 +77,14 @@ final class CallDirect extends CallCarrier {
     private void opened() {
         opened = true;
         if (closed || over) { NativeCallLine.leaveNative(); return; }
-        if (declined != null) NativeCallLine.leaveNative(); else if (answered) take();
+        if (declined != null) { NativeCallLine.leaveNative(); return; }
+        if (pictures != null) pictures.begin();
+        if (answered) take();
     }
 
     private void take() {
         NativeCallLine.muteNative(muted);
+        NativeCallLine.cameraNative(camera != null);
         if (incoming) NativeCallLine.answerNative();
     }
 
@@ -97,6 +106,11 @@ final class CallDirect extends CallCarrier {
                 if (!sounds) { sounds = true; sound.begin(); }
                 phase = CallPage.Phase.TALKING;
                 cut = false;
+                if (camera != null) camera.send();
+                tell();
+                return;
+            case NativeCallLine.SHOWS: case NativeCallLine.SHOWS_NOT:
+                if (pictures != null) pictures.shows(news == NativeCallLine.SHOWS);
                 tell();
                 return;
             case NativeCallLine.CUT:
@@ -133,12 +147,17 @@ final class CallDirect extends CallCarrier {
         if (phase == CallPage.Phase.TALKING) main.postDelayed(again, TELL_MS);
         CallPage.Reading now = new CallPage.Reading(phase, false, muted, null);
         now.cut = cut;
+        now.cameraReady = true;
+        now.camera = camera != null;
+        now.mine = pictures != null && pictures.mine();
+        now.theirs = pictures != null && pictures.theirs();
         listener.read(now);
     }
 
     private void fail(String why) {
         over = true;
         ringback(false);
+        dark();
         failed = why;
         if (listener != null) listener.over(why);
     }
@@ -147,10 +166,14 @@ final class CallDirect extends CallCarrier {
     private void other() {
         if (closed || over || instead != null) return;
         if (opened) NativeCallLine.leaveNative();
-        instead = CallBrowser.open(context, account, peer, incoming, false);
+        boolean on = camera != null;
+        dark();
+        letGo();
+        instead = CallBrowser.open(context, account, peer, incoming, video);
         if (instead == null) { fail("Couldn’t start the call"); return; }
         if (declined != null) { instead.refuse(declined); return; }
         if (place != null) instead.show(place, listener);
+        instead.camera(on);
         if (answered) instead.answer();
     }
 
@@ -169,10 +192,16 @@ final class CallDirect extends CallCarrier {
     @Override void show(ViewGroup under, Listener screen) {
         place = under;
         listener = screen;
-        if (instead != null) instead.show(under, screen); else if (failed != null) screen.over(failed);
+        if (instead != null) { instead.show(under, screen); return; }
+        if (failed != null) { screen.over(failed); return; }
+        pictures = new CallPictures(under.getContext(), this::tell);
+        // Under the screen's own.
+        under.addView(pictures, under.getChildCount() - 1, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (opened) pictures.begin();
     }
 
     @Override void leave() {
+        letGo();
         place = null;
         listener = null;
         if (instead != null) instead.leave();
@@ -183,10 +212,37 @@ final class CallDirect extends CallCarrier {
         if (instead != null) instead.answer(); else if (opened) take();
     }
 
-    @Override boolean pictures() { return false; }
-    @Override void camera(boolean allowed) { if (instead != null) instead.camera(allowed); }
-    @Override void flip() { if (instead != null) instead.flip(); }
-    @Override void edges(int top, int bottom) { if (instead != null) instead.edges(top, bottom); }
+    /** Goes on at once: one sees oneself before the other person does. */
+    @Override void camera(boolean allowed) {
+        if (instead != null) { instead.camera(allowed); return; }
+        if (over || closed || allowed == (camera != null)) return;
+        if (allowed) {
+            CallCamera[] made = new CallCamera[1];
+            made[0] = camera = new CallCamera(context, () -> main.post(() -> { if (camera == made[0]) camera(false); }));
+            if (phase == CallPage.Phase.TALKING) camera.send();
+            if (pictures != null) pictures.camera(camera);
+        } else dark();
+        if (opened) NativeCallLine.cameraNative(allowed);
+        tell();
+    }
+
+    /** This side's camera goes off. */
+    private void dark() {
+        if (camera == null) return;
+        camera.end();
+        camera = null;
+        if (pictures != null) pictures.camera(null);
+    }
+
+    private void letGo() {
+        if (pictures == null) return;
+        pictures.end();
+        if (pictures.getParent() != null) ((ViewGroup) pictures.getParent()).removeView(pictures);
+        pictures = null;
+    }
+
+    @Override void flip() { if (instead != null) instead.flip(); else if (camera != null) camera.flip(); }
+    @Override void edges(int top, int bottom) { if (instead != null) instead.edges(top, bottom); else if (pictures != null) pictures.edges(top, bottom); }
 
     @Override void tap(CallPage.Tap what) {
         if (instead != null) { instead.tap(what); return; }
@@ -201,6 +257,7 @@ final class CallDirect extends CallCarrier {
         if (opened && !over) NativeCallLine.leaveNative();
         over = true;
         ringback(false);
+        dark();
         if (sounds) new Thread(sound::end, "call-ends").start();
         sounds = false;
     }
@@ -210,6 +267,7 @@ final class CallDirect extends CallCarrier {
         stop();
         closed = true;
         listener = null;
+        letGo();
         main.removeCallbacksAndMessages(null);
         if (instead != null) instead.close(then); else main.postDelayed(then, incoming || rang ? SAYING_MS : TAKING_BACK_MS);
     }

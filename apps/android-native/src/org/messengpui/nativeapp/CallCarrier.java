@@ -32,7 +32,7 @@ abstract class CallCarrier {
     static CallCarrier open(Context context, String account, String peer, boolean incoming, boolean video) {
         if (only != null) return only.closed() || !only.peer.equals(peer) || only.incoming != incoming ? null : only;
         Context app = context.getApplicationContext();
-        return only = !video ? new CallDirect(app, account, peer, incoming) : CallBrowser.open(app, account, peer, incoming, video);
+        return only = new CallDirect(app, account, peer, incoming, video);
     }
 
     /** Whether one was opened and no screen has taken it. */
@@ -60,8 +60,6 @@ abstract class CallCarrier {
     abstract void leave();
     /** The call was answered, or is ours: from now on it may hear the microphone. */
     abstract void answer();
-    /** Whether it can have pictures. */
-    abstract boolean pictures();
     /** Whether the camera may be used from now on. It still has to be turned on. */
     abstract void camera(boolean allowed);
     /** To the camera on the other side of the phone. */

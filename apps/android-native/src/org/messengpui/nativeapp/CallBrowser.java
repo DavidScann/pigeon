@@ -63,7 +63,6 @@ final class CallBrowser extends CallCarrier {
 
     @Override boolean closed() { return closed; }
     @Override boolean taken() { return listener != null; }
-    @Override boolean pictures() { return true; }
 
     private CallBrowser(Context app, String account, String peer, boolean incoming, boolean video) {
         super(peer, incoming);

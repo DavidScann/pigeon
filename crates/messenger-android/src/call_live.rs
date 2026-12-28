@@ -8,12 +8,13 @@ use crate::{
 };
 use jni::{
     JNIEnv,
-    objects::{JByteArray, JClass, JShortArray, JString},
-    sys::{jboolean, jint},
+    objects::{JByteArray, JClass, JLongArray, JShortArray, JString},
+    sys::{jboolean, jint, jlong},
 };
 use messenger_call::{
     live::Live,
     session::{End, Myself, News},
+    talk::PICTURE_CLOCK,
 };
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -61,7 +62,7 @@ fn myself(directory: &Path, account: &str, data_key: &[u8], peer: &str) -> Optio
     })
 }
 
-/// Waits for `peer`, who calls already, or calls them. False when this device cannot. Reads a file.
+/// Waits for `peer`, who calls already, or `calls` them, with the camera on or not. False when this device cannot. Reads a file.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_openNative(
     mut env: JNIEnv<'_>,
@@ -72,6 +73,7 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_openNative(
     cookies: JString<'_>,
     peer: JString<'_>,
     calls: jboolean,
+    video: jboolean,
 ) -> jboolean {
     catch_unwind(AssertUnwindSafe(|| {
         let directory = read_path(&mut env, &directory).ok()?;
@@ -80,7 +82,7 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_openNative(
         let data_key = Zeroizing::new(env.convert_byte_array(&data_key).ok()?);
         let cookies = Zeroizing::new(String::from(env.get_string(&cookies).ok()?));
         let me = myself(Path::new(&directory), &account, &data_key, &peer)?;
-        let live = if calls != 0 { Live::call(&cookies, me, peer, false) } else { Live::listen(&cookies, me, peer) }.ok()?;
+        let live = if calls != 0 { Live::call(&cookies, me, peer, video != 0) } else { Live::listen(&cookies, me, peer) }.ok()?;
         *LIVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(live));
         Some(())
     }))
@@ -148,4 +150,90 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_playNative(e
         live.play(&mut all);
         env.set_short_array_region(&samples, 0, &all).ok()
     }));
+}
+
+/// Whether the camera is on.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_cameraNative(_env: JNIEnv<'_>, _class: JClass<'_>, on: jboolean) {
+    if let Some(live) = live() {
+        live.camera(on != 0);
+    }
+}
+
+/// No encoded picture is larger. The other side could otherwise name any size.
+const LARGEST: usize = 1 << 20;
+
+/// Takes the first `size` bytes, a picture of the camera, so many microseconds after the first one.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_showNative(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    picture: JByteArray<'_>,
+    size: jint,
+    micros: jlong,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let live = live()?;
+        let mut all = vec![0; usize::try_from(size).ok()?.min(LARGEST)];
+        env.get_byte_array_region(&picture, 0, &mut all).ok()?;
+        let all: Vec<u8> = all.into_iter().map(i8::cast_unsigned).collect();
+        live.show(&all, u64::try_from(micros).ok()?.checked_mul(u64::from(PICTURE_CLOCK))? / 1_000_000);
+        Some(())
+    }));
+}
+
+/// Whether the camera's next picture has to need none before it. Said once.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_wantsFreshNative(_env: JNIEnv<'_>, _class: JClass<'_>) -> jboolean {
+    live().is_some_and(|live| live.wants_refresh()).into()
+}
+
+/// How many bits a second the camera's pictures may have, or 0 while that is not known.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_rateNative(_env: JNIEnv<'_>, _class: JClass<'_>) -> jint {
+    live().map_or(0, |live| jint::try_from(live.rate()).unwrap_or(jint::MAX))
+}
+
+/// Waits so many milliseconds for the other side's next picture, and gives its size. 0 when there is none, and -1
+/// when it is too large for `picture`. `about` is told when it is from, in microseconds, whether it needs none
+/// before it, and whether nothing before it was lost.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_pictureNative(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    picture: JByteArray<'_>,
+    about: JLongArray<'_>,
+    wait: jint,
+) -> jint {
+    let wait = Duration::from_millis(wait.clamp(0, 10_000) as u64);
+    catch_unwind(AssertUnwindSafe(|| {
+        let seen = live()?.seen(wait)?;
+        if seen.picture.len() > usize::try_from(env.get_array_length(&picture).ok()?).ok()? {
+            return Some(-1);
+        }
+        let bytes: Vec<i8> = seen.picture.iter().copied().map(u8::cast_signed).collect();
+        env.set_byte_array_region(&picture, 0, &bytes).ok()?;
+        let micros = u128::from(seen.at) * 1_000_000 / u128::from(PICTURE_CLOCK);
+        env.set_long_array_region(&about, 0, &[jlong::try_from(micros).ok()?, seen.fresh.into(), seen.whole.into()]).ok()?;
+        jint::try_from(bytes.len()).ok()
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(0)
+}
+
+/// The other side's pictures can't be read before one that needs none before it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_refreshNative(_env: JNIEnv<'_>, _class: JClass<'_>) {
+    if let Some(live) = live() {
+        live.refresh();
+    }
+}
+
+/// This device is in another network now.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_movedNative(_env: JNIEnv<'_>, _class: JClass<'_>) {
+    if let Some(live) = live() {
+        live.moved();
+    }
 }

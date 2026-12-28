@@ -5,13 +5,13 @@ final class NativeCallLine {
     static { System.loadLibrary("messenger_android"); }
 
     /** What {@link #newsNative} says. From {@link #ENDED} on the call is over. */
-    static final int NOTHING = 0, RINGS = 1, RINGS_WITH_VIDEO = 2, NOT_FOR_US = 3, CONNECTING = 4, TALKING = 5, CUT = 6,
+    static final int NOTHING = 0, RINGS = 1, RINGS_WITH_VIDEO = 2, NOT_FOR_US = 3, CONNECTING = 4, TALKING = 5, CUT = 6, SHOWS = 7, SHOWS_NOT = 8,
             ENDED = 10, ELSEWHERE = 11, LOST = 12, UNPROVEN = 13, FAILED = 14, UNANSWERED = 15;
 
     private NativeCallLine() {}
 
-    /** Waits for {@code peer}, who calls already, or {@code calls} them. False when this device can't. Reads a file. */
-    static native boolean openNative(String directory, String account, byte[] dataKey, String cookies, String peer, boolean calls);
+    /** Waits for {@code peer}, who calls already, or {@code calls} them, with the camera on or not. False when this device can't. Reads a file. */
+    static native boolean openNative(String directory, String account, byte[] dataKey, String cookies, String peer, boolean calls, boolean video);
 
     /** Waits so long for something new. */
     static native int newsNative(int waitMs);
@@ -28,4 +28,24 @@ final class NativeCallLine {
 
     /** Fills all of it with what the speaker plays next. */
     static native void playNative(short[] samples);
+
+    static native void cameraNative(boolean on);
+
+    /** Takes the first bytes, a picture of the camera in H.264, so many microseconds after the first one. */
+    static native void showNative(byte[] picture, int size, long micros);
+
+    /** Whether the camera's next picture has to need none before it. Said once. */
+    static native boolean wantsFreshNative();
+
+    /** How many bits a second the camera's pictures may have, or 0 while that is not known. */
+    static native int rateNative();
+
+    /**
+     * Waits so long for the other person's next picture, and gives its size: 0 without one, and -1 for one too large.
+     * {@code about} is told its time in microseconds, whether it needs none before it, and whether none before it was lost.
+     */
+    static native int pictureNative(byte[] picture, long[] about, int waitMs);
+
+    /** The other person's pictures can't be read before one that needs none before it. */
+    static native void refreshNative();
 }
