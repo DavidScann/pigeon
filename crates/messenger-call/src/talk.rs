@@ -11,10 +11,10 @@ use std::{
 use messenger_signal::KeyPair;
 use rand::{CryptoRng, RngCore};
 use str0m::{
-    Candidate, Event, Input, Output, Rtc, RtcConfig,
-    change::SdpOffer,
+    Candidate, CandidateKind, Event, Input, Output, Rtc, RtcConfig,
+    change::{SdpAnswer, SdpOffer, SdpPendingOffer},
     format::Codec,
-    media::{MediaTime, Mid, Pt},
+    media::{Direction, MediaKind, MediaTime, Mid, Pt},
     net::{Protocol, Receive},
 };
 
@@ -29,13 +29,15 @@ pub const CLOCK: u32 = 48_000;
 const FORM: (&str, &str) = (" RTP/SAVPF ", " UDP/TLS/RTP/SAVPF ");
 /// The caller leaves it to us who begins to encrypt. It is quicker if we do: we know the way first.
 const EITHER: (&str, &str) = ("a=setup:actpass", "a=setup:passive");
+/// Where Meta's relays listen: at one port, for everything.
+const RELAY: u16 = 40_003;
 /// A relay is asked for our address until it answers.
 const ASK_AGAIN: Duration = Duration::from_millis(500);
 const ASK_TIMES: u8 = 6;
 /// Each side is asked every few seconds whether it is still there, also where nobody speaks.
 const SILENT: Duration = Duration::from_secs(6);
 
-/// Who answers, as encrypted chats know this device.
+/// Who this side is, as encrypted chats know this device.
 #[derive(Clone, Copy)]
 pub struct Me<'a> {
     pub account: &'a str,
@@ -45,9 +47,9 @@ pub struct Me<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
-    /// The offer is not one this can answer.
+    /// The other side's description is not one that a call can come of.
     Offer,
-    /// Nothing shows that the offer is the caller's: whoever passed it on may have changed it.
+    /// Nothing shows that it is the other person's: whoever passed it on may have changed it.
     Unproven,
     /// The connection is not usable any more.
     Broken,
@@ -135,12 +137,122 @@ fn medium<'a>(description: &'a str, kind: &str) -> Option<&'a str> {
     lines.take_while(|line| !line.starts_with("m=")).find_map(|line| line.strip_prefix("a=mid:"))
 }
 
-/// Whether the offer comes from a device of `caller`. `known` are the devices whose keys encrypted chats have:
+/// Whether the description comes from a device of `caller`. `known` are the devices whose keys encrypted chats have:
 /// a new device is met here as it is there, but one that is known must have kept its key.
 fn proven(offer: &str, caller: &str, known: &[(u32, [u8; 32])]) -> bool {
     let (Some(proof), Some(fingerprint)) = (one(offer, ATTRIBUTE).and_then(Proof::read), one(offer, "fingerprint")) else { return false };
     proof.holds(caller, fingerprint)
         && known.iter().all(|(device, key)| *device != proof.device || key == proof.identity.raw())
+}
+
+fn connection(addresses: &[SocketAddr], now: Instant) -> Result<Rtc, Fault> {
+    let mut rtc = RtcConfig::new()
+        .set_crypto_provider(Arc::new(crate::crypto::provider()))
+        .clear_codecs()
+        .enable_opus(true, false)
+        // What is late is sorted where it is played, which knows how long it can wait.
+        .set_reordering_size_audio(0)
+        .build(now);
+    for address in addresses {
+        rtc.add_local_candidate(Candidate::host(*address, "udp").map_err(|_| Fault::Broken)?);
+    }
+    Ok(rtc)
+}
+
+/// Our description as it is sent, with the proof that it is ours.
+fn written<R: RngCore + CryptoRng>(description: &str, me: Me<'_>, rng: &mut R) -> Result<String, Fault> {
+    let fingerprint = one(description, "fingerprint").ok_or(Fault::Broken)?;
+    let proof = prove(me.identity, me.account, me.device, fingerprint, rng).ok_or(Fault::Broken)?;
+    let mut text = String::with_capacity(description.len() + proof.len());
+    let mut said = false;
+    for line in description.lines() {
+        // Ways are told one by one: more come later. The rest is what no client of Meta's says.
+        if line.starts_with("a=candidate:")
+            || matches!(line, "a=end-of-candidates" | "a=extmap-allow-mixed")
+            || line.starts_with("a=ssrc:") && line.contains(" msid:")
+        {
+            continue;
+        }
+        if line.starts_with("o=") {
+            text += &format!("o=- {} 2 IN IP4 127.0.0.1\r\n", name(rng));
+            continue;
+        }
+        if line.starts_with("m=") && !said {
+            said = true;
+            text += &format!("a={ATTRIBUTE}:{proof}\r\n");
+        }
+        text += line;
+        text += "\r\n";
+    }
+    Ok(text)
+}
+
+/// A way to reach this side, as it is told. `name` is that of our description.
+fn told(way: &Candidate, name: &str) -> String {
+    let way = way.to_sdp_string();
+    format!("{} generation 0 ufrag {name} network-cost 10", way.strip_prefix("a=").unwrap_or(&way).trim_end())
+}
+
+fn host(address: SocketAddr, name: &str) -> Result<String, Fault> {
+    Ok(told(&Candidate::host(address, "udp").map_err(|_| Fault::Broken)?, name))
+}
+
+/// Whether sound goes both ways after this description: whoever only rings does not hear yet.
+pub fn hears(description: &str) -> bool {
+    let mut lines = description.lines().skip_while(|line| !line.starts_with("m=audio ")).peekable();
+    let used = lines.next().is_some_and(|line| !line.starts_with("m=audio 0 "));
+    used && !lines.take_while(|line| !line.starts_with("m=")).any(|line| matches!(line.trim(), "a=inactive" | "a=recvonly" | "a=sendonly"))
+}
+
+/// A call to someone who has not taken it yet.
+pub struct Asked {
+    rtc: Rtc,
+    pending: SdpPendingOffer,
+    sound: Mid,
+    name: String,
+    addresses: Vec<SocketAddr>,
+}
+
+impl Asked {
+    /// Offers a call. `addresses` are those of this side's sockets.
+    pub fn offer<R: RngCore + CryptoRng>(me: Me<'_>, addresses: &[SocketAddr], now: Instant, rng: &mut R) -> Result<(Self, Description), Fault> {
+        let mut rtc = connection(addresses, now)?;
+        let (group, track) = (name(rng), name(rng));
+        let mut change = rtc.sdp_api();
+        let sound = change.add_media(MediaKind::Audio, Direction::SendRecv, Some(group), Some(track.clone()), None);
+        change.add_channel("data".into());
+        let (offer, pending) = change.apply().ok_or(Fault::Broken)?;
+        let offer = offer.to_sdp_string();
+        let name = one(&offer, "ice-ufrag").ok_or(Fault::Broken)?.to_owned();
+        let text = written(&offer, me, rng)?;
+        Ok((Self { rtc, pending, sound, name, addresses: addresses.to_vec() }, Description { text, track }))
+    }
+
+    /// The ways to reach this side that are known by now.
+    pub fn ways(&self) -> Vec<String> {
+        self.addresses.iter().filter_map(|address| host(*address, &self.name).ok()).collect()
+    }
+
+    pub fn medium(&self) -> String {
+        self.sound.to_string()
+    }
+
+    /// `callee` took the call. `known` as for [`Talk::answer`].
+    pub fn answered(
+        mut self,
+        answer: &str,
+        callee: &str,
+        known: &[(u32, [u8; 32])],
+        now: Instant,
+        rng: &mut impl RngCore,
+    ) -> Result<Talk, Fault> {
+        if !proven(answer, callee, known) {
+            return Err(Fault::Unproven);
+        }
+        let answer = SdpAnswer::from_sdp_string(answer).map_err(|_| Fault::Offer)?;
+        self.rtc.sdp_api().accept_answer(self.pending, answer).map_err(|_| Fault::Offer)?;
+        Talk::begun(self.rtc, self.sound, self.name, &self.addresses, now, rng)
+    }
 }
 
 impl Talk {
@@ -157,27 +269,11 @@ impl Talk {
         if !proven(offer, caller, known) {
             return Err(Fault::Unproven);
         }
-        let mut rtc = RtcConfig::new()
-            .set_crypto_provider(Arc::new(crate::crypto::provider()))
-            .clear_codecs()
-            .enable_opus(true, false)
-            // What is late is sorted where it is played, which knows how long it can wait.
-            .set_reordering_size_audio(0)
-            .build(now);
-        for address in addresses {
-            rtc.add_local_candidate(Candidate::host(*address, "udp").map_err(|_| Fault::Broken)?);
-        }
+        let mut rtc = connection(addresses, now)?;
         let offer = SdpOffer::from_sdp_string(&offer.replace(FORM.0, FORM.1).replace(EITHER.0, EITHER.1)).map_err(|_| Fault::Offer)?;
         let answer = rtc.sdp_api().accept_offer(offer).map_err(|_| Fault::Offer)?.to_sdp_string().replace(FORM.1, FORM.0);
 
         let sound = medium(&answer, "audio").map(Mid::from).filter(|sound| rtc.media(*sound).is_some()).ok_or(Fault::Offer)?;
-        let codec = rtc
-            .writer(sound)
-            .and_then(|writer| writer.payload_params().find(|codec| codec.spec().codec == Codec::Opus).map(|codec| codec.pt()))
-            .ok_or(Fault::Offer)?;
-
-        let fingerprint = one(&answer, "fingerprint").ok_or(Fault::Broken)?;
-        let proof = prove(me.identity, me.account, me.device, fingerprint, rng).ok_or(Fault::Broken)?;
         // It took over the names of the caller's stream and track; ours has its own.
         let (stream, theirs) = all(&answer, "msid").find_map(|value| value.split_once(' ')).ok_or(Fault::Broken)?;
         let (group, track) = (name(rng), name(rng));
@@ -185,56 +281,46 @@ impl Talk {
             .replace(&format!("{stream} {theirs}"), &format!("{group} {track}"))
             .replace(&format!("WMS {stream}"), &format!("WMS {group}"));
         let name = one(&answer, "ice-ufrag").ok_or(Fault::Broken)?.to_owned();
-        let mut text = String::with_capacity(answer.len() + proof.len());
-        let mut said = false;
-        for line in answer.lines() {
-            // Ways are told one by one: more come later. The rest is what no client of Meta's says.
-            if line.starts_with("a=candidate:")
-                || matches!(line, "a=end-of-candidates" | "a=extmap-allow-mixed")
-                || line.starts_with("a=ssrc:") && line.contains(" msid:")
-            {
-                continue;
-            }
-            if line.starts_with("o=") {
-                text += &format!("o=- {} 2 IN IP4 127.0.0.1\r\n", self::name(rng));
-                continue;
-            }
-            if line.starts_with("m=") && !said {
-                said = true;
-                text += &format!("a={ATTRIBUTE}:{proof}\r\n");
-            }
-            text += line;
-            text += "\r\n";
+        let text = written(&answer, me, rng)?;
+        let mut talk = Self::begun(rtc, sound, name, addresses, now, rng)?;
+        for asking in &mut talk.asking {
+            asking.relays = relays.iter().copied().filter(|relay| relay.is_ipv4() == asking.from.is_ipv4()).collect();
         }
+        for address in addresses {
+            talk.steps.push_back(Step::Way(host(*address, &talk.name)?));
+        }
+        Ok((talk, Description { text, track }))
+    }
 
+    /// With both descriptions known.
+    fn begun(mut rtc: Rtc, sound: Mid, name: String, addresses: &[SocketAddr], now: Instant, rng: &mut impl RngCore) -> Result<Self, Fault> {
+        let codec = rtc
+            .writer(sound)
+            .and_then(|writer| writer.payload_params().find(|codec| codec.spec().codec == Codec::Opus).map(|codec| codec.pt()))
+            .ok_or(Fault::Offer)?;
         let asking = addresses
             .iter()
             .map(|from| {
                 let mut transaction = [0; 12];
                 rng.fill_bytes(&mut transaction);
-                let relays = relays.iter().copied().filter(|relay| relay.is_ipv4() == from.is_ipv4()).collect();
-                Asking { from: *from, relays, transaction, next: now, left: ASK_TIMES }
+                Asking { from: *from, relays: Vec::new(), transaction, next: now, left: ASK_TIMES }
             })
             .collect();
-        let mut talk = Self { rtc, sound, codec, name, asking, steps: VecDeque::new(), heard_from: None, cut: false };
-        for address in addresses {
-            let way = Candidate::host(*address, "udp").map_err(|_| Fault::Broken)?;
-            talk.tell(&way);
-        }
-        Ok((talk, Description { text, track }))
-    }
-
-    fn tell(&mut self, way: &Candidate) {
-        let way = way.to_sdp_string();
-        let way = way.strip_prefix("a=").unwrap_or(&way).trim_end();
-        self.steps.push_back(Step::Way(format!("{way} generation 0 ufrag {} network-cost 10", self.name)));
+        Ok(Self { rtc, sound, codec, name, asking, steps: VecDeque::new(), heard_from: None, cut: false })
     }
 
     /// A way to reach the other side, as it was told. One of a form not known here is left out.
     pub fn way(&mut self, line: &str) {
-        if let Ok(way) = Candidate::from_sdp_string(line) {
-            self.rtc.add_remote_candidate(way);
+        let Ok(way) = Candidate::from_sdp_string(line) else { return };
+        // The other side's relay tells our address as well, where there was no ring to name one.
+        if way.kind() == CandidateKind::Relayed {
+            let relay = SocketAddr::new(way.addr().ip(), RELAY);
+            for asking in self.asking.iter_mut().filter(|asking| asking.relays.is_empty() && asking.from.is_ipv4() == relay.is_ipv4()) {
+                asking.relays.push(relay);
+                asking.left = ASK_TIMES;
+            }
         }
+        self.rtc.add_remote_candidate(way);
     }
 
     /// Takes what came over the network. What is not of this call is dropped.
@@ -246,7 +332,8 @@ impl Talk {
             if let Ok(way) = Candidate::server_reflexive(seen, to, "udp") {
                 // The same as from inside where there is no router between.
                 if self.rtc.add_local_candidate(way.clone()).is_some() && seen != to {
-                    self.tell(&way);
+                    let told = told(&way, &self.name);
+                    self.steps.push_back(Step::Way(told));
                 }
             }
             return Ok(());
@@ -349,10 +436,6 @@ impl Talk {
 pub(crate) mod tests {
     use super::*;
     use rand::rngs::OsRng;
-    use str0m::{
-        change::{SdpAnswer, SdpPendingOffer},
-        media::{Direction, MediaKind},
-    };
 
     pub(crate) const CALLER: &str = "20";
     pub(crate) const ACCOUNT: &str = "10";
@@ -391,6 +474,16 @@ pub(crate) mod tests {
             let proof = prove(identity, CALLER, 154, print, &mut OsRng).unwrap();
             let offer = offer.replacen("m=audio", &format!("a={ATTRIBUTE}:{proof}\r\nm=audio"), 1);
             (Self { rtc, sound, pending: Some(pending), here, heard: Vec::new() }, offer)
+        }
+
+        /// The other side again, which is called this time and takes it.
+        pub(crate) fn called(identity: &KeyPair, offer: &str, now: Instant) -> (Self, String) {
+            let here = at("10.0.0.1:1000");
+            let mut rtc = connection(&[here], now).unwrap();
+            let answer = rtc.sdp_api().accept_offer(SdpOffer::from_sdp_string(offer).unwrap()).unwrap().to_sdp_string();
+            let sound = medium(&answer, "audio").map(Mid::from).unwrap();
+            let text = written(&answer, Me { account: CALLER, device: 154, identity }, &mut OsRng).unwrap();
+            (Self { rtc, sound, pending: None, here, heard: Vec::new() }, text)
         }
 
         pub(crate) fn answered(&mut self, description: &str) {
@@ -490,6 +583,42 @@ pub(crate) mod tests {
         caller.rtc.close().unwrap();
         let steps = run(&mut talk, &mut caller, &mut now, Duration::from_millis(200));
         assert!(steps.contains(&Step::Closed), "{steps:?}");
+    }
+
+    #[test]
+    fn a_call_is_offered_and_taken() {
+        let (theirs, ours) = (KeyPair::generate(&mut OsRng), KeyPair::generate(&mut OsRng));
+        let mut now = Instant::now();
+        let me = Me { account: ACCOUNT, device: 66, identity: &ours };
+        let offer = |now| Asked::offer(me, &[at("10.0.0.2:2000")], now, &mut OsRng).unwrap();
+        let (asked, description) = offer(now);
+        let text = &description.text;
+        assert!(text.contains(&format!(" {}\r\n", description.track)) && !text.contains("a=candidate"), "{text}");
+        assert!(text.contains("m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n") && text.contains("a=setup:actpass") && hears(text), "{text}");
+        assert!(Proof::read(one(text, ATTRIBUTE).unwrap()).unwrap().holds(ACCOUNT, one(text, "fingerprint").unwrap()));
+        assert!(asked.ways().len() == 1 && asked.ways()[0].contains("10.0.0.2 2000 typ host"), "{:?}", asked.ways());
+
+        let (mut callee, answer) = Caller::called(&theirs, text, now);
+        assert!(hears(&answer) && !hears(&answer.replace("a=sendrecv", "a=inactive")) && !hears("v=0"), "{answer}");
+        let known = [(154, *theirs.public().raw())];
+        let mut talk = asked.answered(&answer, CALLER, &known, now, &mut OsRng).unwrap();
+        callee.rtc.add_remote_candidate(Candidate::host(at("10.0.0.2:2000"), "udp").unwrap());
+        talk.way("candidate:1 1 udp 2113937151 10.0.0.1 1000 typ host");
+        // Nobody has said which relay tells our address, until the other side names its own.
+        talk.way("candidate:2 1 udp 58662655 9.9.9.9 54460 typ relay raddr 0.0.0.0 rport 9 generation 0 ufrag x network-id 1");
+        let steps = run(&mut talk, &mut callee, &mut now, Duration::from_secs(2));
+        let ways: Vec<_> = steps.iter().filter_map(|step| if let Step::Way(way) = step { Some(way) } else { None }).collect();
+        assert!(ways.len() == 1 && ways[0].contains("7.7.7.7 2000 typ srflx"), "{ways:?}");
+        assert!(steps.contains(&Step::Connected), "{steps:?}");
+        talk.say(&[9; 30], 0, now).unwrap();
+        callee.say(&[7; 40], 0, now);
+        let steps = run(&mut talk, &mut callee, &mut now, Duration::from_millis(200));
+        assert!(steps.iter().any(|step| matches!(step, Step::Heard(heard) if heard.sound[0] == 7)));
+        assert_eq!(callee.heard, [vec![9; 30]]);
+
+        let (asked, description) = offer(now);
+        let (_, answer) = Caller::called(&KeyPair::generate(&mut OsRng), &description.text, now);
+        assert_eq!(asked.answered(&answer, CALLER, &known, now, &mut OsRng).err(), Some(Fault::Unproven), "another key");
     }
 
     #[test]
