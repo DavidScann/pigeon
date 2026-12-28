@@ -90,8 +90,10 @@ final class NotificationReplies {
             try {
                 MessengerSyncState.Snapshot session = MessengerSyncState.get();
                 String inbox = inboxPath(app, account);
-                if (message != null && live(session, account))
-                    NativeWebSession.viewed(inbox, account, thread, message, session);
+                if (message != null && live(session, account)) NativeWebSession.viewed(inbox, account, thread, message, session);
+                // Without a connection it is read on this device, as when the chat is opened then.
+                else if (message != null && !MessengerSyncState.signingOut
+                        && NativeWebSession.viewedLocallyNative(inbox, account, thread, message)) NativeInbox.Changes.publish(inbox, account);
                 if (NativeWebSession.openedNative(inbox, account, thread)) NativeInbox.Changes.publish(inbox, account);
             } finally {
                 MessageNotifier.cancelMessages(app, thread);
