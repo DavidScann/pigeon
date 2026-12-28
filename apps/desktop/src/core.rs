@@ -402,6 +402,7 @@ impl Core {
     /// Takes this computer off the account's encrypted chats and forgets everything about the account.
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
         self.end_call(cx);
+        self.keep.finish();
         self.stage = Stage::Opening;
         self.watching = None;
         let (session, folder) = (self.place.session, std::mem::take(&mut self.folder));
@@ -606,6 +607,15 @@ impl Core {
         let sweep = self.ask(cx, |place| place.chat("", json!({ "sweep": {} })).is_ok_and(|swept| swept.number("removed") > 0));
         cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
             if sweep.await { let _ = this.update(cx, |core, cx| core.reload(cx)); }
+        }).detach();
+    }
+
+    /// Keeps what is being written. The file follows after a moment, and not with each key.
+    pub fn draft(&mut self, thread: &str, text: &str, cx: &mut Context<Self>) {
+        if !self.keep.draft(thread, text) { return; }
+        cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            let _ = this.update(cx, |core, _| core.keep.finish());
         }).detach();
     }
 

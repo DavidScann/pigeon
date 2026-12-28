@@ -513,6 +513,7 @@ pub fn quit(cx: &mut App) {
     let wait = core.update(cx, |core, cx| {
         let goes_on = core.call.as_ref().is_some_and(|call| !call.read(cx).over());
         core.end_call(cx);
+        core.keep.finish();
         if goes_on || core.call.is_some() { Some(LAST_WORDS) } else { core.last_call.and_then(|at| LAST_WORDS.checked_sub(at.elapsed())) }
     });
     let Some(wait) = wait else { return cx.quit() };

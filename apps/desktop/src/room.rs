@@ -302,7 +302,7 @@ impl Room {
             Typed::Changed => {
                 let text = field.read(cx).text().to_owned();
                 if self.editing.is_none() {
-                    self.core.update(cx, |core, _| core.keep.draft(&self.spot.id, &text));
+                    self.core.update(cx, |core, cx| core.draft(&self.spot.id, &text, cx));
                     self.composing(!text.trim().is_empty(), cx);
                 }
                 cx.notify();
@@ -425,7 +425,7 @@ impl Room {
             self.post(item, cx);
         }
         self.field.update(cx, |field, cx| field.set("", window, cx));
-        self.core.update(cx, |core, _| core.keep.draft(&self.spot.id, ""));
+        self.core.update(cx, |core, cx| core.draft(&self.spot.id, "", cx));
         self.composing(false, cx);
     }
 

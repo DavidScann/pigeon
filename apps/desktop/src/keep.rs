@@ -64,13 +64,15 @@ impl Default for Saved {
 pub struct Keep {
     pub saved: Saved,
     file: Option<PathBuf>,
+    /// A draft is not in the file yet.
+    left: std::cell::Cell<bool>,
 }
 
 impl Keep {
     pub fn open(folder: &Path) -> Self {
         let file = folder.join("keep.json");
         let saved = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        Self { saved, file: Some(file) }
+        Self { saved, file: Some(file), left: Default::default() }
     }
 
     pub fn change(&mut self, edit: impl FnOnce(&mut Saved)) {
@@ -80,6 +82,7 @@ impl Keep {
     }
 
     pub fn write(&self) {
+        self.left.set(false);
         let Some(file) = &self.file else { return };
         let next = file.with_extension("next");
         let _ = serde_json::to_vec(&self.saved).map_err(std::io::Error::from)
@@ -88,10 +91,18 @@ impl Keep {
 
     pub fn muted(&self, thread: &str, now_ms: i64) -> bool { self.saved.muted.get(thread).is_some_and(|until| *until < 0 || *until > now_ms) }
 
-    pub fn draft(&mut self, thread: &str, text: &str) {
-        self.change(|saved| {
-            if text.trim().is_empty() { saved.drafts.remove(thread); } else { saved.drafts.insert(thread.into(), text.into()); }
-        });
+    /// Writes what was left for later.
+    pub fn finish(&self) { if self.left.get() { self.write(); } }
+
+    /// True when the file is to be written soon, once for many keys. A draft that is gone is gone at once: it was sent.
+    pub fn draft(&mut self, thread: &str, text: &str) -> bool {
+        if text.trim().is_empty() {
+            if self.saved.drafts.remove(thread).is_some() { self.write(); }
+            return false;
+        }
+        if self.saved.drafts.get(thread).is_some_and(|old| old == text) { return false; }
+        self.saved.drafts.insert(thread.into(), text.into());
+        !self.left.replace(true)
     }
 
     pub fn used_emoji(&mut self, emoji: &str) {
@@ -138,9 +149,15 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let mut keep = Keep::open(&folder);
         assert!(keep.saved.notices && keep.saved.drafts.is_empty());
-        keep.draft("1", "half a");
+        let written = || Keep::open(&folder).saved.drafts.get("1").cloned();
+        assert!(keep.draft("1", "half"), "to be written soon");
+        assert!(!keep.draft("1", "half a") && !keep.draft("1", "half a"), "with the one before");
+        assert_eq!(written(), None);
+        keep.finish();
+        assert_eq!(written().as_deref(), Some("half a"));
         keep.draft("2", "x");
         keep.draft("2", "  ");
+        assert!(!Keep::open(&folder).saved.drafts.contains_key("2"));
         keep.change(|saved| { saved.dark = Some(true); saved.muted.insert("1".into(), 50); saved.muted.insert("2".into(), -1); });
         let again = Keep::open(&folder);
         assert_eq!(again.saved, keep.saved);
