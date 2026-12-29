@@ -32,7 +32,7 @@ final class PhotoGridRow {
     private static final int PILE_TOP_DP = 22, PILE_SIDE_DP = 17;
     /** Where each card of a pile lies from the front one, across and down, and how far it is turned. */
     private static final int[][] LIES = {{0, 0, 0}, {-11, -4, -4}, {12, -12, 4}, {3, -16, -4}};
-    private static final int PICTURE_DP = 28, GUTTER_DP = 36, READER_DP = 14;
+    private static final int PICTURE_DP = 28, GUTTER_DP = 36, READER_DP = 14, READER_END_DP = 12;
 
     /** What the chat list lends a row. */
     interface Host {
@@ -592,7 +592,7 @@ final class PhotoGridRow {
         List<String[]> who = new ArrayList<>();
         int beyond = 0;
         for (NativeInbox.Message message : set) {
-            if (!own || message.readers == null) continue;
+            if (message.readers == null) continue;
             for (int i = 0; i + 1 < message.readers.length; i += 2) {
                 who.add(new String[] {message.readers[i], message.readers[i + 1], message.threadId});
             }
@@ -612,9 +612,17 @@ final class PhotoGridRow {
             readers.addView(moreReaders, new LinearLayout.LayoutParams(-2, -2));
             LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(-2, -2);
             under.topMargin = dp(2);
+            under.gravity = Gravity.END;
             container.addView(readers, under);
         }
         readers.setVisibility(who.isEmpty() ? View.GONE : View.VISIBLE);
+        // Where it is under every other row: a picture must not step aside on its way down.
+        LinearLayout.LayoutParams end = (LinearLayout.LayoutParams) readers.getLayoutParams();
+        int margin = dp(READER_END_DP) - container.getPaddingEnd();
+        if (end.getMarginEnd() != margin) {
+            end.setMarginEnd(margin);
+            readers.setLayoutParams(end);
+        }
         while (faces.size() < who.size()) {
             TextView reader = new TextView(context);
             reader.setGravity(Gravity.CENTER);

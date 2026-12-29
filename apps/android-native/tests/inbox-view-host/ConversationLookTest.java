@@ -754,6 +754,14 @@ public final class ConversationLookTest {
         direct.readers = new String[] {"mai", "Mai"};
         Chat plain = new Chat(direct);
         check("mai".equals(plain.look.waiting.get(faces(plain.row(0)).get(0))), "one-to-one uses the chat's picture");
+
+        // Under what someone else wrote too, at the end of the row.
+        NativeInbox.Message theirs = new NativeInbox.Message("e", GROUP, "ada", "hi", 0, null, null, null, false, -1,
+                null, false, NativeInbox.KIND_TEXT, false, false, null, null, false);
+        theirs.readers = new String[] {"ada", "Ada", "bo", "Bo"};
+        LinearLayout answer = new Chat(theirs).row(0);
+        check(faces(answer).size() == 2 && place(readers(answer)).gravity == android.view.Gravity.END, "readers of another's message");
+        check(answer.getPaddingEnd() + place(readers(answer)).getMarginEnd() == row.getPaddingEnd() + 4, "in line with those under ours");
     }
 
     private static void aMessageOnItsWayHasAnEmptyRing() {
