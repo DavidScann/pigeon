@@ -34,6 +34,9 @@ pub struct Guest {
     pub shows: Vec<String>,
 }
 
+/// So many people can be rung for one call.
+const MOST: usize = 50;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {
     /// Someone calls, and it was not answered yet.
@@ -83,7 +86,7 @@ pub struct Call {
     /// Who is in the call of a group or rung for it, without this side.
     pub guests: Vec<Guest>,
     /// The group's members without this side: their ids and names.
-    members: Vec<(String, String)>,
+    pub members: Vec<(String, String)>,
     /// What the others show, by the track. That of the other person between two has no name.
     pub views: Vec<(Arc<str>, Arc<RenderImage>)>,
     pub mine: Option<Arc<RenderImage>>,
@@ -112,6 +115,13 @@ impl Call {
     }
 
     pub fn incoming(&self) -> bool { self.token.is_some() }
+    /// Nobody of the group is in the call yet.
+    pub fn alone(&self) -> bool { self.whom.group && self.guests.iter().all(|guest| guest.ringing) }
+    /// Who can be rung for the call of the group.
+    pub fn absent(&self) -> impl Iterator<Item = &(String, String)> { self.members.iter().filter(|(id, _)| self.guests.iter().all(|guest| guest.id != *id)) }
+    /// Whether it is on and all the others can be rung at once.
+    pub fn rings_all(&self) -> bool { self.phase == Phase::Talking && self.whom.group && (1..=MOST).contains(&self.absent().count()) }
+
     /// These pictures are not shown any more.
     fn unsee(&mut self, which: impl Fn(&str) -> bool, cx: &mut App) {
         for (_, last) in self.views.extract_if(.., |(track, _)| which(track)) { cx.drop_image(last, None); }
@@ -129,7 +139,8 @@ impl Call {
             _ if self.cut => "Reconnecting…".into(),
             Phase::Connecting => "Connecting…".into(),
             Phase::Calling => "Calling…".into(),
-            Phase::Talking if self.whom.group && self.guests.is_empty() => "Waiting for others to join".into(),
+            Phase::Talking if self.alone() && self.guests.is_empty() => "Waiting for others to join".into(),
+            Phase::Talking if self.alone() => "Calling…".into(),
             Phase::Talking => crate::when::clock(self.since.map_or(0., |since| since.elapsed().as_secs() as f64)),
         }
     }
@@ -198,7 +209,32 @@ impl Call {
         let shown: Vec<_> = self.guests.iter().flat_map(|guest| guest.shows.clone()).collect();
         self.unsee(|track| shown.iter().all(|one| one != track), cx);
         self.show_faces(cx);
+        self.wait_for_them();
         cx.notify();
+    }
+
+    /// While it only rings with others, one hears that.
+    fn wait_for_them(&mut self) {
+        let waits = self.phase == Phase::Talking && self.alone() && !self.guests.is_empty();
+        if waits != self.tone.is_some() { self.tone = if waits && !self.demo { Sound::tone(Tone::Waits) } else { None }; }
+    }
+
+    /// Rings these members of the group.
+    pub fn invite(&mut self, people: Vec<String>, cx: &mut Context<Self>) {
+        if self.phase != Phase::Talking || people.is_empty() { return; }
+        // The server says so too, after a moment.
+        for id in &people {
+            let Some((id, name)) = self.absent().find(|(one, _)| one == id).cloned() else { continue };
+            self.guests.push(Guest { id, name, face: None, muted: false, ringing: true, shows: Vec::new() });
+        }
+        self.show_faces(cx);
+        self.wait_for_them();
+        if let Some(live) = &self.live { live.invite(people); }
+        cx.notify();
+    }
+
+    pub fn invite_all(&mut self, cx: &mut Context<Self>) {
+        if self.rings_all() { let all = self.absent().map(|(id, _)| id.clone()).collect(); self.invite(all, cx); }
     }
 
     /// The pictures of who has none yet, which may only be on their way.

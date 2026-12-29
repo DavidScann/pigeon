@@ -2,11 +2,11 @@
 //! over a row of keys. What it shows and does is in `calls.rs`.
 
 use crate::{
-    ID, calls::{Call, Guest, Phase}, core::{Core, Shared}, devices::Devices, engine, files, frame, icons::icon, look::{faded, solid}, motion::{CALM, Comes, QUICK, eased}, parts::{self, tip}, reach::Reach, scale::{self, px},
+    ID, calls::{Call, Guest, Phase}, core::{Core, Shared}, devices::Devices, engine, files, frame, icons::icon, look::{faded, solid}, motion::{CALM, Comes, QUICK, eased}, parts::{self, tip}, reach::{Follow, Reach}, scale::{self, px},
     shell::{NextKey, PreviousKey},
 };
 use gpui::{
-    AnimationExt, AnyElement, App, AsyncApp, Background, Bounds, BoxShadow, Context, Corners, Div, Entity, FocusHandle, FontWeight, Hsla, ObjectFit, PathBuilder, Pixels, Point, RenderImage, Rgba, Role, Stateful, Subscription, TitlebarOptions,
+    AnimationExt, AnyElement, App, AsyncApp, Background, Bounds, BoxShadow, Context, Corners, Div, Entity, FocusHandle, FontWeight, Hsla, ObjectFit, PathBuilder, Pixels, Point, RenderImage, Rgba, Role, ScrollHandle, Stateful, Subscription, TitlebarOptions,
     WeakEntity, Window, WindowBounds, WindowDecorations, WindowOptions, canvas, div, img, linear_color_stop, linear_gradient, point, prelude::*, rgba, size,
 };
 use messenger_app::paper::{Flap, Sheet, fold};
@@ -59,6 +59,9 @@ pub struct Stage {
     moved: Instant,
     /// Where one chooses the devices, while it is open.
     devices: Option<Entity<Devices>>,
+    /// Where one rings members of the group is open.
+    rings: bool,
+    list: ScrollHandle,
     _seen: Subscription,
 }
 
@@ -80,7 +83,7 @@ impl Stage {
                 });
             }).detach();
         }
-        Self { focus, pixels: vec![parts::ground_of(&whom.name); 32 * 32], paper: None, moved: Instant::now(), devices: None, _seen: cx.observe(&call, |_, _, cx| cx.notify()), call }
+        Self { focus, pixels: vec![parts::ground_of(&whom.name); 32 * 32], paper: None, moved: Instant::now(), devices: None, rings: false, list: ScrollHandle::new(), _seen: cx.observe(&call, |_, _, cx| cx.notify()), call }
     }
 
     fn stirs(&mut self, cx: &mut Context<Self>) {
@@ -89,8 +92,36 @@ impl Stage {
         if hidden { cx.notify(); }
     }
 
+    fn choose_people(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.stirs(cx);
+        (self.rings, self.devices) = (open, None);
+        if !open { window.focus(&self.focus, cx); }
+        cx.notify();
+    }
+
+    /// The members of the group, with who is in the call and who can be rung.
+    fn people(&self, cx: &mut Context<Self>) -> Div {
+        let colors = parts::paint(cx);
+        let core = cx.global::<Shared>().0.clone();
+        let (members, guests, all) = { let call = self.call.read(cx); (call.members.clone(), call.guests.clone(), call.rings_all() && call.absent().count() > 1) };
+        let call = self.call.clone();
+        div().flex().flex_col().gap(px(2.)).child(div().h(px(44.)).flex().items_center().gap(px(10.)).child(div().flex_1().child(parts::heading("Chat members", px(16.))))
+                .when(all, |this| this.child(parts::wide("ring-all", "Ring everyone", colors.accent, solid(0xffffff)).on_click(move |_, _, cx| call.update(cx, Call::invite_all)))))
+            .children(members.into_iter().enumerate().map(|(at, (id, name))| {
+                let there = guests.iter().find(|guest| guest.id == id).map(|guest| if guest.ringing { "Ringing…" } else { "In the call" });
+                let call = self.call.clone();
+                div().h(px(52.)).flex().items_center().gap(px(12.)).child(parts::person_face(&core, &id, &name, 36., cx)).child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .map(|this| match there {
+                        Some(says) => this.child(div().flex_none().text_size(px(13.)).text_color(colors.quiet).child(says)),
+                        None => this.child(parts::wide(("ring", at), "Ring", colors.field, colors.ink).reach(Role::Button, format!("Ring {name}"), colors.ink)
+                            .on_click(move |_, _, cx| { let id = id.clone(); call.update(cx, |call, cx| call.invite(vec![id], cx)); })),
+                    })
+            }))
+    }
+
     fn choose(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.stirs(cx);
+        self.rings = false;
         self.devices = open.then(|| { let core = cx.global::<Shared>().0.clone(); cx.new(|cx| Devices::new(&core, cx)) });
         // What had the keys in there is gone.
         if !open { window.focus(&self.focus, cx); }
@@ -230,9 +261,10 @@ fn circle(id: &'static str, name: &'static str, says: &'static str, large: f32, 
 impl Render for Stage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::sharp::begins(window, cx);
-        let (whom, words, phase, trouble, muted, filming, flips, views, mine, waits, guests) = {
+        let (whom, words, phase, trouble, muted, filming, flips, views, mine, waits, guests, lonely, rings_all) = {
             let call = self.call.read(cx);
-            (call.whom.clone(), call.words(), call.phase, call.trouble, call.muted, call.filming, call.flips(), call.views.clone(), call.mine.clone(), matches!(call.phase, Phase::Connecting | Phase::Calling), call.guests.clone())
+            (call.whom.clone(), call.words(), call.phase, call.trouble, call.muted, call.filming, call.flips(), call.views.clone(), call.mine.clone(), matches!(call.phase, Phase::Connecting | Phase::Calling), call.guests.clone(),
+                call.phase == Phase::Talking && call.guests.is_empty() && call.absent().next().is_some(), call.rings_all())
         };
         let (wide, high) = scale::room(window);
         let over = matches!(phase, Phase::Over(_));
@@ -254,7 +286,12 @@ impl Render for Stage {
         let person = || div().absolute().top(px(high * 0.36 + large / 2. + 24.)).left_0().w_full().px(px(24.)).flex().flex_col().items_center().gap(px(6.)).text_center()
             .child(div().max_w_full().text_size(px(30.)).line_height(px(38.)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(whom.name.clone()))
             .child(div().text_size(px(17.)).line_height(px(24.)).child(words.clone())).children(trouble.map(|words| div().text_size(px(14.)).child(words)))
-            .when(!over && !guests.is_empty(), |this| this.child(party(&guests, wide, high)));
+            .when(!over && !guests.is_empty(), |this| this.child(party(&guests, wide, high)))
+            .when(lonely, |this| {
+                let call = self.call.clone();
+                let key = |says| parts::wide("ring-them", says, white, ground).mt(px(10.)).rounded_full();
+                this.child(if rings_all { key("Ring everyone").on_click(move |_, _, cx| call.update(cx, Call::invite_all)) } else { key("Choose who to ring").on_click(cx.listener(|this, _, window, cx| this.choose_people(true, window, cx))) })
+            });
         let paper = |breath: f32| { let sheet = sheet.clone(); canvas(|_, _, _| {}, move |bounds, _, window, _| draw(&sheet, bounds.origin, middle, radius, breath, window)).size_full() };
         let still = || div().size_full().bg(ground).child(paper(-1.));
         let body: AnyElement = match theirs {
@@ -308,7 +345,13 @@ impl Render for Stage {
         let top = if bar.is_some() { 44. } else { 16. };
         let gear = (!over).then(|| div().absolute().top(px(top)).right(px(20.)).child(circle("devices", "settings", "Audio and video", 40., clear, white).tooltip(tip("Audio and video"))
             .on_click(cx.listener(|this, _, window, cx| { let open = this.devices.is_none(); this.choose(open, window, cx); }))));
+        let add = (whom.group && phase == Phase::Talking).then(|| div().absolute().top(px(top)).right(px(70.)).child(circle("people", "user-plus", "Add people", 40., clear, white).tooltip(tip("Add people"))
+            .on_click(cx.listener(|this, _, window, cx| { let open = !this.rings; this.choose_people(open, window, cx); }))));
         let colors = parts::paint(cx);
+        let people = (self.rings && phase == Phase::Talking && whom.group).then(|| { let list = self.people(cx); div().absolute().top_0().left_0().size_full().occlude().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| this.choose_people(false, window, cx)))
+            .child(div().absolute().top(px(top + 48.)).right(px(20.)).child(div().id("rings").role(Role::Dialog).aria_label("Add people").w(px(340.0_f32.min(wide - 40.))).max_h(px(high - top - 68.)).overflow_y_scroll().track_scroll(&self.list).follow(&self.list)
+                .occlude().on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .px(px(16.)).py(px(8.)).rounded(px(16.)).bg(colors.popup).text_color(colors.ink).shadow_lg().child(list).comes("rings-comes", QUICK, 0., -8.))) });
         let devices = self.devices.clone().filter(|_| !over).map(|devices| div().absolute().top_0().left_0().size_full().occlude().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| this.choose(false, window, cx)))
             .child(div().absolute().top(px(top + 48.)).right(px(20.)).child(div().id("chooses").role(Role::Dialog).aria_label("Audio and video").w(px(340.0_f32.min(wide - 40.))).max_h(px(high - top - 68.)).overflow_y_scroll()
                 .occlude().on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -320,7 +363,7 @@ impl Render for Stage {
         div().id("call").relative().size_full().overflow_hidden().bg(ground).text_color(white).text_size(px(15.)).line_height(px(20.)).font(crate::letters::font()).track_focus(&self.focus).key_context("Call")
             .on_action(cx.listener(|this, _: &NextKey, window, cx| { this.stirs(cx); window.focus_next(cx); }))
             .on_action(cx.listener(|this, _: &PreviousKey, window, cx| { this.stirs(cx); window.focus_prev(cx); }))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| if event.keystroke.key == "escape" && this.devices.is_some() { this.choose(false, window, cx) } else { this.stirs(cx) }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| if event.keystroke.key == "escape" && (this.devices.is_some() || this.rings) { this.choose(false, window, cx) } else { this.stirs(cx) }))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.stirs(cx)))
             .child(body)
             // At the edge of what is seen of the other person, above the keys.
@@ -328,9 +371,9 @@ impl Render for Stage {
                 .child(img(mine).size_full().rounded(px(12.)).object_fit(ObjectFit::Cover))
                 // Two dark pictures would run into each other.
                 .child(div().absolute().top_0().left_0().size_full().rounded(px(12.)).border_1().border_color(rgba(0xffffff40)))))
-            .child(div().absolute().top_0().left_0().size_full().children(head).child(keys).children(gear)
+            .child(div().absolute().top_0().left_0().size_full().children(head).child(keys).children(add).children(gear)
                 .with_animation(("keys", u64::from(hidden)), eased(QUICK), move |this, part| this.opacity(if hidden { 1. - part } else { part })))
-            .children(devices)
+            .children(devices).children(people)
             .children(bar.map(|bar| div().absolute().top_0().left_0().w_full().child(bar)))
     }
 }
