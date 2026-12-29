@@ -35,7 +35,7 @@ def main():
     build_tools = args.sdk / "build-tools/35.0.0"
     jar = args.sdk / "platforms/android-35/android.jar"
     activity = f"{JAVA}.SessionStoreRegressionActivity"
-    sources = [SRC / "NativeSessionStore.java", ROOT / "tests/SessionStoreRegressionActivity.java"]
+    sources = [SRC / "NativeSessionStore.java", SRC / "Accounts.java", ROOT / "tests/SessionStoreRegressionActivity.java"]
     with tempfile.TemporaryDirectory(prefix="session-runtime-build-") as temporary:
         build = Path(temporary)
         classes, dex = build / "classes", build / "dex"

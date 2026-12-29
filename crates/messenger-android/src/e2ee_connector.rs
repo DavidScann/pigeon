@@ -829,7 +829,7 @@ impl Shared {
         let status = media::last_status();
         if stopping(self) { return None; }
         if !matches!(status, 403 | 404 | 410) {
-            lock(&self.status).e2ee.note_detail(&format!("file: not opened, answered {status}"));
+            lock(&self.status).e2ee.note_detail(&unopened(status, media::last_trouble()));
             return None;
         }
         let (store, fresh) = self.renew_file(id, payload, still, status)?;
@@ -2717,6 +2717,14 @@ fn renew_device(shared: &Shared, store: &EncryptedFileStore, account: u64, web: 
 
 /// Whether a device that is to be renewed may be left now: nothing is still on its way to it, and
 /// nobody is waiting for it.
+/// What the diagnostics say of a file that came and could not be used.
+fn unopened(status: u16, trouble: Option<(&'static str, u64)>) -> String {
+    match trouble {
+        Some((check, came)) => format!("file: not opened, answered {status}, {check} ({} kB)", came.div_ceil(1000)),
+        None => format!("file: not opened, answered {status}"),
+    }
+}
+
 fn may_leave(shared: &Shared, caught_up: bool, online_for: Duration) -> bool {
     (caught_up || online_for >= CATCH_UP) && lock(&shared.e2ee.commands).is_empty() && lock(&shared.uploads).is_empty()
         && lock(&shared.status).e2ee.call.is_none()

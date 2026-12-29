@@ -11,5 +11,6 @@ session_build=$(mktemp -d "${TMPDIR:-/tmp}/messengpui-session-host.XXXXXXXX")
 trap 'rm -rf -- "$session_build"' EXIT
 javac -Xlint:all -cp "$session_android_jar" -d "$session_build" \
     "$session_repo/apps/android-native/src/org/messengpui/nativeapp/NativeSessionStore.java" \
+    "$session_repo/apps/android-native/src/org/messengpui/nativeapp/Accounts.java" \
     "$session_repo/tests/session-host/NativeSessionStoreTest.java"
 java -ea -cp "$session_build:$session_android_jar" org.messengpui.nativeapp.NativeSessionStoreTest

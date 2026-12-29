@@ -138,6 +138,8 @@ final class NativeInboxView {
         default void ownAvatar(TextView view) {}
         /** The signed-in account, or null. */
         default String ownAccount() { return null; }
+        /** The accounts of this phone, or null where there is only the one. */
+        default AccountCarousel.Host accounts() { return null; }
         /** How many message requests are saved here, up to ten, read off the main thread. */
         default void requestsWaiting(java.util.function.IntConsumer done) {}
         /**
@@ -1801,6 +1803,8 @@ final class NativeInboxView {
         controller.menuTab(menu);
         showTabs();
         if (go != null) go.run();
+        // The open account is in the middle again, and one that was added is there.
+        if (menu && menuList != null) { menuList.reset(); fillMenu(); }
         if (menu) readOwnName();
     }
 
@@ -1830,6 +1834,10 @@ final class NativeInboxView {
                 return features.menuIcon(row);
             }
             @Override public void avatar(TextView picture) { features.ownAvatar(picture); }
+            @Override public View head(String account, String name) {
+                AccountCarousel.Host accounts = features.accounts();
+                return accounts == null || account == null ? null : new AccountCarousel(context, palette, accounts, account, name);
+            }
             @Override public void press(SettingsRows.Id id) { pressMenu(id); }
             @Override public void set(SettingsRows.Id id, boolean on) {}
         });

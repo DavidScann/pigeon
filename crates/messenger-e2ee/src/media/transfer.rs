@@ -179,6 +179,10 @@ fn disk(error: io::Error) -> Refusal {
     }
 }
 
+fn failed<T>(check: &'static str, came: u64) -> Result<T, Refusal> {
+    super::trouble(check, came).ok_or(Refusal::Failed)
+}
+
 /// Reads `body` to its end in pieces, never past `limit`.
 fn pieces(
     mut body: impl Read,
@@ -196,7 +200,7 @@ fn pieces(
             Ok(0) => return Ok(total),
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(Refusal::Failed),
+            Err(_) => return failed("broke off", total),
         };
         total += read as u64;
         if total > limit {
@@ -214,7 +218,7 @@ fn memory(body: impl Read, stated: u64, max: usize, target: &Target<'_>) -> Resu
         out.extend_from_slice(piece);
         Ok(())
     })?;
-    if out.is_empty() { Err(Refusal::Failed) } else { Ok(out) }
+    if out.is_empty() { failed("length", 0) } else { Ok(out) }
 }
 
 /// Refuses a stated length before a byte of the body is read.
@@ -338,6 +342,27 @@ impl Sealing {
     }
 }
 
+/// The keys of another type that the tag of a whole received file fits, if any do. One reading for all of them.
+fn other_fitting(info: &str, key: &[u8], cipher: &mut std::fs::File, target: &Target<'_>)
+    -> Result<Option<Zeroizing<[u8; 112]>>, Refusal> {
+    let mut tried = super::other_keys(info, key)
+        .map(|keys| Ok((Sealing::new(&keys[48..80], &keys[..16])?, keys)))
+        .collect::<Result<Vec<_>, Refusal>>()?;
+    cipher.seek(SeekFrom::Start(0)).map_err(disk)?;
+    let mut buffer = vec![0; PIECE];
+    loop {
+        if target.halted() {
+            return Err(Refusal::Cancelled);
+        }
+        let read = cipher.read(&mut buffer).map_err(disk)?;
+        if read == 0 {
+            break;
+        }
+        tried.iter_mut().for_each(|(sealing, _)| sealing.feed(&buffer[..read]));
+    }
+    Ok(tried.into_iter().find_map(|(sealing, keys)| sealing.matches().then_some(keys)))
+}
+
 /// An encrypted attachment. The order is: length, cipher hash, MAC, and only then decryption into a
 /// second file, whose own hash must match before anyone is told its name.
 pub(super) fn sealed(
@@ -358,7 +383,7 @@ pub(super) fn sealed(
     }
     let limit = target.limit(OVERHEAD);
     admit(stated, limit)?;
-    let keys = keys(kind, descriptor.key).ok_or(Refusal::Failed)?;
+    let mut keys = keys(kind, descriptor.key).ok_or(Refusal::Failed)?;
     let (mut cipher_file, cipher_name) = target.create().map_err(disk)?;
     // Never needed by name: it goes with this function, or with the process.
     drop(cipher_name);
@@ -369,12 +394,17 @@ pub(super) fn sealed(
         sealing.feed(piece);
         cipher_file.write_all(piece)
     })?;
-    if length < OVERHEAD
-        || !(length - TAG as u64).is_multiple_of(16)
-        || hash.finalize()[..] != *descriptor.encrypted_hash
-        || !sealing.matches()
-    {
-        return Err(Refusal::Failed);
+    if length < OVERHEAD || !(length - TAG as u64).is_multiple_of(16) {
+        return failed("length", length);
+    }
+    if hash.finalize()[..] != *descriptor.encrypted_hash {
+        return failed("not the file that was sent", length);
+    }
+    if !sealing.matches() {
+        match other_fitting(super::key_info(kind), descriptor.key, &mut cipher_file, target)? {
+            Some(other) => keys = other,
+            None => return failed("key", length),
+        }
     }
 
     // Verified. Only now is anything decrypted.
@@ -399,7 +429,7 @@ pub(super) fn sealed(
         if left == 0 {
             let padding = buffer[take - 1] as usize;
             if !(1..=16).contains(&padding) || buffer[take - padding..take].iter().any(|b| *b as usize != padding) {
-                return Err(Refusal::Failed);
+                return failed("end", length);
             }
             keep -= padding;
         }
@@ -408,7 +438,7 @@ pub(super) fn sealed(
         size += keep as u64;
     }
     if size == 0 || size > MAX_LARGE_BYTES as u64 || hash.finalize()[..] != *descriptor.hash {
-        return Err(Refusal::Failed);
+        return failed("content", length);
     }
     Ok(Received::File(plain_name))
 }

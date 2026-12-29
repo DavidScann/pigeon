@@ -98,10 +98,21 @@ fn opened(keys: &[u8; 112], tags: &[u8], first: usize, run: &[u8], last: bool) -
     Some(plain)
 }
 
+/// [`opened`] with the keys that fit: a video's, or else those of another type. They come with it.
+fn fitting(key: &[u8], tags: &[u8], first: usize, mut run: Vec<u8>, last: bool) -> Option<(Zeroizing<[u8; 112]>, Zeroizing<Vec<u8>>)> {
+    keys(MediaKind::Video, key).into_iter().chain(other_keys(key_info(MediaKind::Video), key)).find_map(|keys| {
+        if first == 0 {
+            run.get_mut(..BLOCK)?.copy_from_slice(&keys[..BLOCK]);
+        }
+        let plain = opened(&keys, tags, first, &run, last)?;
+        Some((keys, plain))
+    })
+}
+
 /// Bytes `from` to `to`, the last not included, of a file and how long the whole is. Fewer where it ends sooner.
 fn part(response: Response, from: u64, to: u64, most: u64) -> Option<(u64, Vec<u8>)> {
     if response.status().as_u16() != 206 {
-        return None;
+        return trouble("not in parts", 0);
     }
     let (whole, here) = ranged(response.headers().get("Content-Range")?.to_str().ok()?, from, to, most)?;
     let mut out = Vec::with_capacity(here);
@@ -163,14 +174,14 @@ impl DownloadHost {
         if let Some(data) = kept::own_piece(d.key, index) {
             return Some(data);
         }
-        let keys = keys(MediaKind::Video, d.key)?;
-        // The initialization vector is not in the file, so there everything stands a block earlier.
+        // The initialization vector is not in the file, so there everything stands a block earlier. It is part of
+        // the keys: a run from the start begins with room for it, which [`fitting`] fills.
         let run = |first: usize, chunks: usize| -> Option<(usize, Vec<u8>)> {
             let from = (first * CHUNK).saturating_sub(BLOCK) as u64;
             let to = ((first + chunks) * CHUNK) as u64;
             let response = self.ask_part(label(MediaKind::Video), &d, Some(&span(from, to)))?;
             let (whole, bytes) = part(response, from, to, (MAX_LARGE_BYTES + BLOCK + TAG) as u64)?;
-            let run = if first == 0 { [&keys[..BLOCK], &bytes].concat() } else { bytes };
+            let run = if first == 0 { [&[0; BLOCK][..], &bytes].concat() } else { bytes };
             Some((whole as usize + BLOCK, run))
         };
         let first = index as usize * (VIDEO_PIECE / CHUNK);
@@ -183,16 +194,22 @@ impl DownloadHost {
         }
         let last = first * CHUNK + bytes.len() == all;
         // Past the last cipher text there can be nothing but the end of the file's own tag.
-        let mut plain = if last && bytes.len() <= BLOCK + TAG { return None } else { opened(&keys, tags, first, &bytes, last)? };
+        if last && bytes.len() <= BLOCK + TAG {
+            return None;
+        }
+        let (keys, mut plain) = fitting(d.key, tags, first, bytes, last)?;
         let whole = match index {
             0 if last => plain.len(),
             0 => {
                 // What the sender states of the length is not always so. The end is opened instead: its last
                 // chunk, and the one before when it holds less than the last block and the one that opens it.
                 let from = (all - (2 * BLOCK + TAG)) / CHUNK;
-                let (again, end) = run(from, 2)?;
+                let (again, mut end) = run(from, 2)?;
                 if again != all || from * CHUNK + end.len() != all {
                     return None;
+                }
+                if from == 0 {
+                    end[..BLOCK].copy_from_slice(&keys[..BLOCK]);
                 }
                 from * CHUNK + opened(&keys, tags, from, &end, true)?.len()
             }
@@ -263,6 +280,16 @@ mod tests {
             let end = opened(&keys, &tags, from, &run[from * CHUNK..], true).unwrap();
             assert_eq!(from * CHUNK + end.len(), size, "the length");
         }
+        // Sealed with the keys of a picture, though the message says it is a video.
+        let sealed = seal(key_info(MediaKind::Image), &[9; 32], &[7; CHUNK]).unwrap();
+        let image = keys(MediaKind::Image, &[9; 32]).unwrap();
+        let mut tags = Tags::new(&image);
+        tags.feed(&sealed);
+        let tags = tags.finish();
+        let (found, plain) = fitting(&[9; 32], &tags, 0, [&[0; BLOCK][..], &sealed].concat(), true).unwrap();
+        assert!(found == image && plain[..] == [7; CHUNK]);
+        assert!(fitting(&[8; 32], &tags, 0, [&[0; BLOCK][..], &sealed].concat(), true).is_none(), "another key");
+
         let (_, keys, mut run, tags) = file(3 * CHUNK);
         assert!(opened(&keys, &tags, 0, &run[CHUNK..2 * CHUNK + BLOCK], false).is_none(), "another place");
         assert!(opened(&keys, &tags, 0, &run[..2 * CHUNK], true).is_none(), "cut short");

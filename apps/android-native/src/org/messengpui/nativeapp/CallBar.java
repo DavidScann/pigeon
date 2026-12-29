@@ -78,6 +78,9 @@ final class CallBar extends FrameLayout {
         MAIN.post(() -> { ring = new Ring(open, name, video, until); refresh(); });
     }
 
+    /** Whether a call rings or goes on, as far as this process knows. */
+    static boolean busy() { return on || ring != null && ring.until > System.currentTimeMillis(); }
+
     static void quiet() { MAIN.post(() -> { ring = null; refresh(); }); }
 
     /** From the call's process. {@code since} is when they began to talk, or 0. */

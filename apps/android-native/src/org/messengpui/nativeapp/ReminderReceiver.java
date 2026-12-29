@@ -93,9 +93,14 @@ public final class ReminderReceiver extends BroadcastReceiver {
     }
 
     /** Called by the sign-out worker, serialized with edits and delivery. */
-    static synchronized void clear(Context app) {
+    static synchronized void clear(Context app, String account) {
         try {
-            store(app).edit().clear().commit();
+            SharedPreferences.Editor left = store(app).edit();
+            for (Map.Entry<String, ?> entry : store(app).getAll().entrySet()) {
+                Reminder item = Reminder.read(entry.getKey(), entry.getValue());
+                if (item == null || account == null || account.equals(item.account)) left.remove(entry.getKey());
+            }
+            left.commit();
             schedule(app);
             NotificationManager manager = app.getSystemService(NotificationManager.class);
             if (manager == null) return;
@@ -135,14 +140,15 @@ public final class ReminderReceiver extends BroadcastReceiver {
                 Reminder item = Reminder.read(entry.getKey(), entry.getValue());
                 if (item == null || item.at > now) continue;
                 boolean show = false;
-                try (NativeSessionStore.Candidate owner = NativeSessionStore.forWebSession(app).readCandidate(item.account)) {
+                try (NativeSessionStore.Candidate owner = NativeSessionStore.forWebSession(app, item.account).readCandidate(item.account)) {
                     show = owner != null && allowed(app) && present(app, item);
                 } catch (NativeSessionStore.StoreException unavailable) { /* Fail closed. */ }
                 synchronized (ReminderReceiver.class) {
                     if (saved.getLong(item.key(), 0) != item.at || !write(saved, item.key(), 0)) continue;
                     MessengerSyncState.Snapshot current = MessengerSyncState.get();
-                    if (show && !MessengerSyncState.signingOut && !current.rejected()
-                            && (current.account == null || item.account.equals(current.account))) post(app, item);
+                    // Also of an account that is not open: a tap opens it.
+                    if (show && !MessengerSyncState.signingOut
+                            && (!current.rejected() || !item.account.equals(current.account))) post(app, item);
                 }
             }
         } finally { restore(app); }

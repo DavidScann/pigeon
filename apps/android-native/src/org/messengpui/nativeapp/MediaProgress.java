@@ -8,7 +8,7 @@ final class MediaProgress {
     static String refusal(int why) {
         return why == MediaTransfer.NO_ROOM ? "Not enough free space to open this attachment"
                 : why == MediaTransfer.TOO_LARGE ? "This attachment is over 100 MB"
-                : why == MediaTransfer.CANCELLED ? "Cancelled" : "Attachment unavailable or expired";
+                : why == MediaTransfer.CANCELLED ? "Cancelled" : "Couldn’t open this attachment";
     }
 
     private static long megabytes(long bytes) { return (bytes + 500_000) / 1_000_000; }

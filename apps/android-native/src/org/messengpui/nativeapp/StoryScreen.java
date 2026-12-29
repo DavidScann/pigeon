@@ -19,7 +19,9 @@ import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
@@ -34,12 +36,13 @@ import java.util.concurrent.Executor;
 
 /**
  * One person's stories after another, over the whole window. A tap on the right goes on and on the left
- * goes back, holding stays, and a photo moves on by itself. A story counts as opened once it is on screen.
+ * goes back, holding stays, a drag down closes it, and a photo moves on by itself. A story counts as opened once it is on screen.
  * It can be answered in the chat with its owner, or deleted when it is the account's own; writing holds it too.
  */
 final class StoryScreen {
     private static final long STAY_MS = 6_000, HOLD_MS = 250;
     private static final int EDGE = 1_920;
+    private static final long SETTLE_MS = 180;
 
     interface Host {
         long handle();
@@ -59,6 +62,9 @@ final class StoryScreen {
     private final List<Stories.Person> people;
     private final Host host;
     private final Dialog dialog;
+    private final ColorDrawable black = new ColorDrawable(Color.BLACK);
+    /** Everything on show, which follows a drag down. */
+    private final FrameLayout page;
     private final FrameLayout stage;
     private final LinearLayout bars;
     private final TextView face, name, when, message, delete, send;
@@ -71,6 +77,10 @@ final class StoryScreen {
     private volatile int turn;
     private ChatPlayer player;
     private long left, since;
+    private VelocityTracker speed;
+    private float downX, downY;
+    /** This touch drags the page, or did and has ended. */
+    private boolean dragging, spent;
     private boolean ready, held, closed, writing, asking;
     private final Runnable next = () -> move(1);
     private final Runnable tick = new Runnable() {
@@ -95,15 +105,18 @@ final class StoryScreen {
         dialog = new Dialog(activity, android.R.style.Theme_Material_NoActionBar);
         Window window = dialog.getWindow();
         LockGate.guard(window);
-        window.setBackgroundDrawable(new ColorDrawable(Color.BLACK));
+        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         FrameLayout root = new FrameLayout(activity);
         root.setFitsSystemWindows(true);
+        root.setBackground(black);
+        page = new FrameLayout(activity);
+        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
         stage = new FrameLayout(activity);
-        root.addView(stage, new FrameLayout.LayoutParams(-1, -1));
+        page.addView(stage, new FrameLayout.LayoutParams(-1, -1));
         View touch = new View(activity);
         touch.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         touch.setOnTouchListener(this::touched);
-        root.addView(touch, new FrameLayout.LayoutParams(-1, -1));
+        page.addView(touch, new FrameLayout.LayoutParams(-1, -1));
 
         LinearLayout top = new LinearLayout(activity);
         top.setOrientation(LinearLayout.VERTICAL);
@@ -134,11 +147,11 @@ final class StoryScreen {
         close.setOnClickListener(v -> dialog.dismiss());
         who.addView(close, new LinearLayout.LayoutParams(dp(48), dp(48)));
         top.addView(who, new LinearLayout.LayoutParams(-1, dp(56)));
-        root.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        page.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
         delete = pill("Delete");
         delete.setOnClickListener(v -> confirm());
-        root.addView(delete, low());
+        page.addView(delete, low());
         answer = new LinearLayout(activity);
         answer.setOrientation(LinearLayout.VERTICAL);
         answer.setPadding(dp(16), dp(24), dp(16), dp(16));
@@ -193,7 +206,7 @@ final class StoryScreen {
         LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(-1, -2);
         under.topMargin = dp(8);
         answer.addView(line, under);
-        root.addView(answer, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        page.addView(answer, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
 
         message = pill("Send message");
         message.setOnClickListener(v -> {
@@ -201,11 +214,13 @@ final class StoryScreen {
             dialog.dismiss();
             host.message(to);
         });
-        root.addView(message, low());
+        page.addView(message, low());
 
         dialog.setContentView(root);
         dialog.setOnDismissListener(d -> {
             closed = true;
+            page.animate().cancel();
+            recycle();
             main.removeCallbacks(next);
             main.removeCallbacks(tick);
             clear();
@@ -337,26 +352,84 @@ final class StoryScreen {
             if (event.getActionMasked() == MotionEvent.ACTION_UP) stopWriting();
             return true;
         }
+        // The view moves along with the page, so its own coordinates say nothing.
+        float x = event.getRawX() - downX, y = event.getRawY() - downY;
+        if (speed != null) {
+            MotionEvent still = MotionEvent.obtain(event);
+            still.offsetLocation(event.getRawX() - event.getX(), event.getRawY() - event.getY());
+            speed.addMovement(still);
+            still.recycle();
+        }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                page.animate().cancel();
+                place(0);
+                recycle();
+                speed = VelocityTracker.obtain();
+                downX = event.getRawX();
+                downY = event.getRawY();
+                dragging = spent = false;
                 held = true;
                 rest();
                 return true;
+            case MotionEvent.ACTION_MOVE:
+                if (!dragging && !spent)
+                    dragging = ViewerMath.axis(x, y, ViewConfiguration.get(activity).getScaledTouchSlop()) == ViewerMath.DOWN;
+                if (dragging) place(Math.max(0, y));
+                return true;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                if (dragging) back();
+                spent = true;
+                return true;
             case MotionEvent.ACTION_UP:
+                if (dragging) {
+                    speed.computeCurrentVelocity(1_000);
+                    boolean leaves = ViewerMath.dismisses(y, speed.getYVelocity(), page.getHeight(),
+                            ViewConfiguration.get(activity).getScaledTouchSlop(), dp(400));
+                    recycle();
+                    // It stays held while it leaves, so that no other story comes.
+                    if (leaves) settle(page.getHeight(), dialog::dismiss);
+                    else back();
+                    return true;
+                }
+                recycle();
                 held = false;
                 rest();
-                if (event.getEventTime() - event.getDownTime() < HOLD_MS) {
+                if (!spent && event.getEventTime() - event.getDownTime() < HOLD_MS) {
                     boolean back = event.getX() < view.getWidth() / 3f;
                     if (view.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) back = event.getX() > view.getWidth() * 2 / 3f;
                     move(back ? -1 : 1);
                 }
                 return true;
             case MotionEvent.ACTION_CANCEL:
-                held = false;
-                rest();
+                recycle();
+                back();
                 return true;
             default: return true;
         }
+    }
+
+    private void recycle() {
+        if (speed != null) speed.recycle();
+        speed = null;
+    }
+
+    private void place(float y) {
+        page.setTranslationY(y);
+        black.setAlpha(Math.round(255 * ViewerMath.backdrop(y, page.getHeight())));
+    }
+
+    /** The page returns to its place and the story goes on. */
+    private void back() {
+        dragging = held = false;
+        rest();
+        settle(0, () -> {});
+    }
+
+    private void settle(float y, Runnable end) {
+        page.animate().translationY(y).setDuration(SETTLE_MS)
+                .setUpdateListener(a -> black.setAlpha(Math.round(255 * ViewerMath.backdrop(page.getTranslationY(), page.getHeight()))))
+                .withEndAction(() -> { if (!closed) end.run(); });
     }
 
     private void move(int by) {

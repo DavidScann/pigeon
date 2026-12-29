@@ -4035,7 +4035,7 @@ public final class NativeInboxViewTest {
     private static LinearLayout menuRow(Inbox h, String title) {
         LinearLayout content = menuContent(h);
         for (int i = 0; i < content.getChildCount(); i++) {
-            if (!(content.getChildAt(i) instanceof LinearLayout)) continue;
+            if (!(content.getChildAt(i) instanceof LinearLayout) || content.getChildAt(i) instanceof AccountCarousel) continue;
             LinearLayout row = (LinearLayout) content.getChildAt(i);
             if (title.contentEquals(((TextView) ((LinearLayout) row.getChildAt(1)).getChildAt(0)).getText())) return row;
         }
@@ -4175,6 +4175,27 @@ public final class NativeInboxViewTest {
         } finally { senderForNext = null; featuresForNext = null; }
     }
 
+    private static AccountCarousel.Host accountsForNext;
+
+    /** Where accounts can be opened, their pictures stand at the top of Menu, and its rows stay as they are. */
+    private static void accountsInMenu() {
+        accountsForNext = (AccountCarousel.Host) java.lang.reflect.Proxy.newProxyInstance(
+                AccountCarousel.Host.class.getClassLoader(), new Class<?>[] {AccountCarousel.Host.class}, (self, method, args) -> null);
+        senderForNext = new ScriptedSender();
+        featuresForNext = tabbedFeatures(new ArrayList<>());
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null, chat("a", 0)));
+            tab(h, 1).performClick();
+            check(menuContent(h).getChildAt(0) instanceof AccountCarousel, "the accounts are first");
+            AccountCarousel top = (AccountCarousel) menuContent(h).getChildAt(0);
+            check("7".equals(top.open) && "Sample Person".equals(top.own) && top.host == accountsForNext, "with the open one's name");
+            check(menuRow(h, "Message requests") != null && menuRow(h, "Archive") != null
+                    && menuRow(h, "Spam") != null && menuRow(h, SETTINGS) != null, "above the four rows");
+        } finally {
+            accountsForNext = null;
+        }
+    }
+
     private static NativeInboxView.Features tabbedFeatures(ArrayList<java.util.function.IntConsumer> asked) {
         NativeInboxView.Features base = signedInFeatures();
         return (NativeInboxView.Features) java.lang.reflect.Proxy.newProxyInstance(
@@ -4190,6 +4211,7 @@ public final class NativeInboxViewTest {
                             return null;
                         }
                         case "menuIcon": return new android.graphics.drawable.GradientDrawable();
+                        case "accounts": return accountsForNext;
                         default:
                             try { return method.invoke(base, args); }
                             catch (java.lang.reflect.InvocationTargetException failed) { throw failed.getCause(); }
@@ -5637,6 +5659,7 @@ public final class NativeInboxViewTest {
         newMessageButton();
         folderListsFromMenu();
         tabsAndMenu();
+        accountsInMenu();
         heldChatOffersItsChoices();
         holdingAChatOpensItsOptions();
         signedInChatSearch();

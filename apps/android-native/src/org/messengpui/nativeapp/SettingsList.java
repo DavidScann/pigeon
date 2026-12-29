@@ -22,6 +22,8 @@ final class SettingsList {
         Drawable icon(SettingsRows.Row row);
         /** Paints the account's saved picture over the initial, when there is one. */
         void avatar(TextView picture);
+        /** What stands in place of the picture and the name, or null for those. */
+        default View head(String account, String name) { return null; }
         /** A row that is not a switch was pressed. */
         void press(SettingsRows.Id id);
         /** The person moved a switch. */
@@ -67,11 +69,16 @@ final class SettingsList {
             for (SettingsRows.Row row : section.rows) bind(row);
     }
 
+    /** Draws everything anew the next time. */
+    void reset() { shape = null; }
+
     private void build(String account, String name, List<SettingsRows.Section> sections) {
         Context context = content.getContext();
         content.removeAllViews();
         drawn.clear();
-        if (!name.isEmpty()) {
+        View head = name.isEmpty() ? null : host.head(account, name);
+        if (head != null) content.addView(head, new LinearLayout.LayoutParams(-1, -2));
+        else if (!name.isEmpty()) {
             host.avatar(ScreenParts.picture(content, NativeInboxAdapter.initial(name),
                     NativeInboxAdapter.avatarColor(account)));
             TextView shown = ScreenParts.text(context, name, 22, palette.ink);

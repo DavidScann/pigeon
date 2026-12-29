@@ -42,6 +42,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/SettingsTest.java" \
     "$web_src/ActiveStatus.java" "$web_src/ActiveStatusQuestion.java" "$web_repo/tests/web-session-host/ActiveStatusTest.java" \
     "$web_src/TabRules.java" "$web_repo/tests/web-session-host/TabRulesTest.java" \
+    "$web_src/Accounts.java" "$web_src/CarouselMath.java" "$web_src/AccountCarousel.java" "$web_repo/tests/web-session-host/AccountsTest.java" \
     "$web_src/Presence.java" "$web_repo/tests/web-session-host/PresenceTest.java" \
     "$web_repo/tests/web-session-host/PeopleTest.java" \
     "$web_src/RowTime.java" "$web_repo/tests/web-session-host/RowTimeTest.java" \
@@ -204,6 +205,7 @@ queue RecentSearchesTest
 queue SettingsTest
 queue ActiveStatusTest
 queue TabRulesTest
+queue AccountsTest
 queue PresenceTest
 queue PeopleTest
 queue RowTimeTest

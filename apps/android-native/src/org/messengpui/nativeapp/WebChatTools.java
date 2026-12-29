@@ -458,6 +458,32 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public String ownAccount() { return account; }
 
+    /** Set by the screen that can open another account. A bubble cannot. */
+    AccountCarousel.Host accounts;
+
+    @Override public AccountCarousel.Host accounts() { return accounts; }
+
+    /** The picture of an account of this phone. Of one that is not open it is the one kept from when it last was. */
+    void accountPicture(TextView view, String id) {
+        if (id.equals(account)) { ownAvatar(view); return; }
+        files.execute(() -> {
+            android.graphics.Bitmap picture = null;
+            try {
+                AvatarDisk.Entry kept = new AvatarDisk(activity.getCacheDir(), id).last(NativeInboxAdapter.PERSON + id);
+                if (kept != null) {
+                    picture = sample(kept.jpeg, ChatMedia.AVATAR_EDGE);
+                    java.util.Arrays.fill(kept.jpeg, (byte)0);
+                }
+            } catch (RuntimeException | OutOfMemoryError unreadable) { /* The initial stays. */ }
+            android.graphics.Bitmap found = picture;
+            if (found != null) activity.runOnUiThread(() -> {
+                if (disposed) return;
+                view.setBackground(new android.graphics.drawable.BitmapDrawable(activity.getResources(), found));
+                view.setText("");
+            });
+        });
+    }
+
     @Override public void ownName(java.util.function.Consumer<String> done) {
         if (disposed) return;
         String inbox = inboxFile();
@@ -466,6 +492,7 @@ final class WebChatTools implements NativeInboxView.Features {
             try { saved = NativePeople.ownNameNative(inbox, account); }
             catch (RuntimeException | LinkageError unreadable) { /* No name is shown. */ }
             String name = SettingsRows.accountName(saved, account);
+            Accounts.named(activity.getNoBackupFilesDir(), account, name);
             activity.runOnUiThread(() -> { if (!disposed) done.accept(name); });
         });
     }

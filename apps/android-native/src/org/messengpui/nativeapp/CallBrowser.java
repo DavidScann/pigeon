@@ -74,7 +74,7 @@ final class CallBrowser extends CallCarrier {
         since = SystemClock.elapsedRealtime();
         new Thread(() -> {
             String cookies = null;
-            try (NativeSessionStore.Candidate saved = NativeSessionStore.forWebSession(app).readCandidate(account)) {
+            try (NativeSessionStore.Candidate saved = NativeSessionStore.forWebSession(app, account).readCandidate(account)) {
                 if (saved != null) {
                     byte[] bytes = saved.takeBytes();
                     cookies = new JSONObject(new String(bytes, StandardCharsets.UTF_8)).getString("cookie");
