@@ -87,7 +87,7 @@ final class ForwardFlow {
 
     /**
      * The type to send a sound under. Encrypted chats take only two sound formats, both as voice messages, so
-     * anything else goes there as a plain file.
+     * anything else is converted by {@link SoundNote}, or goes there as a plain file.
      */
     static String audioMime(String mime, byte[] data, boolean encrypted) {
         if ("audio/ogg".equals(mime)) {

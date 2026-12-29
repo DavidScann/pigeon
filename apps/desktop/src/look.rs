@@ -65,7 +65,7 @@ pub fn between(from: &Look, to: &Look, part: f32, usual: &Palette) -> Look {
     Look {
         own: fill(&from.own, &to.own),
         other: (from.other.is_some() || to.other.is_some()).then(|| fill(from.other.as_ref().unwrap_or(&theirs), to.other.as_ref().unwrap_or(&theirs))),
-        bar: bar(from.bar, to.bar), foot: bar(from.foot, to.foot), keys: along(&[from.keys, to.keys], part),
+        bar: bar(from.bar, to.bar), foot: bar(from.foot, to.foot), field: to.field, keys: along(&[from.keys, to.keys], part),
         back: to.back.clone(), picture: to.picture.clone(), photo: to.photo.clone(),
     }
 }

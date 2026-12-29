@@ -283,6 +283,10 @@ final class MediaSends implements SendQueue.World {
             return MediaForms.encode(context, read.raw, read.title, read.mime, encrypted, true, false).file;
         }
         if (videos.wants(item.uri, file, encrypted, item.asVideo)) return video(item, file, encrypted, watch);
+        if (encrypted && file.mime.startsWith("audio/")) {
+            NativeSendFlow.File heard = SoundNote.make(context, file.title, into -> into.setDataSource(context, item.uri, null), watch);
+            if (heard != null) return heard;
+        }
         if (file.size > AttachmentInput.LIMIT) {
             LargePick pick = MediaForms.readLarge(context, item.uri, file, LargePick.readable(file.mime, limit),
                     encrypted, watch);

@@ -114,6 +114,8 @@ pub struct Look {
     /// The ground of the header and of the message box, where the theme colors them.
     pub bar: Option<u32>,
     pub foot: Option<u32>,
+    /// The rounded field in the message box, where that has a ground of its own.
+    pub field: Option<u32>,
     /// Buttons in both.
     pub keys: u32,
 }
@@ -123,7 +125,7 @@ impl Look {
         let own = fill(&[color.unwrap_or(0x0060df)]);
         let keys = if color.is_some() { own.stops[0] } else if dark { 0x4f94ff } else { 0x0064e0 };
         let keys = legible(keys, if dark { 0x1f1f1f } else { WHITE }, VISIBLE);
-        Self { own, other: None, back: Vec::new(), picture: String::new(), photo: None, bar: None, foot: None, keys }
+        Self { own, other: None, back: Vec::new(), picture: String::new(), photo: None, bar: None, foot: None, field: None, keys }
     }
 
     pub fn of(theme: &Theme, dark: bool) -> Self {
@@ -132,7 +134,8 @@ impl Look {
         let themed = !worn.back.is_empty() || !worn.picture.is_empty();
         let bar = (themed || colors.parts[BAR] != 0).then_some(worn.bar);
         let foot = if colors.parts[BOX] != 0 { Some(worn.foot) } else { themed.then(|| worn.back.last().copied().unwrap_or(worn.foot)) };
-        Self { own: worn.own, other: worn.other, back: worn.back, picture: worn.picture, photo: None, bar, foot, keys: worn.bar_keys }
+        let field = foot.map(|foot| match colors.parts[FIELD] { 0 => over(better(&[foot]), foot, 20), color => over(color, foot, color >> 24) });
+        Self { own: worn.own, other: worn.other, back: worn.back, picture: worn.picture, photo: None, bar, foot, field, keys: worn.bar_keys }
     }
 
     pub fn themed(&self) -> bool { !self.back.is_empty() || !self.picture.is_empty() || self.photo.is_some() }
@@ -438,6 +441,17 @@ mod tests {
         let lost = Theme::read(&format!("42\tLost\t{0}\t{0}", side.replace("-10323060,-1,", "-10323060,-10323061,"))).unwrap();
         let worn = lost.worn(Usual { dark: true, ground: 0, incoming: 0x333334 });
         assert!(contrast(worn.bar_ink, worn.bar) >= NAMED && contrast(worn.ground_ink, 0x627b8c) >= VISIBLE);
+    }
+
+    /// Messenger's own "Default" is black in the dark, with a grey field.
+    #[test]
+    fn the_field_can_be_seen_on_a_black_message_box() {
+        let look = |parts: &str, dark| { let side = format!("-15569409\t-15569409\t\t-16777216\t\t{parts}"); Look::of(&Theme::read(&format!("42\tDefault\t{side}\t{side}")).unwrap(), dark) };
+        let named = look("-16777216,-1,-8355712,-15569409,-16777216,-12754433,-13619152,-1,-1", true);
+        assert_eq!((named.foot, named.field), (Some(BLACK), Some(0x303030)));
+        let unnamed = look("", true);
+        assert!(unnamed.foot == Some(BLACK) && unnamed.field.is_some_and(|field| field > BLACK));
+        assert_eq!(Look::plain(None, true).field, None);
     }
 
     #[test]
