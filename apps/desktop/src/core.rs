@@ -1113,8 +1113,8 @@ impl Core {
     }
 
     /// The same for a vote or a new poll.
-    pub fn poll(&mut self, thread: &str, what: Value, done: &'static str, cx: &mut Context<Self>) {
-        self.change_as(thread, what, "poll_state", done, cx).0.detach();
+    pub fn poll(&mut self, thread: &str, what: Value, done: &'static str, cx: &mut Context<Self>) -> Task<Outcome> {
+        self.change_as(thread, what, "poll_state", done, cx).0
     }
 
     /// The new group's chat, once Messenger made it.

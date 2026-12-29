@@ -21,7 +21,7 @@ use gpui::{
 use messenger_app::{data::named, emoji::{GROWS_MS, held, shake, swelled}, lines::lines, names::{called, meant}, photos::join, rights::Offer};
 pub use messenger_app::lines::Line;
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::PathBuf, rc::Rc, time::{Duration, Instant}};
+use std::{collections::{BTreeSet, HashMap}, path::PathBuf, rc::Rc, time::{Duration, Instant}};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry { Top, Line(Rc<Line>), Item(Rc<Item>), Typing }
@@ -82,6 +82,12 @@ const RESTS: Duration = Duration::from_millis(400);
 const STATE: f32 = 33.;
 
 pub struct Room {
+    /// Polls with many options that show all of them.
+    pub unfolded: std::collections::HashSet<i64>,
+    /// What is marked in a poll and does not count yet.
+    marks: HashMap<i64, BTreeSet<i64>>,
+    /// The poll whose vote is on its way.
+    pub voting: Option<i64>,
     pub core: Entity<Core>,
     pub spot: Spot,
     pub info: Option<Info>,
@@ -171,7 +177,7 @@ impl Room {
             cx.observe(core, |room, _, cx| { room.arrange(cx); cx.notify(); }),
         ];
         let mut room = Self {
-            core: core.clone(), spot, info: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), wears: None, wore: None, pins: Vec::new(), pins_open: false,
+            core: core.clone(), spot, info: None, unfolded: Default::default(), marks: HashMap::new(), voting: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), wears: None, wore: None, pins: Vec::new(), pins_open: false,
             loaded: false, arranged: false, more: None, complete: false, fetching: false, count: 60, asked_at: String::new(), refused: 0, reading: None, back: None, holes: (0, 0), below: false, seek: None, near: false, marked: None, marking: None, away: false,
             field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, held: None, lands: false, selection: Default::default(), _subs: subs,
         };
@@ -258,6 +264,8 @@ impl Room {
                 if older { room.rows.extend(stretch.rows); } else { room.rows = stretch.rows; }
                 (room.more, room.holes, room.loaded) = (stretch.more, stretch.holes, true);
                 if let Some(back) = &mut room.back { back.later = stretch.later; }
+                // A vote that counts now is no mark of this window any more.
+                for poll in room.rows.iter().filter_map(|row| row.poll.as_ref()) { if room.marks.get(&poll.id).is_some_and(|marks| *marks == poll.mine()) { room.marks.remove(&poll.id); } }
                 room.core.update(cx, |core, cx| {
                     core.read_rows(&room.rows);
                     if !older && room.back.is_none() && core.watched() && let Some(newest) = room.rows.first() { core.viewed(&room.spot.id, &newest.id, cx); }
@@ -837,11 +845,34 @@ impl Room {
 
     pub fn save(&mut self, message: &Message, token: i64, cx: &mut Context<Self>) { save(&self.core, message, token, cx); }
 
-    pub fn vote(&mut self, poll: &crate::data::Poll, option: i64, cx: &mut Context<Self>) {
-        let mut mine: Vec<i64> = poll.choices.iter().filter(|choice| choice.mine).map(|choice| choice.id).collect();
-        if let Some(at) = mine.iter().position(|id| *id == option) { mine.remove(at); } else { mine.push(option); }
-        self.core.update(cx, |core, cx| core.poll(&self.spot.id, json!({ "vote": { "poll": poll.id, "options": mine } }), "", cx));
+    /// What is marked in a poll: the vote that counts, until something else is marked here.
+    pub fn marked(&self, poll: &crate::data::Poll) -> BTreeSet<i64> { self.marks.get(&poll.id).cloned().unwrap_or_else(|| poll.mine()) }
+
+    /// Marks an option, or takes the mark back. Several can be marked, and `vote` sends them together.
+    pub fn mark(&mut self, poll: &crate::data::Poll, option: i64, cx: &mut Context<Self>) {
+        if self.voting == Some(poll.id) { return; }
+        let mut marks = self.marked(poll);
+        if !marks.remove(&option) { marks.insert(option); }
+        if marks == poll.mine() { self.marks.remove(&poll.id); } else { self.marks.insert(poll.id, marks); }
+        self.remeasure();
+        cx.notify();
     }
+
+    pub fn vote(&mut self, poll: &crate::data::Poll, cx: &mut Context<Self>) {
+        let (id, marks) = (poll.id, self.marked(poll));
+        let sent = self.core.update(cx, |core, cx| core.poll(&self.spot.id, json!({ "vote": { "poll": id, "options": marks } }), "", cx));
+        self.voting = Some(id);
+        self.remeasure();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            // The marks stay until the rows say the same, and for another try when it failed.
+            sent.await;
+            let _ = this.update(cx, |room, cx| { room.voting = None; room.remeasure(); cx.notify(); });
+        }).detach();
+    }
+
+    /// The height of a row changed without its message.
+    pub fn remeasure(&mut self) { self.list.remeasure(); }
 
     // Drawing
 

@@ -210,21 +210,63 @@ fn card(room: &Room, message: &Message, wide: f32, cx: &mut Context<Room>) -> Op
             .when(!card.host.is_empty(), |this| this.child(div().text_size(px(12.)).text_color(colors.quiet).child(card.host)))).into_any_element())
 }
 
-fn poll(poll: &Poll, cx: &mut Context<Room>) -> AnyElement {
+/// A poll: each option is a bar that is filled as far as it is ahead, with who voted for it.
+fn poll(room: &Room, poll: &Poll, cx: &mut Context<Room>) -> AnyElement {
     let colors = paint(cx);
     let most = poll.choices.iter().map(|choice| choice.votes).max().unwrap_or(0).max(1) as f32;
-    div().w(px(320.)).p(px(14.)).rounded(px(ROUND)).bg(colors.incoming).text_color(colors.ink).flex().flex_col().gap(px(10.))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(poll.question.clone()))
-        .children(poll.choices.iter().map(|choice| {
-            let (whole, id) = (poll.clone(), choice.id);
-            div().id(("choice", choice.id as u64)).flex().flex_col().gap(px(5.)).when(poll.open, |this| this.cursor_pointer().reach(gpui::Role::Button, choice.text.clone(), colors.accent).on_click(cx.listener(move |room, _, _, cx| room.vote(&whole, id, cx))))
-                .child(div().flex().items_center().gap(px(8.))
-                    .child(div().size(px(18.)).flex_none().rounded_full().border_2().border_color(if choice.mine { colors.accent } else { colors.quiet }).flex().items_center().justify_center()
-                        .when(choice.mine, |this| this.bg(colors.accent).child(icon("check", px(11.), gpui::white()))))
-                    .child(div().flex_1().min_w_0().child(choice.text.clone())).when(choice.votes > 0, |this| this.child(div().text_size(px(12.)).text_color(colors.quiet).child(choice.votes.to_string()))))
-                .child(div().h(px(4.)).ml(px(26.)).rounded_full().bg(colors.button).child(div().h_full().rounded_full().bg(colors.accent).w(gpui::relative(choice.votes as f32 / most))))
-        })).into_any_element()
+    let marked = room.marked(poll);
+    let voting = room.voting == Some(poll.id);
+    let whole = !poll.folds() || room.unfolded.contains(&poll.id);
+    let shown = if whole { poll.choices.iter().collect() } else { poll.leading(&marked) };
+    let tint = |color: gpui::Rgba, part: f32| gpui::Rgba { a: part, ..color };
+    let id = poll.id;
+    let rows: Vec<AnyElement> = shown.into_iter().map(|choice| {
+        let (all, option) = (poll.clone(), choice.id);
+        let on = marked.contains(&option);
+        let who = choice.clone();
+        let faces: Vec<_> = choice.voters.iter().take(3).enumerate().map(|(at, (id, name))| person_face(&room.core, id, name, 20., cx).when(at > 0, |this| this.ml(px(-6.)))).collect();
+        let names = choice.voters.iter().map(|voter| voter.1.as_str()).collect::<Vec<_>>().join(", ");
+        let said = format!("{}, {}", choice.text, votes(choice.votes));
+        div().id(("choice", choice.id as u64)).relative().w_full().min_h(px(40.)).px(px(12.)).py(px(8.)).rounded(px(10.)).overflow_hidden().bg(tint(colors.ink, 0.07)).flex().items_center().gap(px(10.))
+            .when(poll.open, |this| this.cursor_pointer().hover(|s| s.bg(tint(colors.ink, 0.11))).reach(gpui::Role::Button, said, colors.accent).on_click(cx.listener(move |room, _, _, cx| room.mark(&all, option, cx))))
+            .when(choice.votes > 0, |this| this.child(div().absolute().top_0().left_0().h_full().rounded(px(10.)).bg(tint(colors.accent, 0.3)).w(gpui::relative(choice.votes as f32 / most))))
+            .when(poll.open || on, |this| this.child(div().size(px(18.)).flex_none().rounded_full().border_2().border_color(if on { colors.accent } else { colors.quiet }).flex().items_center().justify_center()
+                .when(on, |this| this.bg(colors.accent).child(icon("check", px(11.), gpui::white())))))
+            .child(div().flex_1().min_w_0().child(choice.text.clone()))
+            .when(choice.votes > 0, |this| this.child(div().id("who").flex_none().h_full().flex().items_center().children(faces)
+                .child(div().ml(px(6.)).text_size(px(13.)).text_color(colors.quiet).child(choice.votes.to_string()))
+                .when(!names.is_empty(), |this| this.cursor_pointer().hover(|s| s.opacity(0.8)).reach(gpui::Role::Button, format!("Show who voted for {}", who.text), colors.accent).tooltip(crate::parts::tip(names))
+                    .on_click(cx.listener(move |room, event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        let view = cx.new(|_| Voters { core: room.core.clone(), choice: who.clone() });
+                        over::popup(view, event.position(), Anchor::TopLeft, window, cx);
+                    })))))
+            .into_any_element()
+    }).collect();
+    let button = |id: &'static str, says: String| div().id(id).w_full().py(px(7.)).rounded(px(8.)).flex().justify_center().text_size(px(14.)).text_color(colors.accent).cursor_pointer()
+        .hover(|s| s.bg(tint(colors.ink, 0.07))).reach(gpui::Role::Button, says.clone(), colors.accent).child(says);
+    div().id(("poll", id as u64)).w(px(320.)).p(px(12.)).rounded(px(ROUND)).bg(colors.incoming).text_color(colors.ink).flex().flex_col().gap(px(6.))
+        .child(div().px(px(4.)).pb(px(2.)).child(div().font_weight(FontWeight::SEMIBOLD).child(poll.question.clone()))
+            .when(poll.open, |this| this.child(div().text_size(px(13.)).text_color(colors.quiet).child(match poll.choices.iter().map(|choice| choice.votes).sum() { 0 => "No votes yet".to_owned(), all => votes(all) }))))
+        .children(rows)
+        .when(poll.folds(), |this| this.child(button("fold", if whole { "Show fewer".into() } else { format!("Show all {} options", poll.choices.len()) }).on_click(cx.listener(move |room, _, _, cx| {
+            if !room.unfolded.remove(&id) { room.unfolded.insert(id); }
+            room.remeasure();
+            cx.notify();
+        }))))
+        .when(poll.open && poll.choices.len() < 100, |this| this.child(button("add", "Add option".into()).on_click(cx.listener(move |room, _, window, cx| {
+            // So that the new one is in sight.
+            room.unfolded.insert(id);
+            crate::people::NewPoll::add_to(&room.core, &room.spot.id, id, window, cx);
+        }))))
+        .when(poll.open && (voting || marked != poll.mine()), |this| {
+            let all = poll.clone();
+            this.child(crate::parts::wide("vote", if voting { "Sending…" } else { "Vote" }, colors.fill, gpui::white()).when(voting, |this| this.opacity(0.6))
+                .when(!voting, |this| this.on_click(cx.listener(move |room, _, _, cx| room.vote(&all, cx)))))
+        }).into_any_element()
 }
+
+fn votes(count: i64) -> String { if count == 1 { "1 vote".into() } else { format!("{count} votes") } }
 
 /// The picture of what is answered, small, or nothing while there is none to show.
 fn answered(room: &Room, reply: &Quote, cx: &mut Context<Room>) -> Option<AnyElement> {
@@ -283,7 +325,7 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
     if let Some(call) = called(room, message, cx) { return div().children(time).child(call).into_any_element(); }
     if message.event {
         return div().children(time).child(div().w_full().px(px(48.)).py(px(8.)).flex().flex_col().items_center().gap(px(8.)).text_center().text_size(px(12.)).text_color(ink)
-            .child(message.body.clone()).when_some(message.poll.as_ref(), |this, one| this.child(div().text_left().text_size(px(15.)).child(poll(one, cx))))).into_any_element();
+            .child(message.body.clone()).when_some(message.poll.as_ref(), |this, one| this.child(div().text_left().text_size(px(15.)).child(poll(room, one, cx))))).into_any_element();
     }
     let own = message.own;
     let wide = widest(room);
@@ -333,7 +375,7 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
             parts.push(bubble(room, own, line.first, line.last, cx).max_w(px(wide)).child(div().relative().px(px(12.)).py(px(8.)).text_size(px(15.)).line_height(px(20.)).child(words(room, message, solid(fill_of(room, own, cx).ink).into(), cx))).into_any_element());
         }
         parts.extend(card(room, message, wide, cx));
-        if let Some(one) = &message.poll { parts.push(poll(one, cx)); }
+        if let Some(one) = &message.poll { parts.push(poll(room, one, cx)); }
         let plain = |icon_name: &'static str, text: String| bubble(room, own, line.first, line.last, cx).child(div().relative().px(px(12.)).py(px(8.)).flex().items_center().gap(px(8.))
             .child(icon(icon_name, px(18.), solid(fill_of(room, own, cx).ink))).child(text));
         match (&message.place, &message.contact) {
@@ -506,6 +548,22 @@ impl Render for People {
                     over::close(window, cx);
                 } })))
         }))
+    }
+}
+
+/// Who voted for one option of a poll.
+struct Voters { core: gpui::Entity<crate::core::Core>, choice: crate::data::Choice }
+
+impl Render for Voters {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = paint(cx);
+        let more = self.choice.votes - self.choice.voters.len() as i64;
+        div().id("voters").w(px(280.)).max_h(px(320.)).overflow_y_scroll().p(px(8.))
+            .child(div().px(px(8.)).pt(px(4.)).font_weight(FontWeight::SEMIBOLD).child(self.choice.text.clone()))
+            .child(div().px(px(8.)).pb(px(4.)).text_size(px(13.)).text_color(colors.quiet).child(votes(self.choice.votes)))
+            .children(self.choice.voters.iter().map(|(id, name)| div().h(px(46.)).px(px(8.)).flex().items_center().gap(px(10.))
+                .child(person_face(&self.core, id, name, 32., cx)).child(div().flex_1().min_w_0().truncate().child(name.clone()))))
+            .when(more > 0, |this| this.child(div().p(px(8.)).text_size(px(13.)).text_color(colors.quiet).child(format!("and {more} more"))))
     }
 }
 
