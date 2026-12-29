@@ -230,7 +230,7 @@ const GAP: f32 = 8.;
 fn tile(count: usize, wide: f32, high: f32) -> (usize, (f32, f32)) {
     let cell = |across: usize| {
         let down = count.div_ceil(across);
-        ((wide - GAP * (across - 1) as f32) / across as f32, (high - GAP * (down - 1) as f32) / down as f32)
+        (((wide - GAP * (across - 1) as f32) / across as f32).max(1.), ((high - GAP * (down - 1) as f32) / down as f32).max(1.))
     };
     // As large as a picture of a camera gets in it.
     let large = |(wide, high): (f32, f32)| wide.min(high * 16. / 9.);
@@ -242,7 +242,7 @@ fn seat(face: Div, name: String, view: Option<Arc<RenderImage>>, fit: ObjectFit,
     let shows = view.is_some();
     div().relative().w(px(wide)).h(px(high)).flex_none().rounded(px(12.)).overflow_hidden().bg(if shows { rgba(0x000000ff) } else { rgba(0xffffff1f) }).flex().items_center().justify_center()
         .map(|this| match view { Some(view) => this.child(img(view).size_full().rounded(px(12.)).object_fit(fit)), None => this.child(face) })
-        .child(div().absolute().left(px(8.)).bottom(px(8.)).max_w(px(wide - 16.)).h(px(26.)).px(px(9.)).rounded_full().bg(rgba(0x00000080)).flex().items_center().gap(px(5.)).text_size(px(13.)).line_height(px(17.))
+        .child(div().absolute().left(px(8.)).bottom(px(8.)).max_w(px((wide - 16.).max(0.))).h(px(26.)).px(px(9.)).rounded_full().bg(rgba(0x00000080)).flex().items_center().gap(px(5.)).text_size(px(13.)).line_height(px(17.))
             .when(muted, |this| this.child(icon("mic-off", px(13.), solid(0xffffff)))).child(div().min_w_0().truncate().child(name)))
 }
 
@@ -296,7 +296,7 @@ impl Render for Stage {
         let still = || div().size_full().bg(ground).child(paper(-1.));
         let body: AnyElement = match theirs {
             _ if grid => {
-                let room = (wide - 40., high - 72. - 136.);
+                let room = ((wide - 40.).max(GAP), (high - 72. - 136.).max(GAP));
                 let shown = |track: &String| views.iter().find(|(one, _)| **one == **track).map(|(_, view)| view.clone());
                 // Who shows more than one thing has a tile for each.
                 let mut seats: Vec<(&Guest, Option<Arc<RenderImage>>)> = guests.iter().flat_map(|guest| {
