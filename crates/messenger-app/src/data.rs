@@ -409,6 +409,8 @@ pub struct Info {
     pub send_kind: i64,
     pub removal: i64,
     pub muted_until: i64,
+    /// A call goes on in this group.
+    pub call: bool,
     pub members: Vec<Member>,
     pub emoji: Option<String>,
     pub color: i64,
@@ -430,6 +432,7 @@ impl Info {
             send_kind: row.number("send_kind"),
             removal: row.number("removal"),
             muted_until: row.number("mute_until_ms"),
+            call: !row["call"].is_null(),
             members: row.rows("members").iter().map(|m| Member {
                 id: m.text("id").into(), name: m.text("name").into(), nickname: m.text("nickname").into(), admin: m.flag("admin"),
             }).collect(),
