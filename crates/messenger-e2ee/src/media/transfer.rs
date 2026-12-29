@@ -342,6 +342,27 @@ impl Sealing {
     }
 }
 
+/// The keys of another type that the tag of a whole received file fits, if any do. One reading for all of them.
+fn other_fitting(info: &str, key: &[u8], cipher: &mut std::fs::File, target: &Target<'_>)
+    -> Result<Option<Zeroizing<[u8; 112]>>, Refusal> {
+    let mut tried = super::other_keys(info, key)
+        .map(|keys| Ok((Sealing::new(&keys[48..80], &keys[..16])?, keys)))
+        .collect::<Result<Vec<_>, Refusal>>()?;
+    cipher.seek(SeekFrom::Start(0)).map_err(disk)?;
+    let mut buffer = vec![0; PIECE];
+    loop {
+        if target.halted() {
+            return Err(Refusal::Cancelled);
+        }
+        let read = cipher.read(&mut buffer).map_err(disk)?;
+        if read == 0 {
+            break;
+        }
+        tried.iter_mut().for_each(|(sealing, _)| sealing.feed(&buffer[..read]));
+    }
+    Ok(tried.into_iter().find_map(|(sealing, keys)| sealing.matches().then_some(keys)))
+}
+
 /// An encrypted attachment. The order is: length, cipher hash, MAC, and only then decryption into a
 /// second file, whose own hash must match before anyone is told its name.
 pub(super) fn sealed(
@@ -362,7 +383,7 @@ pub(super) fn sealed(
     }
     let limit = target.limit(OVERHEAD);
     admit(stated, limit)?;
-    let keys = keys(kind, descriptor.key).ok_or(Refusal::Failed)?;
+    let mut keys = keys(kind, descriptor.key).ok_or(Refusal::Failed)?;
     let (mut cipher_file, cipher_name) = target.create().map_err(disk)?;
     // Never needed by name: it goes with this function, or with the process.
     drop(cipher_name);
@@ -380,7 +401,10 @@ pub(super) fn sealed(
         return failed("not the file that was sent", length);
     }
     if !sealing.matches() {
-        return failed("key", length);
+        match other_fitting(super::key_info(kind), descriptor.key, &mut cipher_file, target)? {
+            Some(other) => keys = other,
+            None => return failed("key", length),
+        }
     }
 
     // Verified. Only now is anything decrypted.

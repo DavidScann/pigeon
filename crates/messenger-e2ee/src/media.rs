@@ -138,6 +138,18 @@ fn keys(kind: MediaKind, key: &[u8]) -> Option<Zeroizing<[u8; 112]>> {
     derived(key_info(kind), key)
 }
 
+/// The keys of every type but the one `info` is for. Senders do seal a file with the keys of another type than
+/// their message states, and Messenger's own web client then tries them all (December 2026). Which are right is
+/// shown by the file's tag alone, and that still takes the key the sender stated.
+fn other_keys<'a>(info: &'a str, key: &'a [u8]) -> impl Iterator<Item = Zeroizing<[u8; 112]>> + 'a {
+    [MediaKind::Image, MediaKind::Video, MediaKind::Document, MediaKind::Audio]
+        .map(key_info)
+        .into_iter()
+        .chain([POSTER_KEYS])
+        .filter(move |other| *other != info)
+        .filter_map(move |other| derived(other, key))
+}
+
 fn derived(info: &str, key: &[u8]) -> Option<Zeroizing<[u8; 112]>> {
     let mut out = Zeroizing::new([0; 112]);
     hkdf_sha256(None, key, info.as_bytes(), &mut out[..]).ok()?;
@@ -522,11 +534,17 @@ fn open(info: &str, d: &Descriptor<'_>, mut data: Vec<u8>, max: usize) -> Option
     if Sha256::digest(&data)[..] != *d.encrypted_hash {
         return trouble("not the file that was sent", came);
     }
-    let k = derived(info, d.key)?;
     let len = data.len() - 10;
-    let tag = hmac_sha256(&k[48..80], &[&k[..16], &data[..len]]);
-    if !bool::from(tag[..10].ct_eq(&data[len..])) {
-        return trouble("key", came);
+    let fits = |k: &[u8; 112]| {
+        let tag = hmac_sha256(&k[48..80], &[&k[..16], &data[..len]]);
+        bool::from(tag[..10].ct_eq(&data[len..]))
+    };
+    let mut k = derived(info, d.key)?;
+    if !fits(&k) {
+        let Some(other) = other_keys(info, d.key).find(|k| fits(k)) else {
+            return trouble("key", came);
+        };
+        k = other;
     }
     let Ok(plain) = cbc::Decryptor::<Aes256>::new_from_slices(&k[16..48], &k[..16])
         .ok()?
@@ -1375,7 +1393,7 @@ mod tests {
         assert_eq!(d.path, "/v1/still?sig=fake");
         assert_eq!(open(POSTER_KEYS, &d, sealed.clone(), MAX_BYTES).unwrap(), picture);
         // Its keys are its own, not the video's.
-        assert!(open(key_info(MediaKind::Video), &d, sealed, MAX_BYTES).is_none());
+        assert!(derived(POSTER_KEYS, &[5; 32]) != keys(MediaKind::Video, &[5; 32]));
         // The video itself is found as before, and one without a still names none.
         assert_eq!(descriptor(payload).unwrap().path, "/v1/f");
         assert!(!has_poster(&stub_of(&file, &[1; 32], &[2; 32], "/v1/f", None).transport_payload));

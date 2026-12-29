@@ -172,6 +172,29 @@ fn a_file_that_fails_any_check_is_removed_and_never_given() {
     assert_eq!(crate::media::last_trouble(), None);
 }
 
+/// A sender's file sealed with the keys of another type than the message states opens all the same, held in memory
+/// or in a file. Under another key it does not.
+#[test]
+fn a_file_sealed_with_the_keys_of_another_type_opens() {
+    for size in [99, MAX_BYTES + 3 * PIECE + 5] {
+        for info in [key_info(MediaKind::Image), key_info(MediaKind::Document), key_info(MediaKind::Audio), crate::media::POSTER_KEYS] {
+            let mut sent = Sent::new(size);
+            sent.data = seal(info, &KEY, &sent.plain).unwrap();
+            let sent = sent.restated();
+            let run = Run::new();
+            let got = run.sealed(&sent, Some(sent.data.len() as u64), ALL).unwrap();
+            assert!(contents(got).0 == sent.plain, "{info} {size}");
+        }
+        let mut other = Sent::new(size);
+        other.data = seal(key_info(MediaKind::Image), &[1; 32], &other.plain).unwrap();
+        let other = other.restated();
+        let run = Run::new();
+        assert_eq!(run.sealed(&other, Some(other.data.len() as u64), ALL).unwrap_err(), Refusal::Failed);
+        assert_eq!(crate::media::last_trouble().unwrap().0, "key");
+        assert_eq!(files(&run.directory.0), 0);
+    }
+}
+
 /// The order: nothing is written in plain until the whole cipher text passed its hash and its MAC.
 /// The cipher file has no name, so any name seen in the directory is a plain file.
 #[test]
