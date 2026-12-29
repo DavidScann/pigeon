@@ -103,6 +103,8 @@ final class SoundNote {
                     else if (!writer.takes(channels, rate)) return null;
                     bytes.position(about.offset).limit(about.offset + about.size);
                     writer.add(bytes.order(ByteOrder.nativeOrder()).asShortBuffer());
+                    // Where the file did not say how long it is.
+                    if (to.length() > AttachmentInput.LIMIT) return null;
                 }
                 decoder.releaseOutputBuffer(out, false);
                 if ((about.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) return writer == null ? null : writer.end();
@@ -152,14 +154,18 @@ final class SoundNote {
 
         void add(ShortBuffer sound) throws IOException {
             while (sound.remaining() >= from) {
+                // Not enough for one more frame of ours. An encoder given nothing may take it for the end.
+                if (sound.remaining() / from < every - summed) {
+                    while (sound.remaining() >= from) { sum(sound); summed++; }
+                    return;
+                }
                 int in = room();
                 ByteBuffer buffer = encoder.getInputBuffer(in);
                 buffer.clear();
                 ShortBuffer into = buffer.order(ByteOrder.nativeOrder()).asShortBuffer();
                 int put = 0;
                 while (sound.remaining() >= from && into.remaining() >= channels) {
-                    if (channels == 2) { sums[0] += sound.get(); sums[1] += sound.get(); }
-                    else { int all = 0; for (int i = 0; i < from; i++) all += sound.get(); sums[0] += all / from; }
+                    sum(sound);
                     if (++summed < every) continue;
                     shape.add(sums[0] / every);
                     for (int i = 0; i < channels; i++) { into.put((short) (sums[i] / every)); sums[i] = 0; }
@@ -170,6 +176,11 @@ final class SoundNote {
                 frames += put;
                 drain(0);
             }
+        }
+
+        private void sum(ShortBuffer sound) {
+            if (channels == 2) { sums[0] += sound.get(); sums[1] += sound.get(); }
+            else { int all = 0; for (int i = 0; i < from; i++) all += sound.get(); sums[0] += all / from; }
         }
 
         private int room() throws IOException {
