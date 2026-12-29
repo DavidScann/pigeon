@@ -1278,7 +1278,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "messenger-android"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",
@@ -1298,7 +1298,7 @@ dependencies = [
 
 [[package]]
 name = "messenger-app"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "chrono",
  "icu_normalizer",
@@ -1309,7 +1309,7 @@ dependencies = [
 
 [[package]]
 name = "messenger-call"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm 0.11.1",
@@ -1331,7 +1331,7 @@ dependencies = [
 
 [[package]]
 name = "messenger-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1341,7 +1341,7 @@ dependencies = [
 
 [[package]]
 name = "messenger-e2ee"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm 0.10.3",
@@ -1365,7 +1365,7 @@ dependencies = [
 
 [[package]]
 name = "messenger-history"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",
@@ -1385,7 +1385,7 @@ dependencies = [
 
 [[package]]
 name = "messenger-ios"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "messenger-android",
  "zeroize",
@@ -1393,7 +1393,7 @@ dependencies = [
 
 [[package]]
 name = "messenger-protocol"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "base64 0.22.1",
  "rand 0.8.8",
@@ -1407,7 +1407,7 @@ dependencies = [
 
 [[package]]
 name = "messenger-signal"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "aes 0.9.4",
  "cbc",
