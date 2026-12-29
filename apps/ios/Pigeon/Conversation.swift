@@ -69,8 +69,9 @@ struct Line: Identifiable, Equatable {
             floor = (try? await model.ask("edges", in: spot.id))?.number("from_ms") ?? 0
             var fresh = page.rows
             if floor > 0, !beyond, model.online {
-                let start = floor
-                fresh = fresh.filter { Int(($0.at.timeIntervalSince1970 * 1000).rounded()) >= start }
+                // Nothing that is on screen goes away when a message comes that leaves a hole before it.
+                let start = min(floor, loaded ? rows.last.map(milliseconds) ?? floor : floor)
+                fresh = fresh.filter { milliseconds($0) >= start }
                 if fresh.count < page.rows.count { more = false }
             }
             if fresh != rows {
@@ -85,7 +86,11 @@ struct Line: Identifiable, Equatable {
             }
         } while again
         reading = false
+        // What is missing between the rows on screen comes without being scrolled to.
+        if floor > 0, !beyond, let oldest = rows.last, milliseconds(oldest) < floor { Task { await askOlder(model) } }
     }
+
+    private func milliseconds(_ row: Message) -> Int { Int((row.at.timeIntervalSince1970 * 1000).rounded()) }
 
     /// The oldest row is on screen: more of the saved ones, else the server's.
     func reachedTop(_ model: Model) async {
@@ -94,7 +99,12 @@ struct Line: Identifiable, Equatable {
             await read(model, seen: false)
             return
         }
-        guard loaded, !fetching, !complete, model.online, let oldest = rows.last, askedAt != "\(oldest.id):\(floor)" else { return }
+        await askOlder(model)
+    }
+
+    /// Asks the server for what comes before the newest messages that are here without a hole.
+    private func askOlder(_ model: Model) async {
+        guard loaded, !fetching, !complete || floor > 0, model.online, let oldest = rows.last, askedAt != "\(oldest.id):\(floor)" else { return }
         askedAt = "\(oldest.id):\(floor)"
         let shown = floor > 0 ? floor : Int(oldest.at.timeIntervalSince1970 * 1000)
         guard var state = (try? await model.ask("older", ["shown_ms": shown], in: spot.id))?.number("state") else { return }
