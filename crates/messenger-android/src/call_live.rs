@@ -2,22 +2,23 @@
 //! `messenger-call`; from here on it is only numbers and samples.
 
 use crate::{
-    call_open::{Between, open},
+    call_open::{Between, enter, open},
     inbox_jni::{identifier, read_path},
 };
 use jni::{
     JNIEnv,
-    objects::{JByteArray, JClass, JLongArray, JShortArray, JString},
-    sys::{jboolean, jint, jlong},
+    objects::{JByteArray, JClass, JLongArray, JObject, JShortArray, JString},
+    sys::{jboolean, jint, jlong, jobjectArray},
 };
 use messenger_call::{
     live::Live,
-    session::{End, News},
+    session::{End, News, Person},
     talk::PICTURE_CLOCK,
 };
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
+    ptr,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -50,6 +51,33 @@ fn number(news: News) -> jint {
     }
 }
 
+/// Opens a call with what Java gave, and keeps it as the one there is. False when this device cannot.
+fn keep(
+    env: &mut JNIEnv<'_>,
+    directory: &JString<'_>,
+    account: &JString<'_>,
+    data_key: &JByteArray<'_>,
+    cookies: &JString<'_>,
+    peer: &JString<'_>,
+    opened: impl FnOnce(&Between<'_>) -> Option<Live>,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let directory = read_path(env, directory).ok()?;
+        let account = identifier(env, account).ok()?;
+        let peer = identifier(env, peer).ok()?;
+        let data_key = Zeroizing::new(env.convert_byte_array(data_key).ok()?);
+        let cookies = Zeroizing::new(String::from(env.get_string(cookies).ok()?));
+        let between = Between { directory: Path::new(&directory), account: &account, data_key: &data_key, cookies: &cookies, peer: &peer };
+        let live = opened(&between)?;
+        *LIVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(live));
+        Some(())
+    }))
+    .ok()
+    .flatten()
+    .is_some()
+    .into()
+}
+
 /// Waits for `peer`, who calls already, or `calls` them, with the camera on or not. False when this device cannot. Reads a file.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_openNative(
@@ -63,21 +91,44 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_openNative(
     calls: jboolean,
     video: jboolean,
 ) -> jboolean {
+    keep(&mut env, &directory, &account, &data_key, &cookies, &peer, |between| open(between, (calls != 0).then_some(video != 0)))
+}
+
+/// Goes into the call of a `group`, or begins one where there is none. Nobody is rung. Otherwise as `openNative`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_enterNative(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    directory: JString<'_>,
+    account: JString<'_>,
+    data_key: JByteArray<'_>,
+    cookies: JString<'_>,
+    group: JString<'_>,
+    video: jboolean,
+) -> jboolean {
+    keep(&mut env, &directory, &account, &data_key, &cookies, &group, |between| enter(between, video != 0))
+}
+
+/// An id and whether they are muted, "1" or "0", for each who is in the call. Who is only rung is not in it.
+fn pairs(people: Vec<Person>) -> Vec<String> {
+    people.into_iter().filter(|person| !person.ringing).flat_map(|person| [person.id, u8::from(person.muted).to_string()]).collect()
+}
+
+/// Who is in the call of a group now, without this side, as [`pairs`] has them. Null when there is no call.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_peopleNative(mut env: JNIEnv<'_>, _class: JClass<'_>) -> jobjectArray {
     catch_unwind(AssertUnwindSafe(|| {
-        let directory = read_path(&mut env, &directory).ok()?;
-        let account = identifier(&mut env, &account).ok()?;
-        let peer = identifier(&mut env, &peer).ok()?;
-        let data_key = Zeroizing::new(env.convert_byte_array(&data_key).ok()?);
-        let cookies = Zeroizing::new(String::from(env.get_string(&cookies).ok()?));
-        let between = Between { directory: Path::new(&directory), account: &account, data_key: &data_key, cookies: &cookies, peer: &peer };
-        let live = open(&between, (calls != 0).then_some(video != 0))?;
-        *LIVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(live));
-        Some(())
+        let all = pairs(live()?.people());
+        let array = env.new_object_array(jint::try_from(all.len()).ok()?, "java/lang/String", JObject::null()).ok()?;
+        for (index, value) in (0..).zip(&all) {
+            let text = env.auto_local(env.new_string(value).ok()?);
+            env.set_object_array_element(&array, index, &text).ok()?;
+        }
+        Some(array.into_raw())
     }))
     .ok()
     .flatten()
-    .is_some()
-    .into()
+    .unwrap_or(ptr::null_mut())
 }
 
 /// Waits so many milliseconds for something new; 0 when there is nothing.
@@ -223,5 +274,17 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_refreshNativ
 pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_movedNative(_env: JNIEnv<'_>, _class: JClass<'_>) {
     if let Some(live) = live() {
         live.moved();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn people_are_an_id_and_whether_muted_without_those_only_rung() {
+        let person = |id: &str, ringing, muted| Person { id: id.into(), ringing, muted, shows: false };
+        assert_eq!(pairs(vec![person("31", false, true), person("32", true, false), person("33", false, false)]), ["31", "1", "33", "0"]);
+        assert!(pairs(Vec::new()).is_empty());
     }
 }
