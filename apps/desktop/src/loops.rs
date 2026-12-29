@@ -62,23 +62,23 @@ mod works {
         let maker = MAKERS.iter().find(|maker| gst::ElementFactory::find(maker.0).is_some())?.1;
         let mut frames = frames.peekable();
         let (width, height) = frames.peek()?.0.dimensions();
-        let pipe = gst::parse::launch(&format!("appsrc name=in format=time block=true max-bytes=8000000 caps=video/x-raw,format=RGBA,width={width},height={height},framerate=0/1 ! \
-            videoconvert ! videorate ! video/x-raw,format=I420,framerate=25/1 ! {maker} ! mp4mux faststart=true ! filesink name=out")).ok()?.downcast::<gst::Pipeline>().ok()?;
+        let pipe = gst::parse::launch(&format!("appsrc name=in format=time block=true max-bytes=8000000 caps=video/x-raw,format=RGBA,width={width},height={height},framerate=25/1 ! \
+            videoconvert ! video/x-raw,format=I420 ! {maker} ! mp4mux faststart=true ! filesink name=out")).ok()?.downcast::<gst::Pipeline>().ok()?;
         pipe.by_name("out")?.set_property("location", to.to_str()?);
         let into = pipe.by_name("in")?.downcast::<AppSrc>().ok()?;
         let mut make = || {
             pipe.set_state(gst::State::Playing).ok()?;
-            let mut at = gst::ClockTime::ZERO;
-            let mut push = |picture: RgbaImage, time: Duration| {
-                let time = gst::ClockTime::try_from(time).ok()?;
-                let mut buffer = gst::Buffer::from_slice(picture.into_raw());
-                { let buffer = buffer.get_mut()?; buffer.set_pts(at); buffer.set_duration(time); }
-                at += time;
-                into.push_buffer(buffer).ok()
-            };
-            while let Some((picture, time)) = frames.next() {
-                // The last one comes once more at its end, or it would be over at once.
-                if frames.peek().is_none() && time > BEAT { push(picture.clone(), time - BEAT)?; push(picture, BEAT)?; } else { push(picture, time)?; }
+            let (mut at, mut until) = (Duration::ZERO, Duration::ZERO);
+            for (picture, time) in frames {
+                until += time;
+                let picture = gst::Buffer::from_slice(picture.into_raw());
+                // Each beat gets its picture here. `videorate` of GStreamer 1.20 cuts the last one short.
+                while at < until {
+                    let mut buffer = picture.copy();
+                    { let buffer = buffer.get_mut()?; buffer.set_pts(gst::ClockTime::try_from(at).ok()?); buffer.set_duration(gst::ClockTime::try_from(BEAT).ok()?); }
+                    into.push_buffer(buffer).ok()?;
+                    at += BEAT;
+                }
             }
             into.end_of_stream().ok()?;
             let end = pipe.bus()?.timed_pop_filtered(gst::ClockTime::try_from(PATIENCE).ok()?, &[gst::MessageType::Eos, gst::MessageType::Error])?;
