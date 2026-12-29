@@ -1117,6 +1117,26 @@ pub(crate) mod receiving {
     }
 
     #[test]
+    fn a_message_that_was_answered_is_told_though_a_later_one_could_not_be_stored() {
+        let (mut h, upload) = online();
+        let mut bob = contact(CONTACT, 3);
+        bob.start_session(&upload, 0);
+        for (id, text, fails) in [("K0", "stored", false), ("K1", "not stored", true)] {
+            let cipher = bob.seal(&text_plaintext(text));
+            h.server().push_node(&stanza(id, bob.jid(), vec![enc_of(&cipher)]));
+            h.store.fail_saves(fails);
+            // As while an answer is waited for: nothing is taken in between.
+            for _ in 0..5 {
+                h.client.step(Duration::from_millis(1));
+            }
+        }
+        h.pump_until(100, |h| h.closed().is_some());
+        let texts: Vec<_> = messages(&h).iter().map(|m| m.content.plain_text().unwrap().to_owned()).collect();
+        assert_eq!(texts, ["stored"]);
+        assert_eq!(h.server().received_tagged("receipt").len(), 1);
+    }
+
+    #[test]
     fn what_came_just_before_the_connection_ended_is_stored_and_told() {
         let (mut h, upload) = online();
         let mut bob = contact(CONTACT, 3);
