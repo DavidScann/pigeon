@@ -218,7 +218,7 @@ public final class ChatFixtureActivity extends Activity {
                 android.util.Log.i("OfflineChatCheck","PASS pinned messages and many reactions");
                 // Only the synthetic package's own no-backup directory and Keystore.
                 java.util.Arrays.fill(NativeE2eeKey.loadOrCreate(
-                        NativeSessionStore.forE2eeDeviceKey(getApplicationContext()), "7"), (byte)0);
+                        NativeSessionStore.forE2eeDeviceKey(getApplicationContext(), "7"), "7"), (byte)0);
                 runOnUiThread(() -> ready(path));
                 stage = "draft";
                 checkDraft();
@@ -291,7 +291,7 @@ public final class ChatFixtureActivity extends Activity {
         Path folder = Files.createTempDirectory(getNoBackupFilesDir().toPath(), "draft-test-");
         String dir = folder.toString();
         int route = NativeWebSession.SEND_ENCRYPTED;
-        byte[] key = NativeE2eeKey.loadOrCreate(NativeSessionStore.forE2eeDeviceKey(getApplicationContext()), "7");
+        byte[] key = NativeE2eeKey.loadOrCreate(NativeSessionStore.forE2eeDeviceKey(getApplicationContext(), "7"), "7");
         try {
             Path db = seed(folder);
             if (NativeWebSession.sendKindNative(db.toString(), "7", "state-thread") != route)
@@ -895,6 +895,33 @@ public final class ChatFixtureActivity extends Activity {
         @Override public void saved(String thread, Consumer<Boolean> done) { real.saved(thread, done); }
     }
 
+    /** Three made-up accounts. Turning to the third fails once; during the pretend call none can be opened. */
+    private static final java.util.List<Accounts.Account> ACCOUNTS = java.util.Arrays.asList(new Accounts.Account(0, "7", "Sample Person"),
+            new Accounts.Account(1, "71", "Harbor Bakery"), new Accounts.Account(2, "72", "Robin Hale"));
+    private static int openAccount;
+    private static boolean failedOnce;
+    private static long connectedAt;
+
+    private AccountCarousel.Host pretendAccounts() {
+        return new AccountCarousel.Host() {
+            @Override public java.util.List<Accounts.Account> all() { return ACCOUNTS; }
+            @Override public void picture(TextView view, String account) { }
+            @Override public String refusal() { return CallBar.busy() ? AccountCarousel.IN_CALL : null; }
+            @Override public void turn(String account, Consumer<String> refused) {
+                if ("72".equals(account) && !failedOnce) {
+                    failedOnce = true;
+                    getWindow().getDecorView().postDelayed(() -> refused.accept("Can't open this account"), 1500);
+                    return;
+                }
+                openAccount = "71".equals(account) ? 1 : "72".equals(account) ? 2 : 0;
+                connectedAt = android.os.SystemClock.elapsedRealtime() + 3000;
+                recreate();
+            }
+            @Override public void add() { android.util.Log.i("OfflineChatCheck", "Add an account"); }
+            @Override public boolean connecting() { return android.os.SystemClock.elapsedRealtime() < connectedAt; }
+        };
+    }
+
     /** The real screen parts with a pretend server search. "lost" fails until it is asked a second time. */
     private NativeInboxView.Features searching(WebChatTools features) {
         PretendRecording microphone = new PretendRecording();
@@ -907,8 +934,12 @@ public final class ChatFixtureActivity extends Activity {
             switch (method.getName()) {
                 // The sample's database holds no name of its own for the account.
                 case "ownName":
-                    ((Consumer<String>) args[0]).accept("Sample Person");
+                    ((Consumer<String>) args[0]).accept(ACCOUNTS.get(openAccount).name);
                     return null;
+                case "ownAccount":
+                    return ACCOUNTS.get(openAccount).id;
+                case "accounts":
+                    return pretendAccounts();
                 case "voice":
                     microphone.start((NativeSendBar) args[1]);
                     return null;

@@ -75,7 +75,7 @@ final class CompareKeysScreen {
     /** Never creates the data key: a phone without one has nothing saved, or cannot open what it has. */
     private String[] read(Context app) {
         File directory = app.getNoBackupFilesDir();
-        try (NativeSessionStore.Candidate saved = NativeSessionStore.forE2eeDeviceKey(app).readCandidate(account)) {
+        try (NativeSessionStore.Candidate saved = NativeSessionStore.forE2eeDeviceKey(app, account).readCandidate(account)) {
             if (saved == null)
                 return new File(directory, NativeE2eeKey.stateFileName(account)).exists() ? null : new String[] {""};
             byte[] key = saved.takeBytes();

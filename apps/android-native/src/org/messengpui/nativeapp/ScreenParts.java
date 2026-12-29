@@ -122,9 +122,19 @@ final class ScreenParts {
     /** The large round picture over a name. It holds the initial until a picture is painted on it. */
     static TextView picture(LinearLayout content, String initial, int color) {
         Context context = content.getContext();
+        TextView picture = round(context, initial, color);
+        picture.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams round = new LinearLayout.LayoutParams(dp(context, 96), dp(context, 96));
+        round.gravity = Gravity.CENTER_HORIZONTAL;
+        round.topMargin = dp(context, 16);
+        content.addView(picture, round);
+        return picture;
+    }
+
+    /** A circle with an initial, for 96 dp. */
+    static TextView round(Context context, String initial, int color) {
         TextView picture = text(context, initial, 38, Color.WHITE);
         inCenter(picture);
-        picture.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         GradientDrawable oval = new GradientDrawable();
         oval.setShape(GradientDrawable.OVAL);
         oval.setColor(color);
@@ -135,10 +145,6 @@ final class ScreenParts {
             }
         });
         picture.setClipToOutline(true);
-        LinearLayout.LayoutParams round = new LinearLayout.LayoutParams(dp(context, 96), dp(context, 96));
-        round.gravity = Gravity.CENTER_HORIZONTAL;
-        round.topMargin = dp(context, 16);
-        content.addView(picture, round);
         return picture;
     }
 }

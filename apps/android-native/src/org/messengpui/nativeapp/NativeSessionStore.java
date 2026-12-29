@@ -100,14 +100,28 @@ final class NativeSessionStore {
     }
     /** Encrypted Meta web-session cookies. Distinct directory, AAD domain and Keystore aliases. */
     static NativeSessionStore forWebSession(Context context) {
-        return new NativeSessionStore(context.getNoBackupFilesDir().toPath().resolve("web-session-v1"),
-                context.getPackageName() + "/web-session", WEB_KEY_PREFIX, new AndroidKeys(), new AndroidPublication());
+        return forWebSession(context, Accounts.read(context.getNoBackupFilesDir()).open);
     }
+    /** That of one account, whether it is the open one or not. */
+    static NativeSessionStore forWebSession(Context context, String account) {
+        return forWebSession(context, Accounts.read(context.getNoBackupFilesDir()).slotOf(account));
+    }
+    /** Each slot of {@link Accounts} has all of these for itself. The first is as it was with one account. */
+    static NativeSessionStore forWebSession(Context context, int slot) {
+        return new NativeSessionStore(context.getNoBackupFilesDir().toPath().resolve("web-session-v1" + part(slot)),
+                context.getPackageName() + "/web-session" + part(slot), prefix(slot, WEB_KEY_PREFIX), new AndroidKeys(), new AndroidPublication());
+    }
+    private static String part(int slot) { return slot == 0 ? "" : "-" + slot; }
+    /** No prefix is the beginning of another, or a store would take the other's keys for its own. */
+    static String prefix(int slot, String first) { return slot == 0 ? first : "slot" + slot + "." + first; }
     /** The random data key that encrypts the end-to-end chat device state. Distinct directory, AAD
      * domain and Keystore aliases from the web session, so neither can read or retire the other's key. */
-    static NativeSessionStore forE2eeDeviceKey(Context context) {
-        return new NativeSessionStore(context.getNoBackupFilesDir().toPath().resolve("e2ee-key-v1"),
-                context.getPackageName() + "/e2ee-device-key", E2EE_KEY_PREFIX, new AndroidKeys(), new AndroidPublication());
+    static NativeSessionStore forE2eeDeviceKey(Context context, String account) {
+        return forE2eeDeviceKey(context, Accounts.read(context.getNoBackupFilesDir()).slotOf(account));
+    }
+    static NativeSessionStore forE2eeDeviceKey(Context context, int slot) {
+        return new NativeSessionStore(context.getNoBackupFilesDir().toPath().resolve("e2ee-key-v1" + part(slot)),
+                context.getPackageName() + "/e2ee-device-key" + part(slot), prefix(slot, E2EE_KEY_PREFIX), new AndroidKeys(), new AndroidPublication());
     }
     NativeSessionStore(Path directory, String applicationId, String keyPrefix, Keys keys, Publication publication) {
         if (directory == null || applicationId == null || applicationId.isEmpty() || keyPrefix == null || keyPrefix.isEmpty()

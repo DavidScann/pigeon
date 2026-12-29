@@ -70,7 +70,7 @@ final class NativeChatDrafts implements ChatDrafts {
         return new Files() {
             private String[] withKey(java.util.function.BiFunction<String,byte[],String[]> work) {
                 // Only an existing key. No key provisioning or long-lived Java key cache.
-                try (NativeSessionStore.Candidate candidate = NativeSessionStore.forE2eeDeviceKey(app).readCandidate(account)) {
+                try (NativeSessionStore.Candidate candidate = NativeSessionStore.forE2eeDeviceKey(app, account).readCandidate(account)) {
                     if (candidate == null) return null;
                     byte[] key = candidate.takeBytes();
                     try { return work.apply(app.getNoBackupFilesDir().getAbsolutePath(), key); }

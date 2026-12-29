@@ -83,10 +83,10 @@ public final class MessengerSyncService extends Service {
         return true;
     }
 
-    /** Whether a newer record of the account waits to take the place of the session that runs. */
+    /** Whether a newer record, or that of another account, waits to take the place of the session that runs. */
     private static volatile boolean renewed;
 
-    /** The person logged in again to the same account: the session starts over from the new record. */
+    /** The person logged in again, or opened another account: the session starts over from the record that is open now. */
     static void renew(Context context) {
         renewed = true;
         start(context);
@@ -227,8 +227,9 @@ public final class MessengerSyncService extends Service {
         renewed = false;
         long startedAtMs = System.currentTimeMillis();
         final Context app = getApplicationContext();
-        NativeSessionStore store = NativeSessionStore.forWebSession(app);
         File dir = getNoBackupFilesDir();
+        final int slot = Accounts.read(dir).open;
+        NativeSessionStore store = NativeSessionStore.forWebSession(app, slot);
         long started = 0;
         String owner = null;
         boolean missing = false, failed = false, keyFailed = false;
@@ -241,7 +242,7 @@ public final class MessengerSyncService extends Service {
                 byte[] e2eeKey = null;
                 try {
                     // Its own Keystore namespace. If the key cannot be opened the encrypted client stays off.
-                    try { e2eeKey = NativeE2eeKey.loadOrCreate(NativeSessionStore.forE2eeDeviceKey(app), owner); }
+                    try { e2eeKey = NativeE2eeKey.loadOrCreate(NativeSessionStore.forE2eeDeviceKey(app, slot), owner); }
                     catch (NativeSessionStore.StoreException e) { keyFailed = true; }
                     // The account is a validated decimal ID, so it is safe in a file name.
                     File inbox = new File(dir, "web-inbox-" + owner + ".sqlite");
@@ -271,7 +272,10 @@ public final class MessengerSyncService extends Service {
             main.post(this::stopSelf);
             return false;
         }
+        Accounts.add(dir, owner, slot, false);
         if (!owner.equals(account)) {
+            // Another account was opened: what the one before had among the notifications goes.
+            if (account != null) MessageNotifier.cancelAllMessages(this);
             alerts = new ChatAlerts(this,owner);
             final String who = owner;
             alerts.accountMute(thread -> inboxPath != null && NativeChatManager.mutedNative(inboxPath, who, thread));

@@ -359,6 +359,9 @@ final class MediaSends implements SendQueue.World {
     }
 
     /** The account signed out: nothing of it stays. */
+    /** Whether a photo or file is on its way. Main thread. */
+    static boolean busy() { return one != null && one.queue.busy(); }
+
     static void forget() {
         if (one == null) return;
         for (List<Item> items : one.held.values()) for (Item item : items) item.close();

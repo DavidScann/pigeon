@@ -190,13 +190,18 @@ public final class WebSessionLoginActivity extends Activity {
         final WebSessionCookies session;
         try { session = WebSessionCookies.parse(header); }
         catch (WebSessionCookies.Invalid rejected) { finishWithStorageFailure(); return; }
-        final NativeSessionStore store = NativeSessionStore.forWebSession(getApplicationContext());
+        final java.io.File directory = getNoBackupFilesDir();
+        final int slot = Accounts.read(directory).slotFor(session.accountId());
+        // A call that came meanwhile belongs to the account that is open. The new one waits in the list.
+        final boolean opens = !CallBar.busy();
+        final NativeSessionStore store = NativeSessionStore.forWebSession(getApplicationContext(), slot);
         worker.execute(() -> {
             byte[] bytes = session.toStoredBytes();
             boolean saved;
             try {
-                // A different stored account must be cleared explicitly before switching.
+                // Each account has a slot of its own, so this never takes the place of another one's login.
                 store.saveCandidate(session.accountId(), bytes);
+                Accounts.add(directory, session.accountId(), slot, opens);
                 saved = true;
             } catch (NativeSessionStore.StoreException failed) {
                 saved = false;

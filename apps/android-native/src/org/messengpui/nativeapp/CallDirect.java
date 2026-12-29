@@ -65,8 +65,8 @@ final class CallDirect extends CallCarrier {
 
     /** The device's key and the session stay in memory no longer than this. */
     private boolean begin() {
-        try (NativeSessionStore.Candidate session = NativeSessionStore.forWebSession(context).readCandidate(account);
-             NativeSessionStore.Candidate device = NativeSessionStore.forE2eeDeviceKey(context).readCandidate(account)) {
+        try (NativeSessionStore.Candidate session = NativeSessionStore.forWebSession(context, account).readCandidate(account);
+             NativeSessionStore.Candidate device = NativeSessionStore.forE2eeDeviceKey(context, account).readCandidate(account)) {
             if (session == null || device == null) return false;
             byte[] signedIn = session.takeBytes(), key = device.takeBytes();
             try {

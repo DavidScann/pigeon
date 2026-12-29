@@ -130,6 +130,10 @@ public final class WebSessionStatusActivity extends Activity {
     /** Between onStart and onStop. Out of sight only news is looked at, unless something is being sent. */
     private boolean started;
 
+    /** The buttons of the other accounts, below a login that no longer works. */
+    private LinearLayout others;
+    private boolean othersShown;
+
     /** The service has news: look now. The slower poll covers what changes without any. */
     private final Runnable news = () -> {
         main.removeCallbacks(this.poll);
@@ -205,6 +209,10 @@ public final class WebSessionStatusActivity extends Activity {
         signInAgain = action("Log in again", this::signInAgain);
         signInAgain.setVisibility(View.GONE);
         actions.addView(signInAgain);
+        others = new LinearLayout(this);
+        others.setOrientation(LinearLayout.VERTICAL);
+        others.setGravity(Gravity.END);
+        actions.addView(others);
         notificationSettings = action("Notification settings", this::openNotificationSettings);
         notificationSettings.setVisibility(View.GONE);
         actions.addView(notificationSettings);
@@ -397,13 +405,18 @@ public final class WebSessionStatusActivity extends Activity {
 
     /** Shows what the service reports. The service does the loading, so this only reads. */
     private void apply(MessengerSyncState.Snapshot snapshot) {
+        if (turnedTo != null && (snapshot.phase == MessengerSyncState.Phase.NO_SESSION || snapshot.phase == MessengerSyncState.Phase.BROKEN
+                || turnedTo.equals(snapshot.account))) turnedTo = null;
         if (accountId != null && (snapshot.phase == MessengerSyncState.Phase.NO_SESSION
                 || snapshot.phase == MessengerSyncState.Phase.BROKEN || snapshot.rejected()
                 || snapshot.account != null && !accountId.equals(snapshot.account))) {
             detachInbox();
-            pendingThread = null;
-            pendingPlace = null;
-            pendingReminder = null;
+            // A notice of the account that opens now is what it was opened for.
+            if (pendingAccount == null || !pendingAccount.equals(snapshot.account)) {
+                pendingThread = null;
+                pendingPlace = null;
+                pendingReminder = null;
+            }
             retainedInbox = null;
             dropRetainedViewer();
             dropRetainedPhoto();
@@ -422,6 +435,9 @@ public final class WebSessionStatusActivity extends Activity {
         if (inboxView != null && (snapshot.phase != MessengerSyncState.Phase.RUNNING || snapshot.status == null))
             inboxView.refreshSend();
         signInAgain.setVisibility(snapshot.rejected() ? View.VISIBLE : View.GONE);
+        boolean stuck = snapshot.rejected() || snapshot.phase == MessengerSyncState.Phase.BROKEN
+                || snapshot.phase == MessengerSyncState.Phase.NO_SESSION && signInReturned;
+        if (stuck != othersShown) showOthers(othersShown = stuck);
         switch (snapshot.phase) {
             case STARTING:
                 openInbox.setVisibility(View.GONE);
@@ -829,14 +845,13 @@ public final class WebSessionStatusActivity extends Activity {
         renewing = false;
         signInReturned = result != RESULT_OK;
         if (result == RESULT_OK && again) {
-            requestedAt = SystemClock.elapsedRealtime();
-            try { MessengerSyncService.renew(getApplicationContext()); }
-            catch (RuntimeException e) { status.setText("The connection service could not start."); }
+            // One that was added during a call waits in the list.
+            if (turnRefused() == null) turned();
         } else if (result == RESULT_OK) startService();
         else if (result == WebSessionLoginActivity.RESULT_STORAGE_FAILED && again)
-            Toast.makeText(this, "That was a different account. To change accounts, log out first.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "The session could not be saved on this device.", Toast.LENGTH_LONG).show();
         else if (result == WebSessionLoginActivity.RESULT_STORAGE_FAILED)
-            status.setText("The session could not be saved on this device. If another account is saved, log out first.");
+            status.setText("The session could not be saved on this device.");
         else if (again) return;
         else finish();
     }
@@ -929,8 +944,9 @@ public final class WebSessionStatusActivity extends Activity {
         detail.setText("");
         final String account = accountId;
         final File dir = getNoBackupFilesDir();
-        final NativeSessionStore store = NativeSessionStore.forWebSession(getApplicationContext());
-        final NativeSessionStore keyStore = NativeSessionStore.forE2eeDeviceKey(getApplicationContext());
+        final int slot = Accounts.read(dir).open;
+        final NativeSessionStore store = NativeSessionStore.forWebSession(getApplicationContext(), slot);
+        final NativeSessionStore keyStore = NativeSessionStore.forE2eeDeviceKey(getApplicationContext(), slot);
         worker.execute(() -> {
             // First ask the encrypted client to remove this phone from the Messenger devices. Whatever
             // happens there, the local sign-out below goes ahead.
@@ -943,7 +959,6 @@ public final class WebSessionStatusActivity extends Activity {
                 }
                 // The session is over: end the service and take its notifications down before the account goes.
                 SyncRestart.clear(SyncRestartReceiver.store(app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)));
-                ReminderReceiver.clear(app);
                 MessengerSyncService.stop(app);
                 MessageNotifier.cancelAllMessages(app);
                 String owner = account;
@@ -952,6 +967,7 @@ public final class WebSessionStatusActivity extends Activity {
                         if (candidate != null) owner = candidate.accountId();
                     }
                 }
+                ReminderReceiver.clear(app, owner);
                 // The device state and its key go with the session. The web cookies are cleared last.
                 if (owner != null) {
                     app.getSharedPreferences("chat-colors-" + owner, MODE_PRIVATE).edit().clear().apply();
@@ -968,8 +984,6 @@ public final class WebSessionStatusActivity extends Activity {
                     MediaFiles.in(app.getNoBackupFilesDir()).sweep();
                     new ChatAlerts(app, owner).clear();
                     app.getSharedPreferences(EmojiPicker.storeName(owner), MODE_PRIVATE).edit().clear().apply();
-                    LockGate.forget(app);
-                    SavePhotos.forget(app);
                     SharedPreferences.Editor forget = app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE).edit()
                             .remove(MessengerSyncService.cursorKey(owner)).remove(SyncRestart.KEY);
                     // The choice to send belongs to the account that is leaving; the next one starts afresh.
@@ -983,6 +997,11 @@ public final class WebSessionStatusActivity extends Activity {
                     try { NativeE2eeKey.discard(keyStore, owner); } catch (NativeSessionStore.StoreException e) { removal |= 16; }
                     store.clear(owner);
                 }
+                // The lock and the saving of photos are for all accounts of this phone, until the last one goes.
+                if (Accounts.forget(dir, owner) == null) {
+                    LockGate.forget(app);
+                    SavePhotos.forget(app);
+                }
                 cleared = true;
             } catch (NativeSessionStore.StoreException | RuntimeException ignored) {
                 // Said as a log-out that could not finish, to be tried again.
@@ -995,6 +1014,94 @@ public final class WebSessionStatusActivity extends Activity {
         signOutWatch.run();
     }
 
+    /** One account logged out and another one is here: it opens. */
+    private void openNext() {
+        if (!signOutRemoval.isEmpty()) Toast.makeText(this, signOutRemoval, Toast.LENGTH_LONG).show();
+        signOutCleared = null;
+        signOutRemoval = "";
+        signedOut = false;
+        signInAttempted = false;
+        accountId = turnedTo = null;
+        detail.setText("");
+        status.setText("Loading the saved session…");
+        startService();
+        MessengerSyncState.listen(news);
+        news.run();
+    }
+
+    // ---- the accounts of this phone ------------------------------------------------------------------------
+
+    /** How long messages on their way are waited for, and how long a new connection shows as such at most. */
+    private static final long SENDING_MS = 5_000, CONNECTING_MS = 15_000;
+    /** The one that is waited for before it opens, and the one whose session is not there yet. */
+    private String turningTo, turnedTo;
+    private boolean menuNext;
+    private long turnedAt;
+
+    private String turnRefused() { return CallBar.busy() ? AccountCarousel.IN_CALL : null; }
+
+    /** Opens another account. The open one is left as it is, to be opened again. {@code refused} hears why not. */
+    private void turnTo(String account, java.util.function.Consumer<String> refused) {
+        if (turningTo != null || turnedTo != null || signedOut || MessengerSyncState.signingOut) return;
+        turningTo = account;
+        final long began = SystemClock.elapsedRealtime();
+        new Runnable() {
+            @Override public void run() {
+                if (isDestroyed() || signedOut) { turningTo = null; return; }
+                boolean sending = MessengerSyncState.get().sending || MediaSends.busy();
+                String why = turnRefused();
+                if (why == null && sending) {
+                    if (SystemClock.elapsedRealtime() - began < SENDING_MS) { main.postDelayed(this, 100); return; }
+                    why = "Wait until your messages are sent, then try again.";
+                }
+                turningTo = null;
+                if (why == null && !Accounts.open(getNoBackupFilesDir(), account)) why = "Couldn’t load your login.";
+                if (why != null) { refused.accept(why); return; }
+                turnedTo = account;
+                turned();
+            }
+        }.run();
+    }
+
+    /** The account that is open is another one now. Its chats take the place of these with its session. */
+    private void turned() {
+        turnedAt = requestedAt = SystemClock.elapsedRealtime();
+        menuNext = inboxController != null && inboxController.menuTab();
+        signInAttempted = false;
+        BubbleActivity.forget();
+        try { MessengerSyncService.renew(getApplicationContext()); }
+        catch (RuntimeException e) { status.setText("The connection service could not start."); }
+    }
+
+    private void addAccount() {
+        if (signedOut || MessengerSyncState.signingOut || turnRefused() != null) return;
+        renewing = true;
+        startActivityForResult(new Intent(this, WebSessionLoginActivity.class), SIGN_IN_REQUEST);
+    }
+
+    private final class PhoneAccounts implements AccountCarousel.Host {
+        private final WebChatTools tools;
+        PhoneAccounts(WebChatTools tools) { this.tools = tools; }
+        @Override public java.util.List<Accounts.Account> all() { return Accounts.read(getNoBackupFilesDir()).all; }
+        @Override public void picture(TextView view, String account) { tools.accountPicture(view, account); }
+        @Override public String refusal() { return turnRefused(); }
+        @Override public void turn(String account, java.util.function.Consumer<String> refused) { turnTo(account, refused); }
+        @Override public void add() { addAccount(); }
+        @Override public boolean connecting() {
+            return turnedAt != 0 && SystemClock.elapsedRealtime() - turnedAt < CONNECTING_MS && !MessengerSyncState.get().live();
+        }
+    }
+
+    /** Below a login that no longer works: the other accounts of this phone. */
+    private void showOthers(boolean shown) {
+        others.removeAllViews();
+        if (!shown) return;
+        Accounts here = Accounts.read(getNoBackupFilesDir());
+        for (Accounts.Account one : here.all) if (one.slot != here.open)
+            others.addView(action("Continue as " + (one.name.isEmpty() ? "another account" : one.name),
+                    () -> turnTo(one.id, why -> Toast.makeText(this, why, Toast.LENGTH_LONG).show())));
+    }
+
     /** Says how the sign-out stands, until it has ended. Also for a screen recreated during it. */
     private final Runnable signOutWatch = new Runnable() {
         @Override public void run() {
@@ -1004,6 +1111,7 @@ public final class WebSessionStatusActivity extends Activity {
                 status.setText("Logging out…");
                 main.postDelayed(this, SIGN_OUT_CHECK_MS);
             } else {
+                if (cleared && !Accounts.read(getNoBackupFilesDir()).all.isEmpty()) { openNext(); return; }
                 loggedOut = cleared;
                 status.setText(cleared ? "Logged out on this device." : "Log-out could not finish. Try again.");
                 detail.setText(signOutRemoval);
@@ -1044,6 +1152,8 @@ public final class WebSessionStatusActivity extends Activity {
         boolean resumed = pendingThread == null && retainedInbox != null && controller.restoreState(retainedInbox);
         retainedInbox = null;
         if (!resumed) controller.start();
+        if (menuNext && pendingThread == null) controller.menuTab(true);
+        menuNext = false;
         setContentView(root);
         inboxController = controller;
         final String owner = accountId, saved = inboxPath;
@@ -1051,6 +1161,7 @@ public final class WebSessionStatusActivity extends Activity {
                 NativeSendSetting.of(getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), owner,
                 new File(saved), worker, task -> main.post(task), new NativeSendFlow.Tracking()));
         chatTools.settings = this::openSettings;
+        chatTools.accounts = new PhoneAccounts(chatTools);
         chatTools.restore = this::openRestore;
         chatTools.screen = seen;
         inboxView = new NativeInboxView(this, root, controller, density, this::leaveChats, chatTools);
@@ -1077,6 +1188,13 @@ public final class WebSessionStatusActivity extends Activity {
     private void openPendingThread() {
         // Behind the lock the chat and its notification both wait.
         if (pendingThread == null || signedOut || gate.locked()) return;
+        if (turningTo != null || turnedTo != null) return;
+        if (pendingAccount != null && !pendingAccount.equals(accountId) && turnRefused() == null
+                && Accounts.read(getNoBackupFilesDir()).of(pendingAccount) != null) {
+            // It is of another account of this phone, which opens first.
+            turnTo(pendingAccount, why -> { pendingThread = pendingReminder = null; Toast.makeText(this, why, Toast.LENGTH_LONG).show(); showInbox(); });
+            return;
+        }
         showInbox();
         if (inboxController == null) return;
         String thread = pendingThread;
