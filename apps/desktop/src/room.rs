@@ -56,6 +56,10 @@ struct Back {
     later: bool,
 }
 
+/// From when the newest messages are shown. Those before a hole stay out until it is filled, but nothing that is on
+/// screen goes away when a message comes that leaves one.
+fn cut(hole: i64, shown: Option<i64>) -> i64 { shown.map_or(hole, |shown| shown.min(hole)) }
+
 /// What was read of a chat's messages, newest first.
 struct Stretch {
     rows: Vec<Message>,
@@ -113,6 +117,8 @@ pub struct Room {
     more: Option<String>,
     pub complete: bool,
     pub fetching: bool,
+    /// The rows are those of the newest messages, and not of a place further back.
+    settled: bool,
     count: usize,
     asked_at: String,
     /// When older messages could not be had last.
@@ -178,7 +184,7 @@ impl Room {
         ];
         let mut room = Self {
             core: core.clone(), spot, info: None, shares: HashMap::new(), marks: HashMap::new(), voting: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), wears: None, wore: None, pins: Vec::new(), pins_open: false,
-            loaded: false, arranged: false, more: None, complete: false, fetching: false, count: 60, asked_at: String::new(), refused: 0, reading: None, back: None, holes: (0, 0), below: false, seek: None, near: false, marked: None, marking: None, away: false,
+            loaded: false, arranged: false, more: None, complete: false, fetching: false, settled: false, count: 60, asked_at: String::new(), refused: 0, reading: None, back: None, holes: (0, 0), below: false, seek: None, near: false, marked: None, marking: None, away: false,
             field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, held: None, lands: false, selection: Default::default(), _subs: subs,
         };
         room.read(cx);
@@ -202,6 +208,8 @@ impl Room {
         if let Some(again) = &mut self.reading { *again = true; return; }
         self.reading = Some(false);
         let (thread, count, here, back) = (self.spot.id.clone(), self.count, self.rows.len(), self.back.clone());
+        // Until where the chat is on screen, when it is at its newest messages.
+        let shown = self.rows.last().filter(|_| back.is_none() && self.settled).map(|row| row.at);
         // What lies behind a hole is only left out while the hole can be filled.
         let online = self.core.read(cx).online();
         let read = self.core.read(cx).ask(cx, move |place| {
@@ -218,7 +226,8 @@ impl Room {
             let newest = |from: Option<String>, count: usize| {
                 let (mut rows, mut more, whole) = pages(from, count);
                 let holes = (holes(None).0, 0);
-                if online && holes.0 > 0 && rows.last().is_some_and(|row| row.at < holes.0) { rows.retain(|row| row.at >= holes.0); more = None; }
+                let from = cut(holes.0, shown);
+                if online && holes.0 > 0 && rows.last().is_some_and(|row| row.at < from) { rows.retain(|row| row.at >= from); more = None; }
                 (Stretch { rows, more, later: false, holes }, whole)
             };
             // A place that is no longer good is no matter: then all are read.
@@ -284,6 +293,9 @@ impl Room {
                     if room.rows.len() - place < 15 { room.reached_top(cx); }
                 }
                 else if room.rows.len() < 20 { room.reached_top(cx); }
+                // What is missing between the rows on screen comes without being scrolled to.
+                else if room.back.is_none() && room.holes.0 > 0 && room.rows.last().is_some_and(|row| row.at < room.holes.0) { room.ask_older(cx); }
+                room.settled = room.back.is_none();
                 cx.notify();
             });
         }).detach();
@@ -378,8 +390,15 @@ impl Room {
             return;
         }
         if self.more.is_some() { self.count += 80; return self.read_from(self.more.clone(), cx); }
+        self.ask_older(cx);
+    }
+
+    /// Asks the server for what comes before the newest messages that are saved without a hole.
+    fn ask_older(&mut self, cx: &mut Context<Self>) {
+        if self.fetching { return; }
         let Some((id, at)) = self.rows.last().map(|oldest| (format!("{}:{}", oldest.id, self.holes.0), if self.holes.0 > 0 { self.holes.0 } else { oldest.at })) else { return };
-        if self.complete || self.asked_at == id || when::now_ms() - self.refused < REST_MS || !self.core.read(cx).online() { return; }
+        // The first message of the chat may be here, with a hole after it.
+        if self.complete && self.holes.0 == 0 || self.asked_at == id || when::now_ms() - self.refused < REST_MS || !self.core.read(cx).online() { return; }
         self.asked_at = id;
         self.fetching = true;
         cx.notify();
@@ -1203,4 +1222,16 @@ impl Render for Room {
 /// How something on its way stands, in words.
 pub fn way_words(way: Way) -> &'static str {
     match way { Way::Waiting | Way::Sending => "Sending…", Way::Sent => "Sent", Way::Unsure => "Not confirmed. It may or may not have been sent.", Way::Failed => "Couldn’t send" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cut;
+
+    #[test]
+    fn a_hole_hides_nothing_that_is_on_screen() {
+        assert_eq!(cut(500, None), 500, "a chat that opens starts after the hole");
+        assert_eq!(cut(500, Some(100)), 100);
+        assert_eq!(cut(500, Some(700)), 500, "more of a filled stretch shows");
+    }
 }
