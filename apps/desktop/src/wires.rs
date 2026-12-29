@@ -65,7 +65,9 @@ fn sound_end(factory: &str, other: &str, role: &str, chosen: Option<&Device>) ->
     {
         // PulseAudio, which PipeWire speaks too, is told that this is a call.
         let stays = chosen.map_or_else(String::new, |_| format!(",{}", devices::STAYS));
-        format!("{factory} {device} buffer-time=40000 latency-time=10000 stream-properties=\"props,media.role={role}{stays}\"")
+        // The usual way of keeping in step can leave the speaker silent for good after the sound server was held up.
+        let step = if factory == SPEAKER { "slave-method=resample" } else { "" };
+        format!("{factory} {device} {step} buffer-time=40000 latency-time=10000 stream-properties=\"props,media.role={role}{stays}\"")
     }
     #[cfg(windows)]
     {
@@ -151,6 +153,9 @@ impl Sound {
             all += &format!(" {microphone} ! audioconvert ! audioresample ! {PCM} {dsp} ! appsink name=heard sync=false max-buffers=20 drop=true");
         }
         let runs = Running::new(made(&all)?);
+        // Or the microphone's clock would be taken, and the speaker would go quiet with it.
+        #[cfg(target_os = "linux")]
+        runs.pipe.use_clock(Some(&gst::SystemClock::obtain()));
         watch(&runs.pipe, move || { let _ = tell.unbounded_send(Sign::NoSound); })?;
         if let Some(heard) = part::<AppSink>(&runs.pipe, "heard") {
             let line = line.clone();
@@ -545,6 +550,19 @@ mod tests {
         let made = |chosen| made(&format!("audiotestsrc ! {} name=end", sound_end(SPEAKER, "", "phone", chosen))).unwrap().by_name("end").unwrap().property::<Option<String>>("device");
         assert_eq!(made(Some(&odd)), Some(odd.id.clone()));
         assert_eq!(made(None), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_speaker_keeps_in_step_so_that_it_comes_back_after_a_hang() {
+        gst::init().unwrap();
+        if !has(SPEAKER) { return; }
+        let end = made(&format!("audiotestsrc ! {} name=end", sound_end(SPEAKER, "", "phone", None))).unwrap().by_name("end").unwrap();
+        assert_eq!(end.property_value("slave-method").serialize().unwrap(), "resample");
+        let line = Arc::new(Mirror::default()) as Arc<dyn Line>;
+        let sound = Sound::between(&line, Some("audiotestsrc is-live=true"), "fakesink sync=true", unbounded().0).unwrap();
+        until("it plays", || sound._runs.pipe.clock().is_some());
+        assert!(sound._runs.pipe.clock().unwrap().is::<gst::SystemClock>());
     }
 
     #[test]
