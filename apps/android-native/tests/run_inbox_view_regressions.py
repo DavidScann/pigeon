@@ -52,7 +52,7 @@ def main():
         "EmojiCatalog", "EmojiSearch", "EmojiGlyphs", "EmojiGrid", "PanelKey", "HeldKey",
         "VoiceBubble", "VoicePlayer", "VoiceRows", "MediaFacts", "TypingDots","ChatMotion",
         "ScreenParts", "PinnedList", "ViewerAnswer", "ReactionSheet", "SettingsRows", "RestoreHistory", "RestoreView", "SettingsList", "DarkMode", "LogOutQuestion", "ActiveStatus", "ActiveStatusQuestion", "MessengerSyncState",
-        "ChatDetails", "CompareKeys", "ExpiryRules", "PersonPage", "DoubleTap", "PullRefresh", "GroundHold", "RecentPanel", "SwipeRow", "DataSaver", "PhotoRuns", "QuotedPicture", "PhotoGridRow", "ReplySwipe", "Presence", "PresenceDot", "AgoBadge", "CallCard", "MuteSign", "ReachSign", "ChatStart", "ActiveRow", "ListStage", "Stories", "StoryRow", "TabRules", "Accounts", "CarouselMath", "AccountCarousel", "MainTabs", "PigeonView", "PigeonName",
+        "ChatDetails", "CompareKeys", "ExpiryRules", "PersonPage", "DoubleTap", "PullRefresh", "GroundHold", "RecentPanel", "SwipeRow", "DataSaver", "PhotoRuns", "QuotedPicture", "PhotoGridRow", "ReplySwipe", "Presence", "PresenceDot", "AgoBadge", "CallCard", "MuteSign", "ReachSign", "ChatStart", "ActiveRow", "ListStage", "Stories", "StoryRow", "TabRules", "Accounts", "CarouselMath", "AccountCarousel", "MainTabs", "PigeonView", "PigeonName", "CallParty", "TileMath",
     )]
     sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
     android = Path(sdk or Path.home() / "Android/Sdk").resolve() / "platforms/android-35/android.jar"
@@ -86,11 +86,12 @@ def main():
             host / "MessageOverlayViewTest.java", host / "ComposerTest.java", host / "SettingsViewTest.java",
             host / "PinsAndReactionsViewTest.java", host / "JumpInChatTest.java", host / "InConversationTest.java",
             host / "GesturesTest.java", host / "ReadableRowsViewTest.java", host / "PhotoGridTest.java",
-            host / "PhotoGridRowsTest.java", host / "ThemeViewTest.java", host / "PresenceViewTest.java")
+            host / "PhotoGridRowsTest.java", host / "ThemeViewTest.java", host / "PresenceViewTest.java",
+            host / "CallPartyTest.java")
         tests = ["NativeInboxViewTest", "ConversationLookTest", "ComposerTest", "SettingsViewTest",
                  "PinsAndReactionsViewTest", "JumpInChatTest", "InConversationTest", "GesturesTest",
                  "ReadableRowsViewTest", "PhotoGridTest", "PhotoGridRowsTest", "ThemeViewTest",
-                 "PresenceViewTest"]
+                 "PresenceViewTest", "CallPartyTest"]
         path = os.pathsep.join(map(str, (classes, android)))
         failed = False
         # Each test is its own Java process, so they run side by side. All of them are reported.

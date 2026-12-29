@@ -12,8 +12,8 @@ import java.util.List;
 import org.json.JSONObject;
 
 /**
- * Starts a call: one in an encrypted chat on {@link CallActivity}, any other by opening Meta's
- * Messenger on the right chat, which it says first.
+ * Starts a call: one in an encrypted chat, and the voice call of an ordinary group, on {@link CallActivity}, any other
+ * by opening Meta's Messenger on the right chat, which it says first.
  *
  * <p>Which link forms Messenger honors is NOT established by any reference in this repository.
  * They are tried in order and the next one is used when nothing handles the previous one:
@@ -98,8 +98,8 @@ final class CallHandoff {
     }
 
     /**
-     * The header call and video buttons. A call in an encrypted chat is made here; the others are
-     * offered to Messenger.
+     * The header call and video buttons. A call in an encrypted chat and the voice call of an ordinary group are made
+     * here; the others are offered to Messenger.
      */
     static void call(Activity activity, String account, String thread, boolean video) {
         if (thread == null) return;
@@ -111,12 +111,24 @@ final class CallHandoff {
                 target = target(activity, account, thread);
             }
             Intent own = target.optBoolean("encrypted") && !target.isNull("peer")
-                    ? CallActivity.intent(activity, account, thread, target.optString("peer"), target.isNull("title") ? null : target.optString("title"), video) : null;
+                    ? CallActivity.intent(activity, account, thread, target.optString("peer"), target.isNull("title") ? null : target.optString("title"), video)
+                    : group(activity, account, thread, video);
             activity.runOnUiThread(() -> {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
                 if (own == null) confirm(activity, account, thread, video); else activity.startActivity(own);
             });
         }, "call-target").start();
+    }
+
+    /** The call of a group that is made here, or null for any other chat or key. Reads the inbox. */
+    private static Intent group(Context context, String account, String thread, boolean video) {
+        try {
+            String inbox = new File(context.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getAbsolutePath();
+            if (!CallParty.goes(ChatManageFlow.Chat.parse(NativeChatManager.infoNative(inbox, account, thread)), video)) return null;
+            // As over the chat. The id stands for a group that nothing names.
+            String name = NativeInbox.chatHeadingNative(inbox, account, thread);
+            return CallActivity.group(context, account, thread, thread.equals(name) ? null : name);
+        } catch (RuntimeException | LinkageError unreadable) { return null; }
     }
 
     /** Says what will happen, then opens Messenger on this chat. */

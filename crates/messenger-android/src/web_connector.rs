@@ -548,7 +548,7 @@ pub(crate) struct Shared {
     /// Ends the web connection's wait, for something just queued.
     waker: Waker,
     /// Hears when an ordinary group calls, where the app asked for that.
-    #[cfg(feature = "calls")]
+    #[cfg(any(target_os = "android", feature = "host-jni", feature = "calls"))]
     bell: Mutex<Option<messenger_call::bell::Bell>>,
 }
 
@@ -559,12 +559,13 @@ impl Shared {
         Self { status: Watched::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
             stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), restore: Mutex::default(), unlinked: Mutex::default(), unlinked_cards: Mutex::new(messenger_e2ee::unlinked::Stock::for_cards()), restore_ids: OnceLock::new(), message_search: Mutex::default(), shared_media: Mutex::default(), lost_links: Mutex::default(), renewals: Default::default(), join: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(), chat_pins: Mutex::default(), presence: Mutex::default(), full_contacts: Mutex::default(),
             e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), synced_themes: Mutex::default(), reads: OnceLock::new(), catalog: Mutex::default(), stories: Mutex::default(), story_photos: OnceLock::new(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default(), waker: Waker::new(),
-            #[cfg(feature = "calls")]
+            #[cfg(any(target_os = "android", feature = "host-jni", feature = "calls"))]
             bell: Mutex::default() }
     }
 
     /// Listens for calls of ordinary groups, for as long as the session lasts.
-    #[cfg(feature = "calls")]
+    #[cfg_attr(not(any(target_os = "android", feature = "calls")), allow(dead_code))]
+    #[cfg(any(target_os = "android", feature = "host-jni", feature = "calls"))]
     pub(crate) fn hear_groups(self: &Arc<Self>, cookies: &str, account: &str) {
         use crate::e2ee_connector::now_ms;
         use messenger_call::bell::{Bell, Rung};
@@ -582,15 +583,15 @@ impl Shared {
         if self.stop.load(Ordering::Acquire) { self.hush(); }
     }
 
-    #[cfg(feature = "calls")]
+    #[cfg(any(target_os = "android", feature = "host-jni", feature = "calls"))]
     fn hush(&self) { *lock(&self.bell) = None; }
-    #[cfg(not(feature = "calls"))]
+    #[cfg(not(any(target_os = "android", feature = "host-jni", feature = "calls")))]
     fn hush(&self) {}
 
     /// The person declined this call here. One of an encrypted chat is told by whoever listens to it.
-    #[cfg_attr(not(feature = "app-bridge"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "android", feature = "host-jni", feature = "app-bridge")), allow(dead_code))]
     pub(crate) fn decline_group(&self, token: u64) {
-        #[cfg(feature = "calls")]
+        #[cfg(any(target_os = "android", feature = "host-jni", feature = "calls"))]
         if let Some(bell) = &*lock(&self.bell) { bell.decline(token); }
         let _ = token;
     }
@@ -1649,7 +1650,11 @@ mod jni_boundary {
             let Ok(path) = env.get_string(&inbox).map(String::from) else { return 0 };
             // A null key leaves the encrypted client off.
             let key = if e2ee_key.is_null() { None } else { env.convert_byte_array(&e2ee_key).map(Zeroizing::new).ok() };
-            super::start(&bytes, path.into(), allow_send != JNI_FALSE, key.as_deref().map(|key| key.as_slice())) as jlong
+            let handle = super::start(&bytes, path.into(), allow_send != JNI_FALSE, key.as_deref().map(|key| key.as_slice()));
+            // Not in tests of the host, which stay off the network.
+            #[cfg(target_os = "android")]
+            if key.is_some() && let Some(shared) = super::session(handle) { hear_groups(&shared, &bytes); }
+            handle as jlong
         })).unwrap_or(0)
     }
 
@@ -2287,6 +2292,26 @@ mod jni_boundary {
     }
 
     /// The call with this token was answered here: it rings no more, and was not missed.
+    /// `record` is the stored sign-in.
+    #[cfg(target_os = "android")]
+    fn hear_groups(shared: &std::sync::Arc<super::Shared>, record: &[u8]) {
+        #[derive(serde::Deserialize)]
+        struct Record { account: String, cookie: String }
+        let Ok(record) = serde_json::from_slice::<Record>(record) else { return };
+        shared.hear_groups(&Zeroizing::new(record.cookie), &record.account);
+    }
+
+    /// The person declined this call. Only where an ordinary group calls is that for the session to tell.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_declinedCallNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, token: JString<'_>,
+    ) {
+        let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let token = env.get_string(&token).ok().and_then(|text| u64::from_str_radix(&String::from(text), 16).ok());
+            if let (Some(token), Some(shared)) = (token, super::session(handle as u64)) { shared.decline_group(token); }
+        }));
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_joinedCallNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, token: JString<'_>,

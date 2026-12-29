@@ -28,11 +28,15 @@ abstract class CallCarrier {
         this.incoming = incoming;
     }
 
-    /** What carries the call, begun if it was not yet. Null if there can be none. */
-    static CallCarrier open(Context context, String account, String peer, boolean incoming, boolean video) {
+    /**
+     * What carries the call, begun if it was not yet. Null if there can be none.
+     *
+     * @param peer the other person, or with {@code group} the group
+     */
+    static CallCarrier open(Context context, String account, String peer, boolean group, boolean incoming, boolean video) {
         if (only != null && !over()) return only.closed() || !only.peer.equals(peer) || only.incoming != incoming ? null : only;
         Context app = context.getApplicationContext();
-        return only = new CallDirect(app, account, peer, incoming, video);
+        return only = new CallDirect(app, account, peer, group, incoming, video);
     }
 
     /** Whether there is none, or one that only still says goodbye. That goes on beside the next. */

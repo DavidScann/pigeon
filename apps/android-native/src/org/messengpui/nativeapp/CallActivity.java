@@ -21,10 +21,14 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import java.io.File;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
- * A call with one person, with or without video, made here or ringing. This draws the screen; a {@link CallCarrier}
- * carries the call behind it. Leaving the screen keeps the call, under
+ * A call with one person, with or without video, made here or ringing, or the voice call of a group. This draws the
+ * screen; a {@link CallCarrier} carries the call behind it. Leaving the screen keeps the call, under
  * {@link CallService}.
  *
  * <p>It runs in a process of its own, which is gone when the call is over, with browser data of its own, of
@@ -35,6 +39,8 @@ public final class CallActivity extends Activity {
     /** Of a call from the other person: which one it is, until when it rings, and whether it is answered. */
     static final String EXTRA_TOKEN = "token", EXTRA_UNTIL = "until", EXTRA_ANSWER = "answer";
     static final String EXTRA_VIDEO = "video";
+    /** The call is that of a group, whose id is the peer. */
+    static final String EXTRA_GROUP = "group";
     private static final String ACTION_RING_OVER = "org.messengpui.nativeapp.RING_OVER";
     private static final int ASK_MICROPHONE = 1, ASK_CAMERA = 2;
     private static final long FAREWELL_MS = 1_200, KEYS_MS = 4_000;
@@ -56,6 +62,16 @@ public final class CallActivity extends Activity {
     private boolean wanted, asked, filming;
     /** Whether there are pictures to see, and whether one is of the other person. */
     private boolean pictures, them;
+    boolean group;
+    /** Of a group: who is in its call, as last said, the saved chat that names them, and their pictures. */
+    private String[] guests = {};
+    private ChatManageFlow.Chat members;
+    private final Map<String, Bitmap> faces = new HashMap<>();
+    /** Whose picture was looked for already. */
+    private final java.util.Set<String> looked = new java.util.HashSet<>();
+    private final java.util.concurrent.ExecutorService reads = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private CallPeople list;
+    private android.app.Dialog opened;
     private final Runnable hideKeys = () -> controls(false);
     /** The other person's picture, or null. */
     Bitmap picture;
@@ -85,7 +101,10 @@ public final class CallActivity extends Activity {
         if (last != null) last.release();
         token = String.valueOf(getIntent().getStringExtra(EXTRA_TOKEN));
         incoming = getIntent().hasExtra(EXTRA_TOKEN);
-        wanted = getIntent().getBooleanExtra(EXTRA_VIDEO, false);
+        group = getIntent().getBooleanExtra(EXTRA_GROUP, false);
+        boolean video = getIntent().getBooleanExtra(EXTRA_VIDEO, false);
+        // Pictures of a group are not taken yet.
+        wanted = video && !group;
         // A call is answered and ended without unlocking the phone.
         if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(incoming); }
         else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | (!incoming ? 0 : WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON));
@@ -102,13 +121,13 @@ public final class CallActivity extends Activity {
         if (!incoming) { inCall(); return; }
         IntentFilter filter = new IntentFilter(ACTION_RING_OVER);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(ringOver, filter, RECEIVER_NOT_EXPORTED); else registerReceiver(ringOver, filter);
-        // It takes a while to open, so it does while this still rings.
-        if (!browse()) return;
+        // It takes a while to open, so it does while this still rings. Nobody goes into the call of a group before that.
+        if (!group && !browse()) return;
         if (getIntent().getBooleanExtra(EXTRA_ANSWER, false)) { answer(); return; }
         long rings = getIntent().getLongExtra(EXTRA_UNTIL, 0) - System.currentTimeMillis();
         if (rings <= 0) { finish(); return; }
         ringing = true;
-        stage.say(wanted ? "Video call" : "Audio call");
+        stage.say(video ? "Video call" : "Audio call");
         stage.waiting(true);
         stage.key(ChatHeaderIcon.Icon.HANG_UP, "Decline", CallStage.RED, view -> decline());
         stage.key(wanted ? ChatHeaderIcon.Icon.VIDEO : ChatHeaderIcon.Icon.PHONE, "Answer", CallStage.GREEN, view -> answer());
@@ -143,9 +162,10 @@ public final class CallActivity extends Activity {
     private void leave() {
         ringing = false;
         closing = left = true;
-        browser.leave();
-        // Later than that service ever closes it, in case it never ran.
         CallCarrier rings = browser;
+        if (rings == null) { finish(); return; }
+        rings.leave();
+        // Later than that service ever closes it, in case it never ran.
         new Handler(Looper.getMainLooper()).postDelayed(() -> { if (current == null) rings.end(CallActivity::gone); }, 90_000);
         finish();
     }
@@ -171,7 +191,7 @@ public final class CallActivity extends Activity {
 
     /** Has the app's other screens show this call, or no longer. One that rings is theirs to show. */
     private void said() {
-        if (current == this && !ringing) CallBar.tell(this, !closing && audio != null, named() ? name() : null, talkingFrom);
+        if (current == this && !ringing) CallBar.tell(this, !closing && audio != null, named() ? name() : null, talkingFrom, group);
     }
 
     private void inCall() {
@@ -179,11 +199,16 @@ public final class CallActivity extends Activity {
         stage.waiting(true);
         stage.clearKeys();
         sound = stage.key(ChatHeaderIcon.Icon.SPEAKER, "Speaker", CallStage.KEY, view -> place());
-        camera = stage.key(ChatHeaderIcon.Icon.VIDEO, "Camera", CallStage.KEY, view -> camera(!filming));
+        // Pictures of a group are not taken yet.
+        camera = group ? null : stage.key(ChatHeaderIcon.Icon.VIDEO, "Camera", CallStage.KEY, view -> camera(!filming));
         mute = stage.key(ChatHeaderIcon.Icon.MIC_OFF, "Mute", CallStage.KEY, view -> {
             if (browser != null) browser.tap(muted ? CallPage.Tap.UNMUTE : CallPage.Tap.MUTE);
             stage.shown(mute, muted = !muted);
         });
+        if (group) {
+            stage.choosesPeople = this::people;
+            read();
+        }
         stage.key(ChatHeaderIcon.Icon.HANG_UP, "End call", CallStage.RED, view -> hangUp());
         if (has(Manifest.permission.RECORD_AUDIO) && (!wanted || has(Manifest.permission.CAMERA))) begin();
         else requestPermissions(wanted ? new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA}
@@ -227,8 +252,8 @@ public final class CallActivity extends Activity {
 
     /** Gets the browser that the call goes through. It may have been opened when the call began to ring. */
     private boolean browse() {
-        browser = CallCarrier.open(this, String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)), getIntent().getStringExtra(EXTRA_PEER), incoming,
-                getIntent().getBooleanExtra(EXTRA_VIDEO, false));
+        browser = CallCarrier.open(this, String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)), getIntent().getStringExtra(EXTRA_PEER), group,
+                incoming, getIntent().getBooleanExtra(EXTRA_VIDEO, false) && !group);
         if (browser == null) { over("Couldn’t start the call"); return false; }
         browser.show(root, new CallCarrier.Listener() {
             @Override public void read(CallPage.Reading now) { if (!closing) seen(now); }
@@ -251,9 +276,82 @@ public final class CallActivity extends Activity {
         pictures(now.theirs, now.mine);
         // The page has the last word on what is heard, whatever was tapped.
         if (now.phase != CallPage.Phase.OPENING) stage.shown(mute, muted = now.muted);
-        stage.say(now.cut ? "Reconnecting…" : now.phase == CallPage.Phase.TALKING ? CallPage.length(SystemClock.elapsedRealtime() - talkingSince)
+        // In a group one waits for as long as nobody else is there, and again once all have left.
+        boolean alone = group && CallParty.alone(now.people);
+        if (group) {
+            boolean others = now.people != null && !Arrays.equals(now.people, guests);
+            if (others) guests = now.people;
+            // Someone was added to the group since.
+            if (others && members != null && !CallParty.known(members, guests)) read();
+            if (others || asking != (talkingSince != 0)) show();
+            if (talkingSince != 0) stage.waiting(alone);
+        }
+        stage.say(now.cut ? "Reconnecting…" : now.phase == CallPage.Phase.TALKING ? alone ? CallParty.waits(now.people)
+                : group ? CallParty.line(now.people, length()) : length()
                 : now.phase == CallPage.Phase.OPENING || incoming ? "Connecting…" : "Calling…");
     }
+
+    private String length() { return CallPage.length(SystemClock.elapsedRealtime() - talkingSince); }
+
+    /** The saved group, which names who is in the call and can be rung for it. */
+    private void read() {
+        String account = String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)), thread = getIntent().getStringExtra(EXTRA_PEER);
+        String inbox = new File(getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getAbsolutePath();
+        reads.execute(() -> {
+            ChatManageFlow.Chat chat;
+            try { chat = ChatManageFlow.Chat.parse(NativeChatManager.infoNative(inbox, account, thread)); }
+            catch (RuntimeException | LinkageError unreadable) { return; /* They stay without names. */ }
+            main.post(() -> { if (!closing && chat != null) { members = chat; show(); } });
+        });
+    }
+
+    /** Their saved picture. Where it is not read yet, null, and it is shown once it is. */
+    private Bitmap face(String person) {
+        if (looked.add(person) && !reads.isShutdown()) {
+            AvatarDisk disk = new AvatarDisk(getCacheDir(), String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)));
+            reads.execute(() -> {
+                // As the group's messages keep it, or else as their own chat does.
+                AvatarDisk.Entry saved = disk.last(NativeInboxAdapter.PERSON + person);
+                if (saved == null) saved = disk.last(person);
+                Bitmap found = saved == null ? null : BitmapFactory.decodeByteArray(saved.jpeg, 0, saved.jpeg.length);
+                if (found == null) return;
+                main.post(() -> {
+                    if (closing) return;
+                    faces.put(person, found);
+                    if (list != null) list.refresh();
+                    for (int i = 0; i < guests.length; i += 2) if (guests[i].equals(person)) { stage.crowd(CallParty.guests(guests, members), faces); return; }
+                });
+            });
+        }
+        return faces.get(person);
+    }
+
+    private boolean asking;
+
+    private void show() {
+        // Only once it is on can others be rung for it.
+        asking = talkingSince != 0;
+        for (int i = 0; i < guests.length; i += 2) face(guests[i]);
+        stage.crowd(CallParty.guests(guests, members), faces);
+        String[] absent = absent();
+        stage.asks(asking && members != null && members.members.size() > 1, absent.length == 0 ? null : () -> NativeCallLine.inviteNative(absent));
+        if (list != null) list.show(CallParty.everyone(members, getIntent().getStringExtra(EXTRA_ACCOUNT), guests), absent);
+    }
+
+    /** Everyone of the group, in a sheet from the bottom edge. */
+    private void people() {
+        if (closing || opened != null) return;
+        list = new CallPeople(this, new CallPeople.Host() {
+            @Override public Bitmap face(String person) { return CallActivity.this.face(person); }
+            @Override public void ring(String[] people) { NativeCallLine.inviteNative(people); }
+        });
+        show();
+        opened = AttachSheet.showWhole(this, Palette.DARK, getResources().getDisplayMetrics().density, list);
+        FullScreen.underNavigation(opened.getWindow(), Palette.DARK);
+        opened.setOnDismissListener(gone -> { opened = null; list = null; });
+    }
+
+    private String[] absent() { return CallParty.absent(members, getIntent().getStringExtra(EXTRA_ACCOUNT), guests); }
 
     /** The page's pictures take the place of the paper, and the keys leave them alone after a while. */
     private void pictures(boolean theirs, boolean mine) {
@@ -294,6 +392,7 @@ public final class CallActivity extends Activity {
         ringing = false;
         said();
         if (choosing != null) choosing.dismiss();
+        if (opened != null) opened.dismiss();
         if (browser != null) browser.stop();
         main.removeCallbacks(hideKeys);
         stage.pictures(false);
@@ -355,6 +454,8 @@ public final class CallActivity extends Activity {
     private void release() {
         if (released) return;
         released = closing = true;
+        reads.shutdown();
+        if (opened != null) opened.dismiss();
         if (!left) said();
         if (current == this) current = null;
         try { unregisterReceiver(asks); } catch (IllegalArgumentException never) { /* It was closed at once. */ }
@@ -402,7 +503,7 @@ public final class CallActivity extends Activity {
         AvatarDisk.Entry saved = incoming && !named() ? null : new AvatarDisk(getCacheDir(), String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)))
                 .last(String.valueOf(getIntent().getStringExtra(EXTRA_THREAD)));
         picture = saved == null ? null : BitmapFactory.decodeByteArray(saved.jpeg, 0, saved.jpeg.length);
-        stage = new CallStage(this, name(), picture, () -> { if (browser != null) browser.flip(); });
+        stage = new CallStage(this, name(), picture, group, () -> { if (browser != null) browser.flip(); });
         root.addView(stage, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
     }
@@ -412,6 +513,16 @@ public final class CallActivity extends Activity {
         return intent(context, account, name == null ? null : thread, peer, name, video).putExtra(EXTRA_TOKEN, token)
                 .putExtra(EXTRA_UNTIL, until).setData(android.net.Uri.fromParts("messengpui", "ringing/" + token, null))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
+    /** An ordinary group that rings here. */
+    static Intent ringing(Context context, String account, String thread, String name, String token, long until, boolean video) {
+        return incoming(context, account, thread, thread, name, token, until, video).putExtra(EXTRA_GROUP, true);
+    }
+
+    /** The voice call of a group, which is gone into or begun. */
+    static Intent group(Context context, String account, String thread, String name) {
+        return intent(context, account, thread, thread, name, false).putExtra(EXTRA_GROUP, true);
     }
 
     /** A call to the other person of an encrypted chat. */

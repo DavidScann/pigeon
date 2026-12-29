@@ -14,7 +14,7 @@ import java.util.Arrays;
 import org.json.JSONObject;
 
 /**
- * A call that this app carries itself, without a page of Meta's: see the {@code messenger-call} crate. A call that can't go this way goes on in a {@link CallBrowser}, as if it had begun there.
+ * A call that this app carries itself, without a page of Meta's: see the {@code messenger-call} crate. A call that can't go this way goes on in a {@link CallBrowser}, as if it had begun there. The call of a group has no page to go on in.
  */
 final class CallDirect extends CallCarrier {
     private static final int LOOK_MS = 1_000, SAYING_MS = 700, TELL_MS = 500;
@@ -25,7 +25,9 @@ final class CallDirect extends CallCarrier {
     private final Context context;
     private final String account;
     private final CallSound sound = new CallSound();
-    private final boolean video;
+    private final boolean group, video;
+    /** Who else is in the call of a group. */
+    private String[] people = {};
     /** Heard while the other person's phone rings. */
     private ToneGenerator tone;
     private CallBrowser instead;
@@ -45,10 +47,11 @@ final class CallDirect extends CallCarrier {
     private volatile boolean closed;
     private CallPage.Phase phase = CallPage.Phase.OPENING;
 
-    CallDirect(Context app, String account, String peer, boolean incoming, boolean video) {
+    CallDirect(Context app, String account, String peer, boolean group, boolean incoming, boolean video) {
         super(peer, incoming);
         context = app;
         this.account = account;
+        this.group = group;
         this.video = video;
         new Thread(this::listen, "call-news").start();
     }
@@ -71,7 +74,9 @@ final class CallDirect extends CallCarrier {
             byte[] signedIn = session.takeBytes(), key = device.takeBytes();
             try {
                 String cookies = new JSONObject(new String(signedIn, StandardCharsets.UTF_8)).getString("cookie");
-                return NativeCallLine.openNative(context.getNoBackupFilesDir().getPath(), account, key, cookies, peer, !incoming, video);
+                String files = context.getNoBackupFilesDir().getPath();
+                return group ? NativeCallLine.enterNative(files, account, key, cookies, peer, video)
+                        : NativeCallLine.openNative(files, account, key, cookies, peer, !incoming, video);
             } finally {
                 Arrays.fill(signedIn, (byte) 0);
                 Arrays.fill(key, (byte) 0);
@@ -99,7 +104,7 @@ final class CallDirect extends CallCarrier {
     private void take() {
         NativeCallLine.muteNative(muted);
         NativeCallLine.cameraNative(camera != null);
-        if (incoming) NativeCallLine.answerNative();
+        if (incoming && !group) NativeCallLine.answerNative();
     }
 
     private void heard(int news) {
@@ -127,6 +132,11 @@ final class CallDirect extends CallCarrier {
                 if (pictures != null) pictures.shows(news == NativeCallLine.SHOWS);
                 tell();
                 return;
+            case NativeCallLine.PEOPLE:
+                String[] now = NativeCallLine.peopleNative();
+                if (now != null) people = now;
+                tell();
+                return;
             case NativeCallLine.CUT:
                 cut = true;
                 tell();
@@ -139,9 +149,10 @@ final class CallDirect extends CallCarrier {
             default:
                 if (news == NativeCallLine.ELSEWHERE) takenElsewhere();
                 // The page can still try where this could not even hear the ring.
-                if (news == NativeCallLine.FAILED && !rang) { other(); return; }
-                fail(news == NativeCallLine.UNANSWERED ? "No answer" : news == NativeCallLine.LOST ? "Call lost" : news == NativeCallLine.ELSEWHERE ? "Answered on another device"
-                        : news == NativeCallLine.UNPROVEN || news == NativeCallLine.FAILED ? "Couldn’t connect" : "Call ended");
+                if (news == NativeCallLine.FAILED && !rang && !group) { other(); return; }
+                // Nobody is rung for a group, so what did not come about there is the connection.
+                fail(news == NativeCallLine.UNANSWERED && !group ? "No answer" : news == NativeCallLine.LOST ? "Call lost" : news == NativeCallLine.ELSEWHERE ? "Answered on another device"
+                        : news == NativeCallLine.UNPROVEN || news == NativeCallLine.FAILED || news == NativeCallLine.UNANSWERED ? "Couldn’t connect" : "Call ended");
         }
     }
 
@@ -161,6 +172,7 @@ final class CallDirect extends CallCarrier {
         if (phase == CallPage.Phase.TALKING) main.postDelayed(again, TELL_MS);
         CallPage.Reading now = new CallPage.Reading(phase, false, muted, null);
         now.cut = cut;
+        now.people = people;
         now.cameraReady = true;
         now.camera = camera != null;
         now.mine = pictures != null && pictures.mine();
@@ -180,6 +192,8 @@ final class CallDirect extends CallCarrier {
     private void other() {
         if (closed || over || instead != null) return;
         if (opened) NativeCallLine.leaveNative();
+        // Meta's page has no call of a group to go on with.
+        if (group) { fail("Couldn’t start the call"); return; }
         boolean on = camera != null;
         dark();
         letGo();
@@ -209,6 +223,7 @@ final class CallDirect extends CallCarrier {
         listener = screen;
         if (instead != null) { instead.show(under, screen); return; }
         if (failed != null) { screen.over(failed); return; }
+        if (group) return; // Pictures of a group are not taken yet.
         pictures = new CallPictures(under.getContext(), this::tell);
         // Under the screen's own.
         under.addView(pictures, under.getChildCount() - 1, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));

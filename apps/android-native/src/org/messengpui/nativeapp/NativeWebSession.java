@@ -291,6 +291,9 @@ final class NativeWebSession {
     /** The ringing call with this token was answered here: it rings no more, and was not missed. */
     static native void joinedCallNative(long handle, String token);
 
+    /** The person declined this call. Whoever carries the call of an encrypted chat tells that; for an ordinary group this does. */
+    static native void declinedCallNative(long handle, String token);
+
     /**
      * Explicit sign-out of the encrypted-chat device. Removes it from the Messenger account when it is
      * registered and connected, stops the client and erases its local state. Blocks for up to about

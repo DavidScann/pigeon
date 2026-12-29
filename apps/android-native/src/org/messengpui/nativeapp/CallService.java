@@ -87,8 +87,10 @@ public final class CallService extends Service {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent end = PendingIntent.getService(context, 0, new Intent(context, CallService.class).setAction(ACTION_END),
                 PendingIntent.FLAG_IMMUTABLE);
+        // Nobody is rung for a group.
+        String before = CallActivity.current != null && CallActivity.current.group ? "Connecting…" : "Calling…";
         Notification.Builder notice = new Notification.Builder(context, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_phone_call)
-                .setContentTitle(name).setContentText(since == 0 ? "Calling…" : "Ongoing call").setContentIntent(open).setOngoing(true)
+                .setContentTitle(name).setContentText(since == 0 ? before : "Ongoing call").setContentIntent(open).setOngoing(true)
                 .setCategory(Notification.CATEGORY_CALL).setGroup(CHANNEL).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setShowWhen(since != 0).setUsesChronometer(since != 0);
         if (since != 0) notice.setWhen(since);
