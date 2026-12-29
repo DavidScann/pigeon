@@ -2008,6 +2008,7 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private void bubble(String thread, String name) {
         if (!Bubbles.opens(activity, ShortcutSync.id(account, thread))) {
+            if (Bubbles.selected(activity)) { select(thread, name); return; }
             note(Bubbles.settings(activity) ? "Turn on bubbles for Pigeon" : "Bubbles are off in Android settings");
             floating = thread;
             floatingName = name;
@@ -2017,6 +2018,22 @@ final class WebChatTools implements NativeInboxView.Features {
             NativeInbox.execute(() -> {
                 boolean floats = MessageNotifier.bubble(activity, account, thread, name);
                 if (!floats) activity.runOnUiThread(() -> note("Could not open a bubble"));
+            });
+        } catch (RejectedExecutionException busy) { note("Could not open a bubble"); }
+    }
+
+    /** Only chosen chats may float: to the page where this one is chosen. */
+    private void select(String thread, String name) {
+        try {
+            NativeInbox.execute(() -> {
+                boolean known = ChatShortcuts.writable(inboxPath(), account, thread) && ChatShortcuts.ensure(activity, account, thread, name);
+                activity.runOnUiThread(() -> {
+                    if (disposed || MessengerSyncState.signingOut || activity.isFinishing()) return;
+                    if (!known || !Bubbles.settings(activity, ShortcutSync.id(account, thread), name)) { note("Could not open a bubble"); return; }
+                    note("Turn on the bubble for this chat");
+                    floating = thread;
+                    floatingName = name;
+                });
             });
         } catch (RejectedExecutionException busy) { note("Could not open a bubble"); }
     }
