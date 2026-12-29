@@ -66,6 +66,9 @@ fn bubble(room: &Room, own: bool, first: bool, last: bool, cx: &gpui::App) -> Di
         .overflow_hidden().text_color(solid(fill.ink)).child(ground(&fill, corners))
 }
 
+/// Where a click in a text leads: to an address, or to someone by ID and the name used there.
+enum Goes { To(String), Person(String, String) }
+
 /// The text of a message with its links and names.
 fn words(room: &Room, message: &Message, ink: gpui::Hsla, cx: &mut Context<Room>) -> Div {
     let text = message.body.clone();
@@ -79,13 +82,20 @@ fn words(room: &Room, message: &Message, ink: gpui::Hsla, cx: &mut Context<Room>
     let (shown, unseen, drawn) = crate::faces::laid_out(&text, &taken);
     marks.extend(unseen);
     marks.sort_by_key(|mark| mark.0.start);
-    let addresses: Vec<String> = links.iter().map(|link| text[link.clone()].to_owned()).collect();
+    // A name opens the menu of its person. "@everyone" is nobody in particular.
+    let people: Vec<_> = message.mentions.iter().filter(|(name, person)| !person.is_empty() && !links.iter().any(|link| link.start < name.end && name.start < link.end)).cloned().collect();
+    let goes: Vec<Goes> = links.iter().map(|link| Goes::To(text[link.clone()].to_owned()))
+        .chain(people.iter().map(|(name, person)| Goes::Person(person.clone(), text[name.clone()].trim_start_matches('@').to_owned()))).collect();
+    let spots: Vec<_> = links.into_iter().chain(people.into_iter().map(|person| person.0)).collect();
     let text = StyledText::new(shown).with_highlights(marks);
     let (layout, this) = (text.layout().clone(), cx.entity());
     let faces = (!drawn.is_empty()).then(|| crate::faces::faces(layout.clone(), drawn, px(15.)));
     let text = InteractiveText::new(SharedString::from(format!("text-{}", message.id)), text)
         // Whoever selects a part of an address does not want to go there.
-        .on_click(links, move |at, _, cx| if this.read(cx).selected().is_none() { cx.open_url(&addresses[at]) });
+        .on_click(spots, move |at, window, cx| if this.read(cx).selected().is_none() { match &goes[at] {
+            Goes::To(address) => cx.open_url(address),
+            Goes::Person(id, name) => { let core = this.read(cx).core.clone(); tagged(&core, id, name, window.mouse_position(), window, cx); }
+        } });
     select(room, message, layout, ink, cx).child(text).children(faces)
 }
 
@@ -440,6 +450,27 @@ fn person_menu(room: &mut Room, id: &str, name: &str, at: gpui::Point<Pixels>, w
                 items.push(over::item(sign, words, move |_, cx| if let Some(spot) = &spot { core.update(cx, |core, cx| core.call(spot, video, cx)) }).off(off));
             }
             over::menu(items, at - gpui::point(px(0.), px(10.)), Anchor::BottomLeft, window, cx);
+        });
+    }).detach();
+}
+
+/// The short menu at someone's name in a message.
+fn tagged(core: &gpui::Entity<crate::core::Core>, id: &str, shown: &str, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut gpui::App) {
+    let Some(person) = id.parse::<i64>().ok().filter(|person| *person > 0) else { return };
+    let (core, id, shown) = (core.clone(), id.to_owned(), shown.to_owned());
+    let own = *core.read(cx).place.account == *id;
+    let asked = core.read(cx).ask(cx, { let id = id.clone(); move |place| place.chat("", json!({ "person": { "person": id } })) });
+    window.spawn(cx, async move |cx| {
+        let found = asked.await.unwrap_or_default();
+        let name = found.words("name").unwrap_or(shown);
+        let _ = cx.update(|window, cx| {
+            let mut items = Vec::new();
+            if !own && !found.flag("blocked") {
+                let name = name.clone();
+                items.push(over::item("message-circle", "Send message", move |window, cx| crate::people::message(&core, &id, &name, window, cx)));
+            }
+            items.push(over::item("circle-user-round", "View profile", move |_, cx| cx.open_url(&format!("https://www.facebook.com/profile.php?id={person}"))));
+            over::named_menu(Some(name.into()), items, at, Anchor::TopLeft, window, cx);
         });
     }).detach();
 }

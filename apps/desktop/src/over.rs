@@ -194,17 +194,24 @@ impl Item {
     pub fn off(mut self, off: bool) -> Self { self.off = off; self }
 }
 
-pub struct Menu(Vec<Item>);
+pub struct Menu { name: Option<SharedString>, items: Vec<Item> }
 
 pub fn menu(items: Vec<Item>, at: Point<Pixels>, anchor: Anchor, window: &mut Window, cx: &mut App) {
-    let menu = cx.new(|_| Menu(items));
+    named_menu(None, items, at, anchor, window, cx);
+}
+
+/// A menu with the name of what it is about above it.
+pub fn named_menu(name: Option<SharedString>, items: Vec<Item>, at: Point<Pixels>, anchor: Anchor, window: &mut Window, cx: &mut App) {
+    let menu = cx.new(|_| Menu { name, items });
     popup(menu, at + point(px(0.), px(4.)), anchor, window, cx);
 }
 
 impl Render for Menu {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = paint(cx);
-        div().id("menu").role(gpui::Role::Menu).p(px(6.)).min_w(px(220.)).flex().flex_col().children(self.0.iter().enumerate().map(|(at, item)| {
+        div().id("menu").role(gpui::Role::Menu).p(px(6.)).min_w(px(220.)).flex().flex_col()
+            .children(self.name.clone().map(|name| heading(name, px(16.)).max_w(px(300.)).truncate().px(px(10.)).pt(px(6.)).pb(px(4.))))
+            .children(self.items.iter().enumerate().map(|(at, item)| {
             let (act, ink) = (item.act.clone(), if item.danger { colors.danger } else { colors.ink });
             let line = div().id(at).h(px(38.)).px(px(10.)).gap(px(12.)).flex().items_center().rounded(px(8.))
                 .text_color(ink).child(icon(item.icon, px(20.), faded(ink, 0.9))).child(item.words.clone());
