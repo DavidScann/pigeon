@@ -446,9 +446,8 @@ impl InboxStore {
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
-            // SQLite synchronizes committed contents; also persist the new name.
-            let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-            fs::File::open(parent)?.sync_all()?;
+            // SQLite synchronizes committed contents. On Unix also persist the new name.
+            super::sync_directory(super::parent(path))?;
         }
         connection.pragma_update(None, "synchronous", "FULL")?;
         // One that cannot be told apart is scanned, and refused for what the checks find.

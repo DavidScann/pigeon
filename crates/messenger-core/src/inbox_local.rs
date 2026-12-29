@@ -100,6 +100,7 @@ impl Companion {
             }
             // Persist the reserved name before the first transaction. A
             // directory error after COMMIT would misreport a saved change.
+            #[cfg(unix)]
             let parent = fs::File::open(path.parent().expect("canonical parent"))?;
             let mut file = fs::OpenOptions::new();
             #[cfg(unix)]
@@ -108,6 +109,7 @@ impl Companion {
                 file.mode(0o600);
             }
             file.create_new(true).write(true).open(path)?.sync_all()?;
+            #[cfg(unix)]
             parent.sync_all()?;
         }
         // The read-only preflight rejects WAL headers before even the first
