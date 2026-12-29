@@ -107,6 +107,9 @@ pub fn close(window: &mut Window, cx: &mut App) -> bool {
     closed
 }
 
+/// Closes everything, for another account.
+pub fn close_all(window: &mut Window, cx: &mut App) { while close(window, cx) {} }
+
 /// To the next control with Tab, or the one before. What lies on top keeps the keys to itself.
 pub fn turn(back: bool, window: &mut Window, cx: &mut App) {
     let step = |window: &mut Window, cx: &mut App| if back { window.focus_prev(cx) } else { window.focus_next(cx) };

@@ -89,8 +89,10 @@ impl Shell {
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (spot, account) = { let core = self.core.read(cx); (core.open.clone(), core.place.account.clone()) };
         let before = std::mem::replace(&mut self.account, account.clone());
+        // What lies over the window, such as a message to be forwarded, belongs to the account before.
         if !before.is_empty() && before != account {
             self.aim = None;
+            over::close_all(window, cx);
             self.chats.update(cx, |chats, cx| chats.search_nothing(window, cx));
         }
         self.details = None;
