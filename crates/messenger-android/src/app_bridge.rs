@@ -119,7 +119,7 @@ fn run(question: Question) -> Answer {
                 0 => Err("not_signed_in"),
                 session => {
                     #[cfg(feature = "calls")]
-                    if key.is_some() && let Some(shared) = web_connector::session(session) { shared.hear_groups(&cookies.0, &account); }
+                    if let Some(shared) = web_connector::session(session) { shared.hear_groups(&cookies.0, &account); }
                     Ok(json!({ "session": session, "account": account }))
                 }
             }

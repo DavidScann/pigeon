@@ -81,8 +81,8 @@ final class CallPlanner {
 
     synchronized Step plan(Snapshot s, long now) {
         Step step = new Step();
-        String active = s.token != null && !s.token.isEmpty() && s.until > now && s.online ? s.token : null;
-        // A reconnecting client reports no call. Hold the ringing one until its own window is over.
+        String active = s.token != null && !s.token.isEmpty() && s.until > now ? s.token : null;
+        // A reconnecting client reports no call of an encrypted chat. Hold the ringing one until its own window is over.
         boolean endedCurrent = current != null && current.token.equals(s.lastToken);
         if (current != null && !s.online && now < current.until && !endedCurrent) return step;
         if (active != null && seen.contains(active) && current != null && !active.equals(current.token)

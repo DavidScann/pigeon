@@ -1653,7 +1653,7 @@ mod jni_boundary {
             let handle = super::start(&bytes, path.into(), allow_send != JNI_FALSE, key.as_deref().map(|key| key.as_slice()));
             // Not in tests of the host, which stay off the network.
             #[cfg(target_os = "android")]
-            if key.is_some() && let Some(shared) = super::session(handle) { hear_groups(&shared, &bytes); }
+            if let Some(shared) = super::session(handle) { hear_groups(&shared, &bytes); }
             handle as jlong
         })).unwrap_or(0)
     }
@@ -2291,7 +2291,6 @@ mod jni_boundary {
             .unwrap_or(false) as jboolean
     }
 
-    /// The call with this token was answered here: it rings no more, and was not missed.
     /// `record` is the stored sign-in.
     #[cfg(target_os = "android")]
     fn hear_groups(shared: &std::sync::Arc<super::Shared>, record: &[u8]) {
@@ -2312,6 +2311,7 @@ mod jni_boundary {
         }));
     }
 
+    /// The call with this token was answered here: it rings no more, and was not missed.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_joinedCallNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, token: JString<'_>,

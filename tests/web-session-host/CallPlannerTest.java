@@ -83,6 +83,7 @@ public final class CallPlannerTest {
         p = new CallPlanner();
         p.plan(ringing("i", 90_000, "t7"), 50_000);
         check(p.plan(new Snapshot(null, 0, false, null, false, null, false), 55_000).idle(), "offline blip holds the call");
+        check(new CallPlanner().plan(new Snapshot("g", 105_000, false, "t9", false, null, false), 60_000).ring != null, "an ordinary group rings without encrypted chats");
         Step lapsed = p.plan(new Snapshot(null, 0, false, null, false, null, false), 91_000);
         check(lapsed.cancel && lapsed.missed != null, "window over while offline");
 
