@@ -68,7 +68,8 @@ final class AttachSheet {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dialog.setContentView(content);
         GradientDrawable background = new GradientDrawable();
-        background.setColor(palette.background);
+        // On a black screen a black sheet has no edge.
+        background.setColor(palette.dark ? palette.quote : palette.background);
         float corner = 28 * density;
         background.setCornerRadii(new float[]{corner, corner, corner, corner, 0, 0, 0, 0});
         Window window = dialog.getWindow();
