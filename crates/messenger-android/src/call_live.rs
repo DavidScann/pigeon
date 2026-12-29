@@ -54,24 +54,10 @@ fn number(news: News) -> jint {
 /// So many people can be rung for one call.
 const MOST_RUNG: jint = 50;
 
-/// Opens a call with what Java gave, and keeps it as the one there is. False when this device cannot.
-fn keep(
-    env: &mut JNIEnv<'_>,
-    directory: &JString<'_>,
-    account: &JString<'_>,
-    data_key: &JByteArray<'_>,
-    cookies: &JString<'_>,
-    peer: &JString<'_>,
-    opened: impl FnOnce(&Between<'_>) -> Option<Live>,
-) -> jboolean {
+/// Keeps the call that `opened` gives as the one there is. False when this device cannot.
+fn keep(opened: impl FnOnce() -> Option<Live>) -> jboolean {
     catch_unwind(AssertUnwindSafe(|| {
-        let directory = read_path(env, directory).ok()?;
-        let account = identifier(env, account).ok()?;
-        let peer = identifier(env, peer).ok()?;
-        let data_key = Zeroizing::new(env.convert_byte_array(data_key).ok()?);
-        let cookies = Zeroizing::new(String::from(env.get_string(cookies).ok()?));
-        let between = Between { directory: Path::new(&directory), account: &account, data_key: &data_key, cookies: &cookies, peer: &peer };
-        let live = opened(&between)?;
+        let live = opened()?;
         *LIVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(live));
         Some(())
     }))
@@ -94,22 +80,33 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_openNative(
     calls: jboolean,
     video: jboolean,
 ) -> jboolean {
-    keep(&mut env, &directory, &account, &data_key, &cookies, &peer, |between| open(between, (calls != 0).then_some(video != 0)))
+    keep(|| {
+        let directory = read_path(&mut env, &directory).ok()?;
+        let account = identifier(&mut env, &account).ok()?;
+        let peer = identifier(&mut env, &peer).ok()?;
+        let data_key = Zeroizing::new(env.convert_byte_array(&data_key).ok()?);
+        let cookies = Zeroizing::new(String::from(env.get_string(&cookies).ok()?));
+        let between = Between { directory: Path::new(&directory), account: &account, data_key: &data_key, cookies: &cookies, peer: &peer };
+        open(&between, (calls != 0).then_some(video != 0))
+    })
 }
 
-/// Goes into the call of a `group`, or begins one where there is none. Nobody is rung. Otherwise as `openNative`.
+/// Goes into the call of a `group`, or begins one where there is none. Nobody is rung.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_enterNative(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
-    directory: JString<'_>,
     account: JString<'_>,
-    data_key: JByteArray<'_>,
     cookies: JString<'_>,
     group: JString<'_>,
     video: jboolean,
 ) -> jboolean {
-    keep(&mut env, &directory, &account, &data_key, &cookies, &group, |between| enter(between, video != 0))
+    keep(|| {
+        let account = identifier(&mut env, &account).ok()?;
+        let group = identifier(&mut env, &group).ok()?;
+        let cookies = Zeroizing::new(String::from(env.get_string(&cookies).ok()?));
+        enter(&account, &cookies, &group, video != 0)
+    })
 }
 
 /// An id and how they are, for each: "2" is only rung so far, "1" is muted, "0" can be heard.

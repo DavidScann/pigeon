@@ -854,6 +854,8 @@ public final class WebSessionStatusActivity extends Activity {
         if (result == RESULT_OK && again) {
             // One that was added during a call waits in the list.
             if (turnRefused() == null) turned();
+            // The call began just after the new one was opened: the account of the call stays open.
+            else if (accountId != null) Accounts.open(getNoBackupFilesDir(), accountId);
         } else if (result == RESULT_OK) startService();
         else if (result == WebSessionLoginActivity.RESULT_STORAGE_FAILED && again)
             Toast.makeText(this, "The session could not be saved on this device.", Toast.LENGTH_LONG).show();
@@ -1077,7 +1079,10 @@ public final class WebSessionStatusActivity extends Activity {
         signInAttempted = false;
         BubbleActivity.forget();
         try { MessengerSyncService.renew(getApplicationContext()); }
-        catch (RuntimeException e) { status.setText("The connection service could not start."); }
+        catch (RuntimeException e) {
+            turnedTo = null;
+            status.setText("The connection service could not start.");
+        }
     }
 
     private void addAccount() {

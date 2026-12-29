@@ -70,12 +70,13 @@ final class CallDirect extends CallCarrier {
     private boolean begin() {
         try (NativeSessionStore.Candidate session = NativeSessionStore.forWebSession(context, account).readCandidate(account);
              NativeSessionStore.Candidate device = NativeSessionStore.forE2eeDeviceKey(context, account).readCandidate(account)) {
-            if (session == null || device == null) return false;
-            byte[] signedIn = session.takeBytes(), key = device.takeBytes();
+            // Only a call between two is proven with the key of encrypted chats.
+            if (session == null || device == null && !group) return false;
+            byte[] signedIn = session.takeBytes(), key = device == null ? new byte[0] : device.takeBytes();
             try {
                 String cookies = new JSONObject(new String(signedIn, StandardCharsets.UTF_8)).getString("cookie");
                 String files = context.getNoBackupFilesDir().getPath();
-                return group ? NativeCallLine.enterNative(files, account, key, cookies, peer, video)
+                return group ? NativeCallLine.enterNative(account, cookies, peer, video)
                         : NativeCallLine.openNative(files, account, key, cookies, peer, !incoming, video);
             } finally {
                 Arrays.fill(signedIn, (byte) 0);

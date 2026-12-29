@@ -181,6 +181,8 @@ pub(crate) struct E2eeStatus {
     /// The one-to-one conversation the call came from, when it maps to one. Shown in the live
     /// status only while the call rings; never written anywhere.
     call_thread: Option<String>,
+    /// An ordinary group calls, which is heard without the encrypted chats' connection.
+    call_open: bool,
     /// Calls answered in this app, whether or not they connected.
     joined_calls: VecDeque<u64>,
     /// The last of those that is over, so that nobody stays in it alone.
@@ -205,7 +207,7 @@ impl E2eeStatus {
     pub(crate) fn new() -> Self {
         Self { phase: E2eePhase::Off, registered: false, error: None, saved: 0, sent: 0, decrypt_failures: 0, reconnects: 0,
             unmapped: 0, edited: 0, unsent: 0, reacted: 0, missing_target: 0, other: 0, error_details: Vec::new(),
-            sends: BTreeMap::new(), call: None, call_caller: None, call_thread: None,
+            sends: BTreeMap::new(), call: None, call_caller: None, call_thread: None, call_open: false,
             joined_calls: VecDeque::new(), call_over: None, last_call: None,
             closed_calls: VecDeque::new(), other_devices: None }
     }
@@ -219,7 +221,7 @@ impl E2eeStatus {
             "sends": self.sends.iter().map(|(request, state)| state.to_value(*request)).collect::<Vec<_>>(),
         });
         if let Some((token,until,video)) = self.call {
-            if self.phase == E2eePhase::Online {
+            if self.phase == E2eePhase::Online || self.call_open {
                 status["call_until_ms"] = until.into();
                 status["video_call"] = video.into();
                 status["call_token"] = format!("{token:x}").into();
@@ -253,6 +255,7 @@ impl E2eeStatus {
         self.call = None;
         self.call_caller = None;
         self.call_thread = None;
+        self.call_open = false;
         self.last_call = Some(EndedCall { token, answered, video, at });
         self.remember_ended(token);
     }
@@ -276,10 +279,14 @@ impl E2eeStatus {
     pub(crate) fn group_rings(&mut self, token: u64, group: String, video: bool, now: u64) {
         self.expire_call(now);
         let until = now.saturating_add(RINGING_MS);
-        if self.rings(token, now, until, now) {
+        // Rung anew while it still rings.
+        if let Some((current, still, _)) = &mut self.call && *current == token {
+            *still = until;
+        } else if self.rings(token, now, until, now) {
             self.call = Some((token, until, video));
             self.call_caller = None;
             self.call_thread = Some(group);
+            self.call_open = true;
         }
     }
 
@@ -2742,8 +2749,6 @@ fn renew_device(shared: &Shared, store: &EncryptedFileStore, account: u64, web: 
     }
 }
 
-/// Whether a device that is to be renewed may be left now: nothing is still on its way to it, and
-/// nobody is waiting for it.
 /// What the diagnostics say of a file that came and could not be used.
 fn unopened(status: u16, trouble: Option<(&'static str, u64)>) -> String {
     match trouble {
@@ -2752,6 +2757,8 @@ fn unopened(status: u16, trouble: Option<(&'static str, u64)>) -> String {
     }
 }
 
+/// Whether a device that is to be renewed may be left now: nothing is still on its way to it, and
+/// nobody is waiting for it.
 fn may_leave(shared: &Shared, caught_up: bool, online_for: Duration) -> bool {
     (caught_up || online_for >= CATCH_UP) && lock(&shared.e2ee.commands).is_empty() && lock(&shared.uploads).is_empty()
         && lock(&shared.status).e2ee.call.is_none()
@@ -4104,11 +4111,14 @@ mod tests {
     #[test]
     fn a_groups_call_rings_as_those_of_encrypted_chats_do() {
         let mut status = E2eeStatus::new();
-        status.phase = E2eePhase::Online;
+        // Encrypted chats have no connection yet, and need none for it.
+        status.phase = E2eePhase::Connecting;
         status.group_rings(9, "900".into(), true, 200_000);
         let value = status.to_value();
         assert_eq!((value["call_token"].as_str(), value["call_thread"].as_str(), value["video_call"].as_bool(), value["call_until_ms"].as_u64()),
             (Some("9"), Some("900"), Some(true), Some(260_000)));
+        status.group_rings(9, "900".into(), true, 205_000);
+        assert_eq!(status.to_value()["call_until_ms"], 265_000);
         status.end_call(9, false, 210_000);
         let value = status.to_value();
         assert!(value.get("call_token").is_none() && value["last_call_answered"] == false);

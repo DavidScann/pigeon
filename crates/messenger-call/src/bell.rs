@@ -26,10 +26,12 @@ use crate::{
 const AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
 /// The server answers every ping. Where nothing at all came for so long, the network is another one.
 const SILENT: Duration = Duration::from_secs(40);
+/// How long a group rings at most. That it stopped is not always heard: the socket may just be another one.
+pub const RINGS: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rung {
-    /// The group calls. `call` is another number for every time it rings.
+    /// The group calls. `call` is another number for every time it rings. Said again when it is rung anew meanwhile.
     Rings { call: u64, group: String, video: bool },
     /// It rings no more. `answered` is whether another device of the account did something about it.
     Over { call: u64, answered: bool },
@@ -38,7 +40,16 @@ pub enum Rung {
 /// What rings now, and what is to be said of it. No I/O.
 #[derive(Default)]
 struct Ears {
-    rings: Option<(u64, Ring, Side)>,
+    rings: Option<Rings>,
+}
+
+struct Rings {
+    call: u64,
+    ring: Ring,
+    side: Side,
+    until: Instant,
+    /// The person went into it here.
+    taken: bool,
 }
 
 fn number(ring: &Ring) -> u64 {
@@ -48,30 +59,38 @@ fn number(ring: &Ring) -> u64 {
 }
 
 impl Ears {
-    fn hear(&mut self, message: &Message, rng: &mut impl RngCore) -> (Option<Message>, Option<Rung>) {
+    fn hear(&mut self, message: &Message, now: Instant, rng: &mut impl RngCore) -> (Option<Message>, Option<Rung>) {
         if let Some((ring, group)) = Ring::read(message).and_then(|ring| ring.thread.clone().map(|group| (ring, group))) {
             let mut side = Side::of(&ring, rng);
             let said = side.received(message);
             // The server says it again until it knows that this was heard.
-            if self.rings.as_ref().is_some_and(|(_, last, _)| last.room == ring.room) {
+            let last = self.rings.as_ref().filter(|last| last.ring.room == ring.room);
+            if last.is_some_and(|last| last.ring.transaction == ring.transaction) {
                 return (Some(said), None);
             }
-            let (call, video) = (number(&ring), ring.video);
-            self.rings = Some((call, ring, side));
+            let same = last.filter(|last| !last.taken && now < last.until).map(|last| last.call);
+            let (call, video) = (same.unwrap_or_else(|| number(&ring)), ring.video);
+            self.rings = Some(Rings { call, ring, side, until: now + RINGS, taken: false });
             return (Some(said), Some(Rung::Rings { call, group, video }));
         }
         // The rest is about calls that others here take care of.
-        let Some((call, _, side)) = self.rings.as_mut().filter(|(_, ring, _)| ring.room == message.room()) else { return (None, None) };
-        let said = message.is_request().then(|| side.received(message));
+        let Some(rings) = self.rings.as_mut().filter(|rings| rings.ring.room == message.room()) else { return (None, None) };
+        let said = message.is_request().then(|| rings.side.received(message));
         let Event::Over(why) = Event::of(message) else { return (said, None) };
-        let call = *call;
+        let call = rings.call;
         self.rings = None;
         (said, Some(Rung::Over { call, answered: why == Over::Elsewhere }))
     }
 
     fn decline(&mut self, call: u64, rng: &mut impl RngCore) -> Option<Message> {
-        let (_, _, mut side) = self.rings.take_if(|(rings, ..)| *rings == call)?;
-        Some(side.leave(Leave::Declined, rng))
+        let mut rings = self.rings.take_if(|rings| rings.call == call)?;
+        Some(rings.side.leave(Leave::Declined, rng))
+    }
+
+    fn take(&mut self, call: u64) {
+        if let Some(rings) = self.rings.as_mut().filter(|rings| rings.call == call) {
+            rings.taken = true;
+        }
     }
 }
 
@@ -103,7 +122,7 @@ impl Bell {
         let (hears, says, ends) = (Arc::clone(&ears), out.clone(), Arc::clone(&over));
         let run = move || {
             let mut heard = |message: Message| {
-                let (said, rung) = hears.lock().unwrap_or_else(PoisonError::into_inner).hear(&message, &mut OsRng);
+                let (said, rung) = hears.lock().unwrap_or_else(PoisonError::into_inner).hear(&message, Instant::now(), &mut OsRng);
                 said.into_iter().for_each(|said| says.say(said));
                 rung.into_iter().for_each(&mut tell);
             };
@@ -132,6 +151,11 @@ impl Bell {
         Some(Self { ears, out, over, thread })
     }
 
+    /// The person went into this call here. When they are rung for it once more, that is another time.
+    pub fn take(&self, call: u64) {
+        self.ears.lock().unwrap_or_else(PoisonError::into_inner).take(call);
+    }
+
     /// The person does not want this call. The one who calls is told, and their other devices are quiet.
     pub fn decline(&self, call: u64) {
         let said = self.ears.lock().unwrap_or_else(PoisonError::into_inner).decline(call, &mut OsRng);
@@ -154,14 +178,16 @@ impl Drop for Bell {
 mod tests {
     use super::*;
     use crate::{
-        message::{kind, tests::{from_server, ring}},
+        message::{head, kind, tests::{from_server, ring}},
         thrift::{Struct, Value},
     };
 
-    fn group_rings() -> Message {
+    fn group_rings(time: &str) -> Message {
         let chat = Struct::new().with(1, Value::text("900"));
         let ring = ring().with(2, Value::Set(vec![Value::text("10"), Value::text("30")])).with(4, Value::I32(3)).with(15, Value::I32(1)).with(24, Value::Struct(chat));
-        from_server(kind::RING, Struct::new().with(8, Value::Struct(ring)))
+        let mut rings = from_server(kind::RING, Struct::new().with(8, Value::Struct(ring)));
+        rings.header = rings.header.with(head::TRANSACTION, Value::text(time));
+        rings
     }
 
     fn over(reason: i32) -> Message {
@@ -171,28 +197,47 @@ mod tests {
     #[test]
     fn a_group_rings_once_until_it_is_over() {
         let mut ears = Ears::default();
-        let (said, rung) = ears.hear(&group_rings(), &mut OsRng);
+        let (said, rung) = ears.hear(&group_rings("77"), Instant::now(), &mut OsRng);
         let Some(Rung::Rings { call, group, video: true }) = rung else { panic!("it rings: {rung:?}") };
         assert_eq!((&*group, said.unwrap().body.inner(9).unwrap().number(2)), ("900", Some(0)), "the caller hears that it rings here");
-        let (said, rung) = ears.hear(&group_rings(), &mut OsRng);
+        let (said, rung) = ears.hear(&group_rings("77"), Instant::now(), &mut OsRng);
         assert!(said.is_some() && rung.is_none(), "said again");
-        let (said, rung) = ears.hear(&over(1), &mut OsRng);
+        let (said, rung) = ears.hear(&over(1), Instant::now(), &mut OsRng);
         assert!(said.is_some() && rung == Some(Rung::Over { call, answered: true }));
-        assert!(ears.hear(&over(1), &mut OsRng) == (None, None) && ears.decline(call, &mut OsRng).is_none());
-        ears.hear(&group_rings(), &mut OsRng);
-        assert_eq!(ears.hear(&over(0), &mut OsRng).1, Some(Rung::Over { call, answered: false }));
+        assert!(ears.hear(&over(1), Instant::now(), &mut OsRng) == (None, None) && ears.decline(call, &mut OsRng).is_none());
+        ears.hear(&group_rings("77"), Instant::now(), &mut OsRng);
+        assert_eq!(ears.hear(&over(0), Instant::now(), &mut OsRng).1, Some(Rung::Over { call, answered: false }));
+    }
+
+    #[test]
+    fn a_group_can_ring_again_for_the_same_call() {
+        let (mut ears, now) = (Ears::default(), Instant::now());
+        let rings = |ears: &mut Ears, time: &str, at| match ears.hear(&group_rings(time), at, &mut OsRng).1 {
+            Some(Rung::Rings { call, .. }) => Some(call),
+            _ => None,
+        };
+        let first = rings(&mut ears, "1", now).unwrap();
+        assert_eq!(rings(&mut ears, "1", now + RINGS / 2), None);
+        assert_eq!(rings(&mut ears, "2", now + RINGS / 2), Some(first), "it goes on ringing");
+        // That it stopped was not heard, as while the socket was another one.
+        let next = rings(&mut ears, "3", now + RINGS * 2).unwrap();
+        assert_ne!(next, first);
+        // Who went into it and left is rung once more.
+        ears.take(next);
+        assert_eq!(rings(&mut ears, "3", now + RINGS * 2), None);
+        assert!(rings(&mut ears, "4", now + RINGS * 2).is_some_and(|call| call != next));
     }
 
     #[test]
     fn a_call_between_two_is_left_to_the_encrypted_chat() {
         let message = from_server(kind::RING, Struct::new().with(8, Value::Struct(ring())));
-        assert_eq!(Ears::default().hear(&message, &mut OsRng), (None, None));
+        assert_eq!(Ears::default().hear(&message, Instant::now(), &mut OsRng), (None, None));
     }
 
     #[test]
     fn a_declined_group_is_told() {
         let mut ears = Ears::default();
-        let Some(Rung::Rings { call, .. }) = ears.hear(&group_rings(), &mut OsRng).1 else { panic!("it rings") };
+        let Some(Rung::Rings { call, .. }) = ears.hear(&group_rings("77"), Instant::now(), &mut OsRng).1 else { panic!("it rings") };
         assert!(ears.decline(call ^ 1, &mut OsRng).is_none());
         let said = ears.decline(call, &mut OsRng).unwrap();
         assert_eq!((said.kind(), said.room(), said.body.inner(5).unwrap().number(1)), (Some(kind::HANG_UP), "ROOM:5", Some(0)));

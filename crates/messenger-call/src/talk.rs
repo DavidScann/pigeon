@@ -545,11 +545,11 @@ impl Talk {
     /// The server offers the call of a group anew: someone came or left, each of whom has lines of their own.
     /// Gives our answer.
     pub fn regrouped(&mut self, offer: &str) -> Result<String, Fault> {
-        let lines = lines(offer);
-        let offer = SdpOffer::from_sdp_string(offer).map_err(|_| Fault::Offer)?;
+        let (lines, form) = (lines(offer), offer.contains(FORM.0));
+        let offer = SdpOffer::from_sdp_string(&offer.replace(FORM.0, FORM.1)).map_err(|_| Fault::Offer)?;
         let answer = self.rtc.sdp_api().accept_offer(offer).map_err(|_| Fault::Offer)?.to_sdp_string();
         self.lines = lines;
-        Ok(answer)
+        Ok(if form { answer.replace(FORM.1, FORM.0) } else { answer })
     }
 
     /// A way to reach the other side, as it was told. One of a form not known here is left out.
@@ -651,7 +651,7 @@ impl Talk {
                 Some(Step::Connected)
             }
             Event::Closed => Some(Step::Closed),
-            Event::MediaData(data) if data.pt == self.codec => {
+            Event::MediaData(data) if data.params.spec().codec == Codec::Opus => {
                 let voice = self.track(data.mid).unwrap_or_default();
                 Some(Step::Heard(Heard { at: data.time.numer(), came: data.network_time, voice, sound: data.data }))
             }

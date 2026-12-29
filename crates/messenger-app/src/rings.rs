@@ -46,7 +46,7 @@ impl Rings {
         let online = sealed.text("phase") == "online";
         let ended = sealed.words("last_call_token");
         let is_over = |token: &str| ended.as_deref() == Some(token);
-        let offered = sealed.words("call_token").filter(|_| online && sealed.number("call_until_ms") > now_ms);
+        let offered = sealed.words("call_token").filter(|_| sealed.number("call_until_ms") > now_ms);
         if let Some(current) = &self.current && now_ms < current.until && !is_over(&current.token) {
             // Without a connection nothing is known of it, so it rings for as long as it may.
             if !online { return step; }
@@ -144,6 +144,18 @@ mod tests {
         let away = json!({ "phase": "connecting" });
         assert_eq!(rings.hear(&away, NOW + 1_000), Step::default());
         assert!(rings.hear(&away, NOW + 45_000).missed.is_some());
+    }
+
+    #[test]
+    fn an_ordinary_group_rings_without_the_connection_of_encrypted_chats() {
+        let mut rings = Rings::default();
+        let mut away = ringing("a", Some("7"));
+        away["phase"] = "connecting".into();
+        assert_eq!(rings.hear(&away, NOW).ring.unwrap().thread.as_deref(), Some("7"));
+        assert_eq!(rings.hear(&away, NOW + 1_000), Step::default());
+        let mut over = ended("a", false);
+        over["phase"] = "connecting".into();
+        assert!(rings.hear(&over, NOW + 2_000).missed.is_some());
     }
 
     #[test]

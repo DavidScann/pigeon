@@ -476,7 +476,6 @@ final class NativeInboxController implements AutoCloseable {
 
     boolean readOnly() { return reader.readOnly(); }
 
-    /** Web sender IDs share the signed-in account namespace. Demo IDs are opaque. */
     /**
      * Reads the newest messages of a chat that is not opened, for a look at them. Nothing else changes, here or
      * for anyone else. {@code ready} is told null when they cannot be read.
@@ -498,6 +497,7 @@ final class NativeInboxController implements AutoCloseable {
         catch (RejectedExecutionException closing) { /* The screen is going away. */ }
     }
 
+    /** Web sender IDs share the signed-in account namespace. Demo IDs are opaque. */
     boolean fromOwner(NativeInbox.Message row) { return isOwner(row.senderId); }
 
     boolean isOwner(String senderId) {

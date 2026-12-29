@@ -92,6 +92,12 @@ pub struct Myself {
 }
 
 impl Myself {
+    /// For the call of a group. Its server knows this side by the session, so nothing is proven with a device there, and
+    /// one that encrypted chats do not know yet can go into it. What stands in for that is used by nobody.
+    pub fn in_group(account: String, rng: &mut (impl RngCore + CryptoRng)) -> Self {
+        Self { account, device: 0, identity: messenger_signal::KeyPair::generate(rng), known: Vec::new() }
+    }
+
     fn named(&self) -> Me<'_> {
         Me { account: &self.account, device: self.device, identity: &self.identity }
     }
@@ -185,7 +191,7 @@ impl Group {
     }
 
     /// What the server is to be asked for, if that is new. The more there are, the smaller each is seen.
-    fn watch(&mut self) -> Option<(&[String], Quality)> {
+    fn watch(&mut self, side: &mut Side, rng: &mut impl RngCore) -> Option<Do> {
         let tracks: Vec<_> = self.told.iter().flat_map(|person| &person.shows).take(WATCHED).cloned().collect();
         if tracks == self.watched {
             return None;
@@ -196,7 +202,8 @@ impl Group {
             2..=4 => Quality::Medium,
             _ => Quality::Low,
         };
-        Some((&self.watched, quality))
+        let tracks: Vec<_> = self.watched.iter().map(String::as_str).collect();
+        Some(Do::Say(side.watch(&tracks, quality, rng)))
     }
 }
 
@@ -344,9 +351,8 @@ impl Session {
             if let Some(people) = group.news(&self.me.account) {
                 out.extend([Do::People(people), Do::Tell(News::People)]);
             }
-            if self.talk.is_some() && let Some((tracks, quality)) = group.watch() {
-                let tracks: Vec<_> = tracks.iter().map(String::as_str).collect();
-                out.push(Do::Say(line.side.watch(&tracks, quality, rng)));
+            if self.talk.is_some() {
+                out.extend(group.watch(&mut line.side, rng));
             }
         }
         match event {
@@ -442,6 +448,8 @@ impl Session {
                 self.talk = Some(talk);
                 self.until = Some(now + PATIENCE);
                 out.push(Do::Tell(News::Connecting));
+                // Whose pictures there are may have been said before.
+                out.extend(self.group.as_mut().and_then(|group| group.watch(&mut line.side, rng)));
             }
             Err(fault) => {
                 out.push(Do::Say(line.side.leave(Leave::Failed, rng)));
@@ -1037,11 +1045,15 @@ mod tests {
             lines.push(change.add_media(MediaKind::Audio, Direction::SendOnly, Some(format!("{id}:x")), Some(track.into()), None));
             let (offer, pending) = change.apply().unwrap();
             out.clear();
-            session.hear(&regrouped(&offer.to_sdp_string(), &[("a", "31", true), ("b", "32", false)]), now, &mut OsRng, &mut out);
+            // As the server may name the form of the media.
+            let offer = offer.to_sdp_string().replace(" UDP/TLS/RTP/SAVPF ", " RTP/SAVPF ");
+            session.hear(&regrouped(&offer, &[("a", "31", true), ("b", "32", false)]), now, &mut OsRng, &mut out);
             let [Do::Say(answer)] = &out[..] else { panic!("an answer: {out:?}") };
             let answer = answer.body.inner(4).unwrap();
             assert_eq!(answer.number(1), Some(3));
-            let answer = SdpAnswer::from_sdp_string(answer.inner(2).unwrap().text(1).unwrap()).unwrap();
+            let answer = answer.inner(2).unwrap().text(1).unwrap();
+            assert!(answer.contains(" RTP/SAVPF ") && !answer.contains("UDP/TLS"));
+            let answer = SdpAnswer::from_sdp_string(&answer.replace(" RTP/SAVPF ", " UDP/TLS/RTP/SAVPF ")).unwrap();
             server.sdp_api().accept_answer(pending, answer).unwrap();
         }
         out.clear();

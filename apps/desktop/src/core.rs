@@ -621,7 +621,7 @@ impl Core {
         let (secrets, place) = (self.secrets.clone()?, self.place.clone());
         Some(move || {
             let (inbox, account, key, cookies) = (&place.inbox, &place.account, &secrets.key, &secrets.cookies);
-            if group { messenger_android::app_bridge::enter_call(inbox, account, key, cookies, &peer, calls == Some(true)) } else { messenger_android::app_bridge::open_call(inbox, account, key, cookies, &peer, calls) }
+            if group { messenger_android::app_bridge::enter_call(account, cookies, &peer, calls == Some(true)) } else { messenger_android::app_bridge::open_call(inbox, account, key, cookies, &peer, calls) }
         })
     }
 

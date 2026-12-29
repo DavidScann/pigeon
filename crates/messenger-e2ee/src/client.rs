@@ -173,6 +173,8 @@ pub struct Client<T: Transport> {
 #[derive(Default)]
 struct Gathered {
     messages: usize,
+    /// How many events waited to be told before them.
+    before: usize,
     /// Whether reading them changed the state.
     dirty: bool,
     /// Their answers, which leave only once the state is stored.
@@ -482,8 +484,9 @@ impl<T: Transport> Client<T> {
         }
         // Durable before the server is told they were received.
         if gathered.dirty && self.persist().is_err() {
-            // The server sends these again, and earlier ones are kept with the stored state.
-            self.out.retain(|event| !matches!(event, ClientEvent::Message(_)));
+            // The server sends these again. Earlier ones were answered, so they are still told.
+            let later = self.out.split_off(gathered.before.min(self.out.len()));
+            self.out.extend(later.into_iter().filter(|event| !matches!(event, ClientEvent::Message(_))));
             self.storage_failed();
             return false;
         }
@@ -833,6 +836,9 @@ impl<T: Transport> Client<T> {
         self.diag.stanzas_received += 1;
         let processed =
             receive::process_message(&mut self.device, node, self.config.activity, &mut self.asked, &mut OsRng);
+        if self.gathered.messages == 0 {
+            self.gathered.before = self.out.len();
+        }
         self.gathered.messages += 1;
         self.gathered.dirty |= processed.dirty;
         self.gathered.replies.extend(processed.replies);

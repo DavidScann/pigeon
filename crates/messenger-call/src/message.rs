@@ -26,7 +26,7 @@ pub mod kind {
     pub const HAPPENED: i64 = 23;
 }
 
-mod head {
+pub(crate) mod head {
     pub const KIND: i16 = 1;
     pub const ROOM: i16 = 2;
     pub const TRANSACTION: i16 = 3;
