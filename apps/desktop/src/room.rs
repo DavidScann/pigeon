@@ -6,7 +6,7 @@ use crate::{
     data::{Info, Kind, Member, Message, Quote},
     engine::Read,
     files, icons::icon, input::{TextBox, Typed}, look::{Look, along, better, between, faded, ground_ink, solid},
-    motion::{CALM, eased, firm},
+    motion::{CALM, QUICK, eased},
     over::{self, Question, item},
     parts::{chat_face, dots, paint, person_face, round, wide},
     pick::{EmojiPicker, Tray},
@@ -18,7 +18,7 @@ use crate::scale::px;
 use gpui::{
     Anchor, AnimationExt, AnyElement, App, ClipboardEntry, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
     ObjectFit, Point, Pixels, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, list, prelude::*, };
-use messenger_app::{data::named, lines::lines, names::{called, meant}, photos::join, rights::Offer};
+use messenger_app::{data::named, emoji::{GROWS_MS, held, shake, swelled}, lines::lines, names::{called, meant}, photos::join, rights::Offer};
 pub use messenger_app::lines::Line;
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf, rc::Rc, time::{Duration, Instant}};
@@ -65,6 +65,21 @@ struct Stretch {
     /// The times where messages are missing, before and after what is saved around here, or zero.
     holes: (i64, i64),
 }
+
+/// The quick emoji while the mouse button is held on it.
+struct Held { since: Instant, state: Hold }
+
+enum Hold {
+    Pressed,
+    Grows,
+    /// How large it was when it was let go, and the size it is sent in, if it is.
+    Ends { from: f32, size: Option<u8>, burst: bool },
+}
+
+/// How long the button is down before it is more than a click.
+const RESTS: Duration = Duration::from_millis(400);
+/// What is under an emoji of one's own at the end of the chat: how it stands, and the space at the foot.
+const STATE: f32 = 33.;
 
 pub struct Room {
     pub core: Entity<Core>,
@@ -115,9 +130,10 @@ pub struct Room {
     picked: Vec<PathBuf>,
     mentions: Vec<(String, String)>,
     composed: bool,
-    /// How far the quick emoji grew while it is held.
-    grown: u8,
-    growing: Option<Task<()>>,
+    /// The quick emoji under the pressed mouse button.
+    held: Option<Held>,
+    /// Its message comes next, and is in its place already.
+    lands: bool,
     pub selection: crate::select::Selection,
     _subs: Vec<Subscription>,
 }
@@ -157,7 +173,7 @@ impl Room {
         let mut room = Self {
             core: core.clone(), spot, info: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), wears: None, wore: None, pins: Vec::new(), pins_open: false,
             loaded: false, arranged: false, more: None, complete: false, fetching: false, count: 60, asked_at: String::new(), refused: 0, reading: None, back: None, holes: (0, 0), below: false, seek: None, near: false, marked: None, marking: None, away: false,
-            field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, grown: 0, growing: None, selection: Default::default(), _subs: subs,
+            field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, held: None, lands: false, selection: Default::default(), _subs: subs,
         };
         room.read(cx);
         room
@@ -302,6 +318,7 @@ impl Room {
             self.came.retain(|_, until| *until > now);
             for entry in &next[same..next.len() - tail] {
                 if matches!(entry, Entry::Line(line) if line.message.own) || self.entries[same..].iter().any(|old| old.key() == entry.key()) { continue; }
+                if matches!(entry, Entry::Item(_)) && std::mem::take(&mut self.lands) { continue; }
                 if let Some(key) = entry.key() { self.came.insert(key, now + MOVES); }
             }
             // Drawn once more without the motion. Else the first click on the row would do that, and be lost.
@@ -652,25 +669,81 @@ impl Room {
     }
 
     fn quick_down(&mut self, cx: &mut Context<Self>) {
-        self.grown = 0;
+        let turn = Instant::now();
+        self.held = Some(Held { since: turn, state: Hold::Pressed });
         // An encrypted chat takes only the usual size.
-        let steps = if self.sealed() { 0 } else { 3 };
-        self.growing = Some(cx.spawn(async move |this, cx| {
-            for step in 1..=steps {
-                cx.background_executor().timer(Duration::from_millis(600)).await;
-                let _ = this.update(cx, |room, cx| { room.grown = step; cx.notify(); });
-            }
-        }));
+        if self.sealed() || !self.can_send() { return; }
+        cx.spawn(async move |this, cx| {
+            let mine = |room: &Self| room.held.as_ref().is_some_and(|held| held.since == turn || matches!(held.state, Hold::Grows) && held.since == turn + RESTS);
+            cx.background_executor().timer(RESTS).await;
+            let begun = this.update(cx, |room, cx| {
+                if !mine(room) { return false; }
+                room.held = Some(Held { since: turn + RESTS, state: Hold::Grows });
+                if !room.away { room.list.scroll_to_end(); }
+                cx.notify();
+                true
+            });
+            if !begun.unwrap_or(false) { return; }
+            cx.background_executor().timer(Duration::from_millis(GROWS_MS as u64)).await;
+            // Held too long: it bursts, and nothing is sent.
+            let _ = this.update(cx, |room, cx| if mine(room) && matches!(room.held, Some(Held { state: Hold::Grows, .. })) { room.let_go(None, true, cx); });
+        }).detach();
     }
 
     fn quick_up(&mut self, sent: bool, cx: &mut Context<Self>) {
-        if self.growing.take().is_none() { return; }
-        let size = std::mem::take(&mut self.grown);
-        if sent && self.can_send() {
-            let what = if size == 0 || self.sealed() { What::Text } else { What::Large(size) };
-            self.post(Item::new(&self.spot.id, what, self.emoji()), cx);
-        }
+        let part = match &self.held {
+            Some(Held { since, state: Hold::Grows }) => since.elapsed().as_secs_f32() * 1_000. / GROWS_MS,
+            Some(Held { state: Hold::Pressed, .. }) => {
+                self.held = None;
+                if sent && self.can_send() { self.post(Item::new(&self.spot.id, What::Text, self.emoji()), cx); }
+                return;
+            }
+            _ => return,
+        };
+        self.let_go((sent && self.can_send()).then(|| held(part)), false, cx);
+    }
+
+    /// Ends the growing: it eases into the size it is sent in, or goes away.
+    fn let_go(&mut self, size: Option<u8>, burst: bool, cx: &mut Context<Self>) {
+        let Some(before) = &self.held else { return };
+        let from = swelled(before.since.elapsed().as_secs_f32() * 1_000. / GROWS_MS);
+        let now = Instant::now();
+        self.held = Some(Held { since: now, state: Hold::Ends { from, size, burst } });
         cx.notify();
+        let item = size.map(|size| Item::new(&self.spot.id, What::Large(size), self.emoji()));
+        let core = self.core.clone();
+        let time = if cx.reduce_motion() { Duration::ZERO } else { QUICK };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(time).await;
+            let mut item = item;
+            let _ = this.update(cx, |room, cx| {
+                if room.held.as_ref().is_some_and(|held| held.since == now) { room.held = None; }
+                // The message takes the place of what grew there.
+                if let Some(item) = item.take() { room.lands = true; room.post(item, cx); }
+                cx.notify();
+            });
+            // The chat was closed meanwhile.
+            if let Some(item) = item { core.update(cx, |core, cx| core.send(item, cx)); }
+        }).detach();
+    }
+
+    /// The held emoji at the foot of the chat, where its message will be. The messages above make room.
+    fn balloon(&self, window: &mut Window, cx: &App) -> Option<AnyElement> {
+        let held = self.held.as_ref()?;
+        let still = cx.reduce_motion();
+        let ms = held.since.elapsed().as_secs_f32() * 1_000.;
+        let ease = |time: Duration| if still { 1. } else { gpui::ease_out_quint()((ms / time.as_millis() as f32).min(1.)) };
+        let (size, open, there, aside) = match held.state {
+            Hold::Pressed => return None,
+            Hold::Grows => (swelled(ms / GROWS_MS), ease(QUICK), ease(QUICK), if still { 0. } else { 2. * shake(ms) }),
+            Hold::Ends { from, size: Some(to), .. } => { let to = messenger_app::emoji::grown(to); (from + (to - from) * ease(QUICK), 1., 1., 0.) }
+            Hold::Ends { from, size: None, burst } => { let part = ease(QUICK); (from * if burst { 1. + 0.2 * part } else { 1. - 0.4 * part }, 1. - part, (1. - 1.6 * part).max(0.), 0.) }
+        };
+        window.request_animation_frame();
+        // Each size is a picture of its own to the graphics card: near ones share it.
+        let size = (JUMBO * size * 4.).round() / 4.;
+        Some(div().flex_none().w_full().h(px((size * 1.25 + STATE) * open)).relative().child(
+            div().absolute().bottom(px(STATE)).right(px(14. + aside)).text_size(px(size)).line_height(px(size * 1.25)).opacity(there).child(self.emoji())).into_any_element())
     }
 
     fn tray(&mut self, gifs: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -929,7 +1002,6 @@ impl Room {
         }).collect();
         let polls = info.can_poll();
         let quick = self.emoji();
-        let grown = self.grown;
         div().flex_none().rounded_b(px(12.)).bg(ground).text_color(ink)
             .when(!names.is_empty(), |this| this.child(div().py(px(6.)).border_t_1().border_color(faded(ink, 0.1)).children(names)))
             .children(head)
@@ -967,15 +1039,7 @@ impl Room {
                     this.child(round("send", if editing { "check" } else { "send" }, 36., keys, None, if editing { "Save" } else { "Send" }).on_click(cx.listener(|room, _, window, cx| room.send(window, cx))))
                 } else {
                     this.child(div().id("quick").relative().size(px(36.)).flex_none().flex().items_center().justify_center().rounded_full().cursor_pointer().hover(|s| s.bg(colors.hover))
-                        .text_size(px(22.)).child(div().when(grown > 0, |this| this.opacity(0.)).child(quick.clone())).when(!self.sealed() && self.growing.is_none(), |this| this.tooltip(crate::parts::tip("Hold for a bigger one")))
-                        // It rises from the button and grows to the size it will be sent in.
-                        .when(grown > 0, |this| this.child(div().absolute().right_0().w(px(36.)).flex().justify_end().child(quick)
-                            .with_spring("held", firm(JUMBO * messenger_app::emoji::grown(grown)).from(22.), |this, size| {
-                                let up = ((size - 22.) / (JUMBO * messenger_app::emoji::grown(1) - 22.)).min(1.);
-                                // In whole steps, for each size is a picture of its own to the graphics card.
-                                let size = (size / 2.).round() * 2.;
-                                this.bottom(px(5. + 31. * up)).text_size(px(size)).line_height(px(size * 1.2))
-                            })))
+                        .text_size(px(22.)).child(quick).when(!self.sealed() && self.held.is_none(), |this| this.tooltip(crate::parts::tip("Hold for a bigger one")))
                         .on_mouse_down(MouseButton::Left, cx.listener(|room, _, _, cx| room.quick_down(cx)))
                         .on_mouse_up(MouseButton::Left, cx.listener(|room, _, _, cx| room.quick_up(true, cx)))
                         .on_mouse_up_out(MouseButton::Left, cx.listener(|room, _, _, cx| room.quick_up(false, cx))))
@@ -1065,14 +1129,15 @@ impl Render for Room {
         let pointer = self.follow_pointer(this.clone());
         let rows = list(self.list.clone(), move |at, window, cx| this.update(cx, |room, cx| crate::row::draw(room, at, window, cx))).size_full();
         let composer = self.composer(cx);
+        let balloon = self.balloon(window, cx);
         let ground = self.look.back.last().map_or(colors.panel, |last| solid(along(&[*last], 0.)));
         div().size_full().flex().flex_col().rounded(px(12.)).overflow_hidden().bg(ground).text_color(colors.ink)
             .on_mouse_down(MouseButton::Left, cx.listener(|room, _, _, cx| room.select_none(cx))).child(pointer)
             .on_drop(cx.listener(|room, paths: &ExternalPaths, _, cx| room.pick(paths.paths().to_vec(), cx)))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_2().border_color(colors.accent))
             .child(self.header(window, cx)).children(self.pinned(cx))
-            .child(div().relative().flex_1().min_h_0().follow_list(&self.list)
-                .on_mouse_down(MouseButton::Right, cx.listener(|room, event: &MouseDownEvent, window, cx| room.ground_menu(event.position, window, cx))).children(self.grounds(cx)).child(rows)
+            .child(div().relative().flex_1().min_h_0().flex().flex_col().follow_list(&self.list)
+                .on_mouse_down(MouseButton::Right, cx.listener(|room, event: &MouseDownEvent, window, cx| room.ground_menu(event.position, window, cx))).children(self.grounds(cx)).child(div().w_full().flex_1().min_h_0().child(rows)).children(balloon)
                 .when(self.away || self.back.is_some(), |this| this.child(div().absolute().bottom(px(14.)).left_0().w_full().flex().justify_center()
                     .child(round("end", "arrow-down", 38., solid(self.look.keys), Some(colors.popup), "Go to the newest message").shadow_md().on_click(cx.listener(|room, _, _, cx| room.to_end(cx)))))))
             .child(composer)
