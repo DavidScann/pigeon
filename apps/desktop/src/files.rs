@@ -247,9 +247,18 @@ fn filmed(gif: &Path, outbox: &Path) -> Option<PathBuf> {
     None
 }
 
+/// A sound as a voice message, which is all that an encrypted chat plays. One that is Opus in Ogg stays as it is.
+fn voiced(file: &Path, outbox: &Path) -> Option<Value> {
+    let ready = head(file).get(28..36) == Some(b"OpusHead");
+    let path = if ready { file.to_owned() } else { outbox.join(format!("{:016x}.ogg", rand::random::<u64>())) };
+    let (seconds, bars) = crate::sounds::noted(file, (!ready).then_some(path.as_path()))?;
+    let shape: Vec<u32> = std::iter::once(seconds).chain(bars.into_iter().map(u32::from)).collect();
+    Some(json!({ "path": path, "name": format!("{}.ogg", file.file_stem()?.to_string_lossy()), "mime": "audio/ogg; codecs=opus", "voice": true, "shape": shape }))
+}
+
 /// What the core is told of a file to be sent. A photo gets its size and a small copy; one from a phone
 /// that lies on its side is turned. In a sealed chat a film gets them too, and a GIF is sent as a film that
-/// goes round, as Messenger does. `gif` says that a film is one.
+/// goes round, as Messenger does. A sound becomes a voice message there. `gif` says that a film is one.
 pub fn outgoing(file: &Path, outbox: &Path, sealed: bool, gif: bool) -> Option<Value> {
     let name = file.file_name()?.to_string_lossy().into_owned();
     let mime = known(&head(file)).map_or_else(|| by_name(&name), |known| known.1);
@@ -258,6 +267,7 @@ pub fn outgoing(file: &Path, outbox: &Path, sealed: bool, gif: bool) -> Option<V
         out["name"] = format!("{}.mp4", file.file_stem()?.to_string_lossy()).into();
         return Some(out);
     }
+    if sealed && mime.starts_with("audio/") && let Some(out) = voiced(file, outbox) { return Some(out); }
     let mut out = json!({ "path": file, "name": name, "mime": mime });
     if sealed && mime == "video/mp4" {
         out["gif"] = gif.into();
@@ -499,5 +509,39 @@ mod tests {
         assert_eq!(outgoing(&film, &folder.0, false, true).unwrap()["gif"], Value::Null, "an ordinary chat knows no such film");
         std::fs::write(&film, b"\0\0\0\x20ftypisom and nothing more").unwrap();
         assert_eq!(moving(&film), None);
+    }
+
+    #[test]
+    fn a_song_is_a_voice_message_in_a_sealed_chat() {
+        let folder = Folder::new("song");
+        let file = folder.0.join("my song.wav");
+        // Two and a half seconds, loud in the second half, in stereo.
+        let samples: Vec<u8> = (0..110_250_u32).flat_map(|at| { let one = ((f64::from(at) / 16.).sin() * if at < 55_125 { 3_000. } else { 24_000. }) as i16; [one, one] }).flat_map(i16::to_le_bytes).collect();
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + samples.len() as u32).to_le_bytes());
+        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+        wav.extend(44_100_u32.to_le_bytes());
+        wav.extend(176_400_u32.to_le_bytes());
+        wav.extend(b"\x04\0\x10\0data");
+        wav.extend((samples.len() as u32).to_le_bytes());
+        wav.extend(samples);
+        std::fs::write(&file, wav).unwrap();
+        let plain = outgoing(&file, &folder.0, false, false).unwrap();
+        assert_eq!((&plain["path"], &plain["mime"], &plain["voice"]), (&json!(file), &json!("audio/wav"), &Value::Null), "an ordinary chat plays it as it is");
+
+        let sealed = outgoing(&file, &folder.0, true, false).unwrap();
+        assert_eq!((&sealed["name"], &sealed["mime"], &sealed["voice"]), (&json!("my song.ogg"), &json!("audio/ogg; codecs=opus"), &json!(true)));
+        let shape: Vec<u64> = sealed["shape"].as_array().unwrap().iter().map(|one| one.as_u64().unwrap()).collect();
+        assert_eq!(shape[0], 3);
+        assert!(shape.len() > 20 && shape.len() <= 65 && shape[2] < 25 && shape[shape.len() - 2] > 90, "{shape:?}");
+        let made = PathBuf::from(sealed["path"].as_str().unwrap());
+        assert!(is_sound(&made) && std::fs::metadata(&made).unwrap().len() < 100_000);
+        let again = outgoing(&made, &folder.0, true, false).unwrap();
+        assert_eq!((&again["path"], &again["shape"][0]), (&json!(made), &json!(3)), "one that is ready goes as it is");
+
+        let broken = folder.0.join("broken.mp3");
+        std::fs::write(&broken, b"ID3 and nothing more").unwrap();
+        let out = outgoing(&broken, &folder.0, true, false).unwrap();
+        assert_eq!((&out["name"], &out["voice"]), (&json!("broken.mp3"), &Value::Null), "what cannot be read goes as a file");
     }
 }

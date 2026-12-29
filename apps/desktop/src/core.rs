@@ -153,6 +153,7 @@ impl Item {
             What::File(file) => match file.text("mime").split('/').next() {
                 Some("image") => Kind::Image,
                 Some("video") => Kind::Video,
+                Some("audio") => if file.flag("voice") { Kind::Voice } else { Kind::Audio },
                 _ => Kind::Document,
             },
         }

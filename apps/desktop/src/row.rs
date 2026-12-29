@@ -711,6 +711,14 @@ fn waiting(room: &Room, item: &Item, cx: &mut Context<Room>) -> AnyElement {
             div().relative().w(px(size.0)).h(px(size.1)).rounded(px(ROUND)).overflow_hidden().child(sharp::filling(still.file, px(size.0), px(size.1)).size_full().rounded(px(ROUND)).object_fit(ObjectFit::Cover))
                 .when_some(item.part.filter(|part| *part < 1.), |this, part| this.child(veil("image", Some(part)))).into_any_element()
         }
+        What::File(file) if file.flag("voice") => {
+            let shape: Vec<u8> = file["shape"].as_array().into_iter().flatten().skip(1).filter_map(|bar| u8::try_from(bar.as_u64()?).ok()).collect();
+            let ink = solid(room.look.own.ink);
+            bubble(room, true, true, true, cx).child(div().relative().px(px(12.)).py(px(9.)).flex().items_center().gap(px(10.))
+                .child(div().size(px(34.)).flex_none().rounded_full().bg(faded(ink, 0.15)).flex().items_center().justify_center().map(|this| match item.part.filter(|part| *part < 1.) {
+                    Some(part) => this.text_size(px(11.)).child(format!("{:.0}%", part * 100.)), None => this.child(icon("play", px(18.), ink)) }))
+                .child(bars(&id.to_string(), &shape, ink, None, None)).child(div().text_size(px(12.)).child(when::clock(file["shape"][0].as_f64().unwrap_or(0.))))).into_any_element()
+        }
         What::File(file) => bubble(room, true, true, true, cx).child(div().relative().px(px(12.)).py(px(10.)).flex().items_center().gap(px(10.)).child(icon(if item.kind() == Kind::Video { "video" } else { "file" }, px(20.), solid(room.look.own.ink)))
             .child(file.text("name").to_owned()).when_some(item.part.filter(|part| *part < 1.), |this, part| this.child(format!("{:.0}%", part * 100.)))).into_any_element(),
         What::Sticker(_) | What::Copied(..) => {
