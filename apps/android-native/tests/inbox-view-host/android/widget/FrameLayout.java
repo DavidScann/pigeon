@@ -20,4 +20,6 @@ public class FrameLayout extends ViewGroup {
         public void setMarginEnd(int value) { marginEnd = value; }
         public int getMarginEnd() { return marginEnd; }
     }
+
+    public boolean onInterceptTouchEvent(android.view.MotionEvent event) { return false; }
 }

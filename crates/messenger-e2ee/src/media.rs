@@ -90,15 +90,13 @@ pub struct Upload {
 
 /// Maps a picked file to the attachment kind. `None` refuses it: the Android layer converts every
 /// GIF to MP4 before upload, so a raw `image/gif` is never sent, and `gif` is valid only for MP4.
+/// A sound that is no voice note goes as a file, as Messenger sends it, and so keeps its name.
 pub fn kind_for(mime: &str, sticker: bool, gif: bool, voice_note: bool) -> Option<MediaKind> {
     if voice_note {
         return (!sticker
             && !gif
             && matches!(mime, "audio/ogg; codecs=opus" | "audio/mp4"))
         .then_some(MediaKind::Audio);
-    }
-    if mime.starts_with("audio/") {
-        return None;
     }
     if gif {
         return (mime == "video/mp4" && !sticker).then_some(MediaKind::Video);
@@ -1469,7 +1467,11 @@ mod tests {
         assert_eq!(kind_for("video/mp4", true, true, false), None);
         assert_eq!(kind_for("image/webp", true, false, false), Some(MediaKind::Sticker));
         assert_eq!(kind_for("image/webp", false, false, false), Some(MediaKind::Image));
-        assert_eq!(kind_for("audio/mp4", false, false, false), None);
+        for sound in ["audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/aac"] {
+            assert_eq!(kind_for(sound, false, false, false), Some(MediaKind::Document));
+        }
+        assert_eq!(kind_for("audio/mpeg", false, false, true), None);
+        assert_eq!(kind_for("audio/mpeg", false, true, false), None);
         assert_eq!(kind_for("audio/ogg; codecs=opus", false, false, true), Some(MediaKind::Audio));
         assert_eq!(kind_for("audio/mp4", false, false, true), Some(MediaKind::Audio));
         assert_eq!(kind_for("audio/ogg", false, false, true), None);

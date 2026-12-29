@@ -14,7 +14,8 @@ import android.widget.TextView;
  * The accessible button label and click handling belong to the TextView. */
 final class ChatHeaderIcon extends Drawable {
     enum Icon { BACK, FIND, PHONE, VIDEO, MORE, ATTACH, FACE, MIC, SEND, BELL, BELL_OFF, COMPOSE, CHEVRON, KEYBOARD, CAMERA, PHOTOS, FILE, STICKER,
-            SETTINGS, REQUESTS, SPAM, ARCHIVE, MOON, PREVIEW, SEEN, SIGNAL, DATA, LOG_OUT, LOCK, PERSON, BLOCK, CODE, PIN, CHATS, MENU, MIC_OFF, SPEAKER, HANG_UP, CALL_MISSED, BLUETOOTH, HEADSET, TICK, FLIP }
+            SETTINGS, REQUESTS, SPAM, ARCHIVE, MOON, PREVIEW, SEEN, SIGNAL, DATA, LOG_OUT, LOCK, PERSON, BLOCK, CODE, PIN, CHATS, MENU, MIC_OFF, SPEAKER, HANG_UP, CALL_MISSED, BLUETOOTH, HEADSET, TICK, FLIP,
+            PUSHPIN, UNPIN, UNARCHIVE, PEOPLE, BUBBLE, MAIL, MAIL_OPEN, INFO, RESTRICT, TRASH }
     private final Icon icon;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -154,10 +155,11 @@ final class ChatHeaderIcon extends Drawable {
             path.moveTo(12,3); path.lineTo(22,20.5f); path.lineTo(2,20.5f); path.close();
             path.moveTo(12,9.5f); path.lineTo(12,14.5f);
             path.moveTo(12,17.5f); path.lineTo(12.1f,17.5f);
-        } else if (icon == Icon.ARCHIVE) {
+        } else if (icon == Icon.ARCHIVE || icon == Icon.UNARCHIVE) {
             path.addRoundRect(3,4,21,9,1.5f,1.5f, Path.Direction.CW);
             path.moveTo(4.5f,9); path.lineTo(4.5f,20); path.lineTo(19.5f,20); path.lineTo(19.5f,9);
-            path.moveTo(9.5f,13); path.lineTo(14.5f,13);
+            if (icon == Icon.ARCHIVE) { path.moveTo(9.5f,13); path.lineTo(14.5f,13); }
+            else { path.moveTo(12,17.5f); path.lineTo(12,12.3f); path.moveTo(9.4f,14.6f); path.lineTo(12,12); path.lineTo(14.6f,14.6f); }
         } else if (icon == Icon.MOON) {
             path.moveTo(20,14.5f);
             path.cubicTo(13,17.5f,6.5f,11,9.5f,4);
@@ -218,6 +220,37 @@ final class ChatHeaderIcon extends Drawable {
             path.moveTo(4,14.5f); path.lineTo(4,12); path.cubicTo(4,1.3f,20,1.3f,20,12); path.lineTo(20,14.5f);
             path.addRoundRect(3,13,7,20,1.5f,1.5f, Path.Direction.CW);
             path.addRoundRect(17,13,21,20,1.5f,1.5f, Path.Direction.CW);
+        } else if (icon == Icon.PUSHPIN || icon == Icon.UNPIN) {
+            path.moveTo(8.5f,3); path.lineTo(15.5f,3); path.lineTo(14.5f,10);
+            path.lineTo(18,14.5f); path.lineTo(6,14.5f); path.lineTo(9.5f,10); path.close();
+            path.moveTo(12,14.5f); path.lineTo(12,21.5f);
+            if (icon == Icon.UNPIN) { path.moveTo(3.5f,3.5f); path.lineTo(20.5f,20.5f); }
+        } else if (icon == Icon.PEOPLE) {
+            path.addCircle(9,8.5f,3.6f, Path.Direction.CW);
+            path.moveTo(2.5f,19.5f); path.cubicTo(3,12.8f,15,12.8f,15.5f,19.5f); path.close();
+            path.moveTo(15.5f,5.2f); path.cubicTo(19.8f,5.4f,19.8f,11.6f,15.8f,11.9f);
+            path.moveTo(18,14.6f); path.quadTo(21,15.8f,21.5f,19.5f); path.lineTo(18.8f,19.5f);
+        } else if (icon == Icon.BUBBLE) {
+            // A round picture and the smaller one Android sets at its foot.
+            path.addArc(2.5f,2.5f,18.5f,18.5f,75,300);
+            path.addCircle(17.8f,17.8f,3.4f, Path.Direction.CW);
+        } else if (icon == Icon.MAIL) {
+            path.addRoundRect(2.5f,5,21.5f,19,2.5f,2.5f, Path.Direction.CW);
+            path.moveTo(3.5f,7); path.lineTo(12,13.5f); path.lineTo(20.5f,7);
+        } else if (icon == Icon.MAIL_OPEN) {
+            path.moveTo(3,9.5f); path.lineTo(12,3.5f); path.lineTo(21,9.5f); path.lineTo(21,20.5f); path.lineTo(3,20.5f); path.close();
+            path.moveTo(3.5f,10); path.lineTo(12,15.5f); path.lineTo(20.5f,10);
+        } else if (icon == Icon.INFO) {
+            path.addCircle(12,12,9.4f, Path.Direction.CW);
+            path.moveTo(12,11); path.lineTo(12,16.8f);
+            path.moveTo(12,7.4f); path.lineTo(12.1f,7.4f);
+        } else if (icon == Icon.RESTRICT) {
+            path.addCircle(12,12,9.4f, Path.Direction.CW);
+            path.moveTo(7.5f,12); path.lineTo(16.5f,12);
+        } else if (icon == Icon.TRASH) {
+            path.moveTo(4,6.5f); path.lineTo(20,6.5f);
+            path.moveTo(9,6.5f); path.lineTo(9,3.5f); path.lineTo(15,3.5f); path.lineTo(15,6.5f);
+            path.moveTo(6,6.5f); path.lineTo(7,21); path.lineTo(17,21); path.lineTo(18,6.5f);
         } else if (icon == Icon.LOG_OUT) {
             path.moveTo(14,4); path.lineTo(5,4); path.lineTo(5,20); path.lineTo(14,20);
             path.moveTo(10,12); path.lineTo(21,12);

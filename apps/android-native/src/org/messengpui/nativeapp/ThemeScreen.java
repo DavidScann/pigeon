@@ -214,6 +214,9 @@ final class ThemeScreen {
         catch (RuntimeException | LinkageError unavailable) { return null; }
     }
 
+    /** No chat is open: what lay behind one is let go of, and read again for the next. */
+    void leave() { drop(); }
+
     private void drop() {
         if (backdrop == null) return;
         activity.getApplicationContext().unregisterComponentCallbacks(backdrop);

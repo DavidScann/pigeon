@@ -635,6 +635,9 @@ public final class WebSessionStatusActivity extends Activity {
         facts.switches = account && switchesShown;
         if (facts.switches) {
             facts.previews = new ChatAlerts(this, accountId).previews();
+            facts.bubbles = Bubbles.supported(this);
+            facts.bubblesChosen = Bubbles.chosen(this);
+            facts.bubblesAllowed = Bubbles.allowed(this);
             facts.sending = sendingOn();
             facts.sharing = NativeSendSetting.sharesActivity(NativeSendSetting.of(
                     getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId);
@@ -743,6 +746,10 @@ public final class WebSessionStatusActivity extends Activity {
             else if (id == SettingsRows.Id.PREVIEWS) {
                 new ChatAlerts(WebSessionStatusActivity.this, accountId).previews(on);
                 if (!on) MessageNotifier.hidePreviews(WebSessionStatusActivity.this);
+            } else if (id == SettingsRows.Id.BUBBLES) {
+                Bubbles.choose(WebSessionStatusActivity.this, on);
+                if (!on) MessageNotifier.closeBubbles(WebSessionStatusActivity.this, accountId);
+                else if (!Bubbles.allowed(WebSessionStatusActivity.this)) Bubbles.settings(WebSessionStatusActivity.this);
             }
         }
 
@@ -1310,6 +1317,7 @@ public final class WebSessionStatusActivity extends Activity {
         if (inboxView != null) inboxView.refreshTimes();
         // Notifications may have been switched in Android's settings meanwhile.
         if (settings != null) settings.refresh();
+        if (chatTools != null) chatTools.resumed();
         trackOpenThread();
     }
 

@@ -1112,6 +1112,13 @@ final class WebChatTools implements NativeInboxView.Features {
         forwarding.show();
     }
 
+    /** Closes the list as its own key does. False where none is open. */
+    boolean closeForward() {
+        if (forwarding == null || !forwarding.open()) return false;
+        forwarding.dismiss();
+        return true;
+    }
+
     /** The chat the next {@link #share} lists first. */
     void shareTo(NativeInbox.Message chat) { shareFirst = chat; }
 
@@ -1660,25 +1667,66 @@ final class WebChatTools implements NativeInboxView.Features {
         } catch (RejectedExecutionException busy) { note("Could not mark this chat"); }
     }
 
-    @Override public void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {
+    @Override public void heldMenu(String thread, boolean unread, Runnable refresh, Runnable search,
+            java.util.function.Consumer<ChatPreview.Menu> ready) {
         if (thread == null || disposed) return;
         manager.load(thread, chat -> readPin(thread, pin -> {
             if (disposed || MessengerSyncState.signingOut) return;
             Runnable changed = after(thread, refresh);
-            List<ChatDetails.Item> items = ChatDetails.menu(chat, alerts.muted(thread), unread,
-                    System.currentTimeMillis(), manager.sendingAllowed(), pin);
-            String[] labels = new String[items.size()];
-            for (int i = 0; i < labels.length; i++) labels[i] = items.get(i).label;
-            String name = chat == null ? "" : chat.shownName();
-            show(new ChatQuestion(activity).setTitle(name.isEmpty() ? "Chat options" : name)
-                    .setItems(labels, (d, index) -> {
-                        if (disposed || MessengerSyncState.signingOut) return;
-                        ChatDetails.Item item = items.get(index);
-                        if (item.action == ChatDetails.Action.DETAILS) details(thread, refresh, search);
-                        else choose(item, thread, chat, changed, search);
-                    }).setNegativeButton("Cancel",null).create());
+            List<ChatDetails.Item> items = ChatDetails.held(chat, alerts.muted(thread), unread,
+                    System.currentTimeMillis(), manager.sendingAllowed(), pin,
+                    alerts.previews() && Bubbles.supported(activity) && Bubbles.chosen(activity));
+            ready.accept(new ChatPreview.Menu(chat == null ? "" : chat.shownName(), items, this::menuIcon, item -> {
+                if (disposed || MessengerSyncState.signingOut) return;
+                if (item.action == ChatDetails.Action.DETAILS) details(thread, refresh, search);
+                else choose(item, thread, chat, changed, search);
+            }));
         }));
     }
+
+    /** The menu without the preview, for a press in the list that names no chat to look at. */
+    @Override public void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {
+        heldMenu(thread, unread, refresh, search, menu -> {
+            String[] labels = new String[menu.items.size()];
+            for (int i = 0; i < labels.length; i++) labels[i] = menu.items.get(i).label;
+            show(new ChatQuestion(activity).setTitle(menu.name.isEmpty() ? ChatPreview.TITLE : menu.name)
+                    .setItems(labels, (d, index) -> menu.choose.accept(menu.items.get(index)))
+                    .setNegativeButton("Cancel",null).create());
+        });
+    }
+
+    private Drawable menuIcon(ChatDetails.Item item) {
+        return ChatHeaderIcon.drawable(icon(item), item.danger ? palette.danger : palette.ink);
+    }
+
+    private static ChatHeaderIcon.Icon icon(ChatDetails.Item item) {
+        switch (item.id) {
+            case ACCEPT: return ChatHeaderIcon.Icon.TICK;
+            case PIN: return item.action == ChatDetails.Action.UNPIN_CHAT ? ChatHeaderIcon.Icon.UNPIN
+                    : ChatHeaderIcon.Icon.PUSHPIN;
+            case ARCHIVE: return item.option == ChatManageFlow.Option.UNARCHIVE ? ChatHeaderIcon.Icon.UNARCHIVE
+                    : ChatHeaderIcon.Icon.ARCHIVE;
+            case MUTE: return "Unmute".equals(item.label) ? ChatHeaderIcon.Icon.BELL : ChatHeaderIcon.Icon.BELL_OFF;
+            case GROUP: return ChatHeaderIcon.Icon.PEOPLE;
+            case BUBBLE: return ChatHeaderIcon.Icon.BUBBLE;
+            case MARK: return item.action == ChatDetails.Action.MARK_READ ? ChatHeaderIcon.Icon.MAIL_OPEN
+                    : ChatHeaderIcon.Icon.MAIL;
+            case RESTRICT: return ChatHeaderIcon.Icon.RESTRICT;
+            case BLOCK: return ChatHeaderIcon.Icon.BLOCK;
+            case DELETE: return ChatHeaderIcon.Icon.TRASH;
+            case LEAVE: return ChatHeaderIcon.Icon.LOG_OUT;
+            default: return ChatHeaderIcon.Icon.INFO;
+        }
+    }
+
+    @Override public void preview(View shade, View card, View menu) {
+        // Nothing stands on the bottom edge here, so the shade goes on under the navigation bar.
+        activity.getWindow().setNavigationBarColor(NativeLook.overNative(Color.BLACK, palette.background, 0x99));
+        FullScreen.footIcons(activity.getWindow(), true);
+        PageMotion.preview(shade, card, menu);
+    }
+
+    @Override public void previewed() { looks.leave(); }
 
     /** Null when the pin cannot be read, which offers neither Pin nor Unpin. */
     private void readPin(String thread, java.util.function.Consumer<Boolean> done) {
@@ -1921,6 +1969,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     changed.run();
                 } else chooseMute(thread, changed);
                 break;
+            case BUBBLE: bubble(thread, chat.shownName()); break;
             case MARK_READ: markUnread(thread, false, chat); break;
             case MARK_UNREAD: markUnread(thread, true, chat); break;
             case PIN_CHAT: pinChat(thread, true, changed); break;
@@ -1952,6 +2001,32 @@ final class WebChatTools implements NativeInboxView.Features {
             }
             default: break;
         }
+    }
+
+    /** The chat to float once Android allows it, and its name. */
+    private String floating, floatingName;
+
+    private void bubble(String thread, String name) {
+        if (!Bubbles.opens(activity, ShortcutSync.id(account, thread))) {
+            note(Bubbles.settings(activity) ? "Turn on bubbles for Pigeon" : "Bubbles are off in Android settings");
+            floating = thread;
+            floatingName = name;
+            return;
+        }
+        try {
+            NativeInbox.execute(() -> {
+                boolean floats = MessageNotifier.bubble(activity, account, thread, name);
+                if (!floats) activity.runOnUiThread(() -> note("Could not open a bubble"));
+            });
+        } catch (RejectedExecutionException busy) { note("Could not open a bubble"); }
+    }
+
+    /** The screen is back, perhaps from Android's page for bubbles. */
+    void resumed() {
+        String thread = floating;
+        floating = null;
+        if (thread != null && !disposed && !MessengerSyncState.signingOut
+                && Bubbles.opens(activity, ShortcutSync.id(account, thread))) bubble(thread, floatingName);
     }
 
     private void openMessenger() {

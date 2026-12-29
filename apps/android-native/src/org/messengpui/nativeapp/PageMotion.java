@@ -234,6 +234,20 @@ final class PageMotion {
                 .withEndAction(() -> parent.getOverlay().remove(gone));
     }
 
+    /** A chat's preview: the card grows a little as it comes, and the menu under it settles into its place. */
+    static void preview(View shade, View card, View menu) {
+        if (!allowed()) return;
+        shade.setAlpha(0);
+        shade.animate().alpha(1).setDuration(SHEET_MS);
+        card.setAlpha(0);
+        card.setScaleX(0.92f);
+        card.setScaleY(0.92f);
+        card.animate().alpha(1).scaleX(1).scaleY(1).setDuration(SHEET_MS).setInterpolator(SETTLE);
+        menu.setAlpha(0);
+        menu.setTranslationY(-24 * shade.getResources().getDisplayMetrics().density);
+        menu.animate().alpha(1).translationY(0).setDuration(SHEET_MS).setInterpolator(SETTLE);
+    }
+
     static void rise(View shade, View pill, View panel) {
         if (!allowed()) return;
         float unit = shade.getResources().getDisplayMetrics().density;

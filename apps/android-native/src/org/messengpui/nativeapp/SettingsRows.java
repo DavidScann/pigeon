@@ -15,7 +15,7 @@ import java.util.List;
  * on top of it, and follows the account's once that is known.
  */
 final class SettingsRows {
-    enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, APP_ICON, SOUNDS, BACKGROUND, LINKS, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
+    enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, APP_ICON, SOUNDS, BACKGROUND, LINKS, PREVIEWS, BUBBLES, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
             CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, EMOTICONS, BLOCKED, RESTRICTED, DELIVERY, OWN_LINK,
             OWN_ACTIVE, SEE_ACTIVE, STORIES, RESTORE, VERSION, SETTINGS }
 
@@ -53,6 +53,8 @@ final class SettingsRows {
             + "background, so new messages and notifications wait until you open it. Tap, then choose another "
             + "setting under battery usage.";
     static final String PREVIEWS_NOTE = "Show names and text in message notifications";
+    static final String BUBBLES_ROW = "Bubbles", BUBBLES_NOTE = "Chats can float over other apps",
+            BUBBLES_OFF = "Off in Android settings", BUBBLES_NEED = BUBBLES_NOTE + ". Needs Notification previews.";
     static final String ACTIVITY_NOTE = "Share typing and encrypted read receipts";
     static final String LOCK_NOTE = "Ask for your fingerprint, face or screen lock when you come back. It hides "
             + "the screen; it does not encrypt what is saved on this phone. Turning it on also turns off "
@@ -76,6 +78,8 @@ final class SettingsRows {
         /** This account's switches are shown, by the status screen's own rule. */
         boolean switches;
         boolean previews, sending, sharing;
+        /** Android has bubbles, the choice made here, and whether Android lets this app use them. */
+        boolean bubbles, bubblesChosen, bubblesAllowed;
         /** Data saver as chosen here, and Android's own for this app, which counts as on. */
         boolean dataSaver, androidSaver;
         /** "Save photos" as chosen, and whether this Android can do it without a permission. */
@@ -162,6 +166,10 @@ final class SettingsRows {
         if (facts.links) preferences.add(row(Id.LINKS, LINKS_ROW, LINKS_NOTE, open));
         if (switches)
             preferences.add(toggle(Id.PREVIEWS, "Notification previews", PREVIEWS_NOTE, facts.previews, true));
+        // Shown off while Android does not allow them: turning it on leads to Android's page.
+        if (switches && facts.bubbles) preferences.add(toggle(Id.BUBBLES, BUBBLES_ROW,
+                !facts.previews ? BUBBLES_NEED : facts.bubblesChosen && !facts.bubblesAllowed ? BUBBLES_OFF : BUBBLES_NOTE,
+                facts.previews && facts.bubblesChosen && facts.bubblesAllowed, facts.previews));
         preferences.add(toggle(Id.DATA_SAVER, "Data saver",
                 facts.androidSaver ? ANDROID_SAVER_NOTE : DATA_SAVER_NOTE,
                 facts.dataSaver || facts.androidSaver, open && !facts.androidSaver));

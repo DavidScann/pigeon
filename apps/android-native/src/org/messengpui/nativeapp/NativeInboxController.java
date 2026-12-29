@@ -8,6 +8,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -476,6 +477,27 @@ final class NativeInboxController implements AutoCloseable {
     boolean readOnly() { return reader.readOnly(); }
 
     /** Web sender IDs share the signed-in account namespace. Demo IDs are opaque. */
+    /**
+     * Reads the newest messages of a chat that is not opened, for a look at them. Nothing else changes, here or
+     * for anyone else. {@code ready} is told null when they cannot be read.
+     */
+    void look(String thread, int limit, Consumer<List<NativeInbox.Message>> ready) {
+        String file = path, owner = account;
+        Runnable read = () -> {
+            List<NativeInbox.Message> found = null;
+            try {
+                NativeInbox.Page page = reader.readHistory(file, owner, thread, null, limit).get();
+                if (page != null && page.isSuccess()) found = page.messages;
+            } catch (InterruptedException stopping) {
+                Thread.currentThread().interrupt();
+            } catch (ExecutionException | RuntimeException unreadable) { /* Told as null. */ }
+            List<NativeInbox.Message> rows = found;
+            mainExecutor.execute(() -> ready.accept(rows));
+        };
+        try { worker.execute(read); }
+        catch (RejectedExecutionException closing) { /* The screen is going away. */ }
+    }
+
     boolean fromOwner(NativeInbox.Message row) { return isOwner(row.senderId); }
 
     boolean isOwner(String senderId) {
