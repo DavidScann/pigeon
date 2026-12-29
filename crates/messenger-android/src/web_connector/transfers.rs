@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::e2ee_connector::{CANCELLED, E2eeSend};
+use messenger_core::sqlite::inbox::MessageKind;
 use messenger_e2ee::media::{Progress, Received, Refusal, Target, plain_fetch};
 use std::{path::Path, sync::{Arc, LazyLock}};
 
@@ -109,7 +110,27 @@ impl Shared {
             return None;
         }
         let received = received?;
-        (self.attachment_kind(thread, id) == Some(kind)).then_some(received)
+        if self.attachment_kind(thread, id) != Some(kind) { return None; }
+        if matches!(kind, (MessageKind::Video | MessageKind::Gif, true)) { self.note_photo(id, &received); }
+        Some(received)
+    }
+
+    /// What was sent as a video or GIF and turns out to be a picture is saved as one from now on.
+    fn note_photo(&self, id: &str, received: &Received) {
+        let picture = match received {
+            Received::Memory(bytes) => messenger_e2ee::media::is_picture(bytes),
+            Received::File(staged) => {
+                let mut head = [0; 12];
+                std::fs::File::open(staged.path()).and_then(|mut file| std::io::Read::read_exact(&mut file, &mut head)).is_ok()
+                    && messenger_e2ee::media::is_picture(&head)
+            }
+        };
+        let Some((path, owner)) = self.inbox.get().filter(|_| picture) else { return };
+        let changed = {
+            let _writer = inbox_write_lock();
+            InboxStore::open(path, owner).and_then(|mut store| store.films_are_photos(owner, &[id.to_owned()]))
+        };
+        if changed.is_ok_and(|changed| changed > 0) { lock(&self.status).redraw(); }
     }
 }
 

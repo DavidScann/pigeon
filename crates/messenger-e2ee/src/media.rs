@@ -341,6 +341,22 @@ pub fn gif_playback(payload: &[u8]) -> bool {
     flag(payload) == Some(true)
 }
 
+/// Whether a descriptor states a picture's file type. Messenger sends some pictures as a video that plays as a GIF, and
+/// then only this tells (its web client calls them legacy GIFs, December 2026).
+pub fn states_picture(payload: &[u8]) -> bool {
+    fn mime(payload: &[u8]) -> Option<&[u8]> {
+        if payload.len() > MAX_DESCRIPTOR { return None; }
+        field(field(field(field(payload, 1)?, 1)?, 2)?, 2)
+    }
+    mime(payload).is_some_and(|mime| mime.starts_with(b"image"))
+}
+
+/// Whether a file begins as a JPEG, PNG, GIF or WebP does.
+pub fn is_picture(head: &[u8]) -> bool {
+    head.starts_with(&[0xff, 0xd8, 0xff]) || head.starts_with(b"\x89PNG") || head.starts_with(b"GIF8")
+        || head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP")
+}
+
 /// The file size the sender stated in a saved descriptor, when it is one we would download. Nothing is fetched.
 pub fn file_length(payload: &[u8]) -> Option<u64> {
     if payload.len() > MAX_DESCRIPTOR {
@@ -1428,6 +1444,19 @@ mod tests {
         assert_eq!(field(info, 2), Some(&b"video/mp4"[..]));
         assert_eq!(varint(info, 1), None);
         assert_eq!(on.kind, Some(MediaKind::Video));
+    }
+
+    #[test]
+    fn a_picture_is_known_by_its_stated_type_and_by_its_first_bytes() {
+        let stub = |mime: &str| {
+            let file = gif_upload(mime, true, 4, 4);
+            stub_of(&file, &[1; 32], &[2; 32], "/v1/f", None).transport_payload
+        };
+        assert!(states_picture(&stub("image/jpeg")) && states_picture(&stub("image/gif")));
+        assert!(!states_picture(&stub("video/mp4")) && !states_picture(&[]) && !states_picture(b"synthetic"));
+        assert!(gif_playback(&stub("image/jpeg")));
+        assert!([&b"\xff\xd8\xff\xe0"[..], b"\x89PNG\r\n", b"GIF89a", b"RIFF\0\0\0\0WEBPVP8 "].iter().all(|head| is_picture(head)));
+        assert!([&b"\0\0\0\x20ftypisom"[..], b"RIFF\0\0\0\0WAVE", b"\xff\xd8", b""].iter().all(|head| !is_picture(head)));
     }
 
     #[test]
