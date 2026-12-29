@@ -1672,8 +1672,9 @@ final class WebChatTools implements NativeInboxView.Features {
         manager.load(thread, chat -> readPin(thread, pin -> {
             if (disposed || MessengerSyncState.signingOut) return;
             Runnable changed = after(thread, refresh);
-            List<ChatDetails.Item> items = ChatDetails.menu(chat, alerts.muted(thread), unread,
-                    System.currentTimeMillis(), manager.sendingAllowed(), pin);
+            List<ChatDetails.Item> items = ChatDetails.held(chat, alerts.muted(thread), unread,
+                    System.currentTimeMillis(), manager.sendingAllowed(), pin,
+                    alerts.previews() && Bubbles.supported(activity) && Bubbles.chosen(activity));
             String[] labels = new String[items.size()];
             for (int i = 0; i < labels.length; i++) labels[i] = items.get(i).label;
             String name = chat == null ? "" : chat.shownName();
@@ -1928,6 +1929,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     changed.run();
                 } else chooseMute(thread, changed);
                 break;
+            case BUBBLE: bubble(thread, chat.shownName()); break;
             case MARK_READ: markUnread(thread, false, chat); break;
             case MARK_UNREAD: markUnread(thread, true, chat); break;
             case PIN_CHAT: pinChat(thread, true, changed); break;
@@ -1959,6 +1961,32 @@ final class WebChatTools implements NativeInboxView.Features {
             }
             default: break;
         }
+    }
+
+    /** The chat to float once Android allows it, and its name. */
+    private String floating, floatingName;
+
+    private void bubble(String thread, String name) {
+        if (!Bubbles.opens(activity, ShortcutSync.id(account, thread))) {
+            note(Bubbles.settings(activity) ? "Turn on bubbles for Pigeon" : "Bubbles are off in Android settings");
+            floating = thread;
+            floatingName = name;
+            return;
+        }
+        try {
+            NativeInbox.execute(() -> {
+                boolean floats = MessageNotifier.bubble(activity, account, thread, name);
+                if (!floats) activity.runOnUiThread(() -> note("Could not open a bubble"));
+            });
+        } catch (RejectedExecutionException busy) { note("Could not open a bubble"); }
+    }
+
+    /** The screen is back, perhaps from Android's page for bubbles. */
+    void resumed() {
+        String thread = floating;
+        floating = null;
+        if (thread != null && !disposed && !MessengerSyncState.signingOut
+                && Bubbles.opens(activity, ShortcutSync.id(account, thread))) bubble(thread, floatingName);
     }
 
     private void openMessenger() {

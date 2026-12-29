@@ -346,7 +346,7 @@ final class MessageNotifier {
                 if (!RECENT.tracks(thread) || MessengerSyncState.open(thread) || quiet) {
                     RECENT.remove(thread);
                     // Cancelling would close a bubble the person is in, also one that was only read.
-                    if (!quiet && floats(context, manager, account, thread)) empty(context, manager, account, thread);
+                    if (floats(context, manager, account, thread)) empty(context, manager, account, thread);
                     else manager.cancel(TAG_PREFIX+thread, THREAD_ID);
                 } else publish(context, manager, thread, true, previews);
             }
@@ -490,9 +490,52 @@ final class MessageNotifier {
 
     /** Whether this chat's notification may float. Reads the inbox. */
     private static boolean bubbles(Context context, String account, ChatAlerts alerts, String thread) {
-        return Build.VERSION.SDK_INT >= 30 && alerts.previews() && !MessengerSyncState.open(thread)
+        return Build.VERSION.SDK_INT >= 30 && Bubbles.chosen(context) && alerts.previews() && !MessengerSyncState.open(thread)
                 && ChatShortcuts.writable(new java.io.File(context.getNoBackupFilesDir(),
                         "web-inbox-" + account + ".sqlite").getAbsolutePath(), account, thread);
+    }
+
+    /**
+     * Has the chat float at once, as asked for in the app. Its notification, which Android needs for this, says
+     * nothing and makes no sound. Reads the inbox. False when the chat cannot float.
+     */
+    static boolean bubble(Context context, String account, String thread, String title) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (Build.VERSION.SDK_INT < 30 || manager == null || !new ChatAlerts(context, account).previews()
+                || !ChatShortcuts.writable(new java.io.File(context.getNoBackupFilesDir(),
+                        "web-inbox-" + account + ".sqlite").getAbsolutePath(), account, thread)
+                || !ChatShortcuts.ensure(context, account, thread, title)) return false;
+        synchronized (RECENT) {
+            if (MessengerSyncState.signingOut || !RECENT.belongsTo(account)) return false;
+            // What was new is read in the bubble.
+            RECENT.remove(thread);
+            BUBBLES.add(thread);
+            idle(context, manager, account, thread, title, true);
+            syncSummary(manager, Collections.singleton(thread));
+        }
+        return true;
+    }
+
+    /** Bubbles were turned off here: those that are open close, and the notifications on show stay without one. */
+    static void closeBubbles(Context context, String account) {
+        synchronized (RECENT) {
+            BUBBLES.clear();
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            Set<String> current = manager == null ? null : posted(manager);
+            if (current == null) return;
+            boolean previews = new ChatAlerts(context, account).previews();
+            for (String thread : current) {
+                if (RECENT.tracks(thread)) publish(context, manager, thread, true, previews);
+                else if (floats(context, manager, account, thread)) {
+                    // Taking the notice down leaves the bubble up. One that says it is no bubble closes it.
+                    manager.notify(TAG_PREFIX+thread, THREAD_ID, builder(context, account, thread,
+                            NoticeContent.seen(null, System.currentTimeMillis()), true)
+                            .setGroup(BUBBLE_IDLE).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY).build());
+                    manager.cancel(TAG_PREFIX+thread, THREAD_ID);
+                }
+            }
+            syncSummary(manager, Collections.<String>emptySet());
+        }
     }
 
     /** The numbers of the reactions shown now. */
@@ -708,7 +751,7 @@ final class MessageNotifier {
             builder.addAction(likeAction(context, account, thread, likeToken, readMessage));
         if (!nothingToRead) builder.addAction(readAction(context, account, thread, readMessage));
         if (Build.VERSION.SDK_INT >= 30 && !content.hidden && BUBBLES.contains(thread))
-            builder.setBubbleMetadata(Bubble.of(context, account, thread, false));
+            builder.setBubbleMetadata(Bubble.of(context, account, thread, false, false));
         return builder.build();
     }
 
@@ -797,19 +840,29 @@ final class MessageNotifier {
         if (Build.VERSION.SDK_INT < 30) return;
         Bundle old = extras(manager, thread);
         CharSequence title = old == null ? null : old.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE);
+        idle(context, manager, account, thread, title == null ? null : title.toString(), false);
+    }
+
+    /** Holds the lock. The notice of a floating chat with nothing new. {@code open} has the chat come up. */
+    private static void idle(Context context, NotificationManager manager, String account, String thread,
+            String title, boolean open) {
+        if (Build.VERSION.SDK_INT < 30) return;
         Bundle extras = new Bundle();
         extras.putString(REPLY_ACCOUNT, account);
         extras.putBoolean(BUBBLE_IDLE, true);
         manager.notify(TAG_PREFIX+thread, THREAD_ID, builder(context, account, thread,
-                NoticeContent.seen(title == null ? null : title.toString(), System.currentTimeMillis()), true)
-                .setBubbleMetadata(Bubble.of(context, account, thread, true))
+                NoticeContent.seen(title, System.currentTimeMillis()), true)
+                .setBubbleMetadata(Bubble.of(context, account, thread, true, open))
+                // In a group whose sound is left to a summary it does not have, so it never makes one.
+                .setGroup(BUBBLE_IDLE).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
                 .addExtras(extras).build());
     }
 
     /** Apart, so that older Android never loads it. */
     private static final class Bubble {
         @SuppressWarnings("deprecation")
-        static Notification.BubbleMetadata of(Context context, String account, String thread, boolean unseen) {
+        static Notification.BubbleMetadata of(Context context, String account, String thread, boolean unseen,
+                boolean expanded) {
             // The chat and its account are the address, which nothing added to the intent can change.
             Intent open = new Intent(context, BubbleActivity.class)
                     .setData(Uri.fromParts("messengpui", ShortcutSync.id(account, thread), null));
@@ -819,7 +872,7 @@ final class MessageNotifier {
                     | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
             return new Notification.BubbleMetadata.Builder(PendingIntent.getActivity(context, 11, open, flags),
                     Icon.createWithResource(context, android.R.drawable.stat_notify_chat))
-                    .setDesiredHeight(600).setSuppressNotification(unseen).build();
+                    .setDesiredHeight(600).setSuppressNotification(unseen).setAutoExpandBubble(expanded).build();
         }
     }
 

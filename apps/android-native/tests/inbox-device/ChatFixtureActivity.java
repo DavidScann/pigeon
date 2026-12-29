@@ -1161,6 +1161,9 @@ public final class ChatFixtureActivity extends Activity {
         @Override public SettingsRows.Facts facts() {
             SettingsRows.Facts facts = new SettingsRows.Facts();
             facts.connection = SettingsRows.Connection.LIVE;
+            facts.bubbles = Bubbles.supported(ChatFixtureActivity.this);
+            facts.bubblesChosen = Bubbles.chosen(ChatFixtureActivity.this);
+            facts.bubblesAllowed = Bubbles.allowed(ChatFixtureActivity.this);
             facts.lists = facts.switches = facts.notifications = true;
             facts.sending = sending;
             facts.sharing = sharing;
@@ -1196,6 +1199,11 @@ public final class ChatFixtureActivity extends Activity {
             if (id == SettingsRows.Id.SENDING) sending = on;
             else if (id == SettingsRows.Id.ACTIVITY) sharing = on;
             else if (id == SettingsRows.Id.PREVIEWS) previews = on;
+            else if (id == SettingsRows.Id.BUBBLES) {
+                Bubbles.choose(ChatFixtureActivity.this, on);
+                if (!on) MessageNotifier.closeBubbles(ChatFixtureActivity.this, "7");
+                else if (!Bubbles.allowed(ChatFixtureActivity.this)) Bubbles.settings(ChatFixtureActivity.this);
+            }
             else if (id == SettingsRows.Id.DATA_SAVER) DataSaver.choose(ChatFixtureActivity.this, on);
             else if (id == SettingsRows.Id.SAVE_PHOTOS) SavePhotos.choose(ChatFixtureActivity.this, on);
             else if (id == SettingsRows.Id.EMOTICONS) Emoticons.choose(ChatFixtureActivity.this, on);
@@ -1244,7 +1252,9 @@ public final class ChatFixtureActivity extends Activity {
     }
     @Override protected void onStart() { super.onStart(); gate.start(); }
     @Override protected void onStop() { gate.stop(); super.onStop(); }
-    @Override protected void onResume() { super.onResume(); resumed = true; gate.resume(); MessageExpiry.resumed(); if (view != null) view.refreshTimes(); }
+    @Override protected void onResume() { super.onResume();
+        if (features != null) features.resumed();
+        if (settings != null) settings.refresh(); resumed = true; gate.resume(); MessageExpiry.resumed(); if (view != null) view.refreshTimes(); }
     @Override protected void onPause() {
         if (view != null) view.pauseTyping();
         if (features != null) features.pause();

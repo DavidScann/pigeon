@@ -38,7 +38,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/QrCode.java" "$web_src/InviteLink.java" "$web_repo/tests/web-session-host/QrCodeTest.java" \
     "$web_src/ScreenParts.java" "$web_src/SettingsRows.java" "$web_src/SettingsList.java" "$web_src/SettingsScreen.java" "$web_src/AppIcon.java" \
     "$web_src/NativeRestore.java" "$web_src/RestoreHistory.java" "$web_src/RestoreView.java" "$web_src/RestoreScreen.java" \
-    "$web_src/DarkMode.java" "$web_src/LogOutQuestion.java" "$web_src/ShareActivity.java" \
+    "$web_src/DarkMode.java" "$web_src/LogOutQuestion.java" "$web_src/ShareActivity.java" "$web_src/Bubbles.java" \
     "$web_repo/tests/web-session-host/SettingsTest.java" \
     "$web_src/ActiveStatus.java" "$web_src/ActiveStatusQuestion.java" "$web_repo/tests/web-session-host/ActiveStatusTest.java" \
     "$web_src/TabRules.java" "$web_repo/tests/web-session-host/TabRulesTest.java" \

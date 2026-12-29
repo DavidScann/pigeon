@@ -124,11 +124,9 @@ public final class BubbleActivity extends Activity {
         checking = true;
         ChatAlerts alerts = new ChatAlerts(this, running);
         String inbox = new File(getNoBackupFilesDir(), "web-inbox-" + running + ".sqlite").getAbsolutePath();
-        alerts.accountMute(one -> NativeChatManager.mutedNative(inbox, running, one));
         worker.execute(() -> {
-            // As for the notification's bubble: names shown, not muted, and a chat that can be written to.
-            boolean may = alerts.previews() && !alerts.muted(chat) && !alerts.accountMuted(chat)
-                    && ChatShortcuts.writable(inbox, running, chat);
+            // Names shown, and a chat that can be written to. A muted one floats only when asked for in the app.
+            boolean may = Bubbles.chosen(this) && alerts.previews() && ChatShortcuts.writable(inbox, running, chat);
             main.post(() -> {
                 checking = false;
                 if (isDestroyed() || over) return;

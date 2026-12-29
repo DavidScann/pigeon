@@ -140,6 +140,30 @@ public final class SettingsTest {
                 }
     }
 
+    /** On only while Android allows it too, and says where it is off. */
+    private static void bubbles() {
+        SettingsRows.Facts facts = new SettingsRows.Facts();
+        facts.connection = SettingsRows.Connection.LIVE;
+        facts.switches = facts.previews = true;
+        check(bubbleRow(facts) == null, "no row where Android has no bubbles");
+        facts.bubbles = true;
+        for (boolean chosen : new boolean[] {false, true}) for (boolean allowed : new boolean[] {false, true}) {
+            facts.bubblesChosen = chosen;
+            facts.bubblesAllowed = allowed;
+            SettingsRows.Row row = bubbleRow(facts);
+            check(row.toggle && row.enabled && row.checked == (chosen && allowed), "on with both " + chosen + allowed);
+            check(row.note.equals(chosen && !allowed ? SettingsRows.BUBBLES_OFF : SettingsRows.BUBBLES_NOTE), "the note");
+        }
+        facts.previews = false;
+        check(!bubbleRow(facts).enabled && !bubbleRow(facts).checked, "not with names hidden");
+    }
+
+    private static SettingsRows.Row bubbleRow(SettingsRows.Facts facts) {
+        for (SettingsRows.Section section : SettingsRows.of(facts))
+            for (SettingsRows.Row row : section.rows) if (row.id == SettingsRows.Id.BUBBLES) return row;
+        return null;
+    }
+
     private static void savePhotos() {
         SettingsRows.Facts facts = facts(Connection.LIVE, false, false);
         facts.canSavePhotos = true;
@@ -347,6 +371,7 @@ public final class SettingsTest {
         activeStatus();
         ownActiveStatus();
         savePhotos();
+        bubbles();
         peopleRows();
         theSendingNotesKeepTheirLimits();
         connectionInOneLine();

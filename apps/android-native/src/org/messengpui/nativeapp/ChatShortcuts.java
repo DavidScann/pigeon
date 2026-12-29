@@ -74,6 +74,25 @@ final class ChatShortcuts {
         LATER.execute(() -> remove(app, Collections.singletonList(ShortcutSync.id(account, thread))));
     }
 
+    /** Has the system know this chat, which it asks for before the chat can float. Reads the inbox. */
+    static boolean ensure(Context context, String account, String thread, String name) {
+        MessengerSyncState.Snapshot now = MessengerSyncState.get();
+        if (Build.VERSION.SDK_INT < 30 || !live(now, account)) return false;
+        try {
+            Android port = new Android(context.getApplicationContext(), account, now.handle);
+            if (port.manager == null) return false;
+            String id = ShortcutSync.id(account, thread);
+            for (ShortcutInfo one : held(port.manager)) if (one.getId().equals(id)) return true;
+            ShortcutInfo info = port.info(new ShortcutSync.Chat(thread, name == null || name.isEmpty() ? "Chat" : name,
+                    port.picture(thread)), 0);
+            synchronized (CHANGES) {
+                if (generation != port.began || !port.previews()) return false;
+                port.manager.pushDynamicShortcut(info);
+            }
+            return true;
+        } catch (RuntimeException | LinkageError unavailable) { return false; }
+    }
+
     /** Reads the inbox. */
     static boolean writable(String inboxPath, String account, String thread) {
         try {

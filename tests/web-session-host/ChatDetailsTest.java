@@ -539,6 +539,28 @@ public final class ChatDetailsTest {
         check(!menu(null, false).contains("Pin"), "an unknown chat");
     }
 
+    /** The menu of a held chat: the same choices in Messenger's order, with a group and a bubble where they fit. */
+    private static void heldMenu() {
+        List<String> plain = labels(ChatDetails.held(direct(), false, true, NOW, true, false, true));
+        check(plain.equals(Arrays.asList("Pin", "Archive", "Mute", "Create group chat with " + direct().shownName(),
+                ChatDetails.BUBBLE, "Mark as read", "Chat info", "Restrict", "Block", "Delete chat")), "the order " + plain);
+        check(!labels(ChatDetails.held(direct(), false, true, NOW, true, false, false)).contains(ChatDetails.BUBBLE),
+                "no bubble where they are off");
+        for (ChatManageFlow.Chat chat : new ChatManageFlow.Chat[] {null, direct(), group(),
+                chat("0", "1", "1", "1", "1", "8", "0", "0"), chat("0", "1", "1", "1", "0", "8", "1", "0")}) {
+            List<ChatDetails.Item> menu = ChatDetails.menu(chat, false, false, NOW, true, false);
+            List<ChatDetails.Item> held = ChatDetails.held(chat, false, false, NOW, true, false, true);
+            check(labels(held).containsAll(labels(menu)), "nothing of the menu is lost");
+            int more = 0;
+            for (ChatDetails.Item item : held)
+                if (item.id == ChatDetails.Id.GROUP || item.id == ChatDetails.Id.BUBBLE) more++;
+            check(held.size() == menu.size() + more, "nothing twice");
+            if (chat == null || chat.held() || chat.blocked) check(more == 0, "neither for a chat that is not written to");
+        }
+        check(!labels(ChatDetails.held(group(), false, false, NOW, true, false, true)).toString().contains("Create group"),
+                "a group makes no other");
+    }
+
     private static ChatDetails.Item timerRow(ChatManageFlow.Chat chat, Long setting) {
         ChatDetails details = ChatDetails.of(chat, false, THUMB, NOW,
                 new ChatDetails.Local(null, false, false, false, null, setting));
@@ -593,6 +615,7 @@ public final class ChatDetailsTest {
         muteSaysWhereItIsOn();
         theLineUnderTheName();
         pinning();
+        heldMenu();
         System.out.println("ChatDetailsTest: " + checks + " checks passed");
     }
 }

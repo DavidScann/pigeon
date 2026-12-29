@@ -16,7 +16,7 @@ final class ChatDetails {
     /** Where a button or row sits. A choice shown after a tap keeps its row's ID. */
     enum Id {
         AUDIO_CALL, VIDEO_CALL, MUTE, SEARCH, THEME, QUICK_REACTION, NICKNAMES, MEMBERS, NAME, PHOTO, POLL,
-        MEDIA, PINNED, PIN, ACCEPT, MESSENGER, BLOCK, ARCHIVE, DELETE, LEAVE, DETAILS, MARK, GROUP, READ_RECEIPTS, MENTIONS,
+        MEDIA, PINNED, PIN, ACCEPT, MESSENGER, BLOCK, ARCHIVE, DELETE, LEAVE, DETAILS, MARK, GROUP, READ_RECEIPTS, MENTIONS, BUBBLE,
         PERSON, INVITE_COPY, INVITE_SHARE, INVITE_QR, INVITE_RESET, APPROVAL, RESTRICT, KEYS, DISAPPEARING
     }
 
@@ -27,7 +27,7 @@ final class ChatDetails {
     enum Action {
         AUDIO_CALL, VIDEO_CALL, SEARCH, MEDIA, PINNED, POLL, MESSENGER, DETAILS,
         DEVICE_MUTE, THEME, DEVICE_EMOJI, MARK_READ, MARK_UNREAD, NEW_GROUP, MANAGE, DEVICE_RECEIPTS, DEVICE_MENTIONS,
-        PERSON, COPY_LINK, SHARE_LINK, QR_CODE, PIN_CHAT, UNPIN_CHAT, KEYS, DISAPPEARING
+        PERSON, COPY_LINK, SHARE_LINK, QR_CODE, PIN_CHAT, UNPIN_CHAT, KEYS, DISAPPEARING, BUBBLE
     }
 
     static final String COPY_INVITE = "Copy invite link", SHARE_INVITE = "Share link", QR = "QR code",
@@ -45,6 +45,9 @@ final class ChatDetails {
     static final String MARK_UNREAD_ACCOUNT = "Mark as unread";
 
     static final String PIN = "Pin", UNPIN = "Unpin", PINNED = "Pinned";
+
+    /** Messenger's own words for it. */
+    static final String BUBBLE = "Show as bubble";
 
     static final String DISAPPEARING = "Disappearing messages";
 
@@ -238,11 +241,8 @@ final class ChatDetails {
                 && !chat.held()) {
             info.add(Item.of(Id.PERSON, PROFILE, Action.PERSON));
         }
-        // A one-to-one, encrypted or not, with a person whose name is saved. Neither held nor blocked.
-        if (chat != null && chat.known() && (chat.kind == 1 || chat.kind == 15) && !chat.peer.isEmpty()
-                && !chat.held() && !chat.blocked && !chat.shownName().isEmpty()) {
-            info.add(Item.of(Id.GROUP, "Create group chat with " + chat.shownName(), Action.NEW_GROUP));
-        }
+        Item group = group(chat);
+        if (group != null) info.add(group);
         if (options.contains(ChatManageFlow.Option.MEMBERS))
             info.add(Item.manage(Id.MEMBERS, "Members", ChatManageFlow.Option.MEMBERS, false));
         if (options.contains(ChatManageFlow.Option.RENAME))
@@ -335,8 +335,36 @@ final class ChatDetails {
                 ChatManageFlow.Option.LEAVE}) {
             if (options.contains(option)) items.add(manage(option));
         }
-        items.add(Item.of(Id.DETAILS, "Chat info", Action.DETAILS));
+        items.add(details());
         return Collections.unmodifiableList(items);
+    }
+
+    private static Item details() { return Item.of(Id.DETAILS, "Chat info", Action.DETAILS); }
+
+    /**
+     * The menu under the preview of a held chat, in Messenger's order: what a press of the chat's row is mostly
+     * for comes first, and what cannot be taken back last. {@code floats} says whether chats can be bubbles here.
+     */
+    static List<Item> held(ChatManageFlow.Chat chat, boolean deviceMuted, boolean unread, long now,
+            boolean sending, Boolean pinned, boolean floats) {
+        List<Item> menu = new ArrayList<>(menu(chat, deviceMuted, unread, now, sending, pinned));
+        Item group = group(chat);
+        if (group != null) menu.add(group);
+        // A chat that can be written to. The bubble checks again.
+        if (floats && chat != null && chat.known() && !chat.held() && !chat.blocked)
+            menu.add(Item.of(Id.BUBBLE, BUBBLE, Action.BUBBLE));
+        List<Item> items = new ArrayList<>();
+        for (Id id : new Id[] {Id.ACCEPT, Id.PIN, Id.ARCHIVE, Id.MUTE, Id.GROUP, Id.BUBBLE, Id.MARK, Id.DETAILS})
+            for (Item item : menu) if (item.id == id) items.add(item);
+        for (Item item : menu) if (!items.contains(item)) items.add(item);
+        return Collections.unmodifiableList(items);
+    }
+
+    /** A new group with the person of a one-to-one, encrypted or not, whose name is saved. Neither held nor blocked. */
+    private static Item group(ChatManageFlow.Chat chat) {
+        if (chat == null || !chat.known() || chat.kind != 1 && chat.kind != 15 || chat.peer.isEmpty()
+                || chat.held() || chat.blocked || chat.shownName().isEmpty()) return null;
+        return Item.of(Id.GROUP, "Create group chat with " + chat.shownName(), Action.NEW_GROUP);
     }
 
     /** Pin or Unpin, for a chat of the main list alone: not an archived, held, restricted or unreadable one. */
