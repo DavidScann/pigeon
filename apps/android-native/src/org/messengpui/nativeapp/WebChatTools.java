@@ -1277,6 +1277,10 @@ final class WebChatTools implements NativeInboxView.Features {
     /** One route\u2019s form of a file held on disk, with its own hold on it. Worker only. */
     NativeSendFlow.File heldForm(AttachmentExport as, MediaData data, boolean encrypted) throws IOException {
         String mime = as.mime.startsWith("audio/") ? ForwardFlow.audioMime(as.mime, data.head(), encrypted) : as.mime;
+        if (encrypted && as.mime.startsWith("audio/")) {
+            NativeSendFlow.File heard = SoundNote.make(activity, as.name, into -> into.setDataSource(ChatPlayer.source(data)), null);
+            if (heard != null) return heard;
+        }
         MediaData mine = data.share();
         if (mine == null) throw new IOException("Attachment no longer held");
         return MediaForms.diskForm(as.name, mime, mine, encrypted);
@@ -1287,6 +1291,10 @@ final class WebChatTools implements NativeInboxView.Features {
             throws Exception {
         if (as.mime.startsWith("audio/")) {
             String mime = ForwardFlow.audioMime(as.mime, raw, encrypted);
+            if (encrypted && !mime.startsWith("audio/")) {
+                NativeSendFlow.File note = SoundNote.make(activity, as.name, into -> into.setDataSource(ChatPlayer.source(raw)), null);
+                if (note != null) return note;
+            }
             boolean voice = !"application/octet-stream".equals(mime)
                     && (encrypted || kind == NativeInbox.KIND_VOICE && !"audio/ogg".equals(mime)
                         && !"audio/mpeg".equals(mime) && !"audio/wav".equals(mime));
