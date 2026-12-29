@@ -223,18 +223,24 @@ final class ChatLinks {
 
     /** Opens the address under a point of the view, if there is one. */
     static boolean openAt(TextView view, float x, float y) {
+        Link link = at(view, x, y, Link.class);
+        if (link == null) return false;
+        link.onClick(view);
+        return true;
+    }
+
+    /** What is marked under a point of the view, or null. */
+    static <T> T at(TextView view, float x, float y, Class<T> kind) {
         CharSequence text = view.getText();
         Layout layout = view.getLayout();
-        if (!(text instanceof Spanned) || layout == null) return false;
+        if (!(text instanceof Spanned) || layout == null) return null;
         int line = layout.getLineForVertical(Math.round(y) - view.getTotalPaddingTop() + view.getScrollY());
         float across = x - view.getTotalPaddingLeft() + view.getScrollX();
         // Beyond the end of a line is not the last word of it.
-        if (across < layout.getLineLeft(line) || across > layout.getLineRight(line)) return false;
+        if (across < layout.getLineLeft(line) || across > layout.getLineRight(line)) return null;
         int offset = layout.getOffsetForHorizontal(line, across);
-        Link[] links = ((Spanned) text).getSpans(offset, offset, Link.class);
-        if (links.length == 0) return false;
-        links[0].onClick(view);
-        return true;
+        T[] found = ((Spanned) text).getSpans(offset, offset, kind);
+        return found.length == 0 ? null : found[0];
     }
 
     private static final class Link extends ClickableSpan {
