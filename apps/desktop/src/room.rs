@@ -120,9 +120,12 @@ pub struct Room {
     /// The rows are those of the newest messages, and not of a place further back.
     settled: bool,
     count: usize,
-    asked_at: String,
-    /// When older messages could not be had last.
+    /// Where older messages were asked for last, and when that ended.
+    asked_at: (String, i64),
+    /// When messages could not be had last.
     refused: i64,
+    /// The last request for older messages brought none, though there are some.
+    failed: bool,
     reading: Option<bool>,
     back: Option<Back>,
     holes: (i64, i64),
@@ -157,6 +160,10 @@ impl Focusable for Room {
 /// How long older messages are left alone after they could not be had.
 const REST_MS: i64 = 15_000;
 
+/// Whether older messages may be asked for from this place. The same place is asked about again after a while:
+/// an answer can be lost, and the chat must not end there for good.
+fn may_ask(last: &(String, i64), place: &str, refused: i64, now: i64) -> bool { now - refused >= REST_MS && (last.0 != place || now - last.1 >= REST_MS) }
+
 impl Room {
     pub fn new(core: &Entity<Core>, spot: Spot, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| TextBox::new("Message", 7, cx));
@@ -184,7 +191,7 @@ impl Room {
         ];
         let mut room = Self {
             core: core.clone(), spot, info: None, shares: HashMap::new(), marks: HashMap::new(), voting: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), wears: None, wore: None, pins: Vec::new(), pins_open: false,
-            loaded: false, arranged: false, more: None, complete: false, fetching: false, settled: false, count: 60, asked_at: String::new(), refused: 0, reading: None, back: None, holes: (0, 0), below: false, seek: None, near: false, marked: None, marking: None, away: false,
+            loaded: false, arranged: false, more: None, complete: false, fetching: false, settled: false, count: 60, asked_at: (String::new(), 0), refused: 0, failed: false, reading: None, back: None, holes: (0, 0), below: false, seek: None, near: false, marked: None, marking: None, away: false,
             field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, held: None, lands: false, selection: Default::default(), _subs: subs,
         };
         room.read(cx);
@@ -393,27 +400,35 @@ impl Room {
         self.ask_older(cx);
     }
 
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        (self.refused, self.asked_at.1) = (0, 0);
+        self.ask_older(cx);
+    }
+
     /// Asks the server for what comes before the newest messages that are saved without a hole.
     fn ask_older(&mut self, cx: &mut Context<Self>) {
         if self.fetching { return; }
         let Some((id, at)) = self.rows.last().map(|oldest| (format!("{}:{}", oldest.id, self.holes.0), if self.holes.0 > 0 { self.holes.0 } else { oldest.at })) else { return };
         // The first message of the chat may be here, with a hole after it.
-        if self.complete && self.holes.0 == 0 || self.asked_at == id || when::now_ms() - self.refused < REST_MS || !self.core.read(cx).online() { return; }
-        self.asked_at = id;
+        if self.complete && self.holes.0 == 0 || !may_ask(&self.asked_at, &id, self.refused, when::now_ms()) || !self.core.read(cx).online() { return; }
+        self.asked_at = (id, when::now_ms());
         self.fetching = true;
         cx.notify();
         let (core, thread) = (self.core.clone(), self.spot.id.clone());
         cx.spawn(async move |this, cx| {
             let ask = |what: Value, cx: &mut gpui::AsyncApp| core.update(cx, |core, _| core.ask_far(&thread, what));
             let mut state = ask(json!({ "older": { "shown_ms": at } }), cx).await.map_or(4, |answer| answer.number("state"));
-            for _ in 0..60 {
+            // The core gives up after 30 seconds, and its word is waited for.
+            for _ in 0..80 {
                 if state != 1 { break; }
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 state = ask(json!({ "older_state": {} }), cx).await.map_or(4, |answer| answer.number("state"));
             }
             let _ = this.update(cx, |room, cx| {
                 (room.fetching, room.complete) = (false, state == 3);
-                if state == 4 { room.asked_at.clear(); room.refused = when::now_ms(); }
+                room.asked_at.1 = when::now_ms();
+                room.failed = !matches!(state, 2 | 3 | 5);
+                if room.failed { room.refused = when::now_ms(); }
                 if matches!(state, 2 | 5) { room.count += 60; }
                 room.read(cx);
                 cx.notify();
@@ -1148,7 +1163,11 @@ impl Room {
         let base = div().w_full().flex().flex_col().items_center().text_color(ink);
         if !self.loaded || self.fetching || self.more.is_some() { return base.h(px(56.)).justify_center().child(dots("older", ink, 7.)).into_any_element(); }
         // This is not where the chat starts.
-        if self.holes.0 > 0 { return base.h(px(56.)).into_any_element(); }
+        if self.holes.0 > 0 {
+            let failed = self.failed && self.back.is_none() && self.core.read(cx).online();
+            return base.min_h(px(56.)).when(failed, |this| this.py(px(16.)).gap(px(10.)).text_size(px(13.)).child("Couldn’t load older messages.")
+                .child(wide("again", "Try again", colors.button, colors.ink).on_click(cx.listener(|room, _, _, cx| room.try_again(cx))))).into_any_element();
+        }
         let title = self.title();
         // The stages in which a PIN, or another try, can bring back what is missing.
         let missing = self.spot.encrypted && matches!(self.core.read(cx).restore.stage, 2 | 7 | 8 | 9);
@@ -1227,8 +1246,17 @@ pub fn way_words(way: Way) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{cut, scrolled};
+    use super::{cut, may_ask, scrolled};
     use gpui::{ListAlignment, ListOffset, ListState, px};
+
+    #[test]
+    fn a_place_is_asked_about_again_after_a_while() {
+        let last = ("a:1".to_owned(), 100_000);
+        assert!(!may_ask(&last, "a:1", 0, 101_000));
+        assert!(may_ask(&last, "a:1", 0, 115_000), "an answer that was lost does not end the chat");
+        assert!(may_ask(&last, "a:2", 0, 101_000), "the hole moved");
+        assert!(!may_ask(&last, "a:2", 100_000, 101_000), "a request that failed is not repeated at once");
+    }
 
     #[test]
     fn a_list_with_rows_that_were_never_drawn_can_be_scrolled() {
