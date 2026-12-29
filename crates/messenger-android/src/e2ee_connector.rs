@@ -1806,7 +1806,8 @@ fn attachment_kind(stub: &MediaStub) -> MessageKind {
     if stub.view_once { return once_kind(stub); }
     match stub.kind {
         Some(MediaKind::Image) => MessageKind::Image,
-        Some(MediaKind::Video) if media::gif_playback(&stub.transport_payload) => MessageKind::Gif,
+        Some(MediaKind::Video) if media::gif_playback(&stub.transport_payload) =>
+            if media::states_picture(&stub.transport_payload) { MessageKind::Image } else { MessageKind::Gif },
         Some(MediaKind::Video) => MessageKind::Video,
         Some(MediaKind::Audio) if stub.voice_note == Some(true) => MessageKind::Voice,
         Some(MediaKind::Audio) => MessageKind::Audio,
@@ -2431,6 +2432,18 @@ fn open_inbox(shared: &Shared, inbox: &std::path::Path, account: &str) -> Option
     Some(store)
 }
 
+/// Up to version 0.2.2 a picture that came as a GIF was saved as one. Looks through the saved ones, once.
+fn find_photos(shared: &Shared, store: &mut InboxStore, account: &str) {
+    let Ok(films) = store.sealed_films(account) else { return };
+    let photos: Vec<String> = films.into_iter().filter(|id| shared.descriptor(id).and_then(|file| file.read().ok().flatten())
+        .is_some_and(|payload| media::gif_playback(&payload) && media::states_picture(&payload))).collect();
+    let changed = {
+        let _writer = web_connector::inbox_write_lock();
+        store.films_are_photos(account, &photos).and_then(|changed| store.films_seen_through().map(|()| changed))
+    };
+    if changed.is_ok_and(|changed| changed > 0) { lock(&shared.status).redraw(); }
+}
+
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
@@ -2604,6 +2617,7 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
     let account_id = state.account_id();
     let mut state = Some(state);
     let mut sink = Sink { store: open_inbox(shared, inbox, account), sequence: 0 };
+    if let Some(store) = sink.store.as_mut() { find_photos(shared, store, account); }
     let (mut failures, mut force_refresh, mut first) = (0u32, false, true);
     let login = web.cookies.logged_in_at();
     let mut may_renew = true;
@@ -3181,6 +3195,17 @@ mod tests {
         assert_eq!((card.title.as_str(), card.host.as_str(), card.sealed), ("Synthetic title", "example.org", true));
         assert!(card.picture.is_empty());
 
+        // A picture that came as a GIF was saved as one by earlier versions. Its descriptor tells.
+        let stated = |mime: &[u8; 9]| [&[0x0a, 15, 0x0a, 13, 0x12, 11, 0x12, 9][..], mime, &[0x12, 2, 0x18, 1]].concat();
+        for (id, mime) in [("still", b"image/png"), ("loop", b"video/mp4")] {
+            let message = InboxMessage { id: id.into(), thread_id: "200".into(), sender_id: owner.clone(), body: String::new(), timestamp_ms: 5 };
+            confirmed_change(&shared, &mut store, &owner, InboxChange::Attachment { message, kind: MessageKind::Gif });
+            shared.save_descriptor(&store, id, &stated(mime)).unwrap();
+        }
+        find_photos(&shared, &mut store, &owner);
+        assert_eq!(["still", "loop"].map(|id| store.message_detail(id).unwrap().kind), [MessageKind::Image, MessageKind::Gif]);
+        assert!(store.sealed_films(&owner).unwrap().is_empty(), "not looked at again");
+
         // The preview is read through the encrypted channel, never by address.
         shared.save_descriptor(&store, "3EB0SYNTHETIC", b"synthetic preview").unwrap();
         assert!(matches!(resolve_media(&shared, &store, "200", "3EB0SYNTHETIC"), Some((MediaKind::Image, _))));
@@ -3600,6 +3625,11 @@ mod tests {
         let gif = MediaStub { transport_payload: vec![0x12, 2, 0x18, 1], ..media(Some(MediaKind::Video)) };
         assert!(matches!(map_message(&incoming(Some("200"), Content::Media(gif)), 0),
             Mapped::Change(InboxChange::Attachment { kind: MessageKind::Gif, .. })));
+        // With a picture's file type it is one.
+        let payload = [&[0x0a, 15, 0x0a, 13, 0x12, 11, 0x12, 9][..], b"image/png", &[0x12, 2, 0x18, 1]].concat();
+        let picture = MediaStub { transport_payload: payload, ..media(Some(MediaKind::Video)) };
+        assert!(matches!(map_message(&incoming(Some("200"), Content::Media(picture)), 0),
+            Mapped::Change(InboxChange::Attachment { kind: MessageKind::Image, .. })));
         let captioned = MediaStub { caption: Some(MessageText { text: "synthetic caption".into(), ..Default::default() }), ..media(Some(MediaKind::Image)) };
         match map_message(&incoming(Some("200"), Content::Media(captioned)), 0) {
             Mapped::Change(InboxChange::Attachment { message, .. }) => assert_eq!(message.body, "synthetic caption"),

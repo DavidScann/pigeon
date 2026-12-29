@@ -794,6 +794,36 @@ impl InboxStore {
         Ok(true)
     }
 
+    /// The videos and GIFs of encrypted chats, by their IDs. None once [`Self::films_seen_through`] was called.
+    pub fn sealed_films(&self, account: &str) -> Result<Vec<String>, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        if self.connection.table_exists(None, "inbox_films_seen_through")? { return Ok(Vec::new()); }
+        let mut found = self.connection.prepare(
+            "SELECT s.message_id FROM inbox_message_state s JOIN inbox_messages m ON m.id=s.message_id
+             JOIN inbox_threads t ON t.thread_id=m.thread_id WHERE s.kind IN (?1,?2) AND s.unsent=0 AND t.encrypted=1")?;
+        let ids = found.query_map(params![MessageKind::Video.code(), MessageKind::Gif.code()], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
+
+    /// The films saved by earlier versions were looked at, which is not needed again.
+    pub fn films_seen_through(&mut self) -> Result<(), StorageError> {
+        Ok(self.connection.execute_batch("CREATE TABLE IF NOT EXISTS inbox_films_seen_through(done INTEGER)")?)
+    }
+
+    /// These were saved as videos or GIFs, and are photos. Gives how many were changed.
+    pub fn films_are_photos(&mut self, account: &str, ids: &[String]) -> Result<usize, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        read_progress(&tx, account)?;
+        let mut changed = 0;
+        for id in ids {
+            changed += tx.execute("UPDATE inbox_message_state SET kind=?2 WHERE message_id=?1 AND kind IN (?3,?4) AND unsent=0",
+                params![id, MessageKind::Image.code(), MessageKind::Video.code(), MessageKind::Gif.code()])?;
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
     /// `viewer`, in the chat its notice came under, opened our view-once message `id`. It reads as
     /// viewed from then on. False for anything else, and where it already does.
     pub fn view_once_played(&mut self, account: &str, chat: &str, viewer: &str, id: &str)
@@ -998,6 +1028,32 @@ mod tests {
         assert_eq!(store.message_detail("place").unwrap().kind, MessageKind::Text);
         drop(store);
         InboxStore::open(&path, "100").unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_film_that_is_a_photo_is_saved_as_one() {
+        let dir = std::env::temp_dir().join(format!("messenger-inbox-films-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let _ = std::fs::remove_file(&path);
+        let mut store = InboxStore::open(&path, "100").unwrap();
+        for (at, (id, kind)) in [("gif", MessageKind::Gif), ("video", MessageKind::Video), ("voice", MessageKind::Voice)].into_iter().enumerate() {
+            store.insert_attachment("100", &message(id, at as u64 + 1), kind).unwrap();
+        }
+        assert!(store.sealed_films("100").unwrap().is_empty(), "an ordinary chat's are what the server says");
+        let chat = super::super::ThreadMeta { thread_id: "7".into(), name: None, kind: 15, encrypted: true, last_activity_ms: 1, unread_count: None, has_messages: true };
+        store.upsert_threads("100", &[chat]).unwrap();
+        let mut films = store.sealed_films("100").unwrap();
+        films.sort();
+        assert_eq!(films, ["gif", "video"]);
+        assert_eq!(store.films_are_photos("100", &["gif".into(), "voice".into(), "none".into()]).unwrap(), 1);
+        assert_eq!(["gif", "video", "voice"].map(|id| store.message_detail(id).unwrap().kind), [MessageKind::Image, MessageKind::Video, MessageKind::Voice]);
+        store.films_seen_through().unwrap();
+        drop(store);
+        let store = InboxStore::open(&path, "100").unwrap();
+        assert!(store.sealed_films("100").unwrap().is_empty());
+        assert!(store.sealed_films("101").is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
