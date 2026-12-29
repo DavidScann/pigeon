@@ -42,8 +42,8 @@ const OUTSIDE: (&str, u16) = ("stun.fbsbx.com", 3478);
 /// How often the socket is opened again when it closes.
 const TRIES: u32 = 4;
 /// One that was open for so long had not failed.
-const STEADY: Duration = Duration::from_secs(10);
-/// How many pictures may wait to be shown. Beyond that nobody looks, or cannot keep up.
+pub(crate) const STEADY: Duration = Duration::from_secs(10);
+/// How many pictures of one track may wait to be shown. Beyond that nobody looks, or cannot keep up.
 const WAITING: usize = 60;
 /// How long the last words may take.
 const LAST: Duration = Duration::from_secs(2);
@@ -57,12 +57,14 @@ enum Input {
     Shown(u64, Vec<u8>),
     Mute(bool),
     Camera(bool),
-    /// The other side's pictures can't be read any more.
-    Refresh,
+    /// The pictures on this track can't be read any more.
+    Refresh(Arc<str>),
     /// This device is in another network.
     Moved,
     /// Servers that say how this device looks from outside.
     Outside(Vec<SocketAddr>),
+    /// People of the group to be rung.
+    Invite(Vec<String>),
     Answer,
     Leave,
     /// The server cannot be reached.
@@ -71,11 +73,22 @@ enum Input {
 
 /// What goes out on the socket of calls.
 #[derive(Clone)]
-struct Out {
+pub(crate) struct Out {
     queue: Arc<Mutex<VecDeque<Message>>>,
     /// Whether the socket is one of a network that is gone.
     stale: Arc<AtomicBool>,
-    waker: Waker,
+    pub(crate) waker: Waker,
+}
+
+impl Out {
+    pub(crate) fn new() -> Self {
+        Self { queue: Arc::default(), stale: Arc::default(), waker: Waker::new() }
+    }
+
+    /// Goes out at the next turn of the line. Its waker brings that.
+    pub(crate) fn say(&self, message: Message) {
+        lock(&self.queue).push_back(message);
+    }
 }
 
 /// What the other side shows, until it is taken, and what it says of our pictures.
@@ -146,7 +159,7 @@ impl Live {
     ) -> Result<Self, NoCodec> {
         let (input, inputs) = channel();
         let (tell, news) = channel();
-        let out = Out { queue: Arc::default(), stale: Arc::default(), waker: Waker::new() };
+        let out = Out::new();
         let played: Arc<Mutex<Voices>> = Arc::default();
         let people: Arc<Mutex<Vec<Person>>> = Arc::default();
         let live = Self {
@@ -176,6 +189,11 @@ impl Live {
     /// Who is in the call of a group now, without this side: asked again after [`News::People`].
     pub fn people(&self) -> Vec<Person> {
         lock(&self.people).clone()
+    }
+
+    /// Rings these people of the group. Whom that reaches is among [`Live::people`] soon.
+    pub fn invite(&self, people: Vec<String>) {
+        let _ = self.input.send(Input::Invite(people));
     }
 
     pub fn answer(&self) {
@@ -212,16 +230,16 @@ impl Live {
         self.pictures.rate.load(Ordering::Relaxed)
     }
 
-    /// Waits for the next picture of the other side.
+    /// Waits for the next picture of the other side, or of anyone in the call of a group.
     pub fn seen(&self, wait: Duration) -> Option<Seen> {
         let coming = lock(&self.pictures.coming);
         let (mut coming, _) = self.pictures.came.wait_timeout_while(coming, wait, |coming| coming.is_empty()).ok()?;
         coming.pop_front()
     }
 
-    /// The other side's pictures can't be read before one that needs none before it.
-    pub fn refresh(&self) {
-        let _ = self.input.send(Input::Refresh);
+    /// The pictures on this track can't be read before one that needs none before it.
+    pub fn refresh(&self, track: &Arc<str>) {
+        let _ = self.input.send(Input::Refresh(Arc::clone(track)));
     }
 
     /// This device is in another network now.
@@ -251,7 +269,7 @@ impl Drop for Live {
     }
 }
 
-fn connect(account: &str, device: &str, cookies: &str) -> Result<TungsteniteTransport, TransportError> {
+pub(crate) fn connect(account: &str, device: &str, cookies: &str) -> Result<TungsteniteTransport, TransportError> {
     let request = build_connect_request(&ConnectParams {
         site: GatewaySite::Facebook,
         line: Line::Calls,
@@ -281,7 +299,10 @@ fn run_line(mut open: impl FnMut(&Waker) -> Option<Box<dyn Transport>>, out: &Ou
         out.stale.store(false, Ordering::Relaxed);
         let Some(mut socket) = open(&out.waker) else { continue };
         let since = Instant::now();
-        match on_line(&mut *socket, out, input, over) {
+        let mut heard = |message| {
+            let _ = input.send(Input::Server(message));
+        };
+        match on_line(&mut *socket, out, &mut heard, over, None) {
             Ok(()) => return socket.close(),
             // The session has ended: asking again only looks like a break-in.
             Err(TransportError::Closed { code }) if classify_close(code) == Disposition::Permanent => break,
@@ -294,16 +315,25 @@ fn run_line(mut open: impl FnMut(&Waker) -> Option<Box<dyn Transport>>, out: &Ou
     let _ = input.send(Input::Gone);
 }
 
-/// Until the call is over and everything is said, or the socket fails.
-fn on_line(socket: &mut dyn Transport, out: &Out, input: &Sender<Input>, over: &AtomicBool) -> Result<(), TransportError> {
+/// Until it is over and everything is said, or the socket fails, or nothing came over it for `silent`.
+pub(crate) fn on_line(
+    socket: &mut dyn Transport,
+    out: &Out,
+    heard: &mut dyn FnMut(Message),
+    over: &AtomicBool,
+    silent: Option<Duration>,
+) -> Result<(), TransportError> {
     let send = |socket: &mut dyn Transport, frame: Frame| match frame.encode() {
         Ok(bytes) => socket.send(bytes),
         Err(_) => Ok(()),
     };
     let (mut greeted, mut ready, mut ack) = (false, false, 0);
     let mut ping = Instant::now() + PING;
-    let mut end = None;
+    let (mut end, mut last) = (None, Instant::now());
     loop {
+        if silent.is_some_and(|silent| last.elapsed() > silent) {
+            return Err(TransportError::Closed { code: None });
+        }
         if out.stale.load(Ordering::Relaxed) {
             return Err(TransportError::Closed { code: None });
         }
@@ -329,6 +359,7 @@ fn on_line(socket: &mut dyn Transport, out: &Out, input: &Sender<Input>, over: &
         }
         let wait = ping.saturating_duration_since(now).min(end.map_or(PING, |_| Duration::from_millis(50)));
         let Some(bytes) = socket.recv(wait)? else { continue };
+        last = Instant::now();
         for frame in decode_frames(&bytes).map_err(|_| TransportError::Protocol)? {
             // The server speaks first, whatever it says.
             if !std::mem::replace(&mut greeted, true) {
@@ -342,7 +373,7 @@ fn on_line(socket: &mut dyn Transport, out: &Out, input: &Sender<Input>, over: &
                         send(socket, Frame::Ack { stream: data.stream, ack_id: data.ack_id })?;
                     }
                     if let Some(message) = Message::read(data.payload.as_bytes()) {
-                        let _ = input.send(Input::Server(message));
+                        heard(message);
                     }
                 }
                 Frame::Drain { .. } | Frame::Deauth => return Err(TransportError::Closed { code: None }),
@@ -457,7 +488,7 @@ fn run(mut session: Session, calls: Option<bool>, inputs: &Receiver<Input>, ends
         for one in all.drain(..) {
             match one {
                 Do::Say(message) => {
-                    lock(&out.queue).push_back(message);
+                    out.say(message);
                     out.waker.wake();
                 }
                 Do::Send { from, to, bytes } => {
@@ -467,10 +498,11 @@ fn run(mut session: Session, calls: Option<bool>, inputs: &Receiver<Input>, ends
                     }
                 }
                 Do::Play(heard) => lock(played).take(heard),
-                Do::Show(seen) => {
+                Do::Show(mut seen) => {
                     let mut coming = lock(&pictures.coming);
-                    if coming.len() >= WAITING {
-                        coming.clear();
+                    if coming.iter().filter(|other| other.track == seen.track).count() >= WAITING {
+                        coming.retain(|other| other.track != seen.track);
+                        seen.whole = false;
                     }
                     coming.push_back(seen);
                     pictures.came.notify_one();
@@ -494,7 +526,8 @@ fn run(mut session: Session, calls: Option<bool>, inputs: &Receiver<Input>, ends
             Ok(Input::Shown(at, picture)) => session.show(&picture, at, Instant::now()),
             Ok(Input::Mute(muted)) => session.mute(muted),
             Ok(Input::Camera(on)) => session.camera(on),
-            Ok(Input::Refresh) => session.refresh(),
+            Ok(Input::Invite(people)) => session.invite(&people, &mut rng, &mut all),
+            Ok(Input::Refresh(track)) => session.refresh(&track),
             Ok(Input::Outside(servers)) => session.outside(servers),
             Ok(Input::Moved) => {
                 // The old ones belong to a network that is gone, also where the address is the same.

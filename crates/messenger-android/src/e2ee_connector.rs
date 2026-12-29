@@ -270,7 +270,20 @@ impl E2eeStatus {
         true
     }
 
-    fn end_call(&mut self, token: u64, answered: bool, now: u64) {
+    /// An ordinary group calls, or does no more. Its calls are told of with those of encrypted chats, so that an app
+    /// has one place to look at.
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
+    pub(crate) fn group_rings(&mut self, token: u64, group: String, video: bool, now: u64) {
+        self.expire_call(now);
+        let until = now.saturating_add(RINGING_MS);
+        if self.rings(token, now, until, now) {
+            self.call = Some((token, until, video));
+            self.call_caller = None;
+            self.call_thread = Some(group);
+        }
+    }
+
+    pub(crate) fn end_call(&mut self, token: u64, answered: bool, now: u64) {
         if let Some((current, _, video)) = self.call && current == token {
             self.finish_call(token, answered, video, now);
         } else {
@@ -4086,6 +4099,25 @@ mod tests {
         let lines: Vec<(&str, &str)> = page.page.received.messages.iter().filter(|m| m.id.starts_with("call:")).map(|m| (m.id.as_str(), m.body.as_str())).collect();
         assert_eq!(lines, [("call:f", "Missed audio call"), ("call:d", "Missed audio call")]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_groups_call_rings_as_those_of_encrypted_chats_do() {
+        let mut status = E2eeStatus::new();
+        status.phase = E2eePhase::Online;
+        status.group_rings(9, "900".into(), true, 200_000);
+        let value = status.to_value();
+        assert_eq!((value["call_token"].as_str(), value["call_thread"].as_str(), value["video_call"].as_bool(), value["call_until_ms"].as_u64()),
+            (Some("9"), Some("900"), Some(true), Some(260_000)));
+        status.end_call(9, false, 210_000);
+        let value = status.to_value();
+        assert!(value.get("call_token").is_none() && value["last_call_answered"] == false);
+        // Answered here: it is over there too, and was not missed.
+        status.group_rings(10, "900".into(), false, 220_000);
+        status.join_call(10, 221_000);
+        status.end_call(10, true, 221_100);
+        let value = status.to_value();
+        assert!(value.get("call_token").is_none() && value["last_call_token"] == "a" && value["last_call_answered"] == true);
     }
 
     #[test]

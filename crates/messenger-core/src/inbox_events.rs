@@ -105,6 +105,48 @@ pub(super) fn among<'a>(db: &Connection, ids: &'a [String]) -> Result<Vec<&'a st
     Ok(found)
 }
 
+/// The last sign of a call that goes on in a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupCall {
+    /// When someone last went into it.
+    pub at_ms: i64,
+    pub video: bool,
+}
+
+/// What a line of a group says of its call: that one goes on, or `Some(None)` that it ended. The server gives such a
+/// line no kind, only its words, so this knows those of accounts in English.
+fn call_said(line: &str) -> Option<Option<bool>> {
+    let says = |ends: &[&str]| ends.iter().any(|end| line.ends_with(end));
+    if matches!(line, "The call ended." | "The video call ended." | "The audio call ended.") {
+        Some(None)
+    } else if says(&[" joined the video call.", " started a video call."]) {
+        Some(Some(true))
+    } else if says(&[" joined the call.", " joined the audio call.", " started a call.", " started an audio call."]) {
+        Some(Some(false))
+    } else {
+        None
+    }
+}
+
+/// The call that goes on in this group, unless its last line says that it ended.
+pub(super) fn call(db: &Connection, thread: &str) -> Result<Option<GroupCall>, StorageError> {
+    if !available(db)? {
+        return Ok(None);
+    }
+    let mut lines = db.prepare_cached(
+        "SELECT body,timestamp_ms FROM inbox_events WHERE thread_id=?1 AND body LIKE '%call%'
+         ORDER BY timestamp_ms DESC,message_id DESC LIMIT 20",
+    )?;
+    let mut lines = lines.query([thread])?;
+    while let Some(line) = lines.next()? {
+        if let Some(said) = call_said(&line.get::<_, String>(0)?) {
+            let at_ms = line.get(1)?;
+            return Ok(said.map(|video| GroupCall { at_ms, video }));
+        }
+    }
+    Ok(None)
+}
+
 impl InboxStore {
     /// Keep event lines. `body` is the server's text and `sender_id` who caused it. A repeat
     /// changes nothing unless the server reworded the line. An event of a chat cleared since, or

@@ -265,7 +265,7 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_pictureNativ
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_refreshNative(_env: JNIEnv<'_>, _class: JClass<'_>) {
     if let Some(live) = live() {
-        live.refresh();
+        live.refresh(&Arc::default());
     }
 }
 
@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn people_are_an_id_and_whether_muted_without_those_only_rung() {
-        let person = |id: &str, ringing, muted| Person { id: id.into(), ringing, muted, shows: false };
+        let person = |id: &str, ringing, muted| Person { id: id.into(), ringing, muted, shows: Vec::new() };
         assert_eq!(pairs(vec![person("31", false, true), person("32", true, false), person("33", false, false)]), ["31", "1", "33", "0"]);
         assert!(pairs(Vec::new()).is_empty());
     }

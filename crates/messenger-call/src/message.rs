@@ -16,6 +16,10 @@ pub mod kind {
     pub const RING: i64 = 4;
     pub const DISMISS: i64 = 5;
     pub const STATE: i64 = 6;
+    /// Rings people for a call that is on already.
+    pub const INVITE: i64 = 7;
+    /// Which pictures of the others the server is to send.
+    pub const WATCH: i64 = 8;
     /// Of our own media.
     pub const CHANGE: i64 = 9;
     pub const NOTIFY: i64 = 21;
@@ -54,6 +58,8 @@ const CONNECTED: i32 = 1;
 /// What a track carries.
 const SOUND: i32 = 0;
 const PICTURES: i32 = 1;
+/// What is watched is a track, not whoever talks.
+const ONE_TRACK: i32 = 1;
 /// Our first change comes after what the call began with, which the server counts too.
 const FIRST_CHANGE: i64 = 5;
 
@@ -112,6 +118,8 @@ pub struct Ring {
     pub transaction: String,
     pub video: bool,
     pub group: bool,
+    /// The chat, where an ordinary group calls.
+    pub thread: Option<String>,
     /// Whether the caller speaks only end to end encrypted.
     pub e2ee: bool,
     /// Media goes straight between the two; false where a server of Meta's stands between.
@@ -147,6 +155,7 @@ impl Ring {
             transaction: message.transaction().into(),
             video: matches!(form, 1 | 3 | 5) || ring.inner(11).is_some_and(shows_video),
             group: ring.each(2).len() > 1,
+            thread: group_of(ring),
             e2ee: ring.inner(16).and_then(|mode| mode.number(1)) == Some(i64::from(E2EE_ONLY)),
             direct: ring.number(15) == Some(i64::from(DIRECT)),
             offer: ring.inner(10).and_then(|offer| offer.text(1)).unwrap_or_default().into(),
@@ -154,6 +163,20 @@ impl Ring {
             sent_ms: message.header.number(head::SENT).unwrap_or_default(),
         })
     }
+}
+
+/// The group that calls: by a field of its own, or by what is told beside it. See [`context`].
+fn group_of(ring: &Struct) -> Option<String> {
+    let named = ring.inner(24).and_then(|chat| chat.text(1)).map(String::from);
+    let beside = || {
+        ring.each(8).iter().find_map(|beside| {
+            let Value::Struct(beside) = beside else { return None };
+            let context: serde_json::Value = serde_json::from_slice(beside.inner(3)?.inner(1)?.bytes(2)?).ok()?;
+            let id = &context["group_thread_id"];
+            id.as_str().map(String::from).or_else(|| id.as_u64().map(|id| id.to_string()))
+        })
+    };
+    named.or_else(beside).filter(|id| !matches!(id.as_str(), "" | "0"))
 }
 
 /// Whether a track of pictures is on.
@@ -246,9 +269,19 @@ pub enum Over {
     Other(i64),
 }
 
+/// How good the server's pictures are to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quality {
+    Low = 0,
+    Medium = 1,
+    High = 2,
+}
+
 /// Where someone called stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
+    /// Their devices are looked for. None of them rings yet.
+    Called,
     Ringing,
     In,
     Other(i64),
@@ -314,6 +347,7 @@ fn states(news: &Struct) -> Vec<(String, State)> {
     let state = |(person, state): &(Value, Value)| {
         let (Value::Binary(person), Value::Struct(state)) = (person, state) else { return None };
         let state = match state.number(1)? {
+            6 => State::Called,
             7 => State::Ringing,
             9 => State::In,
             other => State::Other(other),
@@ -381,9 +415,12 @@ impl Tracks<'_> {
     }
 }
 
-/// What is told beside a join: from where it is made.
-fn context(of: &serde_json::Value) -> Value {
-    let topic = || Value::text("joining_context");
+const JOINING: &str = "joining_context";
+const INVITING: &str = "new_room_context";
+
+/// What is told beside a join or an invitation: which chat the call is of.
+fn context(topic: &str, of: &serde_json::Value) -> Value {
+    let topic = || Value::text(topic);
     let context = Struct::new().with(1, topic()).with(2, Value::text(of.to_string()));
     let context = Struct::new()
         .with(1, Value::Struct(Struct::new().with(2, topic())))
@@ -482,6 +519,24 @@ impl Side {
         reply
     }
 
+    /// Rings these people of the group for the call.
+    pub fn invite(&mut self, people: &[String], rng: &mut impl RngCore) -> Message {
+        // Without it their devices would not know which group calls.
+        let context = context(INVITING, &serde_json::json!({ "calling_tags": 2, "group_thread_id": self.peer }));
+        let invite = Struct::new().with(1, Value::Set(people.iter().map(Value::text).collect())).with(2, context);
+        self.request(kind::INVITE, Struct::new().with(13, Value::Struct(invite)), rng)
+    }
+
+    /// Names the tracks of pictures that the server is to send, instead of those it was told before. Sound comes unasked.
+    pub fn watch(&mut self, tracks: &[&str], quality: Quality, rng: &mut impl RngCore) -> Message {
+        let one = |track: &&str| {
+            let wanted = Struct::new().with(1, Value::I32(quality as i32));
+            Value::Struct(Struct::new().with(1, Value::text("")).with(2, Value::Struct(wanted)).with(3, Value::I32(ONE_TRACK)).with(4, Value::text(*track)))
+        };
+        let watch = Struct::new().with(1, Value::List(tracks.iter().map(one).collect()));
+        self.request(kind::WATCH, Struct::new().with(14, Value::Struct(watch)), rng)
+    }
+
     /// Says that the microphone or the camera was turned on or off.
     pub fn changed(&mut self, tracks: Tracks<'_>, rng: &mut impl RngCore) -> Message {
         let version = self.changes;
@@ -506,7 +561,7 @@ impl Side {
 
     /// Goes into the call of a group, which is the peer here. Where there is none, this begins one. Nobody is rung.
     pub fn enter(&mut self, offer: Answer<'_>, rng: &mut impl RngCore) -> Message {
-        let context = context(&serde_json::json!({
+        let context = context(JOINING, &serde_json::json!({
             "call_trigger": null, "callable_post_id": null, "group_thread_id": self.peer, "ig_thread_id": null,
             "link_url": null, "live_broadcast_id": null, "meeting_id": null, "peer_id": null, "server_info_data": null,
         }));
@@ -525,7 +580,7 @@ impl Side {
 
     fn come_in(&mut self, answer: Answer<'_>, calls: bool, rng: &mut impl RngCore) -> Message {
         let server = (!calls).then_some(&self.server);
-        let context = context(&serde_json::json!({
+        let context = context(JOINING, &serde_json::json!({
             "call_trigger": null, "callable_post_id": null, "calling_tags": 2, "group_thread_id": null,
             "ig_thread_id": null, "link_url": null, "live_broadcast_id": null, "meeting_id": null,
             "peer_id": self.peer, "server_info_data": server,
@@ -627,6 +682,19 @@ pub(crate) mod tests {
         let [relay] = &read.relays[..] else { panic!("one relay") };
         assert_eq!((relay.addresses.len(), relay.udp, &*relay.user, &*relay.password), (2, 40003, "user", "word"));
         assert_eq!(relay.addresses[0].to_string(), "192.0.2.1");
+    }
+
+    #[test]
+    fn a_ring_names_the_group_that_calls() {
+        assert_eq!(read(ring()).unwrap().thread, None);
+        let named = Struct::new().with(1, text("900"));
+        assert_eq!(read(ring().with(24, Value::Struct(named))).unwrap().thread.as_deref(), Some("900"));
+        for id in [serde_json::json!("901"), serde_json::json!(901)] {
+            let beside = context(INVITING, &serde_json::json!({ "group_thread_id": id }));
+            assert_eq!(read(ring().with(8, beside)).unwrap().thread.as_deref(), Some("901"));
+        }
+        let pair = context(JOINING, &serde_json::json!({ "group_thread_id": null, "peer_id": "20" }));
+        assert_eq!(read(ring().with(8, pair)).unwrap().thread, None);
     }
 
     #[test]
@@ -754,7 +822,7 @@ pub(crate) mod tests {
         let person = |id: &str, state| (text(id), Value::Struct(Struct::new().with(1, Value::I32(state))));
         let people = Struct::new().with(2, Value::Map(vec![person("20", 7), person("10", 9), person("30", 6)]));
         assert_eq!(Event::of(&from_server(kind::STATE, Struct::new().with(11, Value::Struct(people)))),
-            Event::States(vec![("20".into(), State::Ringing), ("10".into(), State::In), ("30".into(), State::Other(6))]));
+            Event::States(vec![("20".into(), State::Ringing), ("10".into(), State::In), ("30".into(), State::Called)]));
         assert_eq!(Event::of(&from_server(99, Struct::new())), Event::Nothing);
     }
 
