@@ -2,9 +2,11 @@ package org.messengpui.nativeapp;
 
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -46,6 +48,9 @@ public final class GesturesTest {
         theRecentSearchesStandWhereTheListIs();
         aNewGroupOpensUnderTheDetails();
         aStatusPollReachesTheFeatures();
+        aHeldChatIsLookedAtAndNotOpened();
+        thePreviewClosesWithWhatItShows();
+        whereThePreviewGoes();
         System.out.println("PASS " + assertions + " gesture assertions.");
     }
 
@@ -58,6 +63,87 @@ public final class GesturesTest {
         }
     }
 
+    private static ChatPreview preview(Screen s) {
+        return s.h.window.getChildCount() > 1 ? (ChatPreview) s.h.window.getChildAt(1) : null;
+    }
+
+    private static ChatPreview hold(Screen s, NativeInbox.Message... found) {
+        s.phone.previews = true;
+        s.h.row(0, null).performLongClick();
+        s.h.complete(THREAD, null, NativeInboxViewTest.page(null, found));
+        return preview(s);
+    }
+
+    private static void aHeldChatIsLookedAtAndNotOpened() {
+        NativeInbox.Message chat = new NativeInbox.Message("m", THREAD, "8", "Hello", 1000);
+        NativeInbox.Message older = new NativeInbox.Message("l", THREAD, "8", "Before", 900);
+        try (Screen s = new Screen(chat)) {
+            ChatPreview open = hold(s, chat, older);
+            check(open != null, "a preview");
+            ListView shown = (ListView) ((ViewGroup) open.getChildAt(1)).getChildAt(0);
+            check(shown.getAdapter().getCount() == 2, "its messages");
+            check(s.h.controller.state().screen == NativeInboxController.Screen.THREADS
+                    && s.phone.count("opened " + THREAD) == 0, "nothing is opened, so nothing is read: " + s.phone.did);
+            s.h.view.back();
+            check(preview(s) == null && s.phone.did.equals(Arrays.asList("previewed")) && s.h.exits == 0,
+                    "back closes it alone: " + s.phone.did);
+            open = hold(s, chat, older);
+            open.getChildAt(0).performClick();
+            check(preview(s) == null, "so does a tap beside it");
+            open = hold(s, chat, older);
+            LinearLayout menu = (LinearLayout) open.getChildAt(2);
+            ViewGroup rows = (ViewGroup) ((ViewGroup) menu.getChildAt(2)).getChildAt(0);
+            check(rows.getChildCount() == s.phone.offered.size(), "every choice");
+            rows.getChildAt(0).performClick();
+            check(preview(s) == null && s.phone.count("chose " + s.phone.offered.get(0).label) == 1, "a choice");
+            s.phone.did.clear();
+            open = hold(s, chat, older);
+            View card = open.getChildAt(1);
+            touch(card, MotionEvent.ACTION_DOWN, 20, 20, 0);
+            touch(card, MotionEvent.ACTION_MOVE, 20, 90, 20);
+            touch(card, MotionEvent.ACTION_UP, 20, 90, 40);
+            check(preview(s) != null, "a drag only scrolls");
+            card.performClick();
+            check(preview(s) == null && s.phone.count("previewed") == 0
+                    && THREAD.equals(s.h.controller.state().selectedThreadId), "a tap opens the chat");
+        }
+    }
+
+    private static void thePreviewClosesWithWhatItShows() {
+        NativeInbox.Message chat = new NativeInbox.Message("m", THREAD, "8", "Hello", 1000);
+        try (Screen s = new Screen(chat)) {
+            check(((ViewGroup) hold(s).getChildAt(1)).getChildAt(0) instanceof TextView, "a chat with nothing saved");
+            s.h.view.back();
+            s.phone.previews = true;
+            s.h.row(0, null).performLongClick();
+            s.phone.opens.accept(THREAD);
+            while (!s.h.worker.isEmpty()) s.h.worker.remove().run();
+            s.h.drain();
+            check(preview(s) == null, "an answer that comes after the chat was opened shows nothing");
+        }
+        try (Screen s = new Screen(chat)) {
+            hold(s, chat);
+            s.h.view.dispose();
+            check(preview(s) == null && s.phone.count("previewed") == 1, "gone with its screen");
+        }
+    }
+
+    private static void whereThePreviewGoes() {
+        int[] at = new int[8];
+        ChatPreview.place(at, 0, 24, 400, 800, 1, 600, false);
+        check(at[0] == 16 && at[1] == 40 && at[2] == 368 && at[4] == 16 && at[5] == at[1] + at[3] + 12
+                && at[5] + at[7] == 784 && at[3] > at[7], "the card over the menu " + Arrays.toString(at));
+        ChatPreview.place(at, 0, 24, 400, 800, 1, 100, false);
+        check(at[7] == 100 && at[5] + at[7] == 784, "a short menu leaves the card more " + Arrays.toString(at));
+        ChatPreview.place(at, 0, 24, 400, 800, 1, 600, true);
+        check(at[0] + at[2] == 384 && at[4] + at[6] == 384, "from the right " + Arrays.toString(at));
+        ChatPreview.place(at, 0, 24, 800, 400, 1, 600, false);
+        check(at[4] == at[0] + at[2] + 12 && at[4] + at[6] <= 784 && at[5] + at[7] == 384 && at[1] + at[3] == 384,
+                "side by side " + Arrays.toString(at));
+        ChatPreview.place(at, 0, 24, 220, 160, 1, 600, false);
+        for (int one : at) check(one >= 0, "a tiny window " + Arrays.toString(at));
+    }
+
     /** What the screen asked of the features, and what they answer. */
     private static final class Phone implements NativeInboxView.Features {
         final List<String> did = new ArrayList<>(), recent = new ArrayList<>();
@@ -65,6 +151,16 @@ public final class GesturesTest {
         long answer = NativeHistory.LOADING;
         int parts;
         java.util.function.Consumer<String> opens;
+        /** Whether a held chat has a preview, or only its menu. */
+        boolean previews;
+        List<ChatDetails.Item> offered = ChatDetails.menu(null, false, true, 0);
+        @Override public void heldMenu(String thread, boolean unread, Runnable refresh, Runnable search,
+                java.util.function.Consumer<ChatPreview.Menu> ready) {
+            ready.accept(!previews ? null : new ChatPreview.Menu("Name", offered, item -> null,
+                    item -> did.add("chose " + item.label)));
+        }
+        @Override public void previewed() { did.add("previewed"); }
+        @Override public void opened(String thread) { did.add("opened " + thread); }
         @Override public void avatar(TextView view, String thread) {}
         @Override public void openMedia(NativeInbox.Message row) { did.add("media " + row.id); }
         @Override public void pick(String thread, NativeSendBar bar) {}

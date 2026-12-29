@@ -362,6 +362,13 @@ final class NativeInboxView {
         default void customize(String thread, Runnable refresh) {}
         /** Opens the short menu of a chat held in the list, from which the details screen opens too. */
         default void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {}
+        /** Hands over that menu to show under the chat's preview, or null where there is no preview. */
+        default void heldMenu(String thread, boolean unread, Runnable refresh, Runnable search,
+                java.util.function.Consumer<ChatPreview.Menu> ready) { ready.accept(null); }
+        /** Has the parts of a chat's preview come in: its shade, the card and the menu. */
+        default void preview(View shade, View card, View menu) {}
+        /** The preview closed and its chat was not opened: what is kept for an open chat can go. */
+        default void previewed() {}
         /** A chat was just opened: a mark left on it on this device goes. */
         default void opened(String thread) {}
         /**
@@ -1150,6 +1157,10 @@ final class NativeInboxView {
     private void render(State state) {
         if (disposed || state.closed || state != controller.state() || state == displayed) return;
         boolean history = state.screen == Screen.HISTORY;
+        if (preview != null) {
+            if (state.screen != Screen.THREADS) closePreview(!history);
+            else if (state.active().rows != displayed.active().rows) refreshPreview();
+        }
         boolean searching = state.screen == Screen.SEARCH;
         boolean routeChanged = !sameRoute(state);
         boolean changed = routeChanged || !query(displayed).equals(query(state));
@@ -2239,6 +2250,119 @@ final class NativeInboxView {
         return sendBar != null && !sendBar.editing() ? reactionGeneration(message) : -1;
     }
 
+    /** Enough to fill the card of a tall screen and scroll back a little. */
+    private static final int PREVIEW_ROWS = 30;
+    /** The preview of a held chat, its rows and the chat, while it is open. */
+    private ChatPreview preview;
+    private NativeInboxAdapter previewRows;
+    private InboxList previewList;
+    private String previewThread;
+    private ViewTreeObserver.OnPreDrawListener previewFollow;
+    /** Moves with every held chat, so that a slower answer for another one opens nothing. */
+    private long previewAsked;
+
+    /**
+     * Shows a held chat's newest messages over the list, with its menu. The rows are read from what is saved and
+     * the chat is not opened, so it stays unread here and nobody is told it was seen.
+     */
+    private void preview(NativeInbox.Message chat, ChatPreview.Menu menu, List<NativeInbox.Message> found) {
+        if (!(screen.getParent() instanceof ViewGroup)) return;
+        closePreview(false);
+        ViewGroup window = (ViewGroup) screen.getParent();
+        String thread = chat.threadId;
+        boolean any = found != null && !found.isEmpty();
+        if (any) {
+            InboxList list = new InboxList(context);
+            list.setDivider(null);
+            list.setVerticalScrollBarEnabled(false);
+            list.setPadding(0, dp(8), 0, dp(8));
+            list.setClipToPadding(false);
+            list.setStackFromBottom(true);
+            list.keepsEnd(true);
+            NativeInboxAdapter shown = new NativeInboxAdapter(context, density, row -> {}, row -> {}, row -> {}, row -> {});
+            shown.showWebThreads(controller::fromOwner, controller::isOwner);
+            shown.features = features;
+            shown.palette = palette;
+            shown.accent = features.accent(thread);
+            ThemeLook look = features.look(thread);
+            shown.look(look);
+            Drawable behind = features.backdrop(thread);
+            shown.backdrop = behind != null;
+            shown.chatName = menu.name;
+            list.setBackground(behind);
+            list.setAdapter(shown);
+            shown.submit(Screen.HISTORY, found, null, Collections.emptyList());
+            list.followEnd();
+            previewRows = shown;
+            previewList = list;
+        }
+        previewThread = thread;
+        long asked = previewAsked;
+        preview = new ChatPreview(context, palette, density, screen, previewList, menu, new ChatPreview.Listener() {
+            @Override public void close() { if (asked == previewAsked) closePreview(true); }
+            @Override public void open() {
+                if (asked != previewAsked || preview == null) return;
+                boolean may = current() && displayed.screen == Screen.THREADS;
+                closePreview(false);
+                if (!may) return;
+                saveViewport();
+                rememberIfSearched(thread);
+                controller.openChat(chat);
+            }
+            @Override public void choose(ChatDetails.Item item) {
+                if (asked != previewAsked || preview == null) return;
+                closePreview(true);
+                menu.choose.accept(item);
+            }
+        });
+        window.addView(preview, new ViewGroup.LayoutParams(-1, -1));
+        if (previewRows != null) {
+            NativeInboxAdapter shown = previewRows;
+            InboxList list = previewList;
+            previewFollow = () -> {
+                shown.follow(list);
+                return true;
+            };
+            list.getViewTreeObserver().addOnPreDrawListener(previewFollow);
+        }
+        // A screen reader sees the preview alone until it closes.
+        screenAccessibility = screen.getImportantForAccessibility();
+        screen.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        features.dim(true);
+        preview.come(features);
+        preview.requestFocus();
+    }
+
+    /** The chat list was read again: the card shows what came in or was taken back meanwhile. */
+    private void refreshPreview() {
+        if (previewRows == null) return;
+        long asked = previewAsked;
+        controller.look(previewThread, PREVIEW_ROWS, found -> {
+            if (disposed || asked != previewAsked || previewRows == null || found == null) return;
+            boolean end = previewList.atEnd();
+            previewRows.submit(Screen.HISTORY, found, null, Collections.emptyList());
+            if (end) previewList.followEnd();
+        });
+    }
+
+    /** @param done the chat is not being opened, so nothing it needs is kept */
+    private boolean closePreview(boolean done) {
+        if (preview == null) return false;
+        ChatPreview open = preview;
+        if (previewFollow != null) previewList.getViewTreeObserver().removeOnPreDrawListener(previewFollow);
+        preview = null;
+        previewRows = null;
+        previewList = null;
+        previewThread = null;
+        previewFollow = null;
+        previewAsked++;
+        features.fadeOut((ViewGroup) open.getParent(), open);
+        screen.setImportantForAccessibility(screenAccessibility);
+        features.dim(false);
+        if (done) features.previewed();
+        return true;
+    }
+
     private void showOptions(NativeInbox.Message message) {
         // An event line has nothing to reply to, forward, copy or remove.
         if (message.event()) return;
@@ -2246,8 +2370,16 @@ final class NativeInboxView {
             if (!current()) return;
             hideKeyboard();
             String thread = message.threadId;
-            features.listMenu(thread, message.unread > 0 || message.marked, chatRefresh(thread),
-                    () -> searchIn(thread));
+            boolean unread = message.unread > 0 || message.marked;
+            long asked = ++previewAsked;
+            features.heldMenu(thread, unread, chatRefresh(thread), () -> searchIn(thread), menu -> {
+                if (disposed || asked != previewAsked || displayed.screen != Screen.THREADS) return;
+                if (menu == null) features.listMenu(thread, unread, chatRefresh(thread), () -> searchIn(thread));
+                else controller.look(thread, PREVIEW_ROWS, found -> {
+                    if (!disposed && asked == previewAsked && displayed.screen == Screen.THREADS)
+                        preview(message, menu, found);
+                });
+            });
             return;
         }
         if (readOnly) {
@@ -3390,7 +3522,7 @@ final class NativeInboxView {
             showRecents();
             return;
         }
-        if (dismissOptions()) return;
+        if (dismissOptions() || closePreview(true)) return;
         if (sendBar != null && (sendBar.closePanel() || sendBar.cancelMode())) return;
         if (composer != null && composer.current()) {
             if (composer.cancelRemoval()) return;
@@ -3741,6 +3873,7 @@ final class NativeInboxView {
         header.removeCallbacks(dayTurn);
         if (pull != null) pull.done();
         dismissOptions();
+        closePreview(true);
         disposed = true;
         detachComposer();
         controller.close();

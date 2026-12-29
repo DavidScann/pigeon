@@ -47,7 +47,7 @@ def main():
         "NativeInboxView", "NativeInboxAdapter", "NativeInboxCompose", "NativeInboxEditor", "NativeInboxActivity",
         "LatestButton", "NativeLook", "NativeRows", "NativeWords", "ChatTheme", "ThemeLook", "ThemedBubble", "ChatThemes", "ThemeArt", "StateMark", "NativeSendBar", "NativeSendFlow", "LocationShare", "Mentions", "MentionStyle", "NativeE2eeText", "Palette", "EmojiText", "DrawnFace", "ChatDrafts", "NativeHistory", "ServerSearch", "SearchWords", "RowTime", "InitialDrawable",
         "PollCard", "PollSheet", "PollChoice", "Polls", "PollFlow", "ChatManageFlow", "NewMessageFlow",
-        "MessageActions", "MessageActionIcon", "MessageOverlay", "MessageOverlayPlacement",
+        "MessageActions", "MessageActionIcon", "MessageOverlay", "MessageOverlayPlacement", "ChatPreview",
         "HeldEmoji", "ComposerPanel", "ComposerPanelState", "ComposerFold", "AttachChoices", "AttachSheet", "AttachmentInput", "MediaData", "MediaFiles", "MediaTransfer", "MediaCleaner", "LargeAttachment", "SendQueue", "SendRing", "HoldToRecord", "RecordBar", "HoldToSize", "PictureInput",
         "EmojiCatalog", "EmojiSearch", "EmojiGlyphs", "EmojiGrid", "PanelKey", "HeldKey",
         "VoiceBubble", "VoicePlayer", "VoiceRows", "MediaFacts", "TypingDots","ChatMotion",
