@@ -48,6 +48,8 @@ const WEB: i32 = 5;
 /// Media that goes straight from one to the other, or through a relay that cannot read it.
 const DIRECT: i32 = 2;
 const E2EE_ONLY: i32 = 2;
+/// Media that goes to a server of Meta's, which hands it to everyone in the call.
+const SERVED: i32 = 1;
 const CONNECTED: i32 = 1;
 /// What a track carries.
 const SOUND: i32 = 0;
@@ -176,6 +178,36 @@ pub fn shows(message: &Message, person: &str) -> Option<bool> {
     let mut theirs = pictures(status).filter(|track| track.text(4) == Some(person)).peekable();
     theirs.peek()?;
     Some(theirs.any(|track| track.flag(1) == Some(true)))
+}
+
+/// What someone in the call of a group sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Track {
+    pub name: String,
+    pub person: String,
+    pub on: bool,
+    pub pictures: bool,
+}
+
+/// Everything that the message says of what is sent. `None` where it says nothing of it.
+pub fn sent(message: &Message) -> Option<Vec<Track>> {
+    let status = message.body.inner(3).filter(|_| message.kind() == Some(kind::MEDIA))?.inner(7)?;
+    let Some(Value::Map(tracks)) = status.get(1) else { return None };
+    let track = |(name, track): &(Value, Value)| {
+        let (Value::Binary(name), Value::Struct(track)) = (name, track) else { return None };
+        Some(Track {
+            name: String::from_utf8(name.clone()).ok()?,
+            person: track.text(4)?.into(),
+            on: track.flag(1) == Some(true),
+            pictures: track.number(5) == Some(i64::from(PICTURES)),
+        })
+    };
+    Some(tracks.iter().filter_map(track).collect())
+}
+
+/// The server's own description, with which it lets this side into the call of a group.
+pub fn welcome(message: &Message) -> Option<&str> {
+    message.body.inner(2).filter(|_| message.kind() == Some(kind::JOIN))?.inner(1)?.text(1).filter(|text| !text.is_empty())
 }
 
 fn relays(info: &Struct) -> Vec<Relay> {
@@ -349,6 +381,16 @@ impl Tracks<'_> {
     }
 }
 
+/// What is told beside a join: from where it is made.
+fn context(of: &serde_json::Value) -> Value {
+    let topic = || Value::text("joining_context");
+    let context = Struct::new().with(1, topic()).with(2, Value::text(of.to_string()));
+    let context = Struct::new()
+        .with(1, Value::Struct(Struct::new().with(2, topic())))
+        .with(3, Value::Struct(Struct::new().with(1, Value::Struct(context))));
+    Value::List(vec![Value::Struct(context)])
+}
+
 /// The description of this side, an answer or an offer, with what a join says beside it.
 #[derive(Debug, Clone, Copy)]
 pub struct Answer<'a> {
@@ -462,18 +504,32 @@ impl Side {
         self.come_in(offer, true, rng)
     }
 
+    /// Goes into the call of a group, which is the peer here. Where there is none, this begins one. Nobody is rung.
+    pub fn enter(&mut self, offer: Answer<'_>, rng: &mut impl RngCore) -> Message {
+        let context = context(&serde_json::json!({
+            "call_trigger": null, "callable_post_id": null, "group_thread_id": self.peer, "ig_thread_id": null,
+            "link_url": null, "live_broadcast_id": null, "meeting_id": null, "peer_id": null, "server_info_data": null,
+        }));
+        let join = Struct::new()
+            .with(1, Value::Struct(Struct::new().with(1, Value::text(offer.description))))
+            // New states of the participants, and a whole description on every change.
+            .with(2, Value::Set([3, 4, 6].map(Value::I32).to_vec()))
+            .with(4, offer.tracks.on())
+            .with(5, Value::text(ABLE))
+            .with(9, context)
+            .with(13, offer.tracks.status())
+            .with(17, Value::Struct(Struct::new().with(1, Value::I32(0)).with(2, Value::Bool(false)).with(3, Value::I32(0))))
+            .with(19, Value::I32(SERVED));
+        self.request(kind::JOIN, Struct::new().with(1, Value::Struct(join)), rng)
+    }
+
     fn come_in(&mut self, answer: Answer<'_>, calls: bool, rng: &mut impl RngCore) -> Message {
         let server = (!calls).then_some(&self.server);
-        let context = serde_json::json!({
+        let context = context(&serde_json::json!({
             "call_trigger": null, "callable_post_id": null, "calling_tags": 2, "group_thread_id": null,
             "ig_thread_id": null, "link_url": null, "live_broadcast_id": null, "meeting_id": null,
             "peer_id": self.peer, "server_info_data": server,
-        });
-        let topic = || Value::text("joining_context");
-        let context = Struct::new().with(1, topic()).with(2, Value::text(context.to_string()));
-        let context = Struct::new()
-            .with(1, Value::Struct(Struct::new().with(2, topic())))
-            .with(3, Value::Struct(Struct::new().with(1, Value::Struct(context))));
+        }));
         let keys = Struct::new().with(1, Value::I32(1)).with(2, Value::Binary(answer.keys.to_vec()));
         let keys = Struct::new()
             .with(1, Value::Map(vec![(Value::text("E2eeState"), Value::Struct(keys))]))
@@ -486,7 +542,7 @@ impl Side {
         let join = join
             .with(4, answer.tracks.on())
             .with(5, Value::text(ABLE))
-            .with(9, Value::List(vec![Value::Struct(context)]))
+            .with(9, context)
             .with(13, answer.tracks.status());
         let join = if calls { join } else { join.with(14, Value::Struct(description())) };
         let join = join
@@ -709,5 +765,20 @@ pub(crate) mod tests {
             assert_eq!(Message::read(&whole[..cut]), None, "cut at {cut}");
         }
         assert_eq!(Message::read(br#"{"code":200}"#), None);
+    }
+
+    #[test]
+    fn a_group_is_entered_without_ringing_anyone() {
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut side = Side::calling("10", "900", &mut rng);
+        let tracks = Tracks { sound: "s", muted: false, picture: Some(("p", false)) };
+        let message = side.enter(Answer { description: "v=0", tracks, keys: &[] }, &mut rng);
+        let join = message.body.inner(1).unwrap();
+        assert!(message.room().is_empty() && message.header.get(head::SERVER).is_none() && join.get(3).is_none());
+        assert_eq!((join.inner(1).unwrap().text(1), join.number(19)), (Some("v=0"), Some(1)));
+        assert_eq!(join.inner(17).unwrap().number(1), Some(0), "it can't be encrypted for everyone");
+        let Value::Struct(context) = &join.each(9)[0] else { panic!("a context") };
+        let context: serde_json::Value = serde_json::from_str(context.inner(3).unwrap().inner(1).unwrap().text(2).unwrap()).unwrap();
+        assert_eq!((&context["group_thread_id"], &context["peer_id"]), (&"900".into(), &serde_json::Value::Null));
     }
 }

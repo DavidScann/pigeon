@@ -47,6 +47,9 @@ pub const PICTURE_CLOCK: u32 = 90_000;
 /// What pictures begin with and what they may come to, in bits a second.
 const RATE: (u64, u64) = (600_000, 2_500_000);
 
+/// Whoever is not louder than this, in decibels under the loudest there is, does not talk.
+const QUIET: i8 = -50;
+
 /// Who this side is, as encrypted chats know this device.
 #[derive(Clone, Copy)]
 pub struct Me<'a> {
@@ -80,6 +83,8 @@ pub struct Heard {
     /// When it is to be heard, on the clock of the sender: see [`CLOCK`]. It never runs over.
     pub at: u64,
     pub came: Instant,
+    /// Whose it is, in the call of a group: the name of the track. Empty between two.
+    pub voice: Arc<str>,
     pub sound: Arc<[u8]>,
 }
 
@@ -141,6 +146,8 @@ pub struct Talk {
     /// Where the engine itself does not send lost pictures again.
     again: Option<Again>,
     names: Names,
+    /// Whose sound comes on which line, in the call of a group.
+    voices: Vec<(Mid, Arc<str>)>,
     /// Our ways, for as long as they lead here.
     ways: Vec<Candidate>,
     /// Every relay that was told so far.
@@ -190,6 +197,16 @@ fn medium<'a>(description: &'a str, kind: &str) -> Option<&'a str> {
     let mut lines = description.lines();
     lines.find(|line| line.strip_prefix("m=").and_then(|line| line.strip_prefix(kind)).is_some_and(|line| !line.starts_with(" 0 ")))?;
     lines.take_while(|line| !line.starts_with("m=")).find_map(|line| line.strip_prefix("a=mid:"))
+}
+
+/// The lines of a server's description on which something comes, with the name of the track.
+fn voices(offer: &str) -> Vec<(Mid, Arc<str>)> {
+    let voice = |line: &str| {
+        let value = |attribute| all(line, attribute).next();
+        let comes = line.lines().any(|line| matches!(line.trim(), "a=sendonly" | "a=sendrecv"));
+        Some((Mid::from(value("mid").filter(|_| comes)?), value("msid")?.split_whitespace().nth(1)?.into()))
+    };
+    offer.split("\nm=").skip(1).filter_map(voice).collect()
 }
 
 /// Whether the description comes from a device of `caller`. `known` are the devices whose keys encrypted chats have:
@@ -325,6 +342,14 @@ pub struct Asked {
 impl Asked {
     /// Offers a call. `addresses` are those of this side's sockets.
     pub fn offer<R: RngCore + CryptoRng>(me: Me<'_>, addresses: &[SocketAddr], now: Instant, rng: &mut R) -> Result<(Self, Description), Fault> {
+        let (asked, mut description) = Self::gather(addresses, now, rng)?;
+        description.text = written(&description.text, me, rng)?;
+        Ok((asked, description))
+    }
+
+    /// Asks to be let into the call of a group. A server of Meta's is at the other end, which knows this side by the
+    /// session, so there is no proof in it.
+    pub fn gather(addresses: &[SocketAddr], now: Instant, rng: &mut impl RngCore) -> Result<(Self, Description), Fault> {
         let mut rtc = connection(addresses, now)?;
         let names = Names::new(rng);
         let mut change = rtc.sdp_api();
@@ -335,8 +360,7 @@ impl Asked {
         let (offer, pending) = change.apply().ok_or(Fault::Broken)?;
         let offer = offer.to_sdp_string();
         let name = one(&offer, "ice-ufrag").ok_or(Fault::Broken)?.to_owned();
-        let text = written(&offer, me, rng)?;
-        let description = names.clone().describe(text, true);
+        let description = names.clone().describe(offer, true);
         Ok((Self { rtc, pending, sound, pictures, names, name, addresses: addresses.to_vec() }, description))
     }
 
@@ -363,7 +387,7 @@ impl Asked {
 
     /// `callee` took the call. `known` as for [`Talk::answer`].
     pub fn answered(
-        mut self,
+        self,
         answer: &str,
         callee: &str,
         known: &[(u32, [u8; 32])],
@@ -373,6 +397,11 @@ impl Asked {
         if !proven(answer, callee, known) {
             return Err(Fault::Unproven);
         }
+        self.admitted(answer, now, rng)
+    }
+
+    /// The server lets this side into the call of a group.
+    pub fn admitted(mut self, answer: &str, now: Instant, rng: &mut impl RngCore) -> Result<Talk, Fault> {
         let answer = SdpAnswer::from_sdp_string(&answer.replace(FORM.0, FORM.1)).map_err(|_| Fault::Offer)?;
         self.rtc.sdp_api().accept_answer(self.pending, answer).map_err(|_| Fault::Offer)?;
         Talk::begun(self.rtc, (self.sound, Some(self.pictures)), self.names, self.name, &self.addresses, now, rng)
@@ -444,6 +473,7 @@ impl Talk {
             pictures,
             again,
             names,
+            voices: Vec::new(),
             ways,
             relays: Vec::new(),
             name,
@@ -508,6 +538,16 @@ impl Talk {
         let answer = self.rtc.sdp_api().accept_offer(offer).map_err(|_| Fault::Offer)?.to_sdp_string();
         let answer = self.names.in_answer(&if form { answer.replace(FORM.1, FORM.0) } else { answer });
         written(&answer, me, rng)
+    }
+
+    /// The server offers the call of a group anew: someone came or left, each of whom has lines of their own.
+    /// Gives our answer.
+    pub fn regrouped(&mut self, offer: &str) -> Result<String, Fault> {
+        let voices = voices(offer);
+        let offer = SdpOffer::from_sdp_string(offer).map_err(|_| Fault::Offer)?;
+        let answer = self.rtc.sdp_api().accept_offer(offer).map_err(|_| Fault::Offer)?.to_sdp_string();
+        self.voices = voices;
+        Ok(answer)
     }
 
     /// A way to reach the other side, as it was told. One of a form not known here is left out.
@@ -605,8 +645,9 @@ impl Talk {
                 Some(Step::Connected)
             }
             Event::Closed => Some(Step::Closed),
-            Event::MediaData(data) if data.mid == self.sound && data.pt == self.codec => {
-                Some(Step::Heard(Heard { at: data.time.numer(), came: data.network_time, sound: data.data }))
+            Event::MediaData(data) if data.pt == self.codec => {
+                let voice = self.voices.iter().find(|(line, _)| *line == data.mid).map(|(_, voice)| Arc::clone(voice));
+                Some(Step::Heard(Heard { at: data.time.numer(), came: data.network_time, voice: voice.unwrap_or_default(), sound: data.data }))
             }
             Event::MediaData(data) if self.pictures == Some((data.mid, data.pt)) => {
                 asks(&mut self.rtc, data.mid);
@@ -654,13 +695,17 @@ impl Talk {
         }
     }
 
-    /// Says an encoded piece of sound, `at` samples after the first.
-    pub fn say(&mut self, sound: &[u8], at: u64, now: Instant) -> Result<(), Fault> {
+    /// Says an encoded piece of sound, `at` samples after the first. `loud` is how loud it is, for a server that is to
+    /// know who talks: see [`crate::sound::Said`].
+    pub fn say(&mut self, sound: &[u8], at: u64, loud: Option<i8>, now: Instant) -> Result<(), Fault> {
         if sound.is_empty() || !self.rtc.is_connected() {
             return Ok(());
         }
         let time = MediaTime::new(at, str0m::media::Frequency::FORTY_EIGHT_KHZ);
-        let writer = self.rtc.writer(self.sound).ok_or(Fault::Broken)?;
+        let mut writer = self.rtc.writer(self.sound).ok_or(Fault::Broken)?;
+        if let Some(loud) = loud {
+            writer = writer.audio_level(loud, loud > QUIET);
+        }
         writer.write(self.codec, now, time, sound).map_err(|_| Fault::Broken)
     }
 
@@ -848,7 +893,7 @@ pub(crate) mod tests {
         assert!(steps.contains(&Step::Connected), "{steps:?}");
 
         for piece in 0..5u8 {
-            talk.say(&[piece + 1; 30], u64::from(piece) * 960, now).unwrap();
+            talk.say(&[piece + 1; 30], u64::from(piece) * 960, None, now).unwrap();
             caller.say(&[piece + 101; 40], 5_000 + u64::from(piece) * 960, now);
             now += Duration::from_millis(20);
         }
@@ -928,7 +973,7 @@ pub(crate) mod tests {
         let steps = run(&mut talk, &mut caller, &mut now, Duration::from_secs(20));
         assert!(steps.iter().any(|step| matches!(step, Step::Way(way) if way.contains("10.8.0.3 3000 typ host"))), "{steps:?}");
         caller.heard.clear();
-        talk.say(&[5; 30], 48_000, now).unwrap();
+        talk.say(&[5; 30], 48_000, None, now).unwrap();
         caller.say(&[6; 30], 48_000, now);
         let steps = run(&mut talk, &mut caller, &mut now, Duration::from_millis(200));
         assert!(steps.iter().any(|step| matches!(step, Step::Heard(heard) if heard.sound[0] == 6)), "{steps:?}");
@@ -963,7 +1008,7 @@ pub(crate) mod tests {
         talk.way("candidate:1 1 udp 2113937151 10.0.0.1 1000 typ host");
         caller.rtc.add_remote_candidate(Candidate::host(caller.there, "udp").unwrap());
         run(&mut talk, &mut caller, &mut now, Duration::from_secs(2));
-        talk.say(&[5; 30], 48_000, now).unwrap();
+        talk.say(&[5; 30], 48_000, None, now).unwrap();
         run(&mut talk, &mut caller, &mut now, Duration::from_millis(200));
         assert_eq!(caller.heard, [vec![5; 30]]);
 
@@ -996,7 +1041,7 @@ pub(crate) mod tests {
         let ways: Vec<_> = steps.iter().filter_map(|step| if let Step::Way(way) = step { Some(way) } else { None }).collect();
         assert!(ways.len() == 1 && ways[0].contains("7.7.7.7 2000 typ srflx"), "{ways:?}");
         assert!(steps.contains(&Step::Connected), "{steps:?}");
-        talk.say(&[9; 30], 0, now).unwrap();
+        talk.say(&[9; 30], 0, None, now).unwrap();
         callee.say(&[7; 40], 0, now);
         let steps = run(&mut talk, &mut callee, &mut now, Duration::from_millis(200));
         assert!(steps.iter().any(|step| matches!(step, Step::Heard(heard) if heard.sound[0] == 7)));
@@ -1006,7 +1051,7 @@ pub(crate) mod tests {
         callee.there = at("10.8.0.3:3000");
         talk.moved(&[callee.there], now, &mut OsRng).unwrap();
         run(&mut talk, &mut callee, &mut now, Duration::from_secs(2));
-        talk.say(&[8; 30], 48_000, now).unwrap();
+        talk.say(&[8; 30], 48_000, None, now).unwrap();
         run(&mut talk, &mut callee, &mut now, Duration::from_millis(200));
         assert_eq!(callee.heard, [vec![9; 30], vec![8; 30]]);
 

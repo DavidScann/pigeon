@@ -26,8 +26,8 @@ use rand::rngs::OsRng;
 
 use crate::{
     message::{Message, Relay},
-    session::{Do, End, Myself, News, Session},
-    sound::{NoCodec, Played, Said},
+    session::{Do, End, Myself, News, Person, Session},
+    sound::{NoCodec, Said, Voices},
     talk::Seen,
 };
 
@@ -51,8 +51,8 @@ const LAST: Duration = Duration::from_secs(2);
 enum Input {
     Server(Message),
     Datagram { from: SocketAddr, to: SocketAddr, bytes: Vec<u8>, at: Instant },
-    /// A piece of the microphone's sound, encoded.
-    Said(u64, Vec<u8>),
+    /// A piece of the microphone's sound, how loud it is, and as it was encoded.
+    Said(u64, i8, Vec<u8>),
     /// A picture of the camera, encoded.
     Shown(u64, Vec<u8>),
     Mute(bool),
@@ -96,7 +96,8 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Live {
     input: Sender<Input>,
     news: Mutex<Receiver<News>>,
-    played: Arc<Mutex<Played>>,
+    people: Arc<Mutex<Vec<Person>>>,
+    played: Arc<Mutex<Voices>>,
     said: Mutex<Said>,
     muted: AtomicBool,
     pictures: Arc<Pictures>,
@@ -105,49 +106,53 @@ pub struct Live {
 impl Live {
     /// Waits for `peer` to call: they already do, as another connection said. `cookies` are the session's.
     pub fn listen(cookies: &str, me: Myself, peer: String) -> Result<Self, NoCodec> {
-        Self::begin(cookies, me, peer, None)
+        Self::begin(cookies, Session::new(me, peer), None)
     }
 
     /// Calls `peer`, with the camera on or not.
     pub fn call(cookies: &str, me: Myself, peer: String, video: bool) -> Result<Self, NoCodec> {
-        Self::begin(cookies, me, peer, Some(video))
-    }
-
-    fn begin(cookies: &str, me: Myself, peer: String, calls: Option<bool>) -> Result<Self, NoCodec> {
-        let account = me.account.clone();
-        let cookies = zeroize::Zeroizing::new(cookies.to_owned());
-        // Who is in the call goes by this name, also when the socket is another one by then.
-        let device = new_uuid_v4(&mut OsRng);
-        let live = Self::with(me, peer, calls, move |waker| {
-            let mut socket = connect(&account, &device, &cookies).ok()?;
-            socket.wake_with(waker.clone());
-            Some(Box::new(socket))
-        })?;
-        if calls.is_some() {
-            let input = live.input.clone();
-            // Without it the call goes on: the two may be in one network.
-            let _ = thread::Builder::new().name("call-outside".into()).spawn(move || {
-                if let Ok(servers) = OUTSIDE.to_socket_addrs() {
-                    let _ = input.send(Input::Outside(servers.collect()));
-                }
-            });
-        }
+        let live = Self::begin(cookies, Session::new(me, peer), Some(video))?;
+        let input = live.input.clone();
+        // Without it the call goes on: the two may be in one network.
+        let _ = thread::Builder::new().name("call-outside".into()).spawn(move || {
+            if let Ok(servers) = OUTSIDE.to_socket_addrs() {
+                let _ = input.send(Input::Outside(servers.collect()));
+            }
+        });
         Ok(live)
     }
 
+    /// Goes into the call of a `group`, or begins one where there is none. Nobody is rung.
+    pub fn enter(cookies: &str, me: Myself, group: String, video: bool) -> Result<Self, NoCodec> {
+        Self::begin(cookies, Session::of_group(me, group), Some(video))
+    }
+
+    fn begin(cookies: &str, session: Session, calls: Option<bool>) -> Result<Self, NoCodec> {
+        let account = session.account().to_owned();
+        let cookies = zeroize::Zeroizing::new(cookies.to_owned());
+        // Who is in the call goes by this name, also when the socket is another one by then.
+        let device = new_uuid_v4(&mut OsRng);
+        Self::with(session, calls, move |waker| {
+            let mut socket = connect(&account, &device, &cookies).ok()?;
+            socket.wake_with(waker.clone());
+            Some(Box::new(socket))
+        })
+    }
+
     fn with(
-        me: Myself,
-        peer: String,
+        session: Session,
         calls: Option<bool>,
         open: impl FnMut(&Waker) -> Option<Box<dyn Transport>> + Send + 'static,
     ) -> Result<Self, NoCodec> {
         let (input, inputs) = channel();
         let (tell, news) = channel();
         let out = Out { queue: Arc::default(), stale: Arc::default(), waker: Waker::new() };
-        let played = Arc::new(Mutex::new(Played::new()?));
+        let played: Arc<Mutex<Voices>> = Arc::default();
+        let people: Arc<Mutex<Vec<Person>>> = Arc::default();
         let live = Self {
             input: input.clone(),
             news: Mutex::new(news),
+            people: Arc::clone(&people),
             played: Arc::clone(&played),
             said: Mutex::new(Said::new()?),
             muted: AtomicBool::default(),
@@ -158,14 +163,19 @@ impl Live {
         let name = |name: &str| thread::Builder::new().name(name.into());
         name("call-line").spawn(move || run_line(open, &line, &line_input, &line_over)).map_err(|_| NoCodec)?;
         let pictures = Arc::clone(&live.pictures);
-        let ends = Ends { input, out, tell, played, pictures, over };
-        name("call").spawn(move || run(Session::new(me, peer), calls, &inputs, &ends)).map_err(|_| NoCodec)?;
+        let ends = Ends { input, out, tell, people, played, pictures, over };
+        name("call").spawn(move || run(session, calls, &inputs, &ends)).map_err(|_| NoCodec)?;
         Ok(live)
     }
 
     /// Waits for something new. `None` when there was nothing, or nothing will be.
     pub fn news(&self, wait: Duration) -> Option<News> {
         lock(&self.news).recv_timeout(wait).ok()
+    }
+
+    /// Who is in the call of a group now, without this side: asked again after [`News::People`].
+    pub fn people(&self) -> Vec<Person> {
+        lock(&self.people).clone()
     }
 
     pub fn answer(&self) {
@@ -224,8 +234,8 @@ impl Live {
         if self.muted.load(Ordering::Relaxed) {
             samples.fill(0);
         }
-        lock(&self.said).take(samples, |at, piece| {
-            let _ = self.input.send(Input::Said(at, piece.to_vec()));
+        lock(&self.said).take(samples, |at, loud, piece| {
+            let _ = self.input.send(Input::Said(at, loud, piece.to_vec()));
         });
     }
 
@@ -391,7 +401,8 @@ struct Ends {
     input: Sender<Input>,
     out: Out,
     tell: Sender<News>,
-    played: Arc<Mutex<Played>>,
+    people: Arc<Mutex<Vec<Person>>>,
+    played: Arc<Mutex<Voices>>,
     pictures: Arc<Pictures>,
     over: Arc<AtomicBool>,
 }
@@ -423,7 +434,7 @@ fn listening(relays: &[Relay], input: &Sender<Input>) -> Vec<Open> {
 /// Runs the call: everything that comes is one queue, so that nothing happens at the same time. `calls` is whether
 /// a call of ours has the camera on, or `None` for one from someone.
 fn run(mut session: Session, calls: Option<bool>, inputs: &Receiver<Input>, ends: &Ends) {
-    let Ends { input, out, tell, played, pictures, over } = ends;
+    let Ends { input, out, tell, people, played, pictures, over } = ends;
     let mut open: Vec<Open> = Vec::new();
     let mut relays: Vec<Relay> = Vec::new();
     if let Some(video) = calls {
@@ -466,6 +477,7 @@ fn run(mut session: Session, calls: Option<bool>, inputs: &Receiver<Input>, ends
                 }
                 Do::Refresh => pictures.refresh.store(true, Ordering::Relaxed),
                 Do::Rate(rate) => pictures.rate.store(rate, Ordering::Relaxed),
+                Do::People(now) => *lock(people) = now,
                 Do::Tell(news) => {
                     let _ = tell.send(news);
                 }
@@ -478,7 +490,7 @@ fn run(mut session: Session, calls: Option<bool>, inputs: &Receiver<Input>, ends
         match inputs.recv_timeout(wait) {
             Ok(Input::Server(message)) => session.hear(&message, Instant::now(), &mut rng, &mut all),
             Ok(Input::Datagram { from, to, bytes, at }) => session.take(from, to, &bytes, at, &mut all),
-            Ok(Input::Said(at, piece)) => session.say(&piece, at, Instant::now()),
+            Ok(Input::Said(at, loud, piece)) => session.say(&piece, at, loud, Instant::now()),
             Ok(Input::Shown(at, picture)) => session.show(&picture, at, Instant::now()),
             Ok(Input::Mute(muted)) => session.mute(muted),
             Ok(Input::Camera(on)) => session.camera(on),
@@ -590,7 +602,7 @@ mod tests {
             fn close(&mut self) {}
         }
         let (tell, opened) = channel();
-        let live = Live::with(me(), CALLER.into(), None, move |_| {
+        let live = Live::with(Session::new(me(), CALLER.into()), None, move |_| {
             tell.send(()).unwrap();
             Some(Box::new(Refuses) as Box<dyn Transport>)
         })
@@ -604,7 +616,7 @@ mod tests {
         let (says, server) = channel();
         let (tell, told) = channel();
         let mut server = Some(Server { says: server, told: tell });
-        let live = Live::with(me(), CALLER.into(), None, move |_| server.take().map(|server| Box::new(server) as Box<dyn Transport>)).unwrap();
+        let live = Live::with(Session::new(me(), CALLER.into()), None, move |_| server.take().map(|server| Box::new(server) as Box<dyn Transport>)).unwrap();
         says.send(vec![10]).unwrap();
         assert!(matches!(told.recv_timeout(Duration::from_secs(5)), Ok(Frame::EstablishStream { .. })), "it asks for its stream");
         says.send(Frame::EstablishStream { stream: STREAM, parameters: FramePayload::new(br#"{"code":200}"#.to_vec()) }.encode().unwrap()).unwrap();
@@ -658,7 +670,7 @@ mod tests {
                 let mut samples: Vec<i16> = (said..said + PIECE as u64).map(wave).collect();
                 live.said(&mut samples);
                 if caller.rtc.is_connected() {
-                    encoder.take(&samples, |at, piece| caller.say(piece, at, now));
+                    encoder.take(&samples, |at, _, piece| caller.say(piece, at, now));
                 }
                 let mut out = [0; PIECE];
                 live.play(&mut out);
@@ -681,7 +693,7 @@ mod tests {
         drop(says);
         let (tell, _told) = channel();
         let mut server = Some(Server { says: server, told: tell });
-        let live = Live::with(me(), CALLER.into(), None, move |_| server.take().map(|server| Box::new(server) as Box<dyn Transport>)).unwrap();
+        let live = Live::with(Session::new(me(), CALLER.into()), None, move |_| server.take().map(|server| Box::new(server) as Box<dyn Transport>)).unwrap();
         until(&live, News::Over(End::Failed));
     }
 }

@@ -26,6 +26,12 @@ fn myself(of: &Between<'_>) -> Option<Myself> {
     })
 }
 
+/// Goes into the call of a group, which is the peer here, or begins one. Nothing when this device cannot. Reads a file.
+#[cfg_attr(not(feature = "calls"), expect(dead_code, reason = "Android asks for it once it shows such a call"))]
+pub(crate) fn enter(between: &Between<'_>, video: bool) -> Option<Live> {
+    Live::enter(between.cookies, myself(between)?, between.peer.to_owned(), video).ok()
+}
+
 /// Waits for the person, who calls already, or calls them, with the camera on or not. Nothing when this device cannot.
 /// Reads a file.
 pub(crate) fn open(between: &Between<'_>, calls: Option<bool>) -> Option<Live> {

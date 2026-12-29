@@ -148,6 +148,8 @@ impl Call {
             News::NotForUs => return self.browse(cx),
             News::Connecting => { self.tone = None; if !matches!(self.phase, Phase::Rings) { self.phase = Phase::Connecting; } }
             News::Talking => self.talk(cx),
+            // Only the call of a group has people, and none goes on here.
+            News::People => {}
             News::Cut => self.cut = true,
             News::Shows(on) => { self.shows = on; if !on { swap(&mut self.theirs, None, cx); } }
             // Nothing says so but this line, and it was not missed.
