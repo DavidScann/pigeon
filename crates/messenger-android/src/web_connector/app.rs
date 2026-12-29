@@ -665,8 +665,7 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
         Ask::TookCall { token, declined } => {
             let token = u64::from_str_radix(&token, 16).map_err(|_| "question")?;
             let shared = place.shared()?;
-            if declined { shared.decline_group(token); }
-            shared.took_call(token);
+            if declined { shared.declined_call(token); } else { shared.took_call(token); }
             Ok(json!({}))
         }
         Ask::Keys { key, members } => {

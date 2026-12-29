@@ -266,8 +266,9 @@ impl E2eeStatus {
             return false;
         }
         if let Some((current, deadline, video)) = self.call {
-            // Retransmissions and older offers cannot replace the current call or extend it.
-            if current == token || until < deadline { return false; }
+            // Retransmissions and older offers cannot replace the current call or extend it. A group rings for longer
+            // than a person does, so when it stops says nothing of which is older.
+            if current == token || until < deadline && !self.call_open { return false; }
             self.finish_call(current, false, video, now);
         }
         true
@@ -4128,6 +4129,11 @@ mod tests {
         status.end_call(10, true, 221_100);
         let value = status.to_value();
         assert!(value.get("call_token").is_none() && value["last_call_token"] == "a" && value["last_call_answered"] == true);
+        // Someone calls while it rings: the newer call is told of, though it rings for less long.
+        status.phase = E2eePhase::Online;
+        status.group_rings(11, "900".into(), false, 230_000);
+        absorb(&mut status, ClientEvent::Call { token: 12, offer: true, video: false, timestamp: 235, caller: 42, answered: false }, 235_000, &mut Incoming::default());
+        assert_eq!(status.to_value()["call_token"], "c");
     }
 
     #[test]

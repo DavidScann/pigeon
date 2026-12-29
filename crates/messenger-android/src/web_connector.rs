@@ -590,10 +590,10 @@ impl Shared {
 
     /// The person declined this call here. One of an encrypted chat is told by whoever listens to it.
     #[cfg_attr(not(any(target_os = "android", feature = "host-jni", feature = "app-bridge")), allow(dead_code))]
-    pub(crate) fn decline_group(&self, token: u64) {
+    pub(crate) fn declined_call(&self, token: u64) {
         #[cfg(any(target_os = "android", feature = "host-jni", feature = "calls"))]
         if let Some(bell) = &*lock(&self.bell) { bell.decline(token); }
-        let _ = token;
+        lock(&self.status).e2ee.end_call(token, true, crate::e2ee_connector::now_ms());
     }
 
     /// The person went into this call here.
@@ -2308,14 +2308,14 @@ mod jni_boundary {
         shared.hear_groups(&Zeroizing::new(record.cookie), &record.account);
     }
 
-    /// The person declined this call. Only where an ordinary group calls is that for the session to tell.
+    /// The person declined this call: it rings no more, and was not missed.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_declinedCallNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, token: JString<'_>,
     ) {
         let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
             let token = env.get_string(&token).ok().and_then(|text| u64::from_str_radix(&String::from(text), 16).ok());
-            if let (Some(token), Some(shared)) = (token, super::session(handle as u64)) { shared.decline_group(token); }
+            if let (Some(token), Some(shared)) = (token, super::session(handle as u64)) { shared.declined_call(token); }
         }));
     }
 
