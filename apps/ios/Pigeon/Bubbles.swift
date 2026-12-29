@@ -525,94 +525,130 @@ struct PollCard: View {
     let poll: Poll, thread: String, look: Look
     @State private var chosen: Set<Int>?
     @State private var busy = false
+    /// The sheet where one votes is open.
+    @State private var open = false
     @State private var adding = false
     @State private var option = ""
-    /// A poll with many options shows all of them.
-    @State private var whole = false
+    /// Options whose voters are listed.
+    @State private var listed: Set<Int> = []
+    @FocusState private var typing: Bool
 
     private var mine: Set<Int> { Set(poll.options.filter(\.mine).map(\.id)) }
     private var now: Set<Int> { chosen ?? mine }
+    private var people: String { poll.people == 1 ? "1 person voted" : "\(poll.people) people voted" }
 
+    /// As short as in Messenger: up to three options with their bars, and a button for the sheet. It comes back with every vote.
     var body: some View {
-        let most = max(1, poll.options.map(\.votes).max() ?? 1)
-        VStack(alignment: .leading, spacing: 8) {
+        let some = poll.leading, rest = poll.options.count - some.count
+        VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(poll.question).font(.headline)
-                if poll.open { Text(total == 0 ? "No votes yet" : votes(total)).font(.footnote).foregroundStyle(.secondary) }
+                if poll.people > 0 { Text(people).font(.footnote).foregroundStyle(.secondary) }
             }
-            .padding(.horizontal, 4)
-            ForEach(poll.folds && !whole ? poll.leading(now) : poll.options) { row($0, most) }
-            if poll.folds { wide(whole ? "Show fewer" : "Show all \(poll.options.count) options") { whole.toggle() } }
-            if poll.open {
-                Group {
-                    if poll.options.count < 100 { wide("Add option") { adding = true } }
-                    if now != mine {
-                        Button { send("vote", ["poll": poll.id, "options": Array(now)], "Vote counted.") } label: { Text("Vote").bold().frame(maxWidth: .infinity, minHeight: 32) }
-                            .buttonStyle(.borderedProminent).tint(look.accent)
+            ForEach(some) { option in
+                VStack(spacing: 6) {
+                    HStack { Text(option.text).font(.subheadline); Spacer(minLength: 8); who(option) }
+                    bar(option)
+                }
+                .accessibilityElement(children: .ignore).accessibilityLabel("\(option.text), \(votes(option.votes))")
+            }
+            if rest > 0 { Text(rest == 1 ? "1 more option" : "\(rest) more options").font(.footnote).foregroundStyle(.secondary) }
+            Button { open = true } label: { Text(!poll.open ? "Details" : busy ? "Sending…" : mine.isEmpty ? "Vote" : "Change vote").bold().frame(maxWidth: .infinity, minHeight: 32) }
+                .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(look.accent).disabled(busy)
+        }
+        .padding(16).frame(width: 280).background(Color.incoming, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .sheet(isPresented: $open) { if !busy { chosen = nil }; (adding, option) = (false, "") } content: { sheet }
+    }
+
+    private var sheet: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(poll.question).font(.title3.bold())
+                if poll.open || poll.people > 0 {
+                    Text([poll.people > 0 ? people : nil, poll.open ? "Select one or more" : nil].compactMap { $0 }.joined(separator: " · ")).font(.footnote).foregroundStyle(.secondary).padding(.bottom, 8)
+                }
+                ForEach(poll.options) { row($0) }
+                if poll.open, adding {
+                    HStack {
+                        TextField("Option", text: $option).focused($typing).submitLabel(.done).onSubmit(add)
+                        Button("Add", action: add).disabled(busy)
                     }
+                    .frame(minHeight: 44)
+                } else if poll.open, poll.options.count < 100 {
+                    Button("Add option") { adding = true; typing = true }.frame(minHeight: 44)
                 }
-                .disabled(busy)
+            }
+            .padding(20)
+        }
+        .tint(look.accent)
+        .safeAreaInset(edge: .bottom) {
+            if poll.open {
+                Button { let sent = Array(now); send("vote", ["poll": poll.id, "options": sent], "Vote counted."); open = false } label: { Text(mine.isEmpty ? "Vote" : "Change vote").bold().frame(maxWidth: .infinity, minHeight: 36) }
+                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(look.accent).disabled(busy || now == mine).padding(.horizontal, 20).padding(.vertical, 12).background(.bar)
             }
         }
-        .padding(12).frame(width: 270).background(Color.incoming, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .alert("Add option", isPresented: $adding) {
-            TextField("Option", text: $option)
-            Button("Cancel", role: .cancel) { option = "" }
-            Button("Add") { let words = option.trimmingCharacters(in: .whitespacesAndNewlines); option = ""; if !words.isEmpty { send("add_option", ["poll": poll.id, "option": words], "Option added.") } }
-        }
+        .presentationDetents([.medium, .large])
     }
 
-    private var total: Int { poll.options.map(\.votes).reduce(0, +) }
-
-    private func wide(_ label: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(label).font(.subheadline).foregroundStyle(look.accent).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle()) }.buttonStyle(.plain)
+    private func add() {
+        let words = option.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty, !busy else { return }
+        (option, adding) = ("", false)
+        send("add_option", ["poll": poll.id, "option": words], "Option added.")
     }
 
-    /// An option: a bar that is filled as far as it is ahead, with the mark, the words and who voted for it.
-    private func row(_ option: Poll.Option, _ most: Int) -> some View {
-        HStack(spacing: 4) {
-            Button { chosen = now.symmetricDifference([option.id]) } label: {
-                HStack(spacing: 10) {
-                    if poll.open { Image(systemName: now.contains(option.id) ? "checkmark.circle.fill" : "circle").font(.title3).foregroundStyle(now.contains(option.id) ? look.accent : .secondary) }
-                    Text(option.text).font(.subheadline).multilineTextAlignment(.leading)
-                    Spacer(minLength: 4)
-                }
-                .padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).disabled(!poll.open || busy)
-            .accessibilityLabel("\(option.text), \(votes(option.votes))").accessibilityAddTraits(now.contains(option.id) ? .isSelected : [])
-            if option.votes > 0 {
-                Menu {
-                    Section(votes(option.votes)) { ForEach(option.voters.indices, id: \.self) { at in Button(option.voters[at]) {} } }
-                } label: {
-                    HStack(spacing: 6) {
-                        HStack(spacing: -6) {
-                            ForEach(Array(zip(option.voterIDs, option.voters).prefix(3)), id: \.0) { id, name in Face(person: id, name: name, size: 20) }
-                        }
-                        Text("\(option.votes)").font(.footnote).foregroundStyle(.secondary)
+    /// An option in the sheet: the mark, the words over the bar, and who voted for it, listed under it when tapped.
+    private func row(_ option: Poll.Option) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Button { chosen = now.symmetricDifference([option.id]) } label: {
+                    HStack(spacing: 12) {
+                        if poll.open { Image(systemName: now.contains(option.id) ? "checkmark.square.fill" : "square").font(.title3).foregroundStyle(now.contains(option.id) ? look.accent : .secondary) }
+                        Text(option.text).multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
                     }
                     .frame(minHeight: 44).contentShape(Rectangle())
                 }
-                .disabled(option.voters.isEmpty).accessibilityLabel("Show who voted for \(option.text)")
+                .buttonStyle(.plain).disabled(!poll.open || busy)
+                .accessibilityLabel("\(option.text), \(votes(option.votes))").accessibilityAddTraits(now.contains(option.id) ? .isSelected : [])
+                if option.votes > 0 {
+                    Button { listed.formSymmetricDifference([option.id]) } label: { who(option).frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle()) }
+                        .buttonStyle(.plain).disabled(option.voters.isEmpty).accessibilityLabel("Show who voted for \(option.text)")
+                }
+            }
+            bar(option).padding(.leading, poll.open ? 34 : 0).padding(.bottom, 8)
+            if listed.contains(option.id) {
+                ForEach(Array(zip(option.voterIDs, option.voters)), id: \.0) { id, name in
+                    HStack(spacing: 12) { Face(person: id, name: name, size: 28); Text(name).font(.subheadline) }.padding(.leading, 34).padding(.vertical, 4)
+                }
             }
         }
-        .padding(.horizontal, 12)
-        .background(alignment: .leading) {
-            GeometryReader { space in
-                if option.votes > 0 { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(look.accent.opacity(0.28)).frame(width: max(24, space.size.width * Double(option.votes) / Double(most))) }
-            }
+    }
+
+    private func who(_ option: Poll.Option) -> some View {
+        HStack(spacing: 6) {
+            HStack(spacing: -6) { ForEach(Array(zip(option.voterIDs, option.voters).prefix(3)), id: \.0) { id, name in Face(person: id, name: name, size: 20) } }
+            if option.votes > 0 { Text("\(option.votes)").font(.footnote).foregroundStyle(.secondary) }
         }
-        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    /// Filled by the part of the voters who chose the option.
+    private func bar(_ option: Poll.Option) -> some View {
+        GeometryReader { space in
+            Capsule().fill(Color.primary.opacity(0.13))
+            Capsule().fill(look.accent).frame(width: option.votes == 0 ? 0 : max(4, space.size.width * Double(option.votes) / Double(max(1, poll.people)))).animation(.easeOut(duration: 0.24), value: option.votes)
+        }
+        .frame(height: 4)
     }
 
     private func votes(_ count: Int) -> String { count == 1 ? "1 vote" : "\(count) votes" }
 
     private func send(_ what: String, _ fields: [String: Any?], _ done: String) {
         busy = true
-        if what == "add_option" { whole = true }
         Task {
             await Polls.send(model, what, fields, in: thread, done: done)
-            (busy, chosen) = (false, nil)
+            busy = false
+            if what == "vote" { chosen = nil }
         }
     }
 }

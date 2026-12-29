@@ -157,17 +157,16 @@ struct Poll: Equatable {
         }
     }
 
-    /// Options a card shows before it is unfolded.
-    static let short = 5
-    /// Whether a card leaves some options out. One alone is not worth a button.
-    var folds: Bool { options.count > Poll.short + 1 }
+    /// How many people voted. One can choose several options. No fewer than the votes of the leading one.
+    var people: Int { max(options.map(\.votes).max() ?? 0, Set(options.flatMap(\.voterIDs)).count) }
 
-    /// The options of a folded card, in their order: the marked ones first of all, then those that lead.
-    func leading(_ marked: Set<Int>) -> [Option] {
+    /// Options a card in the chat shows.
+    static let short = 3
+
+    /// The options a card shows, in their order: the own votes first of all, then those that lead.
+    var leading: [Option] {
         let ranked = options.enumerated().sorted { a, b in
-            // The vote that counts stays too, so that a mark can be taken back and set again.
-            let (x, y) = (a.element.mine || marked.contains(a.element.id), b.element.mine || marked.contains(b.element.id))
-            if x != y { return x }
+            if a.element.mine != b.element.mine { return a.element.mine }
             return a.element.votes != b.element.votes ? a.element.votes > b.element.votes : a.offset < b.offset
         }
         return ranked.prefix(Poll.short).sorted { $0.offset < $1.offset }.map(\.element)
