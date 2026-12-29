@@ -79,6 +79,12 @@ public final class AccountsTest {
         Accounts.named(dir, "22", "");
         Accounts.named(dir, "99", "Nobody");
         check(Accounts.read(dir).of("22").name.isEmpty() && Accounts.read(dir).of("99") == null, "no name for nobody");
+        File blocked = new File(dir, "accounts-v1.part");
+        check(blocked.mkdir(), "nothing can be written");
+        boolean refused = false;
+        try { Accounts.forget(dir, "11"); } catch (IllegalStateException expected) { refused = true; }
+        check(refused && Accounts.read(dir).of("11") != null, "said, and still in the list");
+        blocked.delete();
         check("22".equals(Accounts.forget(dir, "11")) && Accounts.read(dir).open == 1, "the other one is next");
         check(Accounts.read(dir).slotFor("33") == 2 && Accounts.read(dir).slotFor("11") == 2, "a slot is not given out again");
         Accounts.add(dir, "33", 2, false);
