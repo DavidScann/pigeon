@@ -1465,8 +1465,8 @@ final class WebChatTools implements NativeInboxView.Features {
         pinned.show();
     }
 
-    @Override public android.view.View pollCard(String thread, String[] poll, PollChoice.Faces faces) {
-        return disposed ? null : polls.card(thread, poll, faces, this::savedPerson);
+    @Override public android.view.View pollCard(String thread, String[] poll, PollChoice.Faces faces, int accent) {
+        return disposed ? null : polls.card(thread, poll, faces, accent);
     }
 
     @Override public void pollVoters(Polls.Choice choice) {

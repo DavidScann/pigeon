@@ -184,8 +184,8 @@ pub struct Choice {
     pub voters: Vec<(String, String)>,
 }
 
-/// Options a poll's card shows before it is unfolded.
-pub const SHORT_POLL: usize = 5;
+/// Options a poll's card shows of a long poll. As many as in Messenger: the card comes back with every vote.
+pub const SHORT_POLL: usize = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Poll {
@@ -207,6 +207,12 @@ impl Poll {
             }
         }).collect();
         Self { id: row.number("id"), question: row.text("question").into(), choices, open }
+    }
+
+    /// How many people voted. One can choose several options. No fewer than the votes of the leading one.
+    pub fn people(&self) -> i64 {
+        let all: BTreeSet<&str> = self.choices.iter().flat_map(|choice| &choice.voters).map(|voter| voter.0.as_str()).collect();
+        self.choices.iter().map(|choice| choice.votes).max().unwrap_or(0).max(all.len() as i64)
     }
 
     /// Whether a card leaves some options out. One alone is not worth a button.
@@ -508,9 +514,10 @@ mod tests {
             "votes": match day { 9 => 1, 11 => 2, _ => 0 }, "voters": ["Ada"], "voter_ids": ["8"] })).collect();
         let poll = Poll::read(&json!({ "id": 1, "question": "Which day?", "options": options }), true);
         assert!(poll.folds());
-        assert_eq!(poll.leading(&poll.mine()).iter().map(|choice| choice.id).collect::<Vec<_>>(), [1, 2, 3, 9, 11]);
+        assert_eq!(poll.people(), 2);
+        assert_eq!(poll.leading(&poll.mine()).iter().map(|choice| choice.id).collect::<Vec<_>>(), [1, 9, 11]);
         assert_eq!(poll.choices[0].voters, [("8".to_owned(), "Ada".to_owned())]);
-        assert!(!Poll::read(&json!({ "options": options[..6] }), true).folds());
+        assert!(!Poll::read(&json!({ "options": options[..4] }), true).folds());
     }
 
     #[test]

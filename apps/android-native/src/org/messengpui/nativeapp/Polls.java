@@ -58,18 +58,15 @@ final class Polls {
             return out;
         }
 
-        /** All votes together. */
-        int votes() {
-            int all = 0;
-            for (Choice choice : choices) all += choice.votes;
-            return all;
-        }
-
-        /** The votes of the leading choice. */
-        int most() {
+        /** How many people voted. One can choose several options. No fewer than the votes of the leading one. */
+        int people() {
+            Set<String> all = new HashSet<>();
             int most = 0;
-            for (Choice choice : choices) most = Math.max(most, choice.votes);
-            return most;
+            for (Choice choice : choices) {
+                all.addAll(choice.voterIds);
+                most = Math.max(most, choice.votes);
+            }
+            return Math.max(most, all.size());
         }
     }
 
@@ -104,19 +101,15 @@ final class Polls {
         }
     }
 
-    /** Options a card shows before it is unfolded. */
-    static final int SHORT = 5;
+    /** Options a card in the chat shows. As many as in Messenger: the card comes back with every vote. */
+    static final int SHORT = 3;
 
-    /** Whether a card leaves some options out. One alone is not worth a button. */
-    static boolean folds(Poll poll) { return poll.choices.size() > SHORT + 1; }
-
-    /** The options of a folded card, in their order: the marked ones first of all, then those that lead. */
-    static List<Choice> leading(Poll poll, Set<Long> marked) {
+    /** The options a card shows, in their order: the own votes first of all, then those that lead. */
+    static List<Choice> leading(Poll poll) {
         List<Choice> ranked = new ArrayList<>(poll.choices);
         // The sort is stable, so among equals the earlier option stays.
         ranked.sort((a, b) -> {
-            // The vote that counts stays too, so that a mark can be taken back and set again.
-            int by = Boolean.compare(b.mine || marked.contains(b.id), a.mine || marked.contains(a.id));
+            int by = Boolean.compare(b.mine, a.mine);
             return by != 0 ? by : Integer.compare(b.votes, a.votes);
         });
         Set<Choice> kept = new HashSet<>(ranked.subList(0, Math.min(SHORT, ranked.size())));
@@ -127,9 +120,11 @@ final class Polls {
 
     static String count(int votes) { return votes == 1 ? "1 vote" : votes + " votes"; }
 
-    /** The length of a choice's bar, out of 1000, against the leading choice. */
-    static int share(int votes, int most) {
-        return most <= 0 ? 0 : (int) (Math.min(votes, most) * 1000L / most);
+    static String voted(int people) { return people == 1 ? "1 person voted" : people + " people voted"; }
+
+    /** The length of a choice's bar, out of 1000: the part of those who voted that chose it. */
+    static int share(int votes, int people) {
+        return people <= 0 ? 0 : (int) (Math.min(votes, people) * 1000L / people);
     }
 
     /** A vote is worth sending only when it differs from what the server shows. */

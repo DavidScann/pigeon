@@ -1,5 +1,6 @@
 package org.messengpui.nativeapp;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
@@ -8,14 +9,15 @@ import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * One option of a poll: a rounded bar that is filled as far as the option is ahead, with the mark, the words, the
- * pictures of some who voted for it and their number. Used in plain and in encrypted chats.
+ * One option of a poll: the words with the pictures of some who voted for it and their number, and under them a thin bar that is
+ * filled by the part of the voters who chose it. Used in plain and in encrypted chats.
  */
 final class PollChoice extends LinearLayout {
     /** Draws the round picture of a person over their initial. A null ID lets go of it. */
@@ -24,81 +26,93 @@ final class PollChoice extends LinearLayout {
     }
 
     static final int FACES = 3;
-    private static final int FACE_DP = 20, HEIGHT_DP = 48;
+    private static final int FACE_DP = 20, PRESSED_DP = 48;
 
     /** The pictures, the first voter first. */
     final TextView[] faces;
     /** The pictures and the number together; pressed to see who voted. */
     final LinearLayout who;
+    final Bar bar;
     private final Faces painter;
 
-    /** {@code picked} is whether the mark is set, or null where nobody can vote. */
-    PollChoice(Context context, Palette palette, Polls.Choice choice, int most, Boolean picked, String thread,
-            Faces painter) {
+    /**
+     * {@code share} and {@code from}, what it was before, are out of 1000. {@code accent} is the color of the chat, and
+     * {@code picked} is whether the mark is set, or null where one does not vote.
+     */
+    PollChoice(Context context, Palette palette, Polls.Choice choice, int share, int from, Boolean picked, String thread,
+            Faces painter, int accent) {
         super(context);
         this.painter = painter;
-        setGravity(Gravity.CENTER_VERTICAL);
+        setOrientation(VERTICAL);
+        LinearLayout top = new LinearLayout(context);
+        top.setGravity(Gravity.CENTER_VERTICAL);
         // A minimum, not a height: large text makes the row taller.
-        setMinimumHeight(dp(HEIGHT_DP));
-        setBackground(new Bar(dp(12), over(palette, palette.ink, 0.08f),
-                over(palette, palette.linkStrong, palette.dark ? 0.38f : 0.24f), Polls.share(choice.votes, most)));
-        boolean on = picked == null ? choice.mine : picked;
-        int start = dp(12);
-        if (picked != null || choice.mine) {
+        if (picked != null) top.setMinimumHeight(dp(PRESSED_DP));
+        if (picked != null) {
             View mark = new View(context);
-            mark.setBackground(new Mark(on, on ? palette.linkStrong : palette.subtle, palette.inkOn(palette.linkStrong), dp(2)));
+            mark.setBackground(new Mark(picked, picked ? accent : palette.subtle, palette.inkOn(accent), dp(2)));
             LayoutParams place = new LayoutParams(dp(20), dp(20));
-            place.setMarginStart(dp(12));
-            addView(mark, place);
-            start = dp(10);
+            place.setMarginEnd(dp(12));
+            place.bottomMargin = dp(8);
+            top.addView(mark, place);
         }
-        TextView words = text(context, choice.text, 15, palette.ink);
         LayoutParams middle = new LayoutParams(0, -2, 1);
-        middle.setMarginStart(start);
-        middle.topMargin = middle.bottomMargin = dp(8);
-        addView(words, middle);
+        if (picked != null) {
+            middle.topMargin = dp(6);
+            middle.bottomMargin = dp(14);
+        }
+        top.addView(PollCard.text(context, choice.text, picked == null ? 15 : 16, palette.ink), middle);
 
         who = new LinearLayout(context);
         who.setGravity(Gravity.CENTER_VERTICAL);
-        who.setMinimumHeight(dp(HEIGHT_DP));
-        who.setPaddingRelative(dp(8), 0, dp(12), 0);
+        who.setPaddingRelative(dp(12), 0, 0, picked == null ? 0 : dp(16));
         faces = new TextView[painter == null ? 0 : Math.min(FACES, choice.voterIds.size())];
         for (int i = 0; i < faces.length; i++) {
-            TextView face = text(context, "", 9, 0xffffffff);
-            face.setTextAlignment(TEXT_ALIGNMENT_GRAVITY);
-            face.setIncludeFontPadding(false);
-            face.setGravity(Gravity.CENTER);
-            face.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            TextView face = face(context, 9);
             LayoutParams place = new LayoutParams(dp(FACE_DP), dp(FACE_DP));
             if (i > 0) place.setMarginStart(-dp(6));
             who.addView(face, place);
             painter.show(face, choice.voterIds.get(i), choice.voters.get(i), thread);
             faces[i] = face;
         }
-        TextView count = text(context, choice.votes == 0 ? "" : String.valueOf(choice.votes), 13, palette.secondary);
+        TextView count = PollCard.text(context, choice.votes == 0 ? "" : String.valueOf(choice.votes), 13, palette.secondary);
         LayoutParams last = new LayoutParams(-2, -2);
         if (faces.length > 0) last.setMarginStart(dp(6));
         who.addView(count, last);
-        addView(who, new LayoutParams(-2, -2));
+        top.addView(who, new LayoutParams(-2, -2));
+        addView(top, new LayoutParams(-1, -2));
+
+        bar = new Bar(faint(palette.ink), palette.dark ? lighter(accent) : accent, from, share);
+        View rail = new View(context);
+        rail.setBackground(bar);
+        LayoutParams under = new LayoutParams(-1, dp(4));
+        if (picked != null) under.setMarginStart(dp(32));
+        // Close to its words, in the free part of the height that is there for the finger.
+        under.topMargin = dp(picked == null ? 6 : -8);
+        under.bottomMargin = dp(picked == null ? 0 : 8);
+        addView(rail, under);
         setContentDescription(choice.text + ", " + Polls.count(choice.votes) + (choice.mine ? ", your vote" : ""));
     }
 
-    private int dp(int n) { return Math.round(getResources().getDisplayMetrics().density * n); }
-
-    private static TextView text(Context context, String value, int size, int color) {
-        TextView view = new TextView(context);
-        // By the screen's direction, not by the language of the words.
-        view.setTextAlignment(TEXT_ALIGNMENT_VIEW_START);
-        view.setText(value);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        return view;
+    /** A small circle for a person's picture, with their initial in the middle. */
+    static TextView face(Context context, int size) {
+        TextView face = PollCard.text(context, "", size, 0xffffffff);
+        face.setTextAlignment(TEXT_ALIGNMENT_GRAVITY);
+        face.setIncludeFontPadding(false);
+        face.setGravity(Gravity.CENTER);
+        face.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return face;
     }
+
+    private int dp(int n) { return Math.round(getResources().getDisplayMetrics().density * n); }
 
     /** Offers the list of who voted. */
     void asks(Polls.Choice choice, Runnable asked) {
         if (asked == null || choice.voters.isEmpty()) return;
         who.setContentDescription("Show who voted for " + choice.text + ", " + Polls.count(choice.votes));
+        who.setMinimumHeight(dp(PRESSED_DP));
+        who.setMinimumWidth(dp(PRESSED_DP));
+        who.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
         who.setFocusable(true);
         who.setOnClickListener(view -> asked.run());
     }
@@ -108,43 +122,54 @@ final class PollChoice extends LinearLayout {
         for (TextView face : faces) painter.show(face, null, null, null);
     }
 
-    /** A color of the card with some of another in it. */
-    static int over(Palette palette, int color, float part) {
+    /** A color that is hardly seen, on the card and on the screen alike. */
+    static int faint(int color) { return color & 0xffffff | 0x24000000; }
+
+    /** The color of the chat with some white in it, so that a thin bar is seen on a dark card. */
+    static int lighter(int color) {
         int out = 0xff;
         for (int shift = 16; shift >= 0; shift -= 8) {
-            int from = palette.incoming >> shift & 0xff, to = color >> shift & 0xff;
-            out = out << 8 | Math.round(from + (to - from) * part);
+            int from = color >> shift & 0xff;
+            out = out << 8 | Math.round(from + (255 - from) * 0.35f);
         }
         return out;
     }
 
-    /** The bar behind an option. */
+    /** The bar under an option. */
     static final class Bar extends Drawable {
+        private static final long GROWS_MS = 240;
+        /** Out of 1000. */
         final int share;
-        private final int radius, ground, fill;
+        private final int from, ground, fill;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path shape = new Path();
+        private long began;
 
-        /** {@code share} is out of 1000. */
-        Bar(int radius, int ground, int fill, int share) {
-            this.radius = radius;
+        Bar(int ground, int fill, int from, int share) {
             this.ground = ground;
             this.fill = fill;
+            this.from = ValueAnimator.areAnimatorsEnabled() ? from : share;
             this.share = share;
         }
 
         @Override public void draw(Canvas canvas) {
             Rect box = getBounds();
+            float round = box.height() / 2f;
             paint.setColor(ground);
-            canvas.drawRoundRect(box.left, box.top, box.right, box.bottom, radius, radius, paint);
-            if (share <= 0) return;
+            canvas.drawRoundRect(box.left, box.top, box.right, box.bottom, round, round, paint);
+            float now = share;
+            if (from != share) {
+                long time = SystemClock.uptimeMillis();
+                if (began == 0) began = time;
+                float left = 1 - Math.min(1f, (time - began) / (float) GROWS_MS);
+                now = share + (from - share) * left * left * left;
+                if (left > 0) invalidateSelf();
+            }
+            if (now <= 0) return;
+            float wide = Math.max(2 * round, box.width() * now / 1000f);
             boolean mirrored = getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
-            float wide = Math.max(2f * radius, box.width() * share / 1000f);
-            shape.reset();
-            shape.addRoundRect(mirrored ? box.right - wide : box.left, box.top,
-                    mirrored ? box.right : box.left + wide, box.bottom, radius, radius, Path.Direction.CW);
             paint.setColor(fill);
-            canvas.drawPath(shape, paint);
+            canvas.drawRoundRect(mirrored ? box.right - wide : box.left, box.top,
+                    mirrored ? box.right : box.left + wide, box.bottom, round, round, paint);
         }
 
         @Override public void setAlpha(int value) {}
@@ -152,7 +177,7 @@ final class PollChoice extends LinearLayout {
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 
-    /** The round mark: a ring, or a filled one with a tick. */
+    /** The mark: a rounded square, as several can be set, or a filled one with a tick. */
     private static final class Mark extends Drawable {
         private final boolean on;
         private final int color, tick, line;
@@ -168,11 +193,12 @@ final class PollChoice extends LinearLayout {
 
         @Override public void draw(Canvas canvas) {
             Rect box = getBounds();
-            float size = box.width(), x = box.left + size / 2, y = box.top + size / 2;
+            float size = box.width();
             paint.setColor(color);
             paint.setStrokeWidth(line);
             paint.setStyle(on ? Paint.Style.FILL : Paint.Style.STROKE);
-            canvas.drawCircle(x, y, on ? size / 2 : (size - line) / 2, paint);
+            float in = on ? 0 : line / 2f, round = size * 0.28f;
+            canvas.drawRoundRect(box.left + in, box.top + in, box.right - in, box.bottom - in, round, round, paint);
             if (!on) return;
             path.reset();
             path.moveTo(box.left + size * 0.29f, box.top + size * 0.52f);

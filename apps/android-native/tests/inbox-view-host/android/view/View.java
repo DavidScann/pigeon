@@ -94,6 +94,7 @@ public class View implements Drawable.Callback {
     public Context getContext() { return context; }
     public android.content.res.Resources getResources() { return context.getResources(); }
     public void setMinimumHeight(int value) { minimumHeight = value; }
+    public void setMinimumWidth(int value) {}
     public int getMinimumHeight() { return minimumHeight; }
     public void setStateListAnimator(android.animation.StateListAnimator value) {}
 

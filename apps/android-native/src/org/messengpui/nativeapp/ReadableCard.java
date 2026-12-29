@@ -162,7 +162,7 @@ final class ReadableCard extends LinearLayout {
      * {@code voters} is asked who chose an option, and may be null.
      */
     void poll(ReadableContent.Poll poll, Polls.Poll votes, Palette palette, int background, String said,
-            java.util.function.Consumer<Polls.Choice> voters, String thread, PollChoice.Faces faces) {
+            java.util.function.Consumer<Polls.Choice> voters, String thread, PollChoice.Faces faces, int accent) {
         removeAllViews();
         open = null;
         box.setColor(background);
@@ -170,12 +170,13 @@ final class ReadableCard extends LinearLayout {
         if (votes == null) {
             for (String option : poll.options) option("• " + option, "Option. " + option, palette);
         } else {
-            int most = votes.most();
+            int people = votes.people();
             for (Polls.Choice choice : votes.choices) {
-                PollChoice row = new PollChoice(getContext(), palette, choice, most, null, thread, faces);
+                int share = Polls.share(choice.votes, people);
+                PollChoice row = new PollChoice(getContext(), palette, choice, share, share, null, thread, faces, accent);
                 row.asks(choice, voters == null ? null : () -> voters.accept(choice));
                 LayoutParams below = new LayoutParams(dp(WIDTH_DP), -2);
-                below.topMargin = dp(6);
+                below.topMargin = dp(12);
                 addView(row, below);
             }
         }

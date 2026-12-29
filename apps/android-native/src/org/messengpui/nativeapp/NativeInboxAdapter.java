@@ -1534,7 +1534,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (votes != null && votes.choices.size() != asked.options.size()) votes = null;
                 readable.poll(asked, votes, palette, ground, said, features == null ? null : choice -> {
                     if (bound == generation && container.bound == message) features.pollVoters(choice);
-                }, message.threadId, NativeInboxAdapter.this::readerFace);
+                }, message.threadId, NativeInboxAdapter.this::readerFace, accent);
             } else if (person != null) {
                 readable.contact(person, palette, ground, said, features == null ? null : which -> {
                     if (bound == generation && container.bound == message) features.contact(person, which);
@@ -1737,7 +1737,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             if (card != null) container.removeView(card);
             if (card instanceof PollCard) ((PollCard) card).release();
             card = features == null || message.poll == null ? null
-                    : features.pollCard(message.threadId, message.poll, NativeInboxAdapter.this::readerFace);
+                    : features.pollCard(message.threadId, message.poll, NativeInboxAdapter.this::readerFace, accent);
             // A wide screen leaves the card narrower than the row.
             container.setGravity(Gravity.CENTER_HORIZONTAL);
             if (card != null) container.addView(card, new LinearLayout.LayoutParams(-1, -2));

@@ -46,7 +46,7 @@ def main():
         "StickerRecents", "NativeInbox", "LinkCard", "LinkCardView", "LinkDraft", "LinkDraftRow", "ReadableContent", "ReadableCard", "NativeWebInbox", "NativeInboxRows", "NativeInboxController", "NativeInputCallbacks",
         "NativeInboxView", "NativeInboxAdapter", "NativeInboxCompose", "NativeInboxEditor", "NativeInboxActivity",
         "LatestButton", "NativeLook", "NativeRows", "NativeWords", "ChatTheme", "ThemeLook", "ThemedBubble", "ChatThemes", "ThemeArt", "StateMark", "NativeSendBar", "NativeSendFlow", "LocationShare", "Mentions", "MentionStyle", "NativeE2eeText", "Palette", "EmojiText", "DrawnFace", "ChatDrafts", "NativeHistory", "ServerSearch", "SearchWords", "RowTime", "InitialDrawable",
-        "PollCard", "PollChoice", "Polls", "PollFlow", "ChatManageFlow", "NewMessageFlow",
+        "PollCard", "PollSheet", "PollChoice", "Polls", "PollFlow", "ChatManageFlow", "NewMessageFlow",
         "MessageActions", "MessageActionIcon", "MessageOverlay", "MessageOverlayPlacement",
         "HeldEmoji", "ComposerPanel", "ComposerPanelState", "ComposerFold", "AttachChoices", "AttachSheet", "AttachmentInput", "MediaData", "MediaFiles", "MediaTransfer", "MediaCleaner", "LargeAttachment", "SendQueue", "SendRing", "HoldToRecord", "RecordBar", "HoldToSize", "PictureInput",
         "EmojiCatalog", "EmojiSearch", "EmojiGlyphs", "EmojiGrid", "PanelKey", "HeldKey",

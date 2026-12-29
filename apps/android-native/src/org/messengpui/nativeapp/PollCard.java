@@ -9,73 +9,70 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
 /**
- * One poll under an event line. Marks are local until Vote is pressed, and the button is only there when they
- * differ from the vote that counts. Bars, pictures and numbers always show the server's rows. Every text is
- * plain: no links are made of it.
+ * A poll in the chat, as short as in Messenger: the question, up to three options with their bars, and a button that
+ * opens {@link PollSheet}, where one votes. It comes back with every vote, so it never grows.
  */
 final class PollCard extends LinearLayout {
-    interface Voters {
-        void show(Polls.Choice choice);
-    }
-
-    /** Opens the one-field form for another option. */
-    interface Adder {
-        void add(String thread, Polls.Poll poll);
-    }
-
     static final int MAX_WIDTH_DP = 300;
 
     private final String thread;
     private final Polls.Poll poll;
     private final PollFlow flow;
     private final Palette palette;
-    private final Voters voters;
-    private final Adder adder;
     private final PollChoice.Faces faces;
+    /** The color of the chat. */
+    private final int accent;
+    private final Runnable opens;
     private final List<PollChoice> shown = new ArrayList<>();
 
-    PollCard(Context context, Palette palette, String thread, Polls.Poll poll, PollFlow flow, Voters voters,
-            Adder adder, PollChoice.Faces faces) {
+    PollCard(Context context, Palette palette, String thread, Polls.Poll poll, PollFlow flow, PollChoice.Faces faces,
+            int accent, Runnable opens) {
         super(context);
-        this.faces = faces;
-        this.adder = adder;
+        this.palette = palette;
         this.thread = thread;
         this.poll = poll;
         this.flow = flow;
-        this.palette = palette;
-        this.voters = voters;
+        this.faces = faces;
+        this.accent = accent;
+        this.opens = opens;
         setOrientation(VERTICAL);
-        setPadding(dp(12), dp(14), dp(12), dp(12));
-        setBackground(rounded(palette.incoming, 18));
+        setPadding(dp(context, 16), dp(context, 14), dp(context, 16), dp(context, 16));
+        setBackground(rounded(context, palette.incoming, 18));
+        setOnClickListener(view -> opens.run());
         render();
     }
 
-    private int dp(int n) { return Math.round(getResources().getDisplayMetrics().density * n); }
+    static int dp(Context context, int n) { return Math.round(context.getResources().getDisplayMetrics().density * n); }
+
+    static GradientDrawable rounded(Context context, int color, int radius) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(context, radius));
+        return shape;
+    }
 
     /** No wider than a bubble, so a wide screen does not stretch it across. */
     @Override protected void onMeasure(int width, int height) {
-        int limit = dp(MAX_WIDTH_DP);
+        int limit = dp(getContext(), MAX_WIDTH_DP);
         if (MeasureSpec.getSize(width) > limit) width = MeasureSpec.makeMeasureSpec(limit, MeasureSpec.getMode(width));
         super.onMeasure(width, height);
     }
 
-    private GradientDrawable rounded(int color, int radius) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
-        shape.setCornerRadius(dp(radius));
-        return shape;
-    }
-
-    private TextView text(String value, int size, int color) {
-        TextView view = new TextView(getContext());
+    static TextView text(Context context, String value, int size, int color) {
+        TextView view = new TextView(context);
         // By the screen's direction, not by the language of the words.
         view.setTextAlignment(TEXT_ALIGNMENT_VIEW_START);
         view.setText(value);
         view.setTextSize(size);
         view.setTextColor(color);
+        return view;
+    }
+
+    static TextView question(Context context, Palette palette, String value, int size) {
+        TextView view = text(context, value, size, palette.ink);
+        view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         return view;
     }
 
@@ -88,75 +85,53 @@ final class PollCard extends LinearLayout {
     void render() {
         release();
         removeAllViews();
-        TextView question = text(poll.title(), 16, palette.ink);
-        question.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        question.setPaddingRelative(dp(4), 0, dp(4), 0);
-        addView(question, new LayoutParams(-1, -2));
-        TextView total = text(poll.votes() == 0 ? "No votes yet" : Polls.count(poll.votes()), 13, palette.secondary);
-        total.setPaddingRelative(dp(4), dp(2), dp(4), dp(4));
-        addView(total, new LayoutParams(-1, -2));
-        Set<Long> ticked = flow.selection(poll);
-        boolean sending = flow.sending(poll.id);
-        int most = poll.most();
-        boolean folds = Polls.folds(poll), whole = !folds || flow.unfolded(poll.id);
-        for (Polls.Choice choice : whole ? poll.choices : Polls.leading(poll, ticked)) {
-            boolean picked = ticked.contains(choice.id);
-            PollChoice row = new PollChoice(getContext(), palette, choice, most, picked, thread, faces);
-            row.setSelected(picked);
-            row.who.setSelected(false);
-            row.setFocusable(true);
-            row.setOnClickListener(view -> flow.toggle(poll, choice.id));
-            row.setEnabled(!sending);
-            row.asks(choice, () -> voters.show(choice));
+        addView(question(getContext(), palette, poll.title(), 16), new LayoutParams(-1, -2));
+        int people = poll.people();
+        if (people > 0) line(Polls.voted(people), 2);
+        List<Polls.Choice> some = Polls.leading(poll);
+        for (Polls.Choice choice : some) {
+            int share = Polls.share(choice.votes, people);
+            PollChoice row = new PollChoice(getContext(), palette, choice, share, flow.before(choice.id, share), null,
+                    thread, faces, accent);
             shown.add(row);
-            addView(row, below(6));
+            addView(row, below(12));
         }
-        if (folds) {
-            button(whole ? "Show fewer" : "Show all " + poll.choices.size() + " options", () -> flow.fold(poll.id));
-        }
-        if (poll.choices.size() < Polls.MAX_OPTIONS) {
-            button("Add option", () -> adder.add(thread, poll)).setEnabled(!sending);
-        }
-        if (flow.canVote(poll)) {
-            Button vote = new Button(getContext());
-            vote.setText("Vote");
-            vote.setTextSize(15);
-            vote.setAllCaps(false);
-            vote.setStateListAnimator(null);
-            vote.setBackground(rounded(palette.linkStrong, 12));
-            vote.setTextColor(palette.inkOn(palette.linkStrong));
-            vote.setOnClickListener(view -> flow.vote(thread, poll));
-            // A minimum, not a height: large text makes the button taller instead of cutting its label.
-            vote.setMinHeight(dp(48));
-            vote.setMinimumHeight(dp(48));
-            addView(vote, below(0));
-        }
-        String note = sending ? PollFlow.SENDING : flow.note(poll.id);
-        if (note != null) {
-            TextView said = text(note, 13, palette.secondary);
-            said.setPaddingRelative(dp(4), dp(8), dp(4), 0);
-            addView(said, new LayoutParams(-1, -2));
-        }
+        int rest = poll.choices.size() - some.size();
+        if (rest > 0) line(rest == 1 ? "1 more option" : rest + " more options", 12);
+        boolean sending = flow.sending(poll.id);
+        Button vote = button(getContext(), palette, accent);
+        vote.setText(sending ? PollFlow.SENDING : label(poll));
+        vote.setEnabled(!sending);
+        vote.setAlpha(sending ? 0.6f : 1f);
+        vote.setOnClickListener(view -> opens.run());
+        addView(vote, below(14));
+        String note = sending ? null : flow.note(poll.id);
+        if (note != null) line(note, 8);
     }
 
-    private TextView button(String label, Runnable pressed) {
-        TextView button = new TextView(getContext()) {
-            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
-        };
-        button.setText(label);
-        button.setTextSize(15);
-        button.setTextColor(palette.link);
-        button.setGravity(Gravity.CENTER);
-        button.setMinHeight(dp(48));
-        button.setFocusable(true);
-        button.setOnClickListener(view -> pressed.run());
-        addView(button, new LayoutParams(-1, -2));
-        return button;
+    private void line(String words, int gap) {
+        addView(text(getContext(), words, 13, palette.secondary), below(gap));
+    }
+
+    static String label(Polls.Poll poll) { return poll.mine().isEmpty() ? "Vote" : "Change vote"; }
+
+    static Button button(Context context, Palette palette, int accent) {
+        Button vote = new Button(context);
+        vote.setTextSize(15);
+        vote.setAllCaps(false);
+        vote.setStateListAnimator(null);
+        vote.setGravity(Gravity.CENTER);
+        vote.setBackground(rounded(context, accent, 24));
+        vote.setTextColor(palette.inkOn(accent));
+        // A minimum, not a height: large text makes the button taller instead of cutting its label.
+        vote.setMinHeight(dp(context, 48));
+        vote.setMinimumHeight(dp(context, 48));
+        return vote;
     }
 
     private LayoutParams below(int gap) {
         LayoutParams place = new LayoutParams(-1, -2);
-        place.topMargin = dp(gap);
+        place.topMargin = dp(getContext(), gap);
         return place;
     }
 }

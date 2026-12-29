@@ -17,6 +17,8 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.List;
@@ -36,7 +38,9 @@ final class PollActions implements PollFlow.Port, PollFlow.Screen {
     /** Cards that may be on screen. A recycled one drops out on its own. */
     private final WeakHashMap<PollCard, Boolean> cards = new WeakHashMap<>();
     private final PollFlow flow;
-    private Dialog form, question;
+    private Dialog form, question, sheet;
+    /** What {@link #sheet} shows while it is open, or null. */
+    private PollSheet opened;
     private long requestedOn;
     private boolean disposed;
 
@@ -52,13 +56,36 @@ final class PollActions implements PollFlow.Port, PollFlow.Screen {
     }
 
     /** The card for a history row's poll, or null to keep the plain line. */
-    View card(String thread, String[] row, PollChoice.Faces faces, BiConsumer<TextView, String> picture) {
+    View card(String thread, String[] row, PollChoice.Faces faces, int accent) {
         Polls.Poll poll = Polls.parse(row);
         if (poll == null || !usable()) return null;
-        PollCard card = new PollCard(activity, palette, thread, poll, flow, choice -> showVoters(choice, picture),
-                this::addOption, faces);
+        PollCard card = new PollCard(activity, palette, thread, poll, flow, faces, accent,
+                () -> open(thread, poll, faces, accent));
         cards.put(card, Boolean.TRUE);
+        // A vote or an option of someone else comes as a new row, also while the sheet is open.
+        if (opened != null && opened.poll() == poll.id) opened.show(poll);
         return card;
+    }
+
+    /** The sheet where one votes. */
+    private void open(String thread, Polls.Poll poll, PollChoice.Faces faces, int accent) {
+        if (!usable() || flow.sending(poll.id) || opened != null) return;
+        PollSheet all = new PollSheet(activity, palette, thread, poll, flow, faces, accent, () -> dismiss(sheet),
+                (field, on) -> {
+                    InputMethodManager keyboard = activity.getSystemService(InputMethodManager.class);
+                    if (!on) keyboard.hideSoftInputFromWindow(field.getWindowToken(), 0);
+                    else if (field.requestFocus()) keyboard.showSoftInput(field, 0);
+                });
+        Dialog next = AttachSheet.showWhole(activity, palette, activity.getResources().getDisplayMetrics().density, all);
+        next.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        FullScreen.underNavigation(next.getWindow(), palette);
+        next.setOnDismissListener(gone -> {
+            all.release();
+            opened = null;
+            flow.left(all.poll());
+        });
+        sheet = next;
+        opened = all;
     }
 
     /** Who voted for one option, in a sheet from the bottom edge. {@code picture} draws a person's saved picture. */
@@ -101,27 +128,6 @@ final class PollActions implements PollFlow.Port, PollFlow.Screen {
         dismiss(question);
         question = AttachSheet.show(activity, palette, activity.getResources().getDisplayMetrics().density, list);
         FullScreen.underNavigation(question.getWindow(), palette);
-    }
-
-    /** One field for one more option. Its Add button is what sends it. */
-    private void addOption(String thread, Polls.Poll poll) {
-        if (!usable() || !flow.offer()) return;
-        int pad = Math.round(activity.getResources().getDisplayMetrics().density * 20);
-        LinearLayout column = new LinearLayout(activity);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(pad, pad / 2, pad, 0);
-        EditText option = field("Option");
-        column.addView(option);
-        AlertDialog next = new ChatQuestion(activity).setTitle("Add option")
-                .setMessage("Everyone in this chat will see it.").setView(column)
-                .setPositiveButton("Add", null).setNegativeButton("Cancel", null).create();
-        // Set after showing, so that a mistake does not close the form and lose what was typed.
-        next.setOnShowListener(shown -> next.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            if (usable()) flow.add(thread, poll, option.getText().toString(), () -> dismiss(next));
-        }));
-        dismiss(form);
-        form = next;
-        next.show();
     }
 
     /** The form for a new poll in this chat. */
@@ -197,6 +203,7 @@ final class PollActions implements PollFlow.Port, PollFlow.Screen {
         flow.close();
         dismiss(question);
         dismiss(form);
+        dismiss(sheet);
         cards.clear();
         worker.shutdownNow();
     }
@@ -223,6 +230,7 @@ final class PollActions implements PollFlow.Port, PollFlow.Screen {
     @Override public void changed() {
         if (!usable()) return;
         for (PollCard card : new ArrayList<>(cards.keySet())) card.render();
+        if (opened != null) opened.render();
     }
 
     // PollFlow.Port

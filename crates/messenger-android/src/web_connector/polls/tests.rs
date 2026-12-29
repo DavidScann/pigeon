@@ -430,6 +430,7 @@ fn an_option_is_added_only_with_room_and_once() {
     assert_eq!(f.state(tenth), "unknown");
     f.dispatch(100);
     assert_eq!(f.gateway.sent.len(), 1, "never again by itself");
-    persist(&mut f.store, OWN, &[option(POLL, 10, "Tenth")]).unwrap();
-    assert_eq!(f.shared.queue_poll_option(&group, POLL, "Eleventh"), None, "the poll is full");
+    let rest: Vec<Record> = (10..=MAX_POLL_CHOICES as i64).map(|id| option(POLL, id, &format!("Option {id}"))).collect();
+    persist(&mut f.store, OWN, &rest).unwrap();
+    assert_eq!(f.shared.queue_poll_option(&group, POLL, "One more"), None, "the poll is full");
 }
