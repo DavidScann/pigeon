@@ -82,8 +82,8 @@ const RESTS: Duration = Duration::from_millis(400);
 const STATE: f32 = 33.;
 
 pub struct Room {
-    /// Polls with many options that show all of them.
-    pub unfolded: std::collections::HashSet<i64>,
+    /// The part of the voters for each option of a poll: what it was, what it is, and since when.
+    shares: HashMap<i64, (f32, f32, Instant)>,
     /// What is marked in a poll and does not count yet.
     marks: HashMap<i64, BTreeSet<i64>>,
     /// The poll whose vote is on its way.
@@ -177,7 +177,7 @@ impl Room {
             cx.observe(core, |room, _, cx| { room.arrange(cx); cx.notify(); }),
         ];
         let mut room = Self {
-            core: core.clone(), spot, info: None, unfolded: Default::default(), marks: HashMap::new(), voting: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), wears: None, wore: None, pins: Vec::new(), pins_open: false,
+            core: core.clone(), spot, info: None, shares: HashMap::new(), marks: HashMap::new(), voting: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), wears: None, wore: None, pins: Vec::new(), pins_open: false,
             loaded: false, arranged: false, more: None, complete: false, fetching: false, count: 60, asked_at: String::new(), refused: 0, reading: None, back: None, holes: (0, 0), below: false, seek: None, near: false, marked: None, marking: None, away: false,
             field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, held: None, lands: false, selection: Default::default(), _subs: subs,
         };
@@ -266,6 +266,7 @@ impl Room {
                 if let Some(back) = &mut room.back { back.later = stretch.later; }
                 // A vote that counts now is no mark of this window any more.
                 for poll in room.rows.iter().filter_map(|row| row.poll.as_ref()) { if room.marks.get(&poll.id).is_some_and(|marks| *marks == poll.mine()) { room.marks.remove(&poll.id); } }
+                room.weigh();
                 room.core.update(cx, |core, cx| {
                     core.read_rows(&room.rows);
                     if !older && room.back.is_none() && core.watched() && let Some(newest) = room.rows.first() { core.viewed(&room.spot.id, &newest.id, cx); }
@@ -857,6 +858,30 @@ impl Room {
         self.remeasure();
         cx.notify();
     }
+
+    pub fn unmark(&mut self, poll: i64, cx: &mut Context<Self>) {
+        self.marks.remove(&poll);
+        self.remeasure();
+        cx.notify();
+    }
+
+    /// A poll as it is in the rows at hand.
+    pub fn poll(&self, id: i64) -> Option<crate::data::Poll> { self.rows.iter().filter_map(|row| row.poll.as_ref()).find(|poll| poll.id == id).cloned() }
+
+    /// Remembers how long the bars of polls are, so that a changed one grows from where it was.
+    fn weigh(&mut self) {
+        for poll in self.rows.iter().filter_map(|row| row.poll.as_ref()) {
+            let people = poll.people().max(1) as f32;
+            for choice in &poll.choices {
+                let now = choice.votes as f32 / people;
+                let last = self.shares.get(&choice.id).copied();
+                if last.is_none_or(|last| last.1 != now) { self.shares.insert(choice.id, (last.map_or(now, |last| last.1), now, Instant::now())); }
+            }
+        }
+    }
+
+    /// From where the bar of an option grows, for a moment after a vote.
+    pub fn grew(&self, option: i64) -> Option<f32> { self.shares.get(&option).filter(|share| share.0 != share.1 && share.2.elapsed() < Duration::from_millis(600)).map(|share| share.0) }
 
     pub fn vote(&mut self, poll: &crate::data::Poll, cx: &mut Context<Self>) {
         let (id, marks) = (poll.id, self.marked(poll));

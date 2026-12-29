@@ -298,23 +298,17 @@ impl Render for People {
     }
 }
 
-/// The form for a new poll, or for one more option of a poll.
-pub struct NewPoll { core: Entity<Core>, thread: String, fields: Vec<Entity<TextBox>>, to: Option<i64>, scroll: gpui::ScrollHandle }
+/// The form for a new poll.
+pub struct NewPoll { core: Entity<Core>, thread: String, fields: Vec<Entity<TextBox>>, scroll: gpui::ScrollHandle }
 
 /// As many as the core sends. The server may take fewer.
 const OPTIONS: usize = 100;
 
 impl NewPoll {
     pub fn open(core: &Entity<Core>, thread: &str, window: &mut Window, cx: &mut App) {
-        Self::show(core, thread, &["Question", "Option 1", "Option 2"], None, window, cx);
-    }
-
-    pub fn add_to(core: &Entity<Core>, thread: &str, poll: i64, window: &mut Window, cx: &mut App) { Self::show(core, thread, &["Option"], Some(poll), window, cx); }
-
-    fn show(core: &Entity<Core>, thread: &str, hints: &[&str], to: Option<i64>, window: &mut Window, cx: &mut App) {
-        let fields: Vec<_> = hints.iter().map(|hint| line(hint, cx)).collect();
+        let fields: Vec<_> = ["Question", "Option 1", "Option 2"].iter().map(|hint| line(hint, cx)).collect();
         let focus = fields[0].focus_handle(cx);
-        let view = cx.new(|_| Self { core: core.clone(), thread: thread.into(), fields, to, scroll: gpui::ScrollHandle::new() });
+        let view = cx.new(|_| Self { core: core.clone(), thread: thread.into(), fields, scroll: gpui::ScrollHandle::new() });
         over::page(view, window, cx);
         window.focus(&focus, cx);
     }
@@ -322,12 +316,6 @@ impl NewPoll {
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut words = self.fields.iter().map(|field| field.read(cx).text().trim().to_owned());
         let question = words.next().unwrap_or_default();
-        if let Some(poll) = self.to {
-            if question.is_empty() { return; }
-            self.core.update(cx, |core, cx| core.poll(&self.thread, json!({ "add_option": { "poll": poll, "option": question } }), "", cx).detach());
-            over::close(window, cx);
-            return;
-        }
         let options: Vec<String> = words.filter(|option| !option.is_empty()).collect();
         if question.is_empty() || options.len() < 2 { return self.core.update(cx, |core, cx| core.say("Add a question and at least two options.", cx)); }
         self.core.update(cx, |core, cx| core.poll(&self.thread, json!({ "new_poll": { "question": question, "options": options } }), "Poll created", cx).detach());
@@ -343,11 +331,11 @@ pub fn line(hint: &str, cx: &mut App) -> Entity<TextBox> {
 impl Render for NewPoll {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = paint(cx);
-        div().w(px(420.)).p(px(20.)).flex().flex_col().gap(px(10.)).rounded(px(16.)).bg(colors.popup).text_color(colors.ink).shadow_lg().child(heading(if self.to.is_some() { "Add option" } else { "Create a poll" }, px(20.)))
+        div().w(px(420.)).p(px(20.)).flex().flex_col().gap(px(10.)).rounded(px(16.)).bg(colors.popup).text_color(colors.ink).shadow_lg().child(heading("Create a poll", px(20.)))
             // Many options scroll, so that the buttons stay in the window.
             .child(div().id("fields").max_h(window.viewport_size().height * 0.6).overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().gap(px(10.))
                 .children(self.fields.iter().map(|field| div().flex_none().px(px(12.)).py(px(9.)).rounded(px(8.)).bg(colors.field).child(field.clone()))))
-            .child(div().pt(px(6.)).flex().justify_between().map(|this| if self.to.is_some() { this.child(div()) } else { this.child(wide("option", "Add option", colors.button, colors.ink).on_click(cx.listener(|this, _, window, cx| {
+            .child(div().pt(px(6.)).flex().justify_between().child(wide("option", "Add option", colors.button, colors.ink).on_click(cx.listener(|this, _, window, cx| {
                 if this.fields.len() <= OPTIONS {
                     let field = line(&format!("Option {}", this.fields.len()), cx);
                     window.focus(&field.focus_handle(cx), cx);
@@ -355,6 +343,6 @@ impl Render for NewPoll {
                     this.scroll.scroll_to_bottom();
                     cx.notify();
                 }
-            }))) }).child(wide("create", if self.to.is_some() { "Add" } else { "Create" }, colors.fill, gpui::white()).on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))))
+            }))).child(wide("create", "Create", colors.fill, gpui::white()).on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))))
     }
 }
