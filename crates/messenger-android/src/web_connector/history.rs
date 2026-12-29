@@ -203,11 +203,12 @@ impl List {
 /// A mailbox snapshot can contain only the last row of a burst. If its
 /// range starts after our saved head, fetch the adjoining page through the
 /// normal history queue. Repeated snapshots and older pages do no work.
+/// The chat with the newest message is asked for first.
 pub(super) fn new_heads(store: &InboxStore, account: &str, records: &[Record], initial: bool) -> Vec<(i64, i64)> {
     if !initial && !records.iter().any(|r| matches!(r, Record::SyncStart(start) if start.database_id == 1)) {
         return Vec::new();
     }
-    records.iter().filter_map(|record| {
+    let mut gaps: Vec<_> = records.iter().filter_map(|record| {
         let Record::MessageRange(range) = record else { return None };
         if !range.has_more_before || range.has_more_after || range.thread_key <= 0 { return None; }
         let min = range.min_timestamp_ms?;
@@ -218,8 +219,11 @@ pub(super) fn new_heads(store: &InboxStore, account: &str, records: &[Record], i
         if !plain::plain_thread(store, account, &thread) { return None; }
         let page = store.history_page(account, &thread, None, 1).ok()?;
         let previous = i64::try_from(page.messages.first()?.timestamp_ms).ok()?;
-        (previous > 0 && previous < min).then_some((range.thread_key, previous))
-    }).take(MAX_CHATS).collect()
+        (previous > 0 && previous < min)
+            .then_some((range.max_timestamp_ms.unwrap_or(min), (range.thread_key, previous)))
+    }).collect();
+    gaps.sort_by_key(|(newest, _)| std::cmp::Reverse(*newest));
+    gaps.into_iter().map(|(_, gap)| gap).take(MAX_CHATS).collect()
 }
 
 impl Shared {

@@ -383,6 +383,28 @@ fn mailbox_snapshot_closes_a_gap_only_for_an_advanced_plain_chat() {
 }
 
 #[test]
+fn the_chat_with_the_newest_message_is_caught_up_first() {
+    let mut f = Fixture::new();
+    let count = MAX_CHATS as i64 + 3;
+    let (mut records, mut sequence) = (Vec::new(), 0);
+    for thread in 100..100 + count {
+        let message = InboxMessage {
+            thread_id: thread.to_string(), id: format!("mid.{thread}"), sender_id: "8".into(),
+            body: "test".into(), timestamp_ms: 500,
+        };
+        let meta = ThreadMeta { thread_id: thread.to_string(), name: None, kind: 1, encrypted: false,
+            last_activity_ms: 1, unread_count: None, has_messages: false };
+        persist(&mut f.db, "7", &[meta], &[message], &mut sequence).unwrap();
+        let Record::MessageRange(mut range) = page(500 + thread, 500 + thread, true) else { unreachable!() };
+        range.thread_key = thread;
+        records.push(Record::MessageRange(range));
+    }
+    let gaps = new_heads(&f.db, "7", &records, true);
+    let newest = (100..100 + count).rev().take(MAX_CHATS);
+    assert_eq!(gaps, newest.map(|thread| (thread, 500)).collect::<Vec<_>>());
+}
+
+#[test]
 fn startup_gaps_wait_for_sync_then_follow_pages_to_the_stored_head() {
     let mut f = Fixture::new();
     f.shared.set_phase(Phase::Syncing);
