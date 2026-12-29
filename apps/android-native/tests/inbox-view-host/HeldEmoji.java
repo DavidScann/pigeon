@@ -1,13 +1,15 @@
 package org.messengpui.nativeapp;
 
+import android.view.ViewGroup;
 import android.widget.TextView;
 
-/** Stands in for the drawn emoji: keeps what it was told to show. */
+/** Stands in for the drawn emoji. */
 final class HeldEmoji {
-    int size;
-    boolean leaving;
-
-    void grow(TextView from, int size) { this.size = size; }
-    void leaving(boolean on) { leaving = on; }
-    void end(boolean back) { size = 0; }
+    void begin(TextView button, ViewGroup rows) {}
+    void grow(long millis) {}
+    void leaving(boolean on) {}
+    void sent(int size) {}
+    void landed() {}
+    void drop() {}
+    void pop() {}
 }

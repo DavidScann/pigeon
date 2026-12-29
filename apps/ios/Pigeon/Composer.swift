@@ -65,6 +65,25 @@ import UniformTypeIdentifiers
     }
 }
 
+/// How a held emoji swells: fast at first, then slower, until it pops.
+enum Balloon {
+    static let lasts = 5.0, most = 2.05
+
+    static func swelled(_ past: Double) -> Double {
+        let left = 1 - min(1, past / lasts)
+        return 1 + (most - 1) * (1 - left * left)
+    }
+
+    /// The size it is sent in, 1 to 3.
+    static func size(_ past: Double) -> Int { min(3, max(1, Int(((swelled(past) - 1) / 0.3).rounded()))) }
+
+    /// Its small shake in degrees, stronger towards the pop.
+    static func shake(_ past: Double) -> Double {
+        let part = past / lasts
+        return (0.5 + 2 * part * part) * sin(past * 2 * .pi / 0.13)
+    }
+}
+
 /// The bar a message is written in.
 struct Composer: View {
     @EnvironmentObject private var model: Model
@@ -83,7 +102,10 @@ struct Composer: View {
     @State private var camera = false
     @State private var files = false
     @State private var open = true
-    @State private var size = 0
+    /// Since when the quick emoji swells, and whether it popped under the finger.
+    @State private var swelling: Date?
+    @State private var popped = false
+    @Environment(\.accessibilityReduceMotion) private var still
     @State private var growing: Task<Void, Never>?
     @State private var asked: Question?
 
@@ -185,34 +207,49 @@ struct Composer: View {
 
     private func icon(_ name: String) -> some View { Image(systemName: name).font(.system(size: 21)).frame(width: 36, height: 38).contentShape(Rectangle()) }
 
-    /// A tap sends it; held, it grows and is sent as large as it got.
+    /// A tap sends it. Held, it swells like a balloon and is sent in the size it got to; held too long, it pops and
+    /// nothing is sent. The sizes and times are those of Android and the desktop.
     private var quick: some View {
         Text(look.emoji).font(.system(size: 25)).frame(width: 40, height: 38).contentShape(Rectangle())
-            .scaleEffect(size == 0 ? 1 : 1 + CGFloat(size) * 0.5, anchor: .bottomTrailing)
-            .animation(.spring(response: 0.3), value: size)
+            .overlay(alignment: .bottomTrailing) { if let swelling { balloon(swelling) } }
             .gesture(DragGesture(minimumDistance: 0).onChanged { _ in
                 guard growing == nil else { return }
                 growing = Task {
                     // An encrypted chat takes only the usual size.
-                    guard !sealed else { return }
-                    for step in 1...3 {
-                        try? await Task.sleep(nanoseconds: 600_000_000)
-                        if Task.isCancelled { return }
-                        size = step
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    }
+                    guard !sealed, await rested(400) else { return }
+                    swelling = Date()
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    guard await rested(UInt64(Balloon.lasts * 1000)) else { return }
+                    (swelling, popped) = (nil, true)
+                    UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
                 }
             }.onEnded { drag in
                 growing?.cancel()
-                growing = nil
-                let large = size
-                size = 0
-                // Slid away: nothing is sent.
-                guard abs(drag.translation.width) < 60, abs(drag.translation.height) < 60, chat.kind != nil else { return }
-                post(Outbox.Item(thread: spot.id, text: look.emoji, size: sealed ? 0 : large))
+                let large = swelling.map { Balloon.size(Date().timeIntervalSince($0)) } ?? 0, burst = popped
+                (growing, swelling, popped) = (nil, nil, false)
+                // Slid away or popped: nothing is sent.
+                guard !burst, abs(drag.translation.width) < 60, abs(drag.translation.height) < 60, chat.kind != nil else { return }
+                post(Outbox.Item(thread: spot.id, text: look.emoji, size: large))
             })
             .accessibilityElement(children: .ignore).accessibilityLabel("Send \(look.emoji)").accessibilityAddTraits(.isButton)
             .accessibilityAction { post(Outbox.Item(thread: spot.id, text: look.emoji)) }
+    }
+
+    /// Whether the finger stayed for so many milliseconds.
+    private func rested(_ time: UInt64) async -> Bool {
+        try? await Task.sleep(nanoseconds: time * 1_000_000)
+        return !Task.isCancelled
+    }
+
+    /// Drawn above the button, over the end of the chat.
+    private func balloon(_ since: Date) -> some View {
+        TimelineView(.animation) { time in
+            let past = max(0, time.date.timeIntervalSince(since))
+            Text(look.emoji).font(.system(size: 44 * Balloon.most)).fixedSize()
+                .rotationEffect(.degrees(still ? 0 : Balloon.shake(past)), anchor: .bottom)
+                .scaleEffect(Balloon.swelled(past) / Balloon.most, anchor: .bottomTrailing)
+        }
+        .offset(y: -48).allowsHitTesting(false).transition(.opacity)
     }
 
     private var recording: some View {

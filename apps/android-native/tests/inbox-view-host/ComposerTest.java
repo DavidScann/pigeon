@@ -32,6 +32,7 @@ public final class ComposerTest {
         foldingButtons();
         cameraAndGallery();
         holdingTheMicrophone();
+        holdingTheEmoji();
         pastingPictures();
         attachSheet();
         withoutAPanel();
@@ -40,6 +41,45 @@ public final class ComposerTest {
         theCardOfALink();
         filesAboveTheBox();
         System.out.println("ComposerTest: " + assertions + " assertions passed");
+    }
+
+    private static void holdingTheEmoji() {
+        List<String> said = new java.util.ArrayList<>();
+        HoldToSize press = new HoldToSize(new HoldToSize.Holder() {
+            @Override public boolean begin() { said.add("begin"); return true; }
+            @Override public void send(int size) { said.add("send " + size); }
+            @Override public void drop() { said.add("drop"); }
+            @Override public void pop() { said.add("pop"); }
+        }, 10);
+        press.down(0, 0);
+        check(press.up() && said.isEmpty(), "a short press is a tap");
+        long[] held = {0, 1000, 1500, 3000, 4990};
+        int[] sent = {1, 1, 2, 3, 3};
+        for (int i = 0; i < held.length; i++) {
+            said.clear();
+            press.down(0, 0);
+            press.rest(100);
+            check(press.grow(100 + held[i]) == held[i] && !press.up(), "it grows for " + held[i]);
+            check(said.toString().equals("[begin, send " + sent[i] + "]"), "sent after " + held[i] + ": " + said);
+        }
+        said.clear();
+        press.down(0, 0);
+        press.rest(0);
+        press.grow(400);
+        press.move(20, 0);
+        check(press.leaving() && !press.up() && said.toString().equals("[begin, drop]"), "slid away sends nothing: " + said);
+        said.clear();
+        press.down(0, 0);
+        press.rest(0);
+        check(press.grow(5000) == -1 && press.grow(5100) == -1 && !press.up(), "it does not grow after the pop");
+        check(said.toString().equals("[begin, pop]"), "popped, it sends nothing: " + said);
+        float last = 0;
+        for (int i = 0; i <= 100; i++) {
+            float now = HoldToSize.swelled(i / 100f);
+            check(now > last && now - last < (i == 0 ? 2 : 0.03f), "it grows without steps at " + i);
+            last = now;
+        }
+        check(last > HoldToSize.scale(HoldToSize.LARGEST), "it pops beyond the largest size");
     }
 
     private static void whatCountsAsALink() {

@@ -13,6 +13,18 @@ const KEYCAP: char = '\u{20e3}';
 /// How much larger an emoji is that was held to this size, 1 to 3. The same on Android.
 pub fn grown(size: u8) -> f32 { 1. + 0.3 * f32::from(size.min(3)) }
 
+/// A held emoji swells like a balloon for this long, and then pops.
+pub const GROWS_MS: f32 = 5_000.;
+
+/// How much larger it is after this part of that time, 0 to 1: fast at first, then slower.
+pub fn swelled(part: f32) -> f32 { 1. + 1.05 * (1. - (1. - part.clamp(0., 1.)).powi(2)) }
+
+/// The size it is sent in from there.
+pub fn held(part: f32) -> u8 { ((swelled(part) - 1.) / 0.3).round().clamp(1., 3.) as u8 }
+
+/// Its small shake, from -1 to 1 near the pop and less before.
+pub fn shake(ms: f32) -> f32 { (0.2 + 0.8 * (ms / GROWS_MS).powi(2)) * (ms * std::f32::consts::TAU / 130.).sin() }
+
 /// A message of at most this many, and nothing else, is shown large.
 const LARGE: usize = 3;
 /// Longest quick reaction, in bytes.
@@ -81,6 +93,7 @@ mod tests {
     #[test]
     fn a_held_emoji_is_larger() {
         assert_eq!([0, 1, 3, 9].map(|size| (super::grown(size) * 10.).round()), [10., 13., 19., 19.]);
+        assert_eq!([0., 0.2, 0.3, 0.6, 1.].map(super::held), [1, 1, 2, 3, 3]);
     }
 
     #[test]

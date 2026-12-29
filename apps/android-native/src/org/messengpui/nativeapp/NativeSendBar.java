@@ -5,6 +5,7 @@ import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.graphics.drawable.GradientDrawable;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -14,6 +15,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
@@ -83,6 +85,7 @@ final class NativeSendBar {
     /** The quick reaction held on Send, and what it was when the finger went down. */
     private HoldToSize sizing;
     private final HeldEmoji heldEmoji = new HeldEmoji();
+    private ViewGroup messages;
     private Runnable sizeTimer;
     private String sizedEmoji;
     private long sizedIn;
@@ -440,6 +443,12 @@ final class NativeSendBar {
         });
     }
 
+    /** The list above, where a held emoji grows. */
+    void over(ViewGroup rows) { messages = rows; }
+
+    /** A message of one's own is about to be drawn at the foot of the list. */
+    void landed() { heldEmoji.landed(); }
+
     /** Where the finger is along the line of writing. */
     private static float along(View view, MotionEvent event) {
         return view.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? -event.getRawX() : event.getRawX();
@@ -451,21 +460,31 @@ final class NativeSendBar {
      */
     private void sizable(TextView button) {
         sizing = new HoldToSize(new HoldToSize.Holder() {
-            @Override public boolean show(int size) {
-                if (!sizes() || flow.generation() != sizedIn) return false;
+            @Override public boolean begin() {
+                if (!sizes() || flow.generation() != sizedIn || messages == null) return false;
                 button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                heldEmoji.grow(button, size);
+                heldEmoji.begin(button, messages);
                 return true;
             }
-            @Override public void send(int size) { press(size); }
-            @Override public void end(boolean thrownAway) {
-                heldEmoji.end(thrownAway);
+            @Override public void send(int size) {
+                heldEmoji.sent(size);
+                press(size);
+            }
+            @Override public void drop() { heldEmoji.drop(); }
+            @Override public void pop() {
+                button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                button.setPressed(false);
+                heldEmoji.pop();
             }
         }, dp(48));
         sizeTimer = new Runnable() {
             @Override public void run() {
-                sizing.rest();
-                if (sizing.holding()) button.postDelayed(this, HoldToSize.STEP_MILLIS);
+                long now = SystemClock.uptimeMillis();
+                sizing.rest(now);
+                long grown = sizing.grow(now);
+                if (grown < 0) return;
+                heldEmoji.grow(grown);
+                button.postOnAnimation(this);
             }
         };
         boolean[] ours = {false};

@@ -841,6 +841,7 @@ final class NativeInboxView {
         }, features);
         composerView = sendBar == null ? null : page.getChildAt(beforeBar);
         if (sendBar != null && features != null) features.composer(sendBar);
+        if (sendBar != null) sendBar.over(rows);
         if (sendBar != null) {
             sendBar.onHeldChange(this::chatChanged);
             sendBar.namesAuthors(this::repliedTo);
@@ -1441,6 +1442,7 @@ final class NativeInboxView {
                 rows.getViewTreeObserver().removeOnPreDrawListener(this);
                 int last = rows.getChildCount() - 1;
                 if (!disposed && last >= 0 && rows.atEnd()) features.arrive(rows, own);
+                if (own && sendBar != null) sendBar.landed();
                 return true;
             }
         });
