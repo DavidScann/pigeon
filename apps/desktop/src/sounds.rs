@@ -126,11 +126,18 @@ mod works {
     /// The length of a sound in seconds and its bars. With `to`, it is written there as Opus in Ogg, too.
     pub fn noted(file: &Path, to: Option<&Path>) -> Option<(u32, Vec<u8>)> {
         gst::init().ok()?;
-        let writes = if to.is_some() { "both. ! queue ! opusenc bitrate=128000 ! oggmux ! filesink name=out" } else { "" };
+        let writes = if to.is_some() { "both. ! queue ! opusenc name=notes bitrate=128000 ! oggmux ! filesink name=out" } else { "" };
         let pipe = gst::parse::launch(&format!("filesrc name=in ! decodebin ! audioconvert ! audioresample ! audio/x-raw,format=S16LE,layout=interleaved,rate={RATE},channels=[1,2] ! tee name=both \
             both. ! queue ! appsink name=heard sync=false max-buffers=50 {writes}")).ok()?.downcast::<gst::Pipeline>().ok()?;
         pipe.by_name("in")?.set_property("location", file.to_str()?);
         if let Some(to) = to { pipe.by_name("out")?.set_property("location", to.to_str()?); }
+        // The title, the cover and what else a song says of itself stay here.
+        if let Some(notes) = pipe.by_name("notes") {
+            notes.static_pad("sink")?.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, |_, about| match &about.data {
+                Some(gst::PadProbeData::Event(event)) if event.type_() == gst::EventType::Tag => gst::PadProbeReturn::Drop,
+                _ => gst::PadProbeReturn::Ok,
+            });
+        }
         let heard = pipe.by_name("heard")?.downcast::<AppSink>().ok()?;
         let read = pipe.set_state(gst::State::Playing).ok().and_then(|_| listen(&pipe, &heard));
         let _ = pipe.set_state(gst::State::Null);

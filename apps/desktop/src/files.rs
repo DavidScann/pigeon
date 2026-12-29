@@ -247,11 +247,19 @@ fn filmed(gif: &Path, outbox: &Path) -> Option<PathBuf> {
     None
 }
 
+/// The largest file that an encrypted chat takes.
+const MOST_SENT: u64 = 100_000_000;
+
 /// A sound as a voice message, which is all that an encrypted chat plays. One that is Opus in Ogg stays as it is.
 fn voiced(file: &Path, outbox: &Path) -> Option<Value> {
     let ready = head(file).get(28..36) == Some(b"OpusHead");
     let path = if ready { file.to_owned() } else { outbox.join(format!("{:016x}.ogg", rand::random::<u64>())) };
     let (seconds, bars) = crate::sounds::noted(file, (!ready).then_some(path.as_path()))?;
+    // Hours of sound are more than can be sent. The file itself may be smaller.
+    if !ready && std::fs::metadata(&path).ok()?.len() > MOST_SENT {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
     let shape: Vec<u32> = std::iter::once(seconds).chain(bars.into_iter().map(u32::from)).collect();
     Some(json!({ "path": path, "name": format!("{}.ogg", file.file_stem()?.to_string_lossy()), "mime": "audio/ogg; codecs=opus", "voice": true, "shape": shape }))
 }
@@ -262,6 +270,8 @@ fn voiced(file: &Path, outbox: &Path) -> Option<Value> {
 pub fn outgoing(file: &Path, outbox: &Path, sealed: bool, gif: bool) -> Option<Value> {
     let name = file.file_name()?.to_string_lossy().into_owned();
     let mime = known(&head(file)).map_or_else(|| by_name(&name), |known| known.1);
+    // Most programs begin a sound as they do a film.
+    let mime = if mime == "video/mp4" && file.extension().is_some_and(|end| end.eq_ignore_ascii_case("m4a")) { "audio/mp4" } else { mime };
     if sealed && mime == "image/gif" {
         let mut out = outgoing(&filmed(file, outbox)?, outbox, true, true)?;
         out["name"] = format!("{}.mp4", file.file_stem()?.to_string_lossy()).into();
@@ -511,6 +521,7 @@ mod tests {
         assert_eq!(moving(&film), None);
     }
 
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn a_song_is_a_voice_message_in_a_sealed_chat() {
         let folder = Folder::new("song");
@@ -518,11 +529,11 @@ mod tests {
         // Two and a half seconds, loud in the second half, in stereo.
         let samples: Vec<u8> = (0..110_250_u32).flat_map(|at| { let one = ((f64::from(at) / 16.).sin() * if at < 55_125 { 3_000. } else { 24_000. }) as i16; [one, one] }).flat_map(i16::to_le_bytes).collect();
         let mut wav = b"RIFF".to_vec();
-        wav.extend((36 + samples.len() as u32).to_le_bytes());
+        wav.extend((64 + samples.len() as u32).to_le_bytes());
         wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
         wav.extend(44_100_u32.to_le_bytes());
         wav.extend(176_400_u32.to_le_bytes());
-        wav.extend(b"\x04\0\x10\0data");
+        wav.extend(b"\x04\0\x10\0LIST\x14\0\0\0INFOINAM\x08\0\0\0A title\0data");
         wav.extend((samples.len() as u32).to_le_bytes());
         wav.extend(samples);
         std::fs::write(&file, wav).unwrap();
@@ -536,8 +547,13 @@ mod tests {
         assert!(shape.len() > 20 && shape.len() <= 65 && shape[2] < 25 && shape[shape.len() - 2] > 90, "{shape:?}");
         let made = PathBuf::from(sealed["path"].as_str().unwrap());
         assert!(is_sound(&made) && std::fs::metadata(&made).unwrap().len() < 100_000);
+        assert!(!std::fs::read(&made).unwrap().windows(7).any(|part| part == b"A title"), "what it says of itself stays here");
         let again = outgoing(&made, &folder.0, true, false).unwrap();
         assert_eq!((&again["path"], &again["shape"][0]), (&json!(made), &json!(3)), "one that is ready goes as it is");
+
+        let phone = folder.0.join("phone.m4a");
+        std::fs::write(&phone, b"\0\0\0\x18ftypmp42 and so on").unwrap();
+        assert_eq!(outgoing(&phone, &folder.0, false, false).unwrap()["mime"], "audio/mp4", "not a film");
 
         let broken = folder.0.join("broken.mp3");
         std::fs::write(&broken, b"ID3 and nothing more").unwrap();
