@@ -901,7 +901,9 @@ fn whoever_answers_has_read_what_came_before_without_a_receipt() {
         add(&mut store, &[message("one", ME, "x", 1000), message("two", ME, "x", 2000), message("answer", "peer", "x", 3000),
             message("same", ME, "x", 3000), message("three", ME, "x", 4000)]);
         assert_eq!(states(&store, &["one", "two", "same", "three"]), ["seen", "seen", "-", "-"], "kind {kind}");
-        assert_eq!(who(&store, "two"), (vec!["peer".to_string()], 0));
+        // Their picture goes down to what they wrote, and not to ours of the same second.
+        assert_eq!(who(&store, "answer"), (vec!["peer".to_string()], 0));
+        assert_eq!((who(&store, "two").0.len(), who(&store, "same").0.len()), (0, 0));
         assert_eq!(store.message_detail("two").unwrap().seen_by.is_some(), kind == 2 || kind == 16);
         // Someone who is not in the chat, as after leaving a group, says nothing.
         add(&mut store, &[message("gone", "stranger", "x", 5000)]);
@@ -910,7 +912,7 @@ fn whoever_answers_has_read_what_came_before_without_a_receipt() {
 }
 
 #[test]
-fn a_group_reader_is_shown_under_the_last_of_our_messages_they_read() {
+fn a_group_reader_is_shown_under_the_last_message_they_read_whoever_sent_it() {
     use messenger_core::sqlite::inbox::{ContactName, GroupRead};
     for kind in [2, 16] {
         let db = Database::new();
@@ -922,10 +924,13 @@ fn a_group_reader_is_shown_under_the_last_of_our_messages_they_read() {
         let read = |who: &str, at| -> GroupRead { mark(who, at) };
         store.note_group_reads(ME, &[read("a", 2700), read("b", 1000), read("c", 500)]).unwrap();
         assert_eq!(states(&store, &["one", "two", "three"]), ["seen", "seen", "-"]);
-        // Ada read past their own message: the last of ours before it carries the picture.
-        assert_eq!(who(&store, "two"), (vec!["a".to_string()], 0));
+        // Ada read past their own message, which carries the picture. It says nothing else about it.
+        assert_eq!(who(&store, "theirs"), (vec!["a".to_string()], 0));
+        assert_eq!(states(&store, &["theirs"]), ["-"]);
+        assert_eq!(store.message_detail("theirs").unwrap().seen_by, None);
+        assert_eq!(who(&store, "two"), (vec![], 0));
         assert_eq!(who(&store, "one"), (vec!["b".to_string()], 0));
-        assert_eq!(store.message_detail("two").unwrap().readers[0].name.as_deref(), Some("Ada"));
+        assert_eq!(store.message_detail("theirs").unwrap().readers[0].name.as_deref(), Some("Ada"));
         assert_eq!(store.message_detail("one").unwrap().seen_by.as_deref(), Some("Seen by Ada, 1 more"));
         // A reader's newer message is not loaded on an older page, and they are not drawn there.
         let shown = detail(&db.path(), &["one"]);
@@ -940,11 +945,15 @@ fn a_group_reader_is_shown_under_the_last_of_our_messages_they_read() {
         assert_eq!(row(), Some((true, 3, 2)));
         // A withdrawn message carries nobody; they go back to the one before it.
         store.apply_unsend(ME, "three", ME).unwrap();
-        assert_eq!(who(&store, "two").0.len(), 3);
+        assert_eq!(who(&store, "theirs").0.len(), 3);
         assert_eq!(who(&store, "three"), (vec![], 0));
         assert_eq!(row(), None);
         add(&mut store, &[message("four", "a", "x", 4000)]);
         assert_eq!(row(), None);
+        // Another member's newest message carries everyone who read it, and whoever wrote it.
+        store.note_group_reads(ME, &[read("b", 4000), read("c", 4100)]).unwrap();
+        assert_eq!(who(&store, "four"), (vec!["a".to_string(), "b".into(), "c".into()], 0));
+        assert_eq!(row(), None, "a chat's row marks only our own newest message");
     }
 }
 

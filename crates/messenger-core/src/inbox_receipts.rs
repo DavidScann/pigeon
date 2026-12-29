@@ -445,8 +445,9 @@ fn readers_line(names: &[String], readers: usize, others: usize) -> String {
     if parts.is_empty() { format!("Seen by {last}") } else { format!("Seen by {} and {last}", parts.join(", ")) }
 }
 
-struct OwnMessage {
+struct Placed {
     id: String,
+    own: bool,
     thread: String,
     at: i64,
     delivered: bool,
@@ -459,7 +460,7 @@ struct Reading {
     group: bool,
     name: Option<String>,
     others: usize,
-    /// The newest of our messages on this page or later that they have read.
+    /// The newest message on this page or later that they have read or wrote, whoever sent it.
     last: Option<String>,
 }
 
@@ -467,9 +468,9 @@ fn placeholders(from: usize, count: usize) -> String {
     (from..from + count).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",")
 }
 
-/// What receipts say about the account's own messages among `ids`: delivered, seen, who read a
-/// group message, and whose pictures go under it. Two queries for a whole page: one for its own
-/// messages, one for how far the others in those chats have read. An unsent message has none.
+/// What receipts say about the messages among `ids`: whose pictures go under them, and of the
+/// account's own also delivered, seen and who read it in a group. Two queries for a whole page: one
+/// for its messages, one for how far the others in those chats have read. An unsent message has none.
 pub(super) fn fill(conn: &Connection, account: &str, ids: &[String], found: &mut HashMap<String, MessageDetail>)
     -> Result<(), StorageError> {
     if ids.is_empty() || super::threads_schema(conn)?.is_none() {
@@ -489,32 +490,33 @@ pub(super) fn fill(conn: &Connection, account: &str, ids: &[String], found: &mut
         evidence.push("EXISTS(SELECT 1 FROM inbox_group_reads g
             WHERE g.thread_id=m.thread_id AND g.contact_id<>?1 AND g.through_ms>=m.timestamp_ms)");
     }
-    let own = conn.prepare(&format!(
-        "SELECT m.id,m.thread_id,m.timestamp_ms,({}) FROM inbox_messages m JOIN inbox_threads t ON t.thread_id=m.thread_id
-         WHERE m.id IN ({}) AND m.sender_id=?1 AND ((t.kind IN (15,16) AND t.encrypted=1) OR (t.kind IN (1,2) AND t.encrypted=0))",
+    let page = conn.prepare(&format!(
+        "SELECT m.id,m.thread_id,m.timestamp_ms,m.sender_id=?1,m.sender_id=?1 AND ({}) FROM inbox_messages m JOIN inbox_threads t ON t.thread_id=m.thread_id
+         WHERE m.id IN ({}) AND ((t.kind IN (15,16) AND t.encrypted=1) OR (t.kind IN (1,2) AND t.encrypted=0))",
         evidence.iter().map(|one| format!("({one})")).collect::<Vec<_>>().join(" OR "),
         placeholders(2, ids.len())))?
         .query_map(params_from_iter(std::iter::once(account).chain(ids.iter().map(String::as_str))), |r| {
-            Ok(OwnMessage { id: r.get(0)?, thread: r.get(1)?, at: r.get(2)?, delivered: r.get(3)? })
+            Ok(Placed { id: r.get(0)?, thread: r.get(1)?, at: r.get(2)?, own: r.get(3)?, delivered: r.get(4)? })
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let readings = if own.is_empty() || !people { Vec::new() } else { readings(conn, account, &own, seen, groups)? };
-    for message in own {
+    let readings = if page.is_empty() || !people { Vec::new() } else { readings(conn, account, &page, seen, groups)? };
+    for message in page {
         if found.get(&message.id).is_some_and(|detail| detail.unsent) {
             continue;
         }
-        let read: Vec<&Reading> = readings.iter().filter(|r| r.thread == message.thread && r.at >= message.at).collect();
-        if read.is_empty() && !message.delivered {
+        let read: Vec<&Reading> = readings.iter().filter(|r| message.own && r.thread == message.thread && r.at >= message.at).collect();
+        let here: Vec<&Reading> = readings.iter().filter(|r| r.last.as_deref() == Some(message.id.as_str())).collect();
+        if read.is_empty() && here.is_empty() && !message.delivered {
             continue;
         }
         let detail = found.entry(message.id.clone()).or_default();
-        detail.delivered = true;
+        detail.delivered = message.own;
         detail.seen = !read.is_empty();
         if let Some(first) = read.first().filter(|r| r.group) {
             let names: Vec<_> = read.iter().filter_map(|r| r.name.clone()).take(NAMED_READERS).collect();
             detail.seen_by = Some(readers_line(&names, read.len(), first.others));
         }
-        for reading in read.iter().filter(|r| r.last.as_deref() == Some(message.id.as_str())) {
+        for reading in here {
             if detail.readers.len() < NAMED_READERS {
                 detail.readers.push(SeenReader { contact_id: reading.contact.clone(), name: reading.name.clone() });
             } else {
@@ -525,25 +527,25 @@ pub(super) fn fill(conn: &Connection, account: &str, ids: &[String], found: &mut
     Ok(())
 }
 
-/// How far each other person has read the chats of `own`, earliest reader first. A group is
+/// How far each other person has read the chats of `page`, earliest reader first. A group is
 /// read by current members; a one-to-one chat by its one other participant.
-fn readings(conn: &Connection, account: &str, own: &[OwnMessage], seen: bool, groups: bool)
+fn readings(conn: &Connection, account: &str, page: &[Placed], seen: bool, groups: bool)
     -> Result<Vec<Reading>, StorageError> {
-    let mut threads: Vec<&str> = own.iter().map(|m| m.thread.as_str()).collect();
+    let mut threads: Vec<&str> = page.iter().map(|m| m.thread.as_str()).collect();
     threads.sort_unstable();
     threads.dedup();
     let chats = placeholders(3, threads.len());
     let mut arms = Vec::new();
     if groups {
         arms.push(format!(
-            "SELECT r.thread_id AS thread_id,r.contact_id AS contact_id,r.through_ms AS at,1 AS grouped FROM inbox_group_reads r
+            "SELECT r.thread_id AS thread_id,r.contact_id AS contact_id,r.through_ms AS at,0 AS wrote,1 AS grouped FROM inbox_group_reads r
              JOIN inbox_threads t ON t.thread_id=r.thread_id
              JOIN inbox_participants p ON p.thread_id=r.thread_id AND p.contact_id=r.contact_id
              WHERE r.thread_id IN ({chats}) AND ((t.kind=16 AND t.encrypted=1) OR (t.kind=2 AND t.encrypted=0))"));
     }
     if seen {
         arms.push(format!(
-            "SELECT r.thread_id AS thread_id,r.seen_by AS contact_id,s.timestamp_ms AS at,0 AS grouped FROM inbox_read_state r
+            "SELECT r.thread_id AS thread_id,r.seen_by AS contact_id,s.timestamp_ms AS at,0 AS wrote,0 AS grouped FROM inbox_read_state r
              JOIN inbox_messages s ON s.id=r.seen_id AND s.thread_id=r.thread_id
              JOIN inbox_threads t ON t.thread_id=r.thread_id
              JOIN inbox_participants p ON p.thread_id=r.thread_id AND p.contact_id=r.seen_by
@@ -553,9 +555,9 @@ fn readings(conn: &Connection, account: &str, own: &[OwnMessage], seen: bool, gr
     }
     // Whoever writes has read what stood above it, as Messenger counts it too. Their receipt may never come.
     arms.push(format!(
-        "SELECT w.thread_id AS thread_id,w.sender_id AS contact_id,w.at-1 AS at,t.kind IN (2,16) AS grouped FROM
+        "SELECT w.thread_id AS thread_id,w.sender_id AS contact_id,w.at-1 AS at,w.at AS wrote,t.kind IN (2,16) AS grouped FROM
              (SELECT thread_id,sender_id,max(timestamp_ms) AS at FROM inbox_messages
-              WHERE thread_id IN ({chats}) AND timestamp_ms>CAST(?2 AS INTEGER) AND sender_id<>?1 GROUP BY thread_id,sender_id) w
+              WHERE thread_id IN ({chats}) AND timestamp_ms>=CAST(?2 AS INTEGER) AND sender_id<>?1 GROUP BY thread_id,sender_id) w
          JOIN inbox_threads t ON t.thread_id=w.thread_id
          JOIN inbox_participants p ON p.thread_id=w.thread_id AND p.contact_id=w.sender_id
          WHERE (t.kind IN (15,16) AND t.encrypted=1) OR (t.kind IN (1,2) AND t.encrypted=0)"));
@@ -564,18 +566,18 @@ fn readings(conn: &Connection, account: &str, own: &[OwnMessage], seen: bool, gr
     } else {
         ("c.name", "")
     };
-    // Nothing older than the page's oldest message of ours can be on it.
-    let oldest = own.iter().map(|m| m.at).min().unwrap_or(0).to_string();
+    // Nothing older than the page's oldest message can be on it.
+    let oldest = page.iter().map(|m| m.at).min().unwrap_or(0).to_string();
     let bound = [account, oldest.as_str()].into_iter().chain(threads.iter().copied());
     let readings = conn.prepare(&format!(
         "SELECT x.thread_id,x.contact_id,x.at,x.grouped,{name},
             (SELECT count(*) FROM inbox_participants o WHERE o.thread_id=x.thread_id AND o.contact_id<>?1),
             (SELECT m.id FROM inbox_messages m LEFT JOIN inbox_message_state s ON s.message_id=m.id
-             WHERE m.thread_id=x.thread_id AND m.timestamp_ms<=x.at AND m.timestamp_ms>=CAST(?2 AS INTEGER)
-               AND m.sender_id=?1 AND coalesce(s.unsent,0)=0
+             WHERE m.thread_id=x.thread_id AND m.timestamp_ms<=max(x.at,x.wrote) AND m.timestamp_ms>=CAST(?2 AS INTEGER)
+               AND (m.timestamp_ms<=x.at OR m.sender_id=x.contact_id) AND coalesce(s.unsent,0)=0
              ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT 1)
-         FROM (SELECT thread_id,contact_id,max(at) AS at,max(grouped) AS grouped FROM ({}) GROUP BY thread_id,contact_id) x LEFT JOIN inbox_contacts c ON c.contact_id=x.contact_id {nickname}
-         WHERE x.contact_id<>?1 ORDER BY x.at,x.contact_id", arms.join(" UNION ALL ")))?
+         FROM (SELECT thread_id,contact_id,max(at) AS at,max(wrote) AS wrote,max(grouped) AS grouped FROM ({}) GROUP BY thread_id,contact_id) x LEFT JOIN inbox_contacts c ON c.contact_id=x.contact_id {nickname}
+         WHERE x.contact_id<>?1 ORDER BY max(x.at,x.wrote),x.contact_id", arms.join(" UNION ALL ")))?
         .query_map(params_from_iter(bound), |r| {
             Ok(Reading { thread: r.get(0)?, contact: r.get(1)?, at: r.get(2)?, group: r.get(3)?, name: r.get(4)?,
                 others: r.get::<_, i64>(5)? as usize, last: r.get(6)? })

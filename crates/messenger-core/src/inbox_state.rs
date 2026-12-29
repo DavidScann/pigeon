@@ -246,7 +246,7 @@ pub struct MessageDetail {
     pub seen: bool,
     /// Who read our message in a group, ready to show.
     pub seen_by: Option<String>,
-    /// The people whose newest read message of ours is this one: the first few, and how many more.
+    /// The people whose newest read message is this one, whoever sent it: the first few, and how many more.
     pub readers: Vec<super::SeenReader>,
     pub more_readers: u32,
     /// An event line of the chat, not a message. It can only be shown.
