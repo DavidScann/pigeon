@@ -547,6 +547,9 @@ pub(crate) struct Shared {
     pub(crate) uploads: transfers::Uploads,
     /// Ends the web connection's wait, for something just queued.
     waker: Waker,
+    /// Hears when an ordinary group calls, where the app asked for that.
+    #[cfg(feature = "calls")]
+    bell: Mutex<Option<messenger_call::bell::Bell>>,
 }
 
 pub(crate) fn lock<L: Lock>(value: &L) -> L::Guard<'_> { value.hold() }
@@ -555,7 +558,41 @@ impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Watched::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
             stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), restore: Mutex::default(), unlinked: Mutex::default(), unlinked_cards: Mutex::new(messenger_e2ee::unlinked::Stock::for_cards()), restore_ids: OnceLock::new(), message_search: Mutex::default(), shared_media: Mutex::default(), lost_links: Mutex::default(), renewals: Default::default(), join: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(), chat_pins: Mutex::default(), presence: Mutex::default(), full_contacts: Mutex::default(),
-            e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), synced_themes: Mutex::default(), reads: OnceLock::new(), catalog: Mutex::default(), stories: Mutex::default(), story_photos: OnceLock::new(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default(), waker: Waker::new() }
+            e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), synced_themes: Mutex::default(), reads: OnceLock::new(), catalog: Mutex::default(), stories: Mutex::default(), story_photos: OnceLock::new(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default(), waker: Waker::new(),
+            #[cfg(feature = "calls")]
+            bell: Mutex::default() }
+    }
+
+    /// Listens for calls of ordinary groups, for as long as the session lasts.
+    #[cfg(feature = "calls")]
+    pub(crate) fn hear_groups(self: &Arc<Self>, cookies: &str, account: &str) {
+        use crate::e2ee_connector::now_ms;
+        use messenger_call::bell::{Bell, Rung};
+        let shared = Arc::downgrade(self);
+        let bell = Bell::listen(cookies, account, move |rung| {
+            let Some(shared) = shared.upgrade() else { return };
+            let e2ee = &mut lock(&shared.status).e2ee;
+            match rung {
+                Rung::Rings { call, group, video } => e2ee.group_rings(call, group, video, now_ms()),
+                Rung::Over { call, answered } => e2ee.end_call(call, answered, now_ms()),
+            }
+        });
+        *lock(&self.bell) = bell;
+        // It may have been stopped meanwhile.
+        if self.stop.load(Ordering::Acquire) { self.hush(); }
+    }
+
+    #[cfg(feature = "calls")]
+    fn hush(&self) { *lock(&self.bell) = None; }
+    #[cfg(not(feature = "calls"))]
+    fn hush(&self) {}
+
+    /// The person declined this call here. One of an encrypted chat is told by whoever listens to it.
+    #[cfg_attr(not(feature = "app-bridge"), allow(dead_code))]
+    pub(crate) fn decline_group(&self, token: u64) {
+        #[cfg(feature = "calls")]
+        if let Some(bell) = &*lock(&self.bell) { bell.decline(token); }
+        let _ = token;
     }
 
     pub(crate) fn status_json(&self) -> String { lock(&self.status).to_json() }
@@ -1228,6 +1265,7 @@ pub(crate) fn start(record: &[u8], inbox: PathBuf, allow_send: bool, e2ee_key: O
         let mut all = sessions();
         for (_, old) in all.drain() {
             old.stop.store(true, Ordering::Release);
+            old.hush();
             old.stop_uploads(&mut lock(&old.status), None, crate::e2ee_connector::NOT_CONNECTED);
             old.status.ring();
         }
@@ -1270,6 +1308,7 @@ pub(crate) fn session(handle: u64) -> Option<Arc<Shared>> { sessions().get(&hand
 pub(crate) fn stop(handle: u64) {
     if let Some(shared) = sessions().remove(&handle) {
         shared.stop.store(true, Ordering::Release);
+        shared.hush();
         shared.stop_uploads(&mut lock(&shared.status), None, crate::e2ee_connector::NOT_CONNECTED);
         shared.status.ring();
         shared.waker.wake();
