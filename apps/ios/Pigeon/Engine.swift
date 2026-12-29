@@ -171,6 +171,8 @@ struct Message: Identifiable, Equatable {
     let own, event, edited, unsent, delivered, seen, pinned: Bool
     let reply: Quote?
     let mentions: [NSRange]
+    /// Whom each of them names; empty for everyone.
+    let mentioned: [String]
     let card: Card?
     let place: Place?
     let contact: Contact?
@@ -203,6 +205,7 @@ struct Message: Identifiable, Equatable {
             Quote(id: $0.text("id"), text: $0.words("excerpt") ?? "Original message", name: $0.words("name"), own: $0.text("sender") == me)
         }
         mentions = (row["mentions"] as? [[Int]] ?? []).filter { $0.count == 2 }.map { NSRange(location: $0[0], length: $0[1]) }
+        mentioned = row["mentioned"] as? [String] ?? []
         card = row.row("card").map {
             Card(title: $0.text("title"), subtitle: $0.text("subtitle"), url: $0.text("url"), host: $0.text("host"), picture: $0.flag("picture"))
         }

@@ -18,6 +18,8 @@ struct ChatView: View {
     @State private var tapped: String?
     @State private var atEnd = true
     @State private var jumped = false
+    /// Whose name in a message was tapped.
+    @State private var tagged: Person?
 
     init(spot: Spot) {
         self.spot = spot
@@ -66,6 +68,21 @@ struct ChatView: View {
         .sheet(item: $chat.people) { ReactionPeople(message: $0) }
         .sheet(item: $sheet) { ChatSheets(sheet: $0, spot: spot, chat: chat, draft: draft) }
         .asking($asked)
+        .environment(\.openURL, OpenURLAction { url in
+            if let id = TextStyle.person(in: url) { Task { await tag(id) }; return .handled }
+            return model.follow(url) ? .handled : .systemAction
+        })
+        .confirmationDialog(tagged?.name ?? "", isPresented: Binding { tagged != nil } set: { if !$0 { tagged = nil } }, titleVisibility: .visible, presenting: tagged) { person in
+            if person.id != model.account { Button("Send message") { Task { await Groups.message(model, person.id, person.name) } } }
+            Button("View profile") { model.way.append(.person(person.id, person.name)) }
+        }
+    }
+
+    /// The short menu at someone's name in a message.
+    private func tag(_ id: String) async {
+        let member = chat.info?.members.first { $0.id == id }
+        let name = (try? await model.ask("person", ["person": id]))?.words("name")
+        tagged = Person(["id": id, "name": name ?? member?.shown as Any])
     }
 
     private func open() {
