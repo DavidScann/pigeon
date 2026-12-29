@@ -31,7 +31,7 @@ impl Line for Live {
     fn wants_refresh(&self) -> bool { Live::wants_refresh(self) }
     fn rate(&self) -> u32 { Live::rate(self) }
     fn seen(&self, wait: Duration) -> Option<Seen> { Live::seen(self, wait) }
-    fn refresh(&self) { Live::refresh(self); }
+    fn refresh(&self) { Live::refresh(self, &Arc::default()); }
 }
 
 /// What changed, for the call to take.
@@ -459,7 +459,7 @@ impl Line for Mirror {
     fn show(&self, picture: &[u8], at: u64) {
         // As the network does it: a picture that needs none before it brings what it is read with.
         let fresh = picture.windows(4).any(|four| four[..3] == [0, 0, 1] && four[3] & 0x1f == 7);
-        self.coming.lock().unwrap().push_back(Seen { at, fresh, whole: true, picture: picture.into() });
+        self.coming.lock().unwrap().push_back(Seen { at, track: Arc::default(), fresh, whole: true, picture: picture.into() });
         self.came.notify_one();
     }
     fn wants_refresh(&self) -> bool { self.refresh.swap(false, Ordering::Relaxed) }

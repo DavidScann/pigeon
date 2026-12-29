@@ -43,7 +43,7 @@ const OUTSIDE: (&str, u16) = ("stun.fbsbx.com", 3478);
 const TRIES: u32 = 4;
 /// One that was open for so long had not failed.
 const STEADY: Duration = Duration::from_secs(10);
-/// How many pictures may wait to be shown. Beyond that nobody looks, or cannot keep up.
+/// How many pictures of one track may wait to be shown. Beyond that nobody looks, or cannot keep up.
 const WAITING: usize = 60;
 /// How long the last words may take.
 const LAST: Duration = Duration::from_secs(2);
@@ -57,12 +57,14 @@ enum Input {
     Shown(u64, Vec<u8>),
     Mute(bool),
     Camera(bool),
-    /// The other side's pictures can't be read any more.
-    Refresh,
+    /// The pictures on this track can't be read any more.
+    Refresh(Arc<str>),
     /// This device is in another network.
     Moved,
     /// Servers that say how this device looks from outside.
     Outside(Vec<SocketAddr>),
+    /// People of the group to be rung.
+    Invite(Vec<String>),
     Answer,
     Leave,
     /// The server cannot be reached.
@@ -178,6 +180,11 @@ impl Live {
         lock(&self.people).clone()
     }
 
+    /// Rings these people of the group. Whom that reaches is among [`Live::people`] soon.
+    pub fn invite(&self, people: Vec<String>) {
+        let _ = self.input.send(Input::Invite(people));
+    }
+
     pub fn answer(&self) {
         let _ = self.input.send(Input::Answer);
     }
@@ -212,16 +219,16 @@ impl Live {
         self.pictures.rate.load(Ordering::Relaxed)
     }
 
-    /// Waits for the next picture of the other side.
+    /// Waits for the next picture of the other side, or of anyone in the call of a group.
     pub fn seen(&self, wait: Duration) -> Option<Seen> {
         let coming = lock(&self.pictures.coming);
         let (mut coming, _) = self.pictures.came.wait_timeout_while(coming, wait, |coming| coming.is_empty()).ok()?;
         coming.pop_front()
     }
 
-    /// The other side's pictures can't be read before one that needs none before it.
-    pub fn refresh(&self) {
-        let _ = self.input.send(Input::Refresh);
+    /// The pictures on this track can't be read before one that needs none before it.
+    pub fn refresh(&self, track: &Arc<str>) {
+        let _ = self.input.send(Input::Refresh(Arc::clone(track)));
     }
 
     /// This device is in another network now.
@@ -467,10 +474,11 @@ fn run(mut session: Session, calls: Option<bool>, inputs: &Receiver<Input>, ends
                     }
                 }
                 Do::Play(heard) => lock(played).take(heard),
-                Do::Show(seen) => {
+                Do::Show(mut seen) => {
                     let mut coming = lock(&pictures.coming);
-                    if coming.len() >= WAITING {
-                        coming.clear();
+                    if coming.iter().filter(|other| other.track == seen.track).count() >= WAITING {
+                        coming.retain(|other| other.track != seen.track);
+                        seen.whole = false;
                     }
                     coming.push_back(seen);
                     pictures.came.notify_one();
@@ -494,7 +502,8 @@ fn run(mut session: Session, calls: Option<bool>, inputs: &Receiver<Input>, ends
             Ok(Input::Shown(at, picture)) => session.show(&picture, at, Instant::now()),
             Ok(Input::Mute(muted)) => session.mute(muted),
             Ok(Input::Camera(on)) => session.camera(on),
-            Ok(Input::Refresh) => session.refresh(),
+            Ok(Input::Invite(people)) => session.invite(&people, &mut rng, &mut all),
+            Ok(Input::Refresh(track)) => session.refresh(&track),
             Ok(Input::Outside(servers)) => session.outside(servers),
             Ok(Input::Moved) => {
                 // The old ones belong to a network that is gone, also where the address is the same.

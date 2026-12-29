@@ -69,7 +69,7 @@ pub use reactions::{ReactionCounts, ReactionPerson, MAX_REACTION_FILTERS, REACTI
 
 #[path = "inbox_manage.rs"]
 mod manage;
-pub use manage::{ChatInfo, ChatMember, MAX_LISTED_MEMBERS, MAX_MUTE_UPDATES, muted_at};
+pub use manage::{ChatInfo, ChatMember, GroupCall, MAX_LISTED_MEMBERS, MAX_MUTE_UPDATES, muted_at};
 
 #[path = "inbox_blocks.rs"]
 mod blocks;

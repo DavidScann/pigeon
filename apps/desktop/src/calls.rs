@@ -380,7 +380,7 @@ impl Call {
             let _ = this.update(cx, |call, cx| if !call.over() {
                 call.shows = !group;
                 call.talk(cx);
-                if group { let person = |id: &str, muted| Person { id: id.into(), ringing: false, muted, shows: false }; call.meet(vec![person("10", false), person("8", true), person("9", false)], cx); }
+                if group { let person = |id: &str, muted| Person { id: id.into(), ringing: false, muted, shows: Vec::new() }; call.meet(vec![person("10", false), person("8", true), person("9", false)], cx); }
                 cx.notify();
             });
         }).detach();

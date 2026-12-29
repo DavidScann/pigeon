@@ -9,7 +9,7 @@ use rand::{CryptoRng, RngCore};
 
 use crate::{
     bundle,
-    message::{Answer, Event, Leave, Message, Over, Ring, Side, State, Track, Tracks, kind, sent, shows, welcome},
+    message::{Answer, Event, Leave, Message, Over, Quality, Ring, Side, State, Track, Tracks, kind, sent, shows, welcome},
     talk::{Asked, Description, Fault, Heard, Me, Seen, Step, Talk, hears},
 };
 
@@ -19,6 +19,8 @@ const PATIENCE: Duration = Duration::from_secs(25);
 const RINGING: Duration = Duration::from_secs(90);
 /// How long nothing may get through before the call is given up.
 const LOST: Duration = Duration::from_secs(20);
+/// So many pictures of others are looked at at once.
+const WATCHED: usize = 9;
 
 /// What is new, for whoever shows the call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +78,8 @@ pub struct Person {
     /// Called, but not in it yet.
     pub ringing: bool,
     pub muted: bool,
-    pub shows: bool,
+    /// The tracks of their pictures: a camera, a screen, or both. See [`Seen::track`].
+    pub shows: Vec<String>,
 }
 
 /// Who takes the call, or makes it.
@@ -148,6 +151,8 @@ struct Group {
     tracks: Vec<Track>,
     /// As it was said last.
     told: Vec<Person>,
+    /// The tracks that the server was asked for last.
+    watched: Vec<String>,
 }
 
 impl Group {
@@ -169,12 +174,29 @@ impl Group {
 
     /// Everyone but `me`, if that is new.
     fn news(&mut self, me: &str) -> Option<Vec<Person>> {
-        let mut people: Vec<_> = self.states.iter().filter(|(id, state)| id != me && matches!(state, State::In | State::Ringing)).map(|(id, state)| {
-            let on = |pictures| self.tracks.iter().any(|track| track.person == *id && track.pictures == pictures && track.on);
-            Person { id: id.clone(), ringing: *state == State::Ringing, muted: !on(false), shows: on(true) }
+        let mut people: Vec<_> = self.states.iter().filter(|(id, state)| id != me && matches!(state, State::In | State::Ringing | State::Called)).map(|(id, state)| {
+            let on = |pictures| self.tracks.iter().filter(move |track| track.person == *id && track.pictures == pictures && track.on);
+            let mut shows: Vec<_> = on(true).map(|track| track.name.clone()).collect();
+            shows.sort_unstable();
+            Person { id: id.clone(), ringing: *state != State::In, muted: on(false).next().is_none(), shows }
         }).collect();
         people.sort_by(|one, other| one.id.cmp(&other.id));
         (people != self.told).then(|| self.told.clone_from(&people)).map(|()| people)
+    }
+
+    /// What the server is to be asked for, if that is new. The more there are, the smaller each is seen.
+    fn watch(&mut self) -> Option<(&[String], Quality)> {
+        let tracks: Vec<_> = self.told.iter().flat_map(|person| &person.shows).take(WATCHED).cloned().collect();
+        if tracks == self.watched {
+            return None;
+        }
+        self.watched = tracks;
+        let quality = match self.watched.len() {
+            0 | 1 => Quality::High,
+            2..=4 => Quality::Medium,
+            _ => Quality::Low,
+        };
+        Some((&self.watched, quality))
     }
 }
 
@@ -319,6 +341,10 @@ impl Session {
             if let Some(people) = group.news(&self.me.account) {
                 out.extend([Do::People(people), Do::Tell(News::People)]);
             }
+            if self.talk.is_some() && let Some((tracks, quality)) = group.watch() {
+                let tracks: Vec<_> = tracks.iter().map(String::as_str).collect();
+                out.push(Do::Say(line.side.watch(&tracks, quality, rng)));
+            }
         }
         match event {
             Event::Candidates(ways) => match &mut self.talk {
@@ -421,6 +447,14 @@ impl Session {
         }
     }
 
+    /// Rings people of the group, once this side is in its call.
+    pub fn invite(&mut self, people: &[String], rng: &mut impl RngCore, out: &mut Vec<Do>) {
+        let line = self.line.as_mut().filter(|line| line.room.is_some() && self.group.is_some() && !self.over && !people.is_empty());
+        if let Some(line) = line {
+            out.push(Do::Say(line.side.invite(people, rng)));
+        }
+    }
+
     /// Only for what the other side is told. Who is muted says nothing: see [`crate::sound::Said`].
     pub fn mute(&mut self, muted: bool) {
         self.ours.muted = muted;
@@ -441,10 +475,10 @@ impl Session {
         }
     }
 
-    /// Asks for a picture that needs none before it.
-    pub fn refresh(&mut self) {
+    /// Asks for a picture that needs none before it. `track` as in [`Seen`].
+    pub fn refresh(&mut self, track: &str) {
         if let Some(talk) = &mut self.talk {
-            talk.refresh();
+            talk.refresh(track);
         }
     }
 
@@ -933,10 +967,10 @@ mod tests {
         from_server(kind::STATE, Struct::new().with(11, Value::Struct(people)))
     }
 
-    /// The server's new offer, with whose sound is on which track.
+    /// The server's new offer, with whose sound is on which track, or whose pictures.
     fn regrouped(offer: &str, tracks: &[(&str, &str, bool)]) -> Message {
         let one = |(name, id, on): &(&str, &str, bool)| {
-            (Value::text(*name), Value::Struct(Struct::new().with(1, Value::Bool(*on)).with(4, Value::text(*id)).with(5, Value::I32(0))))
+            (Value::text(*name), Value::Struct(Struct::new().with(1, Value::Bool(*on)).with(4, Value::text(*id)).with(5, Value::I32(i32::from(name.starts_with("video"))))))
         };
         let status = Struct::new().with(1, Value::Map(tracks.iter().map(one).collect()));
         from_server(kind::MEDIA, Struct::new().with(3, Value::Struct(described(4, offer).with(2, Value::I64(3)).with(7, Value::Struct(status)))))
@@ -957,7 +991,7 @@ mod tests {
 
         let mut server = RtcConfig::new()
             .set_crypto_provider(std::sync::Arc::new(crate::crypto::provider()))
-            .clear_codecs().enable_opus(true, false).set_ice_lite(true).build(now);
+            .clear_codecs().enable_opus(true, false).enable_h264(true).set_ice_lite(true).build(now);
         server.add_local_candidate(Candidate::host(here, "udp").unwrap());
         let answer = server.sdp_api().accept_offer(SdpOffer::from_sdp_string(&offer).unwrap()).unwrap().to_sdp_string();
         out.clear();
@@ -1008,10 +1042,15 @@ mod tests {
             server.sdp_api().accept_answer(pending, answer).unwrap();
         }
         out.clear();
-        session.hear(&people(&[(ACCOUNT, 9), ("32", 9), ("31", 9), ("33", 1), ("34", 7)]), now, &mut OsRng, &mut out);
-        let person = |id: &str, ringing, muted| Person { id: id.into(), ringing, muted, shows: false };
-        let now_in = vec![person("31", false, false), person("32", false, true), person("34", true, true)];
+        session.hear(&people(&[(ACCOUNT, 9), ("32", 9), ("31", 9), ("33", 1), ("34", 7), ("35", 6)]), now, &mut OsRng, &mut out);
+        let person = |id: &str, ringing, muted| Person { id: id.into(), ringing, muted, shows: Vec::new() };
+        let now_in = vec![person("31", false, false), person("32", false, true), person("34", true, true), person("35", true, true)];
         assert!(out.contains(&Do::People(now_in)) && news(&out) == [News::People], "{out:?}");
+
+        out.clear();
+        session.invite(&["33".into()], &mut OsRng, &mut out);
+        let [Do::Say(invite)] = &out[..] else { panic!("an invitation: {out:?}") };
+        assert_eq!((invite.kind(), invite.body.inner(13).unwrap().each(1)), (Some(kind::INVITE), &[Value::text("33")][..]));
 
         for (line, piece) in lines.iter().zip([7u8, 8]) {
             let writer = server.writer(*line).unwrap();
@@ -1023,6 +1062,34 @@ mod tests {
         let mut played: Vec<_> = all.iter().filter_map(|one| if let Do::Play(heard) = one { Some((&*heard.voice, heard.sound[0])) } else { None }).collect();
         played.sort_unstable();
         assert_eq!(played, [("a", 7), ("b", 8)]);
+
+        // One of them turns the camera on. The server is asked for that track, and once it sends it, it is shown.
+        let mut change = server.sdp_api();
+        let camera = change.add_media(MediaKind::Video, Direction::SendOnly, Some("31:x".into()), Some("video-a".into()), None);
+        let (offer, pending) = change.apply().unwrap();
+        out.clear();
+        let on = [("a", "31", true), ("b", "32", true), ("video-a", "31", true), ("video-b", "32", false), ("video-me", ACCOUNT, true)];
+        session.hear(&regrouped(&offer.to_sdp_string(), &on), now, &mut OsRng, &mut out);
+        let said: Vec<_> = out.iter().filter_map(|one| if let Do::Say(message) = one { Some(message) } else { None }).collect();
+        let [answer, watch] = said[..] else { panic!("an answer and a wish: {out:?}") };
+        let answer = SdpAnswer::from_sdp_string(answer.body.inner(4).unwrap().inner(2).unwrap().text(1).unwrap()).unwrap();
+        server.sdp_api().accept_answer(pending, answer).unwrap();
+        assert_eq!(watch.kind(), Some(kind::WATCH));
+        let [Value::Struct(wanted)] = watch.body.inner(14).unwrap().each(1) else { panic!("one track") };
+        assert_eq!((wanted.inner(2).unwrap().number(1), wanted.number(3), wanted.text(4)), (Some(2), Some(1), Some("video-a")));
+        let shown = out.iter().find_map(|one| if let Do::People(people) = one { Some(people[0].shows.clone()) } else { None });
+        assert_eq!(shown, Some(vec!["video-a".to_owned()]));
+        out.clear();
+        session.hear(&regrouped("", &on), now, &mut OsRng, &mut out);
+        assert!(!out.iter().any(|one| matches!(one, Do::Say(message) if message.kind() == Some(kind::WATCH))), "once");
+        let writer = server.writer(camera).unwrap();
+        let codec = writer.payload_params().next().unwrap().pt();
+        let mut picture = vec![0, 0, 0, 1, 0x65];
+        picture.extend([5; 40]);
+        writer.write(codec, now, MediaTime::new(0, Frequency::NINETY_KHZ), picture).unwrap();
+        let all = pass(&mut session, &mut server, &mut now);
+        let seen: Vec<_> = all.iter().filter_map(|one| if let Do::Show(seen) = one { Some((&*seen.track, seen.fresh)) } else { None }).collect();
+        assert_eq!(seen, [("video-a", true)]);
 
         // One leaves.
         let mut change = server.sdp_api();

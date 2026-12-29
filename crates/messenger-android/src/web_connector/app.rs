@@ -14,6 +14,9 @@ use zeroize::Zeroizing;
 
 mod caf;
 
+/// A call of a group that nobody went into for so long is taken for ended, whatever its lines say.
+const CALL_LASTS: i64 = 6 * 60 * 60 * 1_000;
+
 pub(crate) type Answer = Result<Value, &'static str>;
 
 /// Whom and what a question is about. `session` is 0 without one, `thread` empty for no chat.
@@ -468,6 +471,8 @@ impl Place<'_> {
             "sealed_settings": super::manage::sealed_settings(&info),
             "members": info.members.iter().map(|m| json!({ "id": m.contact_id, "name": m.name, "nickname": m.nickname, "admin": m.admin })).collect::<Vec<_>>(),
         });
+        let goes_on = info.call.filter(|call| pinned_chats::now_ms() - call.at_ms < CALL_LASTS);
+        out["call"] = json!(goes_on.map(|call| if call.video { "video" } else { "audio" }));
         out["send_kind"] = self.kind().into();
         out["receipts_off"] = activity::receipts_off(self.inbox, self.account, self.thread).unwrap_or(false).into();
         out["removal"] = {

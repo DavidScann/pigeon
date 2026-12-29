@@ -6,11 +6,13 @@
 //! or formats one outside a result value.
 
 use super::{
-    InboxReader, InboxStore, StorageError, ThreadFolder, admins, blocks, chat_facts, directory, error, folders,
+    InboxReader, InboxStore, StorageError, ThreadFolder, admins, blocks, chat_facts, directory, error, events, folders,
     nicknames, read_progress, read_thread, restrictions, state, threads_schema, valid_id,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{fmt, path::Path};
+
+pub use events::GroupCall;
 
 pub(super) const MUTES_TABLE: &str = "CREATE TABLE inbox_mutes(thread_id TEXT NOT NULL PRIMARY KEY,until_ms INTEGER NOT NULL CHECK(until_ms=-1 OR until_ms>0)) STRICT";
 
@@ -63,6 +65,8 @@ pub struct ChatInfo {
     pub approval: Option<bool>,
     /// A disappearing timer is set. Never a reason to delete anything.
     pub disappearing: bool,
+    /// The call that goes on in an ordinary group, as its lines tell. A line can be missing, so an old one says little.
+    pub call: Option<GroupCall>,
 }
 
 impl fmt::Debug for ChatInfo {
@@ -129,6 +133,7 @@ fn undescribed(tx: &Transaction<'_>, account: &str, person: &str) -> Result<Chat
         invite: String::new(),
         approval: None,
         disappearing: false,
+        call: None,
     })
 }
 
@@ -206,6 +211,7 @@ fn info_in_transaction(
         name: meta.name.filter(|name| !name.trim().is_empty()),
         members,
         mute_until_ms: mute_of(tx, thread)?,
+        call: if meta.encrypted { None } else { events::call(tx, thread)? },
     }))
 }
 
@@ -303,7 +309,7 @@ impl InboxReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sqlite::inbox::{ContactName, ParticipantChange, PlainRemoval, ThreadMeta};
+    use crate::sqlite::inbox::{ContactName, InboxMessage, ParticipantChange, PlainRemoval, ThreadMeta};
 
     struct Dir(std::path::PathBuf);
     impl Dir {
@@ -370,6 +376,25 @@ mod tests {
         assert_eq!(order, ["8", "1", "9"]);
         assert!(!format!("{info:?}").contains("Synthetic"));
         assert!(store.chat_info("2", "42").is_err());
+    }
+
+    #[test]
+    fn a_call_goes_on_until_its_line_says_that_it_ended() {
+        let dir = Dir::new("call");
+        let mut store = InboxStore::open(&dir.0.join("db"), "1").unwrap();
+        store.upsert_threads("1", &[group("42")]).unwrap();
+        let call = |store: &mut InboxStore, at, line: &str| {
+            let body = line.to_owned();
+            let line = InboxMessage { id: format!("e{at}"), thread_id: "42".into(), sender_id: "8".into(), body, timestamp_ms: at };
+            store.store_events("1", &[line]).unwrap();
+            store.chat_info("1", "42").unwrap().unwrap().call.map(|call| (call.at_ms, call.video))
+        };
+        assert_eq!(call(&mut store, 1, "Ann named the group Call me."), None);
+        assert_eq!(call(&mut store, 2, "Ann joined the video call."), Some((2, true)));
+        assert_eq!(call(&mut store, 3, "You joined the call."), Some((3, false)));
+        assert_eq!(call(&mut store, 4, "Ann set the nickname for Bo to Called."), Some((3, false)));
+        assert_eq!(call(&mut store, 5, "The video call ended."), None);
+        assert_eq!(call(&mut store, 6, "Bo joined the audio call."), Some((6, false)));
     }
 
     #[test]
