@@ -398,9 +398,12 @@ impl Tracks<'_> {
     }
 }
 
-/// What is told beside a join: from where it is made.
-fn context(of: &serde_json::Value) -> Value {
-    let topic = || Value::text("joining_context");
+const JOINING: &str = "joining_context";
+const INVITING: &str = "new_room_context";
+
+/// What is told beside a join or an invitation: which chat the call is of.
+fn context(topic: &str, of: &serde_json::Value) -> Value {
+    let topic = || Value::text(topic);
     let context = Struct::new().with(1, topic()).with(2, Value::text(of.to_string()));
     let context = Struct::new()
         .with(1, Value::Struct(Struct::new().with(2, topic())))
@@ -501,7 +504,9 @@ impl Side {
 
     /// Rings these people of the group for the call.
     pub fn invite(&mut self, people: &[String], rng: &mut impl RngCore) -> Message {
-        let invite = Struct::new().with(1, Value::Set(people.iter().map(Value::text).collect()));
+        // Without it their devices would not know which group calls.
+        let context = context(INVITING, &serde_json::json!({ "calling_tags": 2, "group_thread_id": self.peer }));
+        let invite = Struct::new().with(1, Value::Set(people.iter().map(Value::text).collect())).with(2, context);
         self.request(kind::INVITE, Struct::new().with(13, Value::Struct(invite)), rng)
     }
 
@@ -539,7 +544,7 @@ impl Side {
 
     /// Goes into the call of a group, which is the peer here. Where there is none, this begins one. Nobody is rung.
     pub fn enter(&mut self, offer: Answer<'_>, rng: &mut impl RngCore) -> Message {
-        let context = context(&serde_json::json!({
+        let context = context(JOINING, &serde_json::json!({
             "call_trigger": null, "callable_post_id": null, "group_thread_id": self.peer, "ig_thread_id": null,
             "link_url": null, "live_broadcast_id": null, "meeting_id": null, "peer_id": null, "server_info_data": null,
         }));
@@ -558,7 +563,7 @@ impl Side {
 
     fn come_in(&mut self, answer: Answer<'_>, calls: bool, rng: &mut impl RngCore) -> Message {
         let server = (!calls).then_some(&self.server);
-        let context = context(&serde_json::json!({
+        let context = context(JOINING, &serde_json::json!({
             "call_trigger": null, "callable_post_id": null, "calling_tags": 2, "group_thread_id": null,
             "ig_thread_id": null, "link_url": null, "live_broadcast_id": null, "meeting_id": null,
             "peer_id": self.peer, "server_info_data": server,

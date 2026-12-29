@@ -1051,6 +1051,9 @@ mod tests {
         session.invite(&["33".into()], &mut OsRng, &mut out);
         let [Do::Say(invite)] = &out[..] else { panic!("an invitation: {out:?}") };
         assert_eq!((invite.kind(), invite.body.inner(13).unwrap().each(1)), (Some(kind::INVITE), &[Value::text("33")][..]));
+        let [Value::Struct(beside)] = invite.body.inner(13).unwrap().each(2) else { panic!("the group") };
+        let beside = beside.inner(3).unwrap().inner(1).unwrap();
+        assert_eq!((beside.text(1), beside.text(2)), (Some("new_room_context"), Some(r#"{"calling_tags":2,"group_thread_id":"900"}"#)));
 
         for (line, piece) in lines.iter().zip([7u8, 8]) {
             let writer = server.writer(*line).unwrap();
