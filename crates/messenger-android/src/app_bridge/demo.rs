@@ -2,7 +2,7 @@
 
 use crate::web_connector;
 use messenger_core::sqlite::inbox::{
-    AdminUpdate, ContactName, GroupRead, InboxChange, InboxMessage, InboxStore, MessageCard, MessageKind, ParticipantChange, PinUpdate,
+    AdminUpdate, ContactName, GroupRead, InboxChange, InboxMessage, InboxStore, MentionSpan, MessageCard, MessageKind, MessageMentions, ParticipantChange, PinUpdate,
     PollChange, PollUpdate, Receipt, ReplyLink, SetPlace, ThreadFolder, ThreadMeta,
 };
 use messenger_core::sqlite::StorageError;
@@ -42,7 +42,7 @@ const LINES: &[Line] = &[
     ("g1", "102", "8", "Who's in for Saturday? I can drive.", 300, MessageKind::Text),
     ("g2", "102", "12", "Me! https://example.com/trails", 290, MessageKind::Text),
     ("g3", "102", "", "Count me in", 280, MessageKind::Text),
-    ("g5", "102", "9", "I'll bring the snacks", 60, MessageKind::Text),
+    ("g5", "102", "9", "I'll bring the snacks @Noah Kim", 60, MessageKind::Text),
     ("g6", "102", "", "Hero.", 58, MessageKind::Text),
     ("a1", "103", "", "You were right about that album", 190, MessageKind::Text),
     ("a2", "103", "9", "Right? I knew you'd like it 🎶", 189, MessageKind::Text),
@@ -108,6 +108,8 @@ fn rest(store: &mut InboxStore, me: &str, now: u64, changes: &[InboxChange]) -> 
     ])?;
     store.store_card(me, "102", "g2", &MessageCard { shared: false, title: "Trails near the lake".into(), subtitle: "Maps, distances and conditions".into(),
         url: "https://example.com/trails".into(), host: "example.com".into(), picture: String::new(), sealed: false, count: 1 })?;
+    store.store_mentions(me, &[MessageMentions { thread_id: "102".into(), message_id: "g5".into(),
+        spans: vec![MentionSpan { offset: 22, length: 9, target: "8".into() }] }])?;
     store.store_pins(me, &[PinUpdate::Set { thread_id: "102".into(), message_id: "g1".into(), pinned_at: 1 }])?;
     store.note_group_reads(me, &["8", "9"].map(|who| GroupRead { thread: "102".into(), contact: who.into(), through_ms: now as i64 }))?;
     store.note_seen(me, Receipt::Plain { thread: "103", contact: "9", through_ms: now as i64 })?;

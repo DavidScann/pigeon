@@ -226,7 +226,8 @@ pub struct Message {
     /// What the photos sent together with it have in common, and its place among them.
     pub set: Option<(String, i64)>,
     /// Bytes of the body that name someone.
-    pub mentions: Vec<std::ops::Range<usize>>,
+    /// The names in the text and whom each means, an empty ID for everyone.
+    pub mentions: Vec<(std::ops::Range<usize>, String)>,
     pub card: Option<Card>,
     pub place: Option<(f64, f64, String)>,
     pub contact: Option<String>,
@@ -236,9 +237,9 @@ pub struct Message {
 impl Message {
     pub fn read(row: &Value, me: &str) -> Self {
         let body = row.text("body").to_owned();
-        let mentions = row.rows("mentions").iter().filter_map(|span| {
+        let mentions = row.rows("mentions").iter().enumerate().filter_map(|(n, span)| {
             let (at, length) = (span[0].as_u64()? as usize, span[1].as_u64()? as usize);
-            Some(from_utf16(&body, at)?..from_utf16(&body, at + length)?)
+            Some((from_utf16(&body, at)?..from_utf16(&body, at + length)?, row["mentioned"][n].as_str().unwrap_or_default().to_owned()))
         }).collect();
         let poll = row.row("poll").map(|poll| Poll::read(poll, true))
             .or_else(|| row.row("sealed_poll").or(row.row("poll_text")).map(|poll| Poll::read(poll, false)));
@@ -510,8 +511,8 @@ mod tests {
 
     #[test]
     fn mentions_are_counted_as_messenger_counts() {
-        let message = Message::read(&json!({ "body": "🥐 @Ada Lin hi", "mentions": [[3, 8], [90, 2]] }), "1");
-        assert_eq!(message.mentions.iter().map(|m| &message.body[m.clone()]).collect::<Vec<_>>(), ["@Ada Lin"]);
+        let message = Message::read(&json!({ "body": "🥐 @Ada Lin hi", "mentions": [[90, 2], [3, 8]], "mentioned": ["5", "7"] }), "1");
+        assert_eq!(message.mentions.iter().map(|(at, person)| (&message.body[at.clone()], person.as_str())).collect::<Vec<_>>(), [("@Ada Lin", "7")]);
     }
 
     #[test]

@@ -304,7 +304,10 @@ pub(crate) fn message_page(inbox: &Path, account: &str, request: PageRequest<'_>
         if let Some(r) = &d.reply {
             put("reply", json!({ "id": r.message_id, "name": r.sender_name, "sender": r.sender_id, "excerpt": r.excerpt }));
         }
-        if !d.mentions.is_empty() { put("mentions", json!(d.mentions)); }
+        if !d.mentions.is_empty() {
+            put("mentions", json!(d.mentions));
+            put("mentioned", json!(d.mentioned));
+        }
         if let Some(card) = &d.card {
             put("card", json!({ "shared": card.shared, "title": card.title, "subtitle": card.subtitle, "url": card.url,
                 "host": card.host, "count": card.count, "picture": card.sealed || !card.picture.is_empty() }));

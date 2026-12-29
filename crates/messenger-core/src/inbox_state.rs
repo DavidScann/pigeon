@@ -253,6 +253,8 @@ pub struct MessageDetail {
     pub event: bool,
     /// Mentions to emphasise in the shown body: offset and length in UTF-16 units.
     pub mentions: Vec<(u32, u32)>,
+    /// Whom each of them names, in the same order. Empty for everyone.
+    pub mentioned: Vec<String>,
     /// Everyone in the chat sees it as pinned.
     pub pinned: bool,
     /// The link or shared post the message carries.

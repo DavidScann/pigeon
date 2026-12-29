@@ -238,6 +238,8 @@ final class NativeInbox {
         int moreReaders;
         /** Offset and length pairs of the mentions in {@link #body}, or null. Set once by the reader. */
         int[] mentions;
+        /** Whom each of them names, in the same order; empty for everyone. Set with {@link #mentions}. */
+        String[] mentioned;
         /** A poll announced by this event line, as {@code Polls.parse} reads it; set by the reader. */
         String[] poll;
         /** The link card or shared post under the message, or null. Set once by the reader. */
@@ -463,6 +465,7 @@ final class NativeInbox {
                     title, encrypted, unread, senderName, hasMessages, wordKind(), edited, unsent, reactions, reply, seen, myReaction,
                     seenBy);
             copy.mentions = mentions;
+            copy.mentioned = mentioned;
             copy.poll = poll;
             copy.card = card;
             copy.serverMatch = serverMatch;
