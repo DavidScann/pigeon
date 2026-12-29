@@ -49,7 +49,7 @@ pub fn lines(rows: &[Message], group: bool, now: i64) -> Vec<Line> {
         }
         out.push(line);
     }
-    if !group && let Some(line) = out.iter_mut().rev().find(|line| line.message.own && !line.message.event && line.message.seen) { line.seen = true; }
+    if !group && let Some(line) = out.iter_mut().rev().find(|line| !line.message.event && (line.message.own && line.message.seen || !line.message.readers.is_empty())) { line.seen = true; }
     if let Some(line) = out.last_mut() && line.message.own && !line.message.event && !line.seen && line.message.readers.is_empty() {
         line.status = Some(if line.message.delivered { "Delivered" } else { "Sent" });
     }
@@ -69,6 +69,14 @@ mod tests {
         let rows = [message("d", "2", 8_000), message("c", "2", 60), message("b", "2", 30), message("a", "1", 0)];
         let lines = lines(&rows, false, 1_800_000_000_000);
         assert_eq!(lines.iter().map(|line| (line.first, line.last, line.time.is_some())).collect::<Vec<_>>(), [(true, true, true), (true, false, false), (false, true, false), (true, true, true)]);
+    }
+
+    #[test]
+    fn the_other_person_is_shown_at_the_newest_message_they_read_or_wrote() {
+        let mut rows = [message("answer", "2", 60), message("mine", "1", 0)];
+        (rows[1].seen, rows[1].delivered) = (true, true);
+        rows[0].readers = vec![("2".into(), "Bo".into())];
+        assert_eq!(lines(&rows, false, 1_800_000_000_000).iter().map(|line| line.seen).collect::<Vec<_>>(), [false, true]);
     }
 
     #[test]
