@@ -1,7 +1,7 @@
 //! The panel beside a chat: who is in it, what is pinned and shared, and what can be changed.
 
 use crate::{
-    chats::{ask_delete, mute_menu}, core::{Core, News, Outcome}, data::{Info, Member, Message}, engine::Read, icons::icon, input::{TextBox, Typed}, look::{COLORS, Look, Own, Theme, solid},
+    chats::{ask_delete, mute_menu}, core::{Core, News, Outcome}, data::{Info, Member, Message}, engine::Read, icons::icon, input::{TextBox, Typed}, motion::{Comes, QUICK}, look::{COLORS, Look, Own, Theme, solid},
     over::{self, Question, item}, parts::{chat_face, dots, heading, paint, person_face, round, wide}, people::{Aim, People, line}, pick::EmojiPicker, room::Room,
     when::{ago, divider, now_ms},
 };
@@ -27,6 +27,10 @@ pub struct Details {
     page: Page,
     /// The themes shown are for this computer only.
     here: bool,
+    /// The page that was shown last, how often one was opened or left, and from which side the last one came.
+    showed: Page,
+    turned: usize,
+    side: f32,
     field: Entity<TextBox>,
     found: Vec<Message>,
     shared: Vec<Message>,
@@ -45,7 +49,7 @@ impl Details {
         let typed = cx.subscribe_in(&field, window, |this, _, typed, _, cx| match typed { Typed::Changed => this.search(cx), Typed::Leave => { this.page = Page::Main; cx.notify(); } _ => {} });
         let heard = cx.subscribe(&core, |_, _, news, cx| if matches!(news, News::Media(_)) { cx.notify(); });
         Self {
-            core, scrolls: RefCell::default(), room: room.clone(), open: vec![Part::Info, Part::Look, Part::Members], page: Page::Main, here: false, field, found: Vec::new(), shared: Vec::new(), cursor: None, busy: false, work: None,
+            core, scrolls: RefCell::default(), room: room.clone(), open: vec![Part::Info, Part::Look, Part::Members], page: Page::Main, here: false, showed: Page::Main, turned: 0, side: 0., field, found: Vec::new(), shared: Vec::new(), cursor: None, busy: false, work: None,
             _subs: [typed, heard, cx.observe(room, |_, _, cx| cx.notify())],
         }
     }
@@ -398,7 +402,16 @@ impl Render for Details {
         let info = self.room.read(cx).info.clone();
         let panel = div().size_full().flex().flex_col().rounded(px(12.)).overflow_hidden().bg(colors.panel).text_color(colors.ink);
         let Some(info) = info else { return panel };
-        let title = match self.page { Page::Main => return panel.child(self.main(&info, window, cx)), Page::Search => "Search", Page::Themes => "Change theme", Page::Names => "Nicknames", Page::Pins => "Pinned messages", Page::Shared(_) => "Media, files and links" };
+        // A page comes from the right, and the first one back from the left. The tabs of a page only change.
+        if (self.showed == Page::Main) != (self.page == Page::Main) {
+            self.side = if self.page == Page::Main { -16. } else { 16. };
+            self.turned += 1;
+        }
+        self.showed = self.page;
+        let (turned, side) = (self.turned, self.side);
+        // The first page comes with the panel itself.
+        let turns = move |page: gpui::Div| if turned == 0 { page.into_any_element() } else { page.comes(("details-page", turned), QUICK, side, 0.).into_any_element() };
+        let title = match self.page { Page::Main => { let main = self.main(&info, window, cx); return panel.child(turns(div().size_full().flex().flex_col().child(main))) }, Page::Search => "Search", Page::Themes => "Change theme", Page::Names => "Nicknames", Page::Pins => "Pinned messages", Page::Shared(_) => "Media, files and links" };
         let body = match self.page {
             Page::Themes => self.themes(&info, cx),
             Page::Names => self.names(&info, cx),
@@ -415,6 +428,6 @@ impl Render for Details {
                         .when(found.is_empty() && !words.is_empty() && !self.busy, |this| this.child(div().p(px(16.)).text_center().text_color(colors.quiet).child("Nothing found on this computer")))).into_any_element()
             }
         };
-        panel.child(div().flex_none().h(px(60.)).px(px(12.)).gap(px(8.)).flex().items_center().child(round("back", "chevron-left", 34., colors.ink, None, "Back").on_click(cx.listener(|this, _, _, cx| { this.page = Page::Main; cx.notify(); }))).child(heading(title, px(17.)))).child(body)
+        panel.child(turns(div().size_full().flex().flex_col().child(div().flex_none().h(px(60.)).px(px(12.)).gap(px(8.)).flex().items_center().child(round("back", "chevron-left", 34., colors.ink, None, "Back").on_click(cx.listener(|this, _, _, cx| { this.page = Page::Main; cx.notify(); }))).child(heading(title, px(17.)))).child(body)))
     }
 }
