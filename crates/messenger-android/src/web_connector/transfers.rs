@@ -138,7 +138,7 @@ struct FromStart {
 #[cfg(unix)]
 impl std::io::Read for FromStart {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let read = std::os::unix::fs::FileExt::read_at(&self.file, buffer, self.at)?;
+        let read = read_at(&self.file, buffer, self.at)?;
         self.at += read as u64;
         Ok(read)
     }
@@ -234,7 +234,7 @@ mod jni_boundary {
                 return None;
             }
             let seconds = if kind == MediaKind::Video {
-                mp4_seconds(length, |at, buffer| std::os::unix::fs::FileExt::read_exact_at(&file, buffer, at).is_ok())
+                mp4_seconds(length, |at, buffer| read_exact_at(&file, buffer, at))
             } else { 0 };
             let source = Box::new(FromStart { file, at: 0 });
             let meta = Upload {
@@ -406,4 +406,25 @@ mod jni_boundary {
         .unwrap_or(false)
         .into()
     }
+}
+
+/// Reads from a place in a file, whatever was read before.
+fn read_at(file: &std::fs::File, buffer: &mut [u8], at: u64) -> std::io::Result<usize> {
+    #[cfg(unix)]
+    return std::os::unix::fs::FileExt::read_at(file, buffer, at);
+    #[cfg(windows)]
+    return std::os::windows::fs::FileExt::seek_read(file, buffer, at);
+}
+
+/// Fills the buffer from a place in a file. False when the file has not that much.
+pub(super) fn read_exact_at(file: &std::fs::File, mut buffer: &mut [u8], mut at: u64) -> bool {
+    while !buffer.is_empty() {
+        match read_at(file, buffer, at) {
+            Ok(0) => return false,
+            Ok(read) => { buffer = &mut buffer[read..]; at += read as u64; }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
+        }
+    }
+    true
 }
