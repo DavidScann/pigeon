@@ -52,6 +52,41 @@ final class Bubbles {
         return own != null && shortcut.equals(own.getConversationId()) && own.canBubble();
     }
 
+    /** Whether Android is set to let only the chats float that were chosen there one by one. */
+    static boolean selected(Context context) {
+        return Build.VERSION.SDK_INT >= 31 && allowed(context) && context.getSystemService(NotificationManager.class)
+                .getBubblePreference() == NotificationManager.BUBBLE_PREFERENCE_SELECTED;
+    }
+
+    /**
+     * Android's page of one chat, with the switch that chooses it. That page needs the chat to have a channel of its
+     * own, and a shortcut, which {@link ChatShortcuts#ensure} makes.
+     */
+    static boolean settings(Activity from, String shortcut, String name) {
+        if (Build.VERSION.SDK_INT < 30) return false;
+        NotificationManager manager = from.getSystemService(NotificationManager.class);
+        try {
+            NotificationChannel all = manager.getNotificationChannel(MessageNotifier.CHANNEL_MESSAGES),
+                    own = manager.getNotificationChannel(MessageNotifier.CHANNEL_MESSAGES, shortcut);
+            if (all == null) return false;
+            if (own == null || !shortcut.equals(own.getConversationId())) {
+                // As Android makes one itself, so that the chat goes on to sound as the others do.
+                own = new NotificationChannel(MessageNotifier.CHANNEL_MESSAGES + ":" + shortcut, name == null || name.isEmpty() ? "Chat" : name,
+                        all.getImportance());
+                own.setConversationId(MessageNotifier.CHANNEL_MESSAGES, shortcut);
+                own.setSound(all.getSound(), all.getAudioAttributes());
+                own.enableVibration(all.shouldVibrate());
+                own.setVibrationPattern(all.getVibrationPattern());
+                own.enableLights(all.shouldShowLights());
+                own.setShowBadge(all.canShowBadge());
+                manager.createNotificationChannel(own);
+            }
+            from.startActivity(new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, from.getPackageName())
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, own.getId()).putExtra(Settings.EXTRA_CONVERSATION_ID, shortcut));
+            return true;
+        } catch (RuntimeException unavailable) { return false; }
+    }
+
     /**
      * Android's page of this app's bubbles, which also turns them on for the phone. With notifications off that
      * page has nothing to choose, so theirs opens.
