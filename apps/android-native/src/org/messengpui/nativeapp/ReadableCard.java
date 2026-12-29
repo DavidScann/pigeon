@@ -1,13 +1,11 @@
 package org.messengpui.nativeapp;
 
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 
 /**
@@ -164,7 +162,7 @@ final class ReadableCard extends LinearLayout {
      * {@code voters} is asked who chose an option, and may be null.
      */
     void poll(ReadableContent.Poll poll, Polls.Poll votes, Palette palette, int background, String said,
-            java.util.function.Consumer<Polls.Choice> voters) {
+            java.util.function.Consumer<Polls.Choice> voters, String thread, PollChoice.Faces faces) {
         removeAllViews();
         open = null;
         box.setColor(background);
@@ -174,22 +172,11 @@ final class ReadableCard extends LinearLayout {
         } else {
             int most = votes.most();
             for (Polls.Choice choice : votes.choices) {
-                option(choice.mine ? choice.text + "  ✓ your vote" : choice.text,
-                        "Option. " + choice.text + (choice.mine ? ", your vote" : ""), palette);
-                ProgressBar bar = new ProgressBar(getContext(), null, android.R.attr.progressBarStyleHorizontal);
-                bar.setMax(1000);
-                bar.setProgress(Polls.share(choice.votes, most));
-                bar.setProgressTintList(ColorStateList.valueOf(palette.linkStrong));
-                addView(bar, new LayoutParams(dp(WIDTH_DP - 28), dp(6)));
-                TextView count = line(Polls.count(choice.votes), 12, palette.secondary);
-                if (voters != null && !choice.voters.isEmpty()) {
-                    count.setText(Polls.count(choice.votes) + " · who voted");
-                    count.setMinHeight(dp(48));
-                    count.setGravity(Gravity.CENTER_VERTICAL);
-                    count.setFocusable(true);
-                    count.setContentDescription("Show who voted for " + choice.text + ", " + Polls.count(choice.votes));
-                    count.setOnClickListener(view -> voters.accept(choice));
-                }
+                PollChoice row = new PollChoice(getContext(), palette, choice, most, null, thread, faces);
+                row.asks(choice, voters == null ? null : () -> voters.accept(choice));
+                LayoutParams below = new LayoutParams(dp(WIDTH_DP), -2);
+                below.topMargin = dp(6);
+                addView(row, below);
             }
         }
         TextView note = line(votes == null ? ReadableContent.NO_VOTES : ReadableContent.NO_VOTING, 13,

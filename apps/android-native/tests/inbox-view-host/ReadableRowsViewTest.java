@@ -239,18 +239,18 @@ public final class ReadableRowsViewTest {
     private static void aPollWithCountedVotesShowsThemAndWhoVoted() {
         NativeInbox.Message row = message("v", NativeInbox.KIND_POLL, "", false, false);
         row.pollText = new String[] {"Which day?", "Friday", "Sunday"};
-        row.poll = new String[] {"1", "Which day?", "1", "Friday", "1", "2", "2", "You", "Ada",
+        row.poll = new String[] {"1", "Which day?", "1", "Friday", "1", "2", "2", "You", "Ada", "900", "8",
                 "2", "Sunday", "0", "0", "0"};
         ReadableCard card = card((LinearLayout) adapter(row).getView(0, null, null));
-        check(texts(card).equals(Arrays.asList("Which day?", "Friday  ✓ your vote", "2 votes · who voted",
-                "Sunday", "0 votes", "You can’t vote here yet.")), texts(card).toString());
-        TextView who = labelled(card, "2 votes · who voted");
-        check(who.isClickable() && "Show who voted for Friday, 2 votes".contentEquals(who.getContentDescription()),
-                "offered");
-        check(who.performClick() && look.asked.size() == 1
+        PollChoice friday = (PollChoice) card.getChildAt(1), sunday = (PollChoice) card.getChildAt(2);
+        check("Friday, 2 votes, your vote".contentEquals(friday.getContentDescription())
+                && "Sunday, 0 votes".contentEquals(sunday.getContentDescription()), "counted");
+        check(friday.faces.length == 2 && "Show who voted for Friday, 2 votes".contentEquals(
+                friday.who.getContentDescription()), "offered");
+        check(friday.who.performClick() && look.asked.size() == 1
                 && look.asked.get(0).voters.equals(Arrays.asList("You", "Ada")), "asks who");
-        check(!labelled(card, "0 votes").isClickable(), "nobody to name");
-        check(!labelled(card, "Friday  ✓ your vote").isClickable(), "no vote buttons");
+        check(!sunday.who.isClickable(), "nobody to name");
+        check(!friday.isClickable() && !sunday.isClickable(), "no vote buttons");
 
         // Counts that are not of these options are not shown.
         row.poll = new String[] {"1", "Which day?", "1", "Friday", "0", "1", "0"};

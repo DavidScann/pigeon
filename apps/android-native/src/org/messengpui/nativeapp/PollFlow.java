@@ -91,6 +91,8 @@ final class PollFlow {
     private final Screen screen;
     private final Map<Long, Set<Long>> picked = new HashMap<>();
     private final Map<Long, String> notes = new HashMap<>();
+    /** Polls with many options whose card shows all of them. */
+    private final Set<Long> unfolded = new HashSet<>();
     private Command active;
     private Runnable poll;
     private boolean closed;
@@ -118,6 +120,15 @@ final class PollFlow {
         if (next.equals(shown.mine())) picked.remove(shown.id);
         else picked.put(shown.id, next);
         notes.remove(shown.id);
+        screen.changed();
+    }
+
+    boolean unfolded(long id) { return unfolded.contains(id); }
+
+    /** Shows all options of a poll, or only the leading ones again. */
+    void fold(long id) {
+        if (closed) return;
+        if (!unfolded.remove(id)) unfolded.add(id);
         screen.changed();
     }
 
@@ -191,6 +202,8 @@ final class PollFlow {
             return;
         }
         notes.remove(command.poll);
+        // So that the new option is in sight.
+        if (command.isAdd()) unfolded.add(command.poll);
         screen.changed();
         port.request(command, request -> {
             if (closed) return;

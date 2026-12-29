@@ -1,20 +1,20 @@
 package org.messengpui.nativeapp;
 
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 
 /**
- * One poll under its event line. Ticks are local until Vote is pressed; bars, counts and the
- * "your vote" mark always show the server's rows. Every text is plain: no links are made of it.
+ * One poll under an event line. Marks are local until Vote is pressed, and the button is only there when they
+ * differ from the vote that counts. Bars, pictures and numbers always show the server's rows. Every text is
+ * plain: no links are made of it.
  */
 final class PollCard extends LinearLayout {
     interface Voters {
@@ -26,7 +26,7 @@ final class PollCard extends LinearLayout {
         void add(String thread, Polls.Poll poll);
     }
 
-    static final int MAX_WIDTH_DP = 340;
+    static final int MAX_WIDTH_DP = 300;
 
     private final String thread;
     private final Polls.Poll poll;
@@ -34,10 +34,13 @@ final class PollCard extends LinearLayout {
     private final Palette palette;
     private final Voters voters;
     private final Adder adder;
+    private final PollChoice.Faces faces;
+    private final List<PollChoice> shown = new ArrayList<>();
 
     PollCard(Context context, Palette palette, String thread, Polls.Poll poll, PollFlow flow, Voters voters,
-            Adder adder) {
+            Adder adder, PollChoice.Faces faces) {
         super(context);
+        this.faces = faces;
         this.adder = adder;
         this.thread = thread;
         this.poll = poll;
@@ -45,8 +48,8 @@ final class PollCard extends LinearLayout {
         this.palette = palette;
         this.voters = voters;
         setOrientation(VERTICAL);
-        setPadding(dp(16), dp(12), dp(16), dp(12));
-        setBackground(rounded(palette.incoming));
+        setPadding(dp(12), dp(14), dp(12), dp(12));
+        setBackground(rounded(palette.incoming, 18));
         render();
     }
 
@@ -59,10 +62,10 @@ final class PollCard extends LinearLayout {
         super.onMeasure(width, height);
     }
 
-    private GradientDrawable rounded(int color) {
+    private GradientDrawable rounded(int color, int radius) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(color);
-        shape.setCornerRadius(dp(18));
+        shape.setCornerRadius(dp(radius));
         return shape;
     }
 
@@ -76,69 +79,84 @@ final class PollCard extends LinearLayout {
         return view;
     }
 
+    /** Lets go of the pictures of a card that is taken away. */
+    void release() {
+        for (PollChoice row : shown) row.release();
+        shown.clear();
+    }
+
     void render() {
+        release();
         removeAllViews();
         TextView question = text(poll.title(), 16, palette.ink);
-        question.setTypeface(Typeface.DEFAULT_BOLD);
+        question.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        question.setPaddingRelative(dp(4), 0, dp(4), 0);
         addView(question, new LayoutParams(-1, -2));
+        TextView total = text(poll.votes() == 0 ? "No votes yet" : Polls.count(poll.votes()), 13, palette.secondary);
+        total.setPaddingRelative(dp(4), dp(2), dp(4), dp(4));
+        addView(total, new LayoutParams(-1, -2));
         Set<Long> ticked = flow.selection(poll);
+        boolean sending = flow.sending(poll.id);
         int most = poll.most();
-        for (Polls.Choice choice : poll.choices) {
-            CheckBox box = new CheckBox(getContext());
-            box.setTextAlignment(TEXT_ALIGNMENT_VIEW_START);
-            box.setText(choice.mine ? choice.text + "  ✓ your vote" : choice.text);
-            box.setTextSize(14);
-            box.setTextColor(palette.ink);
-            box.setMinHeight(dp(48));
-            box.setButtonTintList(ColorStateList.valueOf(palette.linkStrong));
-            box.setChecked(ticked.contains(choice.id));
-            box.setEnabled(!flow.sending(poll.id));
-            box.setOnClickListener(view -> flow.toggle(poll, choice.id));
-            addView(box, new LayoutParams(-1, -2));
-            ProgressBar bar = new ProgressBar(getContext(), null, android.R.attr.progressBarStyleHorizontal);
-            bar.setMax(1000);
-            bar.setProgress(Polls.share(choice.votes, most));
-            bar.setProgressTintList(ColorStateList.valueOf(palette.linkStrong));
-            addView(bar, new LayoutParams(-1, dp(6)));
-            TextView count = text(Polls.count(choice.votes), 12, palette.secondary);
-            count.setPadding(0, dp(2), 0, dp(8));
-            if (!choice.voters.isEmpty()) {
-                count.setText(Polls.count(choice.votes) + " · who voted");
-                count.setMinHeight(dp(48));
-                count.setGravity(Gravity.CENTER_VERTICAL);
-                count.setContentDescription("Show who voted for " + choice.text + ", " + Polls.count(choice.votes));
-                count.setOnClickListener(view -> voters.show(choice));
-            }
-            addView(count, new LayoutParams(-1, -2));
+        boolean folds = Polls.folds(poll), whole = !folds || flow.unfolded(poll.id);
+        for (Polls.Choice choice : whole ? poll.choices : Polls.leading(poll, ticked)) {
+            boolean picked = ticked.contains(choice.id);
+            PollChoice row = new PollChoice(getContext(), palette, choice, most, picked, thread, faces);
+            row.setSelected(picked);
+            row.who.setSelected(false);
+            row.setFocusable(true);
+            row.setOnClickListener(view -> flow.toggle(poll, choice.id));
+            row.setEnabled(!sending);
+            row.asks(choice, () -> voters.show(choice));
+            shown.add(row);
+            addView(row, below(6));
+        }
+        if (folds) {
+            button(whole ? "Show fewer" : "Show all " + poll.choices.size() + " options", () -> flow.fold(poll.id));
         }
         if (poll.choices.size() < Polls.MAX_OPTIONS) {
-            TextView more = new TextView(getContext()) {
-                @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
-            };
-            more.setText("Add option");
-            more.setTextSize(14);
-            more.setTextColor(palette.link);
-            more.setGravity(Gravity.CENTER);
-            more.setMinHeight(dp(48));
-            more.setFocusable(true);
-            more.setEnabled(!flow.sending(poll.id));
-            more.setOnClickListener(view -> adder.add(thread, poll));
-            addView(more, new LayoutParams(-1, -2));
+            button("Add option", () -> adder.add(thread, poll)).setEnabled(!sending);
         }
-        Button vote = new Button(getContext());
-        vote.setText("Vote");
-        vote.setAllCaps(false);
-        boolean ready = flow.canVote(poll);
-        vote.setEnabled(ready);
-        vote.setStateListAnimator(null);
-        vote.setBackground(rounded(ready ? palette.linkStrong : palette.divider));
-        vote.setTextColor(ready ? palette.inkOn(palette.linkStrong) : palette.muted);
-        vote.setOnClickListener(view -> flow.vote(thread, poll));
-        // A minimum, not a height: large text makes the button taller instead of cutting its label.
-        vote.setMinHeight(dp(48));
-        vote.setMinimumHeight(dp(48));
-        addView(vote, new LayoutParams(-1, -2));
-        String note = flow.sending(poll.id) ? PollFlow.SENDING : flow.note(poll.id);
-        if (note != null) addView(text(note, 12, palette.secondary), new LayoutParams(-1, -2));
+        if (flow.canVote(poll)) {
+            Button vote = new Button(getContext());
+            vote.setText("Vote");
+            vote.setTextSize(15);
+            vote.setAllCaps(false);
+            vote.setStateListAnimator(null);
+            vote.setBackground(rounded(palette.linkStrong, 12));
+            vote.setTextColor(palette.inkOn(palette.linkStrong));
+            vote.setOnClickListener(view -> flow.vote(thread, poll));
+            // A minimum, not a height: large text makes the button taller instead of cutting its label.
+            vote.setMinHeight(dp(48));
+            vote.setMinimumHeight(dp(48));
+            addView(vote, below(0));
+        }
+        String note = sending ? PollFlow.SENDING : flow.note(poll.id);
+        if (note != null) {
+            TextView said = text(note, 13, palette.secondary);
+            said.setPaddingRelative(dp(4), dp(8), dp(4), 0);
+            addView(said, new LayoutParams(-1, -2));
+        }
+    }
+
+    private TextView button(String label, Runnable pressed) {
+        TextView button = new TextView(getContext()) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+        };
+        button.setText(label);
+        button.setTextSize(15);
+        button.setTextColor(palette.link);
+        button.setGravity(Gravity.CENTER);
+        button.setMinHeight(dp(48));
+        button.setFocusable(true);
+        button.setOnClickListener(view -> pressed.run());
+        addView(button, new LayoutParams(-1, -2));
+        return button;
+    }
+
+    private LayoutParams below(int gap) {
+        LayoutParams place = new LayoutParams(-1, -2);
+        place.topMargin = dp(gap);
+        return place;
     }
 }
