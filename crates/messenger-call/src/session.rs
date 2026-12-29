@@ -9,7 +9,7 @@ use rand::{CryptoRng, RngCore};
 
 use crate::{
     bundle,
-    message::{Answer, Event, Leave, Message, Over, Ring, Side, State, Tracks, kind, shows},
+    message::{Answer, Event, Leave, Message, Over, Ring, Side, State, Track, Tracks, kind, sent, shows, welcome},
     talk::{Asked, Description, Fault, Heard, Me, Seen, Step, Talk, hears},
 };
 
@@ -33,6 +33,8 @@ pub enum News {
     Cut,
     /// Whether the other person's camera is on.
     Shows(bool),
+    /// Someone came into the call of a group, left it, or turned something on or off.
+    People,
     Over(End),
 }
 
@@ -62,7 +64,19 @@ pub enum Do {
     Refresh,
     /// So many bits a second get through, for our pictures.
     Rate(u32),
+    /// Who is in the call of a group now, without this side. [`News::People`] comes after it.
+    People(Vec<Person>),
     Tell(News),
+}
+
+/// Someone in the call of a group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    pub id: String,
+    /// Called, but not in it yet.
+    pub ringing: bool,
+    pub muted: bool,
+    pub shows: bool,
 }
 
 /// Who takes the call, or makes it.
@@ -127,9 +141,48 @@ struct Line {
     leaves: bool,
 }
 
+/// Who is in the call of a group, and what they send.
+#[derive(Default)]
+struct Group {
+    states: Vec<(String, State)>,
+    tracks: Vec<Track>,
+    /// As it was said last.
+    told: Vec<Person>,
+}
+
+impl Group {
+    /// Takes what the message says of them.
+    fn hear(&mut self, message: &Message, event: &Event) {
+        if let Event::States(states) = event {
+            self.states.clone_from(states);
+        }
+        match (sent(message), event) {
+            // With a new offer comes everything that is sent.
+            (Some(tracks), Event::Offer(_)) => self.tracks = tracks,
+            (Some(tracks), _) => {
+                self.tracks.retain(|old| tracks.iter().all(|new| new.name != old.name));
+                self.tracks.extend(tracks);
+            }
+            _ => {}
+        }
+    }
+
+    /// Everyone but `me`, if that is new.
+    fn news(&mut self, me: &str) -> Option<Vec<Person>> {
+        let mut people: Vec<_> = self.states.iter().filter(|(id, state)| id != me && matches!(state, State::In | State::Ringing)).map(|(id, state)| {
+            let on = |pictures| self.tracks.iter().any(|track| track.person == *id && track.pictures == pictures && track.on);
+            Person { id: id.clone(), ringing: *state == State::Ringing, muted: !on(false), shows: on(true) }
+        }).collect();
+        people.sort_by(|one, other| one.id.cmp(&other.id));
+        (people != self.told).then(|| self.told.clone_from(&people)).map(|()| people)
+    }
+}
+
 pub struct Session {
     me: Myself,
+    /// The other person, or the group.
     peer: String,
+    group: Option<Group>,
     line: Option<Line>,
     asked: Option<Asked>,
     rings: bool,
@@ -145,11 +198,20 @@ pub struct Session {
 
 impl Session {
     pub fn new(me: Myself, peer: String) -> Self {
-        Self { me, peer, line: None, asked: None, rings: false, talk: None, ours: Ours::default(), outside: Vec::new(), shows: false, until: None, cut: None, over: false }
+        Self { me, peer, group: None, line: None, asked: None, rings: false, talk: None, ours: Ours::default(), outside: Vec::new(), shows: false, until: None, cut: None, over: false }
+    }
+
+    /// The call of a group, which [`Session::call`] goes into. Everyone's sound comes from a server of Meta's.
+    pub fn of_group(me: Myself, group: String) -> Self {
+        Self { group: Some(Group::default()), ..Self::new(me, group) }
     }
 
     pub fn is_over(&self) -> bool {
         self.over
+    }
+
+    pub fn account(&self) -> &str {
+        &self.me.account
     }
 
     /// The call that rings, once it does.
@@ -185,6 +247,9 @@ impl Session {
     /// Takes what the server said.
     pub fn hear<R: RngCore + CryptoRng>(&mut self, message: &Message, now: Instant, rng: &mut R, out: &mut Vec<Do>) {
         if self.line.is_none() {
+            if self.group.is_some() {
+                return;
+            }
             let Some(ring) = Ring::read(message).filter(|ring| ring.caller == self.peer && ring.account == self.me.account) else { return };
             let (video, ours) = (ring.video, ring.direct && !ring.group);
             let side = Side::of(&ring, rng);
@@ -207,6 +272,13 @@ impl Session {
                 return self.end(End::Left, out);
             }
             self.until = None;
+            if self.group.is_some() {
+                self.until = Some(now + PATIENCE);
+                if let Some(answer) = welcome(message) {
+                    self.taken(answer, now, rng, out);
+                }
+                return;
+            }
             if let Some(asked) = &self.asked {
                 self.until = Some(now + RINGING);
                 out.extend(asked.ways().iter().map(|way| Do::Say(line.side.candidate(way, &asked.medium(), 0, rng))));
@@ -222,7 +294,11 @@ impl Session {
             _ => None,
         };
         if let Some((talk, offer)) = offer {
-            match talk.offered(offer, &self.peer, &self.me.known, self.me.named(), rng) {
+            let answer = match &self.group {
+                Some(_) => talk.regrouped(offer),
+                None => talk.offered(offer, &self.peer, &self.me.known, self.me.named(), rng),
+            };
+            match answer {
                 Ok(answer) => out.push(Do::Say(line.side.agreed(message, &answer))),
                 Err(Fault::Unproven) => {
                     out.push(Do::Say(line.side.leave(Leave::Failed, rng)));
@@ -238,14 +314,20 @@ impl Session {
             self.shows = shows;
             out.push(Do::Tell(News::Shows(shows)));
         }
+        if let Some(group) = &mut self.group {
+            group.hear(message, &event);
+            if let Some(people) = group.news(&self.me.account) {
+                out.extend([Do::People(people), Do::Tell(News::People)]);
+            }
+        }
         match event {
             Event::Candidates(ways) => match &mut self.talk {
                 Some(talk) => ways.iter().for_each(|way| talk.way(way)),
                 None => line.ways.extend(ways),
             },
             // Another device of theirs may still be the one that takes it.
-            Event::Answer(answer) if hears(&answer) => self.taken(&answer, now, rng, out),
-            Event::States(states) if self.asked.is_some() && !self.rings => {
+            Event::Answer(answer) if self.group.is_some() || hears(&answer) => self.taken(&answer, now, rng, out),
+            Event::States(states) if self.group.is_none() && self.asked.is_some() && !self.rings => {
                 if states.iter().any(|(person, state)| *person == self.peer && *state == State::Ringing) {
                     self.rings = true;
                     out.push(Do::Tell(News::Rings { video: self.ours.camera }));
@@ -289,9 +371,17 @@ impl Session {
         out.push(Do::Tell(News::Connecting));
     }
 
-    /// Calls the other person, with sockets at `addresses`.
+    /// Calls the other person, or goes into the call of the group, with sockets at `addresses`.
     pub fn call<R: RngCore + CryptoRng>(&mut self, addresses: &[SocketAddr], now: Instant, rng: &mut R, out: &mut Vec<Do>) {
         if self.line.is_some() || self.over {
+            return;
+        }
+        if self.group.is_some() {
+            let Ok((asked, description)) = Asked::gather(addresses, now, rng) else { return self.end(End::Failed, out) };
+            let mut side = Side::calling(&self.me.account, &self.peer, rng);
+            out.push(Do::Say(side.enter(self.ours.describe(&description, &[]), rng)));
+            self.line = Some(Line { ring: None, side, room: None, ways: Vec::new(), leaves: false });
+            (self.asked, self.until) = (Some(asked), Some(now + PATIENCE));
             return;
         }
         let me = self.me.named();
@@ -305,10 +395,14 @@ impl Session {
         self.until = Some(now + PATIENCE);
     }
 
-    /// The other person took a call of ours.
+    /// The other person took a call of ours, or the server lets us into that of the group.
     fn taken<R: RngCore + CryptoRng>(&mut self, answer: &str, now: Instant, rng: &mut R, out: &mut Vec<Do>) {
         let (Some(line), Some(asked)) = (&mut self.line, self.asked.take()) else { return };
-        match asked.answered(answer, &self.peer, &self.me.known, now, rng) {
+        let talk = match &self.group {
+            Some(_) => asked.admitted(answer, now, rng),
+            None => asked.answered(answer, &self.peer, &self.me.known, now, rng),
+        };
+        match talk {
             Ok(mut talk) => {
                 self.outside.iter().for_each(|server| talk.relay(*server));
                 line.ways.drain(..).for_each(|way| talk.way(&way));
@@ -394,9 +488,12 @@ impl Session {
         }
     }
 
-    pub fn say(&mut self, sound: &[u8], at: u64, now: Instant) {
+    /// Says an encoded piece of sound that is so loud.
+    pub fn say(&mut self, sound: &[u8], at: u64, loud: i8, now: Instant) {
+        // Only a server has to know that: it can't hear, or doesn't.
+        let loud = self.group.is_some().then_some(loud);
         if let Some(talk) = &mut self.talk {
-            let _ = talk.say(sound, at, now);
+            let _ = talk.say(sound, at, loud, now);
         }
     }
 
@@ -823,6 +920,124 @@ mod tests {
         assert_eq!(silent.turn(now, &mut OsRng, &mut out), Some(now + PATIENCE));
         silent.turn(now + PATIENCE, &mut OsRng, &mut out);
         assert_eq!(news(&out), [News::Over(End::Failed)], "answered, but the ring never came");
+    }
+
+    fn described(field: i16, text: &str) -> Struct {
+        Struct::new().with(field, Value::Struct(Struct::new().with(1, Value::text(text))))
+    }
+
+    /// The server's news of who is in the call, with where each stands.
+    fn people(all: &[(&str, i32)]) -> Message {
+        let one = |(id, state): &(&str, i32)| (Value::text(*id), Value::Struct(Struct::new().with(1, Value::I32(*state))));
+        let people = Struct::new().with(2, Value::Map(all.iter().map(one).collect()));
+        from_server(kind::STATE, Struct::new().with(11, Value::Struct(people)))
+    }
+
+    /// The server's new offer, with whose sound is on which track.
+    fn regrouped(offer: &str, tracks: &[(&str, &str, bool)]) -> Message {
+        let one = |(name, id, on): &(&str, &str, bool)| {
+            (Value::text(*name), Value::Struct(Struct::new().with(1, Value::Bool(*on)).with(4, Value::text(*id)).with(5, Value::I32(0))))
+        };
+        let status = Struct::new().with(1, Value::Map(tracks.iter().map(one).collect()));
+        from_server(kind::MEDIA, Struct::new().with(3, Value::Struct(described(4, offer).with(2, Value::I64(3)).with(7, Value::Struct(status)))))
+    }
+
+    #[test]
+    fn a_group_is_talked_with_through_a_server() {
+        use str0m::{Candidate, Event, RtcConfig, change::{SdpAnswer, SdpOffer}, media::{Direction, Frequency, MediaKind, MediaTime}};
+        let here = at("10.0.0.1:1000");
+        let mut now = Instant::now();
+        let me = Myself { account: ACCOUNT.into(), device: 66, identity: KeyPair::generate(&mut OsRng), known: Vec::new() };
+        let mut session = Session::of_group(me, "900".into());
+        let mut out = Vec::new();
+        session.call(&[at("10.0.0.2:2000")], now, &mut OsRng, &mut out);
+        let [Do::Say(join)] = &out[..] else { panic!("a join") };
+        let offer = join.body.inner(1).unwrap().inner(1).unwrap().text(1).unwrap().to_owned();
+        assert!(!offer.contains("x-dtls-auth"));
+
+        let mut server = RtcConfig::new()
+            .set_crypto_provider(std::sync::Arc::new(crate::crypto::provider()))
+            .clear_codecs().enable_opus(true, false).set_ice_lite(true).build(now);
+        server.add_local_candidate(Candidate::host(here, "udp").unwrap());
+        let answer = server.sdp_api().accept_offer(SdpOffer::from_sdp_string(&offer).unwrap()).unwrap().to_sdp_string();
+        out.clear();
+        let mut let_in = placed();
+        let_in.body = Struct::new().with(2, Value::Struct(described(1, &answer)));
+        session.hear(&let_in, now, &mut OsRng, &mut out);
+        assert_eq!(news(&out), [News::Connecting]);
+
+        let (mut lines, mut heard, mut all) = (Vec::new(), Vec::new(), Vec::new());
+        let mut pass = |session: &mut Session, server: &mut str0m::Rtc, now: &mut Instant| {
+            let mut all = Vec::new();
+            for _ in 0..100 {
+                let mut out = Vec::new();
+                session.turn(*now, &mut OsRng, &mut out);
+                for one in &out {
+                    if let Do::Send { from, to, bytes } = one {
+                        let receive = Receive { proto: Protocol::Udp, source: *from, destination: *to, contents: bytes.as_slice().try_into().unwrap() };
+                        server.handle_input(Input::Receive(*now, receive)).unwrap();
+                    }
+                }
+                all.extend(out);
+                loop {
+                    match server.poll_output().unwrap() {
+                        Output::Timeout(_) => break,
+                        Output::Transmit(send) => session.take(send.source, send.destination, &send.contents, *now, &mut all),
+                        Output::Event(Event::MediaData(data)) => heard.push((data.data[0], data.ext_vals.audio_level)),
+                        Output::Event(_) => {}
+                    }
+                }
+                *now += Duration::from_millis(5);
+                server.handle_input(Input::Timeout(*now)).unwrap();
+            }
+            all
+        };
+        assert_eq!(news(&pass(&mut session, &mut server, &mut now)), [News::Talking]);
+
+        // Two people come, one of them silent, and each gets a line.
+        for (id, track) in [("31", "a"), ("32", "b")] {
+            let mut change = server.sdp_api();
+            lines.push(change.add_media(MediaKind::Audio, Direction::SendOnly, Some(format!("{id}:x")), Some(track.into()), None));
+            let (offer, pending) = change.apply().unwrap();
+            out.clear();
+            session.hear(&regrouped(&offer.to_sdp_string(), &[("a", "31", true), ("b", "32", false)]), now, &mut OsRng, &mut out);
+            let [Do::Say(answer)] = &out[..] else { panic!("an answer: {out:?}") };
+            let answer = answer.body.inner(4).unwrap();
+            assert_eq!(answer.number(1), Some(3));
+            let answer = SdpAnswer::from_sdp_string(answer.inner(2).unwrap().text(1).unwrap()).unwrap();
+            server.sdp_api().accept_answer(pending, answer).unwrap();
+        }
+        out.clear();
+        session.hear(&people(&[(ACCOUNT, 9), ("32", 9), ("31", 9), ("33", 1), ("34", 7)]), now, &mut OsRng, &mut out);
+        let person = |id: &str, ringing, muted| Person { id: id.into(), ringing, muted, shows: false };
+        let now_in = vec![person("31", false, false), person("32", false, true), person("34", true, true)];
+        assert!(out.contains(&Do::People(now_in)) && news(&out) == [News::People], "{out:?}");
+
+        for (line, piece) in lines.iter().zip([7u8, 8]) {
+            let writer = server.writer(*line).unwrap();
+            let codec = writer.payload_params().next().unwrap().pt();
+            writer.write(codec, now, MediaTime::new(0, Frequency::FORTY_EIGHT_KHZ), vec![piece; 30]).unwrap();
+        }
+        session.say(&[9; 30], 0, -20, now);
+        all.extend(pass(&mut session, &mut server, &mut now));
+        let mut played: Vec<_> = all.iter().filter_map(|one| if let Do::Play(heard) = one { Some((&*heard.voice, heard.sound[0])) } else { None }).collect();
+        played.sort_unstable();
+        assert_eq!(played, [("a", 7), ("b", 8)]);
+
+        // One leaves.
+        let mut change = server.sdp_api();
+        change.set_direction(lines[0], Direction::Inactive);
+        let offer = change.apply().unwrap().0.to_sdp_string();
+        out.clear();
+        session.hear(&regrouped(&offer, &[("b", "32", true)]), now, &mut OsRng, &mut out);
+        session.hear(&people(&[(ACCOUNT, 9), ("31", 1), ("32", 9)]), now, &mut OsRng, &mut out);
+        assert_eq!(out.iter().rev().find_map(|one| if let Do::People(people) = one { Some(people.clone()) } else { None }), Some(vec![person("32", false, false)]));
+        out.clear();
+        session.hear(&people(&[(ACCOUNT, 9), ("32", 1)]), now, &mut OsRng, &mut out);
+        assert!(out.contains(&Do::People(Vec::new())) && !session.is_over(), "it waits for others");
+        session.leave(&mut OsRng, &mut out);
+        assert_eq!(news(&out), [News::People, News::Over(End::Left)]);
+        assert_eq!(heard, [(9, Some(-20))], "the server is told how loud it is");
     }
 }
 

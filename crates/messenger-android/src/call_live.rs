@@ -40,6 +40,7 @@ fn number(news: News) -> jint {
         News::Cut => 6,
         News::Shows(true) => 7,
         News::Shows(false) => 8,
+        News::People => 9,
         News::Over(End::Ended | End::Left) => 10,
         News::Over(End::Elsewhere) => 11,
         News::Over(End::Lost) => 12,

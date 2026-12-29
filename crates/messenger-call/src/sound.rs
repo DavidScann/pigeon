@@ -47,22 +47,28 @@ impl Said {
         Ok(Self { encoder: encoder().map_err(|_| NoCodec)?, waiting: Vec::with_capacity(2 * PIECE), at: 0 })
     }
 
-    /// Takes samples, however many, and gives each piece that got whole to `send`, with its time. Of silence only
+    /// Takes samples, however many, and gives each piece that got whole to `send`, with its time and how loud it is. Of silence only
     /// a little is sent.
-    pub fn take(&mut self, samples: &[i16], mut send: impl FnMut(u64, &[u8])) {
+    pub fn take(&mut self, samples: &[i16], mut send: impl FnMut(u64, i8, &[u8])) {
         self.waiting.extend_from_slice(samples);
         let mut encoded = [0; 1275];
         let mut done = 0;
         for piece in self.waiting.as_chunks::<PIECE>().0 {
             // Up to two bytes only say that nothing is said.
             if let Ok(length @ 3..) = self.encoder.encode(piece, &mut encoded) {
-                send(self.at, &encoded[..length]);
+                send(self.at, loudness(piece), &encoded[..length]);
             }
             self.at += PIECE as u64;
             done += PIECE;
         }
         self.waiting.drain(..done);
     }
+}
+
+/// In decibels under the loudest there is: from 0 down to -127.
+fn loudness(samples: &[i16]) -> i8 {
+    let power = samples.iter().map(|sample| f64::from(*sample).powi(2)).sum::<f64>() / samples.len().max(1) as f64;
+    (10.0 * (power / f64::from(i16::MAX).powi(2)).log10()).clamp(-127.0, 0.0) as i8
 }
 
 /// How unevenly pieces come. A piece that comes this much later than the quickest is still to be in time.
@@ -96,7 +102,54 @@ impl Unevenness {
     }
 }
 
-/// Plays what came.
+/// Plays everyone who is heard at once.
+#[derive(Debug, Default)]
+pub struct Voices(Vec<Voice>);
+
+#[derive(Debug)]
+struct Voice {
+    name: Arc<str>,
+    played: Played,
+    last: Instant,
+}
+
+impl Voices {
+    /// Who said nothing for so long is forgotten, unless there is nobody else.
+    const GONE: Duration = Duration::from_secs(30);
+
+    /// Takes a piece that came.
+    pub fn take(&mut self, heard: Heard) {
+        let at = self.0.iter().position(|voice| voice.name == heard.voice).or_else(|| {
+            let played = Played::new().ok()?;
+            self.0.push(Voice { name: Arc::clone(&heard.voice), played, last: heard.came });
+            Some(self.0.len() - 1)
+        });
+        if let Some(at) = at {
+            self.0[at].last = heard.came;
+            self.0[at].played.take(heard);
+        }
+    }
+
+    /// Fills the speaker's next samples.
+    pub fn play(&mut self, out: &mut [i16], now: Instant) {
+        if self.0.len() > 1 {
+            self.0.retain(|voice| now.saturating_duration_since(voice.last) < Self::GONE);
+        }
+        out.fill(0);
+        let mut one = Vec::new();
+        for (at, voice) in self.0.iter_mut().enumerate() {
+            if at == 0 {
+                voice.played.play(out, now);
+                continue;
+            }
+            one.resize(out.len(), 0);
+            voice.played.play(&mut one, now);
+            out.iter_mut().zip(&one).for_each(|(all, one)| *all = all.saturating_add(*one));
+        }
+    }
+}
+
+/// Plays what came of one person.
 #[derive(Debug)]
 pub struct Played {
     decoder: Decoder,
@@ -332,7 +385,7 @@ mod tests {
         let mut said = Said::new().unwrap();
         let mut pieces = Vec::new();
         for some in samples.chunks(441) {
-            said.take(some, |at, sound| pieces.push((at, sound.to_vec())));
+            said.take(some, |at, _, sound| pieces.push((at, sound.to_vec())));
         }
         pieces
     }
@@ -358,7 +411,7 @@ mod tests {
             let now = start + Duration::from_millis(ms);
             while let Some((when, at, sound)) = coming.next_if(|(when, ..)| *when <= ms) {
                 let came = start + Duration::from_millis(when);
-                played.take(Heard { at: at + 7_000_000, came, sound: sound.as_slice().into() });
+                played.take(Heard { at: at + 7_000_000, came, voice: "".into(), sound: sound.as_slice().into() });
             }
             let mut out = [0; 10 * MS];
             played.play(&mut out, now);
@@ -420,7 +473,7 @@ mod tests {
         let mut played = Played::new().unwrap();
         let start = Instant::now();
         for (at, sound) in pieces(&voice(3 * CLOCK as usize / 2)) {
-            played.take(Heard { at, came: start + Duration::from_millis(at / MS as u64), sound: sound.into() });
+            played.take(Heard { at, came: start + Duration::from_millis(at / MS as u64), voice: "".into(), sound: sound.into() });
         }
         assert!(played.held() > Duration::from_secs(1));
         let mut out = [0; 10 * MS];
@@ -448,7 +501,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(5);
         for at in 0..300u64 {
             let sound: Vec<u8> = (0..rng.gen_range(0..60)).map(|_| rng.r#gen()).collect();
-            played.take(Heard { at: at * 960, came: now, sound: sound.into() });
+            played.take(Heard { at: at * 960, came: now, voice: "".into(), sound: sound.into() });
             played.play(&mut [0; 480], now);
         }
         // Nobody played for a long time.
@@ -463,5 +516,44 @@ mod tests {
         let jump = samples.windows(2).map(|two| (i32::from(two[0]) - i32::from(two[1])).abs()).max().unwrap();
         let usual = tone(PIECE).windows(2).map(|two| (i32::from(two[0]) - i32::from(two[1])).abs()).max().unwrap();
         assert!(jump <= usual + usual / 5, "{jump} against {usual}");
+    }
+
+    #[test]
+    fn everyone_is_heard_at_once() {
+        let start = Instant::now();
+        // Two tones, one of each person.
+        let tone = |every: f64| (0..48_000).map(|at| ((f64::from(at) * every).sin() * 6000.0) as i16).collect::<Vec<_>>();
+        let mut voices = Voices::default();
+        let mut pieces = Vec::new();
+        for (name, every) in [("a", 0.03), ("b", 0.1)] {
+            Said::new().unwrap().take(&tone(every), |at, loud, sound| {
+                assert!((-25..-10).contains(&loud), "{loud}");
+                let came = start + Duration::from_millis(at / MS as u64);
+                pieces.push(Heard { at: at + every.to_bits() % 1000, came, voice: name.into(), sound: sound.into() });
+            });
+        }
+        pieces.sort_by_key(|piece| piece.came);
+        let (mut pieces, mut all) = (pieces.into_iter().peekable(), Vec::new());
+        for turn in 0..100 {
+            let now = start + Duration::from_millis(turn * 10);
+            while let Some(piece) = pieces.next_if(|piece| piece.came <= now) {
+                voices.take(piece);
+            }
+            let mut out = [0; 10 * MS];
+            voices.play(&mut out, now);
+            all.extend(out);
+        }
+        let strong = |every: f64| {
+            let part = &all[24_000..43_200];
+            let (sin, cos) = part.iter().enumerate().fold((0.0, 0.0), |(sin, cos), (at, sample)| {
+                let (at, sample) = (at as f64 * every, f64::from(*sample));
+                (sin + at.sin() * sample, cos + at.cos() * sample)
+            });
+            sin.hypot(cos) * 2.0 / part.len() as f64
+        };
+        assert!(strong(0.03) > 3000.0 && strong(0.1) > 3000.0 && strong(0.06) < 500.0, "{} {} {}", strong(0.03), strong(0.1), strong(0.06));
+        voices.play(&mut [0; 480], start + Duration::from_secs(60));
+        assert_eq!(voices.0.len(), 0, "who is gone is forgotten");
+        assert_eq!(loudness(&[0; 480]), -127);
     }
 }
