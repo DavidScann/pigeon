@@ -77,9 +77,9 @@ public final class PollsTest {
         for (int i = 0; i < 100; i++) long100.append('x');
         assert Polls.optionProblem(poll, long100.toString()) == null;
         assert Polls.optionProblem(poll, long100 + "x") != null;
-        List<String> ten = new ArrayList<>(Arrays.asList("500", "Q?"));
-        for (int i = 1; i <= 10; i++) ten.addAll(Arrays.asList("" + i, "o" + i, "0", "0", "0"));
-        assert Polls.optionProblem(Polls.parse(ten.toArray(new String[0])), "Soup") != null : "full";
+        List<String> most = new ArrayList<>(Arrays.asList("500", "Q?"));
+        for (int i = 1; i <= 100; i++) most.addAll(Arrays.asList("" + i, "o" + i, "0", "0", "0"));
+        assert Polls.optionProblem(Polls.parse(most.toArray(new String[0])), "Soup") != null : "full";
 
         Fake fake = new Fake();
         PollFlow flow = new PollFlow(fake, fake, fake);
