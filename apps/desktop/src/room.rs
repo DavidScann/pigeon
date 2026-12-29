@@ -1005,6 +1005,8 @@ impl Room {
             (core.is_muted(&self.spot.id), last.and_then(|(until, last)| when::active(*until, *last, when::now_ms())))
         };
         let title = self.title();
+        // One that this side is in already is gone back to with the keys.
+        let joins = self.spot.group && !self.spot.encrypted && self.info.as_ref().is_some_and(|info| info.call) && self.core.read(cx).call.as_ref().is_none_or(|call| call.read(cx).whom.thread != self.spot.id);
         let call = |id, icon, says, video| round(id, icon, 36., keys, None, says).on_click({ let core = self.core.clone(); let spot = self.spot.clone(); move |_, _, cx| core.update(cx, |core, cx| core.call(&spot, video, cx)) });
         let details = self.core.read(cx).keep.saved.details && !crate::shell::narrow(window);
         div().flex_none().h(px(64.)).rounded_t(px(12.)).px(px(12.)).gap(px(10.)).flex().items_center().bg(ground).text_color(ink)
@@ -1014,7 +1016,8 @@ impl Room {
                     .child(div().flex().items_center().gap(px(4.)).text_size(px(12.)).text_color(faded(ink, 0.75))
                         .when(self.spot.encrypted, |this| this.child(icon("lock", px(12.), faded(ink, 0.75))))
                         .when(muted, |this| this.child(icon("bell-off", px(13.), faded(ink, 0.75)))).when_some(active, |this, words| this.child(words)))))
-            .when(!self.spot.group || self.spot.encrypted || self.info.is_some(), |this| this.child(call("audio", "phone", "Start a voice call", false)).child(call("video", "video", "Start a video call", true)))
+            .when(joins, |this| this.child(crate::parts::wide("join", "Join call", solid(crate::call::GREEN), gpui::white()).h(px(32.)).on_click({ let core = self.core.clone(); let spot = self.spot.clone(); move |_, _, cx| core.update(cx, |core, cx| core.call(&spot, false, cx)) })))
+            .when(!joins && (!self.spot.group || self.spot.encrypted || self.info.is_some()), |this| this.child(call("audio", "phone", "Start a voice call", false)).child(call("video", "video", "Start a video call", true)))
             .child(round("info", "info", 36., keys, details.then(|| solid(self.look.keys)).map(|key| gpui::Rgba { a: 0.18, ..key }), "Chat information").on_click(cx.listener(|room, _, window, cx| room.toggle_details(window, cx))))
     }
 
