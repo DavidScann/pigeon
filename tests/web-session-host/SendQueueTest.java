@@ -20,7 +20,7 @@ public final class SendQueueTest {
     }
 
     private static final class Fake implements NativeSendFlow.Sender {
-        boolean online = true, refuse;
+        boolean online = true, refuse, left;
         long next = 1;
         final List<NativeSendFlow.File> files = new ArrayList<>();
         final List<String> threads = new ArrayList<>();
@@ -39,7 +39,8 @@ public final class SendQueueTest {
             return next++;
         }
         @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
-        @Override public boolean live() { return true; }
+        @Override public boolean live() { return !left; }
+        @Override public boolean left() { return left; }
         void ends(long request, String state) { outcomes.put(request, new NativeSendFlow.Outcome(state, null, 0)); }
     }
 
@@ -125,6 +126,27 @@ public final class SendQueueTest {
         check(Math.abs(t.rows().get(0).trip.done() - .5f) < .01f, "half of it is uploaded");
         t.rows().get(0).trip.stop();
         check(t.world.cancelled.size() == 1 && t.world.cancelled.get(0) == 1, "an upload is cancelled by the session");
+    }
+
+    /** Another account was added and opened while files were on their way. */
+    private static void left() {
+        SendQueueTest t = new SendQueueTest();
+        Maker a = t.add("a", null), b = t.add("b", null);
+        t.session.online = false;
+        a.made();
+        t.session.left = true;
+        Fake other = new Fake();
+        NativeSendFlow fresh = new NativeSendFlow(other, () -> { });
+        fresh.open("200");
+        Maker c = new Maker("c");
+        check(t.queue.add(fresh, "200", Thing.PHOTO, "", null, null, false, c) != null, "the open account takes one");
+        t.queue.step();
+        check(c.started == 1 && b.started == 0 && t.session.files.isEmpty(), "it does not wait for the other one's");
+        c.made();
+        other.ends(1, "confirmed");
+        t.queue.step();
+        check(other.files.size() == 1 && !t.queue.busy(), "nothing is left on its way");
+        check(t.rows().size() == 2 && !t.rows().get(0).making() && a.closed == 0 && b.closed == 0, "the rows are there to be tried again");
     }
 
     private static void failure() {
@@ -239,6 +261,7 @@ public final class SendQueueTest {
         order();
         taken();
         failure();
+        left();
         apart();
         bounds();
         joined();

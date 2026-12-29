@@ -151,6 +151,8 @@ final class SendQueue {
             for (Entry one : new ArrayList<>(waiting)) one.flow.stopped(one.row);
             waiting.clear();
         }
+        // Those of an account that is not open any more would hold up the ones of the account that is.
+        for (Entry one : new ArrayList<>(waiting)) if (one.flow.left()) { waiting.remove(one); one.flow.failed(one.row); }
         if (current != null && current.ready != null) hand();
         while (current == null && !waiting.isEmpty()) {
             Entry next = waiting.remove(0);
@@ -201,7 +203,8 @@ final class SendQueue {
     /** Hands the ready file over once there is room and a connection for it. It waits as long as that takes. */
     private void hand() {
         Entry entry = current;
-        boolean wanted = entry.flow.wants(entry.row);
+        boolean left = entry.flow.left(), wanted = entry.flow.wants(entry.row) && !left;
+        if (left) entry.flow.failed(entry.row);
         if (wanted && (uploading() >= UNDER_WAY || !entry.flow.takes(entry.row))) return;
         NativeSendFlow.File file = entry.ready;
         entry.ready = null;

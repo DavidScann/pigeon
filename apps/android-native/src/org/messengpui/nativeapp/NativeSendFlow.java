@@ -368,6 +368,9 @@ final class NativeSendFlow {
 
         /** Whether the session can still report. False after it stopped or was signed out. */
         boolean live();
+
+        /** Whether another account is open, so that this one takes nothing until it is opened again. */
+        default boolean left() { return false; }
     }
 
     /** A text that has not arrived, as it is kept while the app is not running. */
@@ -566,6 +569,8 @@ final class NativeSendFlow {
 
     /** Whether the session can still report. */
     boolean live() { return sender != null && sender.live(); }
+
+    boolean left() { return sender != null && sender.left(); }
 
     String openThread() { return threadId; }
 

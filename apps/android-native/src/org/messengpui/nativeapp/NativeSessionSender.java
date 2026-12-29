@@ -289,6 +289,11 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
                 && account.equals(snapshot.account) && !MessengerSyncState.signingOut;
     }
 
+    @Override public boolean left() {
+        String open = MessengerSyncState.get().account;
+        return open != null && !open.equals(account);
+    }
+
     /** Reads one request's state out of a status JSON; null when the status does not list it (yet). */
     static NativeSendFlow.Outcome find(String statusJson, long request) { return NativeSendStatus.find(statusJson, request); }
 }
