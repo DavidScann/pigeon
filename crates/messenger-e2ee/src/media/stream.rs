@@ -101,7 +101,7 @@ fn opened(keys: &[u8; 112], tags: &[u8], first: usize, run: &[u8], last: bool) -
 /// Bytes `from` to `to`, the last not included, of a file and how long the whole is. Fewer where it ends sooner.
 fn part(response: Response, from: u64, to: u64, most: u64) -> Option<(u64, Vec<u8>)> {
     if response.status().as_u16() != 206 {
-        return None;
+        return trouble("not in parts", 0);
     }
     let (whole, here) = ranged(response.headers().get("Content-Range")?.to_str().ok()?, from, to, most)?;
     let mut out = Vec::with_capacity(here);

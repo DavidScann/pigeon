@@ -236,12 +236,26 @@ pub fn object_id(payload: &[u8], still: bool) -> Option<String> {
 
 std::thread_local! {
     static ANSWERED: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
+    static TROUBLE: std::cell::Cell<Option<(&'static str, u64)>> = const { std::cell::Cell::new(None) };
 }
 
 /// Before a file is asked for, so that [`last_status`] speaks of this one: a descriptor that
 /// names no file makes no request at all.
 pub fn clear_status() {
     ANSWERED.set(0);
+    TROUBLE.set(None);
+}
+
+/// Why what this thread's last request brought could not be used: the check it failed, and how many bytes had
+/// come. Nothing of the file itself.
+pub fn last_trouble() -> Option<(&'static str, u64)> {
+    TROUBLE.get()
+}
+
+/// Notes the check that failed.
+fn trouble<T>(check: &'static str, came: u64) -> Option<T> {
+    TROUBLE.set(Some((check, came)));
+    None
 }
 
 /// The status a download host gave this thread's last request, and 0 when it gave none.
@@ -501,24 +515,27 @@ fn valid_path(path: &str) -> bool {
 }
 
 fn open(info: &str, d: &Descriptor<'_>, mut data: Vec<u8>, max: usize) -> Option<Vec<u8>> {
-    if data.len() < 26
-        || data.len() > max + 26
-        || Sha256::digest(&data)[..] != *d.encrypted_hash
-    {
-        return None;
+    let came = data.len() as u64;
+    if data.len() < 26 || data.len() > max + 26 {
+        return trouble("length", came);
+    }
+    if Sha256::digest(&data)[..] != *d.encrypted_hash {
+        return trouble("not the file that was sent", came);
     }
     let k = derived(info, d.key)?;
     let len = data.len() - 10;
     let tag = hmac_sha256(&k[48..80], &[&k[..16], &data[..len]]);
     if !bool::from(tag[..10].ct_eq(&data[len..])) {
-        return None;
+        return trouble("key", came);
     }
-    let plain = cbc::Decryptor::<Aes256>::new_from_slices(&k[16..48], &k[..16])
+    let Ok(plain) = cbc::Decryptor::<Aes256>::new_from_slices(&k[16..48], &k[..16])
         .ok()?
         .decrypt_padded::<Pkcs7>(&mut data[..len])
-        .ok()?;
+    else {
+        return trouble("end", came);
+    };
     if plain.is_empty() || plain.len() > max || Sha256::digest(&*plain)[..] != *d.hash {
-        return None;
+        return trouble("content", came);
     }
     let size = plain.len();
     data.truncate(size);
@@ -620,14 +637,20 @@ pub fn through_relay(sealed: &crate::unlinked::Sealed) -> Result<Vec<u8>, crate:
 }
 
 fn bounded(response: Response, max: usize) -> Option<Vec<u8>> {
-    if response.status().as_u16() != 200
-        || response.content_length().is_some_and(|n| n > max as u64)
-    {
+    if response.status().as_u16() != 200 {
         return None;
     }
+    if let Some(stated) = response.content_length().filter(|n| *n > max as u64) {
+        return trouble("too long", stated);
+    }
     let mut out = Vec::with_capacity(response.content_length().unwrap_or(0) as usize);
-    response.take(max as u64 + 1).read_to_end(&mut out).ok()?;
-    (!out.is_empty() && out.len() <= max).then_some(out)
+    if response.take(max as u64 + 1).read_to_end(&mut out).is_err() {
+        return trouble("broke off", out.len() as u64);
+    }
+    if out.is_empty() || out.len() > max {
+        return trouble("length", out.len() as u64);
+    }
+    Some(out)
 }
 
 pub fn avatar_url(raw: &str) -> Option<Url> {

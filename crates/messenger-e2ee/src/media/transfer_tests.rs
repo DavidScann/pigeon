@@ -145,20 +145,21 @@ fn a_file_that_fails_any_check_is_removed_and_never_given() {
     let mut odd = Sent::new(size);
     odd.data.push(0);
     let cases = [
-        ("cipher hash", flip(3, false)),
-        ("MAC over the first block", flip(3, true)),
-        ("MAC over the last block", flip(Sent::new(size).data.len() - TAG - 1, true)),
-        ("the tag itself", flip(Sent::new(size).data.len() - 1, true)),
-        ("plain hash", wrong_plain),
-        ("the stated cipher hash", wrong_cipher),
-        ("short", short.restated()),
-        ("long", long.restated()),
-        ("not whole blocks", odd.restated()),
+        ("cipher hash", "not the file that was sent", flip(3, false)),
+        ("MAC over the first block", "key", flip(3, true)),
+        ("MAC over the last block", "key", flip(Sent::new(size).data.len() - TAG - 1, true)),
+        ("the tag itself", "key", flip(Sent::new(size).data.len() - 1, true)),
+        ("plain hash", "content", wrong_plain),
+        ("the stated cipher hash", "not the file that was sent", wrong_cipher),
+        ("short", "key", short.restated()),
+        ("long", "key", long.restated()),
+        ("not whole blocks", "length", odd.restated()),
     ];
-    for (name, sent) in cases {
+    for (name, check, sent) in cases {
         for stated in [Some(sent.data.len() as u64), None] {
             let run = Run::new();
             assert_eq!(run.sealed(&sent, stated, ALL).unwrap_err(), Refusal::Failed, "{name}");
+            assert_eq!(crate::media::last_trouble(), Some((check, sent.data.len() as u64)), "{name}");
             assert_eq!(files(&run.directory.0), 0, "{name}");
         }
     }
@@ -166,6 +167,9 @@ fn a_file_that_fails_any_check_is_removed_and_never_given() {
     tampered.data[3] ^= 1;
     let run = Run::new();
     assert_eq!(run.sealed(&tampered, Some(tampered.data.len() as u64), ALL).unwrap_err(), Refusal::Failed);
+    assert_eq!(crate::media::last_trouble().unwrap().0, "not the file that was sent");
+    crate::media::clear_status();
+    assert_eq!(crate::media::last_trouble(), None);
 }
 
 /// The order: nothing is written in plain until the whole cipher text passed its hash and its MAC.

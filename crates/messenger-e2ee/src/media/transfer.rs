@@ -179,6 +179,10 @@ fn disk(error: io::Error) -> Refusal {
     }
 }
 
+fn failed<T>(check: &'static str, came: u64) -> Result<T, Refusal> {
+    super::trouble(check, came).ok_or(Refusal::Failed)
+}
+
 /// Reads `body` to its end in pieces, never past `limit`.
 fn pieces(
     mut body: impl Read,
@@ -196,7 +200,7 @@ fn pieces(
             Ok(0) => return Ok(total),
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(Refusal::Failed),
+            Err(_) => return failed("broke off", total),
         };
         total += read as u64;
         if total > limit {
@@ -214,7 +218,7 @@ fn memory(body: impl Read, stated: u64, max: usize, target: &Target<'_>) -> Resu
         out.extend_from_slice(piece);
         Ok(())
     })?;
-    if out.is_empty() { Err(Refusal::Failed) } else { Ok(out) }
+    if out.is_empty() { failed("length", 0) } else { Ok(out) }
 }
 
 /// Refuses a stated length before a byte of the body is read.
@@ -369,12 +373,14 @@ pub(super) fn sealed(
         sealing.feed(piece);
         cipher_file.write_all(piece)
     })?;
-    if length < OVERHEAD
-        || !(length - TAG as u64).is_multiple_of(16)
-        || hash.finalize()[..] != *descriptor.encrypted_hash
-        || !sealing.matches()
-    {
-        return Err(Refusal::Failed);
+    if length < OVERHEAD || !(length - TAG as u64).is_multiple_of(16) {
+        return failed("length", length);
+    }
+    if hash.finalize()[..] != *descriptor.encrypted_hash {
+        return failed("not the file that was sent", length);
+    }
+    if !sealing.matches() {
+        return failed("key", length);
     }
 
     // Verified. Only now is anything decrypted.
@@ -399,7 +405,7 @@ pub(super) fn sealed(
         if left == 0 {
             let padding = buffer[take - 1] as usize;
             if !(1..=16).contains(&padding) || buffer[take - padding..take].iter().any(|b| *b as usize != padding) {
-                return Err(Refusal::Failed);
+                return failed("end", length);
             }
             keep -= padding;
         }
@@ -408,7 +414,7 @@ pub(super) fn sealed(
         size += keep as u64;
     }
     if size == 0 || size > MAX_LARGE_BYTES as u64 || hash.finalize()[..] != *descriptor.hash {
-        return Err(Refusal::Failed);
+        return failed("content", length);
     }
     Ok(Received::File(plain_name))
 }
