@@ -18,7 +18,8 @@ const VOTE_QUEUE: &str = "poll_update";
 
 /// Local caps, not protocol limits.
 pub const MIN_POLL_CHOICES: usize = 2;
-pub const MAX_POLL_CHOICES: usize = 10;
+/// As many as the inbox keeps. The server may take fewer, and then refuses the poll.
+pub const MAX_POLL_CHOICES: usize = 100;
 pub const MAX_QUESTION_CHARS: usize = 200;
 pub const MAX_CHOICE_CHARS: usize = 100;
 /// Most options one vote may name. A poll others extended can hold more than a new one.
@@ -31,7 +32,7 @@ fn clean(text: &str, limit: usize) -> bool {
         && !text.chars().any(char::is_control)
 }
 
-/// A trimmed, short question and 2 to 10 trimmed, short, distinct options.
+/// A trimmed, short question and 2 to 100 trimmed, short, distinct options.
 pub fn valid_poll(question: &str, options: &[String]) -> bool {
     clean(question, MAX_QUESTION_CHARS)
         && (MIN_POLL_CHOICES..=MAX_POLL_CHOICES).contains(&options.len())
