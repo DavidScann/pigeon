@@ -497,7 +497,8 @@ final class ChatMedia {
         Sized cached = full == null ? thumbnails.get(key) : full;
         if (cached == null && token != 0) cached = thumbnails.get(asking(row));
         long now = System.currentTimeMillis();
-        if (!canPreview(row.kind, cached != null, handle, failedAt.get(key), now)) {
+        // A picture of a set keeps its place: a tap opens it, where it can be tried again.
+        if (!(view instanceof PhotoSetPage.Picture) && !canPreview(row.kind, cached != null, handle, failedAt.get(key), now)) {
             release(view);
             return false;
         }
@@ -849,7 +850,7 @@ final class ChatMedia {
         for (Map.Entry<ImageView, String> entry : shown.entrySet()) {
             ImageView view = entry.getKey();
             if (view != null && key.equals(entry.getValue()) && key.equals(view.getTag())) {
-                if (view instanceof NativeInboxAdapter.PreviewImage) view.post(() -> {
+                if (view instanceof NativeInboxAdapter.PreviewImage && !(view instanceof PhotoSetPage.Picture)) view.post(() -> {
                     if (current(handle,key) && key.equals(view.getTag()) && previews.get(key) == null
                             && thumbnails.get(key) == null) {
                         ((NativeInboxAdapter.PreviewImage)view).unavailable();
