@@ -225,6 +225,8 @@ pub struct Message {
     pub reply: Option<Quote>,
     /// What the photos sent together with it have in common, and its place among them.
     pub set: Option<(String, i64)>,
+    /// The size an emoji was held to, 1 to 3, or 0.
+    pub large: u8,
     /// Bytes of the body that name someone.
     /// The names in the text and whom each means, an empty ID for everyone.
     pub mentions: Vec<(std::ops::Range<usize>, String)>,
@@ -257,6 +259,7 @@ impl Message {
             unsent: row.flag("unsent"),
             delivered: row.flag("delivered"),
             seen: row.flag("seen"),
+            large: row.number("large").clamp(0, 3) as u8,
             pinned: row.flag("pinned"),
             reactions: row.words("reactions"),
             mine: row.words("mine"),
@@ -291,6 +294,9 @@ impl Message {
 
     /// One to three emoji and nothing else are shown large.
     pub fn jumbo(&self) -> bool { self.kind == Kind::Text && self.card.is_none() && !self.unsent && (emoji::large(&self.body) || emoticons::alone(&self.body)) }
+
+    /// How many times larger than another emoji alone.
+    pub fn grown(&self) -> f32 { emoji::grown(self.large) }
 
     /// The call that this line tells of, which is over. Its id begins like that, whatever it says.
     pub fn call(&self) -> Option<PastCall<'_>> {

@@ -68,7 +68,7 @@ final class FullScreen {
         column.addView(header);
         dialog.setContentView(column);
         Window window = dialog.getWindow();
-        if (window != null) apply(window, palette);
+        if (window != null) { apply(window, palette); CallBar.over(window); }
         return column;
     }
 

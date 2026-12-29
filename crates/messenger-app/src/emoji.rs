@@ -10,6 +10,9 @@ const JOINER: char = '\u{200d}';
 /// Asks for the picture of a symbol.
 const PICTURE: char = '\u{fe0f}';
 const KEYCAP: char = '\u{20e3}';
+/// How much larger an emoji is that was held to this size, 1 to 3. The same on Android.
+pub fn grown(size: u8) -> f32 { 1. + 0.3 * f32::from(size.min(3)) }
+
 /// A message of at most this many, and nothing else, is shown large.
 const LARGE: usize = 3;
 /// Longest quick reaction, in bytes.
@@ -74,6 +77,11 @@ fn symbol(sign: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_emoji_is_larger() {
+        assert_eq!([0, 1, 3, 9].map(|size| (super::grown(size) * 10.).round()), [10., 13., 19., 19.]);
+    }
 
     #[test]
     fn a_few_emoji_alone_are_large() {

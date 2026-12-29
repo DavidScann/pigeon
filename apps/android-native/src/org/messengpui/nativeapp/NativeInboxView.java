@@ -467,6 +467,9 @@ final class NativeInboxView {
     /** Whether the list is watched for bubbles that move, and what lies behind it. */
     private boolean following;
     private Drawable backdrop;
+    /** The chat whose colors are on the screen, and its theme. */
+    private String wearing;
+    private ThemeLook worn;
     private ViewTreeObserver.OnPreDrawListener follow;
     /** A chat to open find in conversation in, once its saved messages are read. */
     private String pendingFind;
@@ -3422,8 +3425,13 @@ final class NativeInboxView {
     private void applyTheme(String thread) {
         if (disposed || features == null) return;
         int accent = features.accent(thread);
-        adapter.accent = accent;
         ThemeLook look = thread == null ? null : features.look(thread);
+        // The open chat goes over into its new colors. Another chat comes with its page.
+        Runnable go = thread != null && thread.equals(wearing) && entering == null
+                && (look != worn || accent != adapter.accent) ? features.leave(screen, 0) : null;
+        wearing = thread;
+        worn = look;
+        adapter.accent = accent;
         adapter.look(look);
         follow(look != null);
         Drawable behind = thread == null ? null : features.backdrop(thread);
@@ -3456,6 +3464,7 @@ final class NativeInboxView {
         if (compose != null) compose.setTextColor(text);
         features.styleHeader(back, find, chatCall, chatVideo, chatMenu);
         features.styleListHeader(compose);
+        if (go != null) go.run();
     }
 
     private void wearBars() {

@@ -154,7 +154,7 @@ struct MessageBody: View {
         if message.unsent { note(message.own ? "You unsent a message" : (message.senderName ?? "They") + " unsent a message") }
         else if line.photos.count > 1 { PhotoGrid(photos: line.photos, tap: tap) }
         else if message.jumbo && DrawnFace.alone(message.body) { Image(uiImage: DrawnFace.image(message.body, 52)).accessibilityLabel(message.body).onTapGesture { tap(message) } }
-        else if message.jumbo { Text(message.body).font(.system(size: message.large > 1 ? 40 + CGFloat(message.large) * 22 : 44)).onTapGesture { tap(message) } }
+        else if message.jumbo { Text(message.body).font(.system(size: 44 * (1 + 0.3 * CGFloat(message.large)))).onTapGesture { tap(message) } }
         else {
             switch message.kind {
             case .image, .camera, .video, .gif:

@@ -65,6 +65,10 @@ public final class CallActivity extends Activity {
             hangUp();
         }
     };
+    /** A screen of the app came up and wants to know of the call. */
+    private final BroadcastReceiver asks = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) { said(); }
+    };
     private boolean released;
     private long talkingSince, talkingFrom;
 
@@ -93,6 +97,8 @@ public final class CallActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         draw();
+        IntentFilter questions = new IntentFilter(CallBar.ACTION_ASK);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(asks, questions, RECEIVER_NOT_EXPORTED); else registerReceiver(asks, questions);
         if (!incoming) { inCall(); return; }
         IntentFilter filter = new IntentFilter(ACTION_RING_OVER);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(ringOver, filter, RECEIVER_NOT_EXPORTED); else registerReceiver(ringOver, filter);
@@ -163,6 +169,11 @@ public final class CallActivity extends Activity {
         context.sendBroadcast(new Intent(ACTION_RING_OVER).setPackage(context.getPackageName()).putExtra(EXTRA_TOKEN, token).putExtra(EXTRA_ANSWER, true));
     }
 
+    /** Has the app's other screens show this call, or no longer. One that rings is theirs to show. */
+    private void said() {
+        if (current == this && !ringing) CallBar.tell(this, !closing && audio != null, named() ? name() : null, talkingFrom);
+    }
+
     private void inCall() {
         stage.say("Connecting…");
         stage.waiting(true);
@@ -198,6 +209,7 @@ public final class CallActivity extends Activity {
         }
         audio = new CallAudio(this, wanted, this::placed);
         audio.begin();
+        said();
         if (browser == null && !browse()) return;
         browser.camera(wanted &= has(Manifest.permission.CAMERA));
         browser.answer();
@@ -231,6 +243,7 @@ public final class CallActivity extends Activity {
             talkingSince = SystemClock.elapsedRealtime();
             stage.waiting(false);
             CallService.talking(this, name(), talkingFrom = System.currentTimeMillis());
+            said();
         }
         // A page that opened without its camera can turn it on now.
         if (wanted && !asked && now.phase == CallPage.Phase.TALKING && !now.camera && now.cameraReady) { asked = true; browser.tap(CallPage.Tap.CAMERA_ON); }
@@ -279,6 +292,7 @@ public final class CallActivity extends Activity {
         if (closing) return;
         closing = true;
         ringing = false;
+        said();
         if (choosing != null) choosing.dismiss();
         if (browser != null) browser.stop();
         main.removeCallbacks(hideKeys);
@@ -341,7 +355,9 @@ public final class CallActivity extends Activity {
     private void release() {
         if (released) return;
         released = closing = true;
+        if (!left) said();
         if (current == this) current = null;
+        try { unregisterReceiver(asks); } catch (IllegalArgumentException never) { /* It was closed at once. */ }
         main.removeCallbacksAndMessages(null);
         try { unregisterReceiver(ringOver); } catch (IllegalArgumentException never) { /* It did not ring here. */ }
         if (nearEar != null && nearEar.isHeld()) nearEar.release();
