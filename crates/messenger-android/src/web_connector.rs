@@ -596,6 +596,14 @@ impl Shared {
         let _ = token;
     }
 
+    /// The person went into this call here.
+    #[cfg_attr(not(any(target_os = "android", feature = "host-jni", feature = "app-bridge")), allow(dead_code))]
+    pub(crate) fn took_call(&self, token: u64) {
+        #[cfg(any(target_os = "android", feature = "host-jni", feature = "calls"))]
+        if let Some(bell) = &*lock(&self.bell) { bell.take(token); }
+        lock(&self.status).e2ee.join_call(token, crate::e2ee_connector::now_ms());
+    }
+
     pub(crate) fn status_json(&self) -> String { lock(&self.status).to_json() }
 
     /// Waits until the status has been written since `seen`, or `timeout` passes, and returns the count
@@ -2319,7 +2327,7 @@ mod jni_boundary {
         let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
             let token = env.get_string(&token).ok().and_then(|text| u64::from_str_radix(&String::from(text), 16).ok());
             if let (Some(token), Some(shared)) = (token, super::session(handle as u64)) {
-                super::lock(&shared.status).e2ee.join_call(token, crate::e2ee_connector::now_ms());
+                shared.took_call(token);
             }
         }));
     }

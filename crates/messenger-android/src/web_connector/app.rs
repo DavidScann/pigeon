@@ -666,7 +666,7 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
             let token = u64::from_str_radix(&token, 16).map_err(|_| "question")?;
             let shared = place.shared()?;
             if declined { shared.decline_group(token); }
-            lock(&shared.status).e2ee.join_call(token, crate::e2ee_connector::now_ms());
+            shared.took_call(token);
             Ok(json!({}))
         }
         Ask::Keys { key, members } => {

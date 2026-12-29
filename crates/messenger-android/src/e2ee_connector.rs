@@ -279,7 +279,10 @@ impl E2eeStatus {
     pub(crate) fn group_rings(&mut self, token: u64, group: String, video: bool, now: u64) {
         self.expire_call(now);
         let until = now.saturating_add(RINGING_MS);
-        if self.rings(token, now, until, now) {
+        // Rung anew while it still rings.
+        if let Some((current, still, _)) = &mut self.call && *current == token {
+            *still = until;
+        } else if self.rings(token, now, until, now) {
             self.call = Some((token, until, video));
             self.call_caller = None;
             self.call_thread = Some(group);
@@ -4114,6 +4117,8 @@ mod tests {
         let value = status.to_value();
         assert_eq!((value["call_token"].as_str(), value["call_thread"].as_str(), value["video_call"].as_bool(), value["call_until_ms"].as_u64()),
             (Some("9"), Some("900"), Some(true), Some(260_000)));
+        status.group_rings(9, "900".into(), true, 205_000);
+        assert_eq!(status.to_value()["call_until_ms"], 265_000);
         status.end_call(9, false, 210_000);
         let value = status.to_value();
         assert!(value.get("call_token").is_none() && value["last_call_answered"] == false);
