@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -46,10 +47,10 @@ impl Secrets {
 
 fn account_of(cookies: &str) -> Option<String> { engine::ask(&json!({ "op": "account", "cookies": cookies })).ok().and_then(|answer| answer.words("account")) }
 
-/// Waits a little for messages that are on their way, and tells whether none is any more. They would be lost.
+/// Waits a little for messages that are on their way or made ready, and tells whether none is any more. They would be lost.
 async fn all_sent(core: &Weak, cx: &mut AsyncApp) -> bool {
     for _ in 0..50 {
-        if !core.update(cx, |core, _| core.items.iter().any(|item| matches!(item.way, Way::Waiting | Way::Sending))).unwrap_or(false) { return true; }
+        if !core.update(cx, |core, _| core.sends()).unwrap_or(false) { return true; }
         cx.background_executor().timer(Duration::from_millis(100)).await;
     }
     false
@@ -284,6 +285,8 @@ pub struct Core {
     /// Whether this connection asked how the secure storage stands.
     restore_looked: bool,
     watching: Option<Task<()>>,
+    /// Held by whatever is made ready to be sent.
+    ready: Rc<()>,
     pub rings: Rings,
     /// The one call that rings or goes on.
     pub call: Option<gpui::Entity<crate::calls::Call>>,
@@ -330,7 +333,7 @@ impl Core {
             chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), worn: HashMap::new(), theme_asked: HashMap::new(), stories: Stories::default(), pace: Pace::default(), restore: Restore::default(), asking: None, trying: false, toast: None,
             in_front: true, covered: false, under: false, to_themes: false, demo, life: next_life(), folder: PathBuf::new(), secrets: None, cursor: None, signature: String::new(), appearance: -1, failures: 0, registered: false,
             reading: None, pumping: false, dropped: Arc::default(), changing: false, swept: 0, toasts: 0, acts: HashMap::new(), themes_asked: false, syncing: false, synced: false, restore_looked: false, watching: None,
-            rings: Rings::default(), call: None, last_call: None, accounts: Accounts::default(), adding: false, turning: false,
+            rings: Rings::default(), call: None, last_call: None, accounts: Accounts::default(), adding: false, turning: false, ready: Rc::default(),
         }
     }
 
@@ -1000,6 +1003,12 @@ impl Core {
     }
 
     // Sending
+
+    /// To be kept for as long as something is made ready that will be sent.
+    pub fn preparing(&self) -> Rc<()> { self.ready.clone() }
+
+    /// Whether anything is on its way, or will be in a moment.
+    fn sends(&self) -> bool { Rc::strong_count(&self.ready) > 1 || self.items.iter().any(|item| matches!(item.way, Way::Waiting | Way::Sending)) }
 
     pub fn send(&mut self, mut item: Item, cx: &mut Context<Self>) {
         if self.demo { item.way = Way::Sent; }

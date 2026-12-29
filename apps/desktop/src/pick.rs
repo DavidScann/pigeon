@@ -238,7 +238,9 @@ impl Tray {
             files::outgoing(&to, &outbox, sealed, true)
         });
         let core = crate::core::Weak::of(&self.core, cx);
+        let ready = self.core.read(cx).preparing();
         cx.spawn(async move |_, cx| {
+            let _ready = ready;
             let file = file.await.ok().flatten();
             let _ = core.update(cx, |core, cx| match file {
                 Some(file) => { let mut item = Item::new(&thread, What::File(file), String::new()); item.reply = reply; core.send(item, cx); }

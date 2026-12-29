@@ -226,13 +226,14 @@ impl People {
         let tokens: Vec<i64> = self.core.read(cx).media.of(&message.id).map(|shown| shown.parts.iter().map(|part| part.0).collect()).unwrap_or_default();
         if message.kind.filed() {
             for token in if tokens.is_empty() { vec![0] } else { tokens } {
-                let (thread, message) = (thread.clone(), message.clone());
+                let (thread, message, ready) = (thread.clone(), message.clone(), self.core.read(cx).preparing());
                 self.core.update(cx, |core, cx| core.with_file(&message.clone(), token, cx, move |core, file, cx| {
                     let outbox = core.outbox();
-                    let ready = cx.background_executor().spawn(async move { files::outgoing(&file, &outbox, sealed, gif) });
+                    let made = cx.background_executor().spawn(async move { files::outgoing(&file, &outbox, sealed, gif) });
                     core.go(cx, async move |core, cx| {
-                        let ready = ready.await;
-                        let _ = core.update(cx, |core, cx| match ready {
+                        let _ready = ready;
+                        let made = made.await;
+                        let _ = core.update(cx, |core, cx| match made {
                             Some(file) => core.send(Item::new(&thread, What::File(file), String::new()), cx),
                             None => core.say("Couldn’t open this file.", cx),
                         });

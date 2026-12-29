@@ -745,8 +745,9 @@ impl Room {
             (count > ready.len(), ready)
         });
         // Another chat may be open by the time they are ready.
-        let core = crate::core::Weak::of(&self.core, cx);
+        let (core, held) = (crate::core::Weak::of(&self.core, cx), self.core.read(cx).preparing());
         cx.spawn(async move |this, cx| {
+            let _held = held;
             let (missing, ready) = ready.await;
             let sent = !ready.is_empty();
             let _ = core.update(cx, |core, cx| {
