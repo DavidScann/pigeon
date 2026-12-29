@@ -88,7 +88,8 @@ impl Shell {
 
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (spot, account) = { let core = self.core.read(cx); (core.open.clone(), core.place.account.clone()) };
-        if std::mem::replace(&mut self.account, account.clone()) != account {
+        let before = std::mem::replace(&mut self.account, account.clone());
+        if !before.is_empty() && before != account {
             self.aim = None;
             self.chats.update(cx, |chats, cx| chats.search_nothing(window, cx));
         }
