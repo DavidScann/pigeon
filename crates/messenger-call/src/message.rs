@@ -16,6 +16,8 @@ pub mod kind {
     pub const RING: i64 = 4;
     pub const DISMISS: i64 = 5;
     pub const STATE: i64 = 6;
+    /// Which pictures of the others the server is to send.
+    pub const WATCH: i64 = 8;
     /// Of our own media.
     pub const CHANGE: i64 = 9;
     pub const NOTIFY: i64 = 21;
@@ -54,6 +56,8 @@ const CONNECTED: i32 = 1;
 /// What a track carries.
 const SOUND: i32 = 0;
 const PICTURES: i32 = 1;
+/// What is watched is a track, not whoever talks.
+const ONE_TRACK: i32 = 1;
 /// Our first change comes after what the call began with, which the server counts too.
 const FIRST_CHANGE: i64 = 5;
 
@@ -244,6 +248,14 @@ pub enum Over {
     Elsewhere,
     Lost,
     Other(i64),
+}
+
+/// How good the server's pictures are to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quality {
+    Low = 0,
+    Medium = 1,
+    High = 2,
 }
 
 /// Where someone called stands.
@@ -480,6 +492,16 @@ impl Side {
         let media = Struct::new().with(1, Value::I64(version)).with(2, Value::Struct(answer));
         reply.body = Struct::new().with(4, Value::Struct(media));
         reply
+    }
+
+    /// Names the tracks of pictures that the server is to send, instead of those it was told before. Sound comes unasked.
+    pub fn watch(&mut self, tracks: &[&str], quality: Quality, rng: &mut impl RngCore) -> Message {
+        let one = |track: &&str| {
+            let wanted = Struct::new().with(1, Value::I32(quality as i32));
+            Value::Struct(Struct::new().with(1, Value::text("")).with(2, Value::Struct(wanted)).with(3, Value::I32(ONE_TRACK)).with(4, Value::text(*track)))
+        };
+        let watch = Struct::new().with(1, Value::List(tracks.iter().map(one).collect()));
+        self.request(kind::WATCH, Struct::new().with(14, Value::Struct(watch)), rng)
     }
 
     /// Says that the microphone or the camera was turned on or off.

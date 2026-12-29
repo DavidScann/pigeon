@@ -214,7 +214,7 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_pictureNativ
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_refreshNative(_env: JNIEnv<'_>, _class: JClass<'_>) {
     if let Some(live) = live() {
-        live.refresh();
+        live.refresh(&Arc::default());
     }
 }
 

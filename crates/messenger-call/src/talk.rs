@@ -93,6 +93,8 @@ pub struct Heard {
 pub struct Seen {
     /// On the clock of the sender: see [`PICTURE_CLOCK`].
     pub at: u64,
+    /// The track it is on, in the call of a group. Empty between two.
+    pub track: Arc<str>,
     /// Whether it needs none before it.
     pub fresh: bool,
     /// Whether nothing is missing since the last one.
@@ -146,8 +148,8 @@ pub struct Talk {
     /// Where the engine itself does not send lost pictures again.
     again: Option<Again>,
     names: Names,
-    /// Whose sound comes on which line, in the call of a group.
-    voices: Vec<(Mid, Arc<str>)>,
+    /// Which track comes on which line, in the call of a group.
+    lines: Vec<(Mid, Arc<str>)>,
     /// Our ways, for as long as they lead here.
     ways: Vec<Candidate>,
     /// Every relay that was told so far.
@@ -200,13 +202,13 @@ fn medium<'a>(description: &'a str, kind: &str) -> Option<&'a str> {
 }
 
 /// The lines of a server's description on which something comes, with the name of the track.
-fn voices(offer: &str) -> Vec<(Mid, Arc<str>)> {
-    let voice = |line: &str| {
+fn lines(offer: &str) -> Vec<(Mid, Arc<str>)> {
+    let track = |line: &str| {
         let value = |attribute| all(line, attribute).next();
         let comes = line.lines().any(|line| matches!(line.trim(), "a=sendonly" | "a=sendrecv"));
         Some((Mid::from(value("mid").filter(|_| comes)?), value("msid")?.split_whitespace().nth(1)?.into()))
     };
-    offer.split("\nm=").skip(1).filter_map(voice).collect()
+    offer.split("\nm=").skip(1).filter_map(track).collect()
 }
 
 /// Whether the description comes from a device of `caller`. `known` are the devices whose keys encrypted chats have:
@@ -473,7 +475,7 @@ impl Talk {
             pictures,
             again,
             names,
-            voices: Vec::new(),
+            lines: Vec::new(),
             ways,
             relays: Vec::new(),
             name,
@@ -543,10 +545,10 @@ impl Talk {
     /// The server offers the call of a group anew: someone came or left, each of whom has lines of their own.
     /// Gives our answer.
     pub fn regrouped(&mut self, offer: &str) -> Result<String, Fault> {
-        let voices = voices(offer);
+        let lines = lines(offer);
         let offer = SdpOffer::from_sdp_string(offer).map_err(|_| Fault::Offer)?;
         let answer = self.rtc.sdp_api().accept_offer(offer).map_err(|_| Fault::Offer)?.to_sdp_string();
-        self.voices = voices;
+        self.lines = lines;
         Ok(answer)
     }
 
@@ -638,6 +640,10 @@ impl Talk {
         }
     }
 
+    fn track(&self, line: Mid) -> Option<Arc<str>> {
+        self.lines.iter().find(|(mid, _)| *mid == line).map(|(_, track)| Arc::clone(track))
+    }
+
     fn step(&mut self, event: Event, now: Instant) -> Option<Step> {
         match event {
             Event::Connected => {
@@ -646,12 +652,14 @@ impl Talk {
             }
             Event::Closed => Some(Step::Closed),
             Event::MediaData(data) if data.pt == self.codec => {
-                let voice = self.voices.iter().find(|(line, _)| *line == data.mid).map(|(_, voice)| Arc::clone(voice));
-                Some(Step::Heard(Heard { at: data.time.numer(), came: data.network_time, voice: voice.unwrap_or_default(), sound: data.data }))
+                let voice = self.track(data.mid).unwrap_or_default();
+                Some(Step::Heard(Heard { at: data.time.numer(), came: data.network_time, voice, sound: data.data }))
             }
-            Event::MediaData(data) if self.pictures == Some((data.mid, data.pt)) => {
+            Event::MediaData(data) if data.params.spec().codec == Codec::H264 => {
+                let ours = self.pictures.is_some_and(|(medium, _)| medium == data.mid);
+                let track = self.track(data.mid).or_else(|| ours.then(Arc::default))?;
                 asks(&mut self.rtc, data.mid);
-                Some(Step::Seen(Seen { at: data.time.numer(), fresh: data.is_keyframe(), whole: data.contiguous, picture: data.data }))
+                Some(Step::Seen(Seen { track, at: data.time.numer(), fresh: data.is_keyframe(), whole: data.contiguous, picture: data.data }))
             }
             Event::RawPacket(packet) => {
                 if let (RawPacket::RtcpRx(Rtcp::Nack(missing)), Some(again), Some((from, to))) = (*packet, &mut self.again, self.path) {
@@ -688,9 +696,11 @@ impl Talk {
         writer.write(form, now, MediaTime::new(at, Frequency::NINETY_KHZ), picture).map_err(|_| Fault::Broken)
     }
 
-    /// Asks the other side for a picture that needs none before it.
-    pub fn refresh(&mut self) {
-        if let Some(mut writer) = self.pictures.and_then(|(medium, _)| self.rtc.writer(medium)) {
+    /// Asks for a picture that needs none before it. `track` as in [`Seen`].
+    pub fn refresh(&mut self, track: &str) {
+        let line = self.lines.iter().find(|(_, name)| **name == *track).map(|(line, _)| *line);
+        let line = line.or_else(|| self.pictures.filter(|_| track.is_empty()).map(|(medium, _)| medium));
+        if let Some(mut writer) = line.and_then(|line| self.rtc.writer(line)) {
             let _ = writer.request_keyframe(None, KeyframeRequestKind::Pli);
         }
     }
@@ -943,7 +953,7 @@ pub(crate) mod tests {
         assert!(caller.seen.len() >= 29 && caller.seen[5].ends_with(&[9; 3000]), "{}", caller.seen.len());
         assert!(steps.iter().any(|step| matches!(step, Step::Rate(rate) if *rate > 100_000)), "told how much gets through");
 
-        talk.refresh();
+        talk.refresh("");
         let writer = &mut caller.rtc.writer(caller.pictures).unwrap();
         writer.request_keyframe(None, KeyframeRequestKind::Pli).unwrap();
         let steps = run(&mut talk, &mut caller, &mut now, Duration::from_millis(200));
