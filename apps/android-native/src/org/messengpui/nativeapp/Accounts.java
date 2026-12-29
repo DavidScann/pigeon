@@ -112,7 +112,10 @@ final class Accounts {
         }
     }
 
-    /** The account logged out. Gives the one that is open now, or null when none is left. */
+    /**
+     * The account logged out. Gives the one that is open now, or null when none is left. Throws when that could not
+     * be written: the account is still in the list then, to be logged out again.
+     */
     static String forget(File directory, String id) {
         synchronized (LOCK) {
             Accounts now = read(directory);
@@ -121,12 +124,12 @@ final class Accounts {
             if (known != null) all.remove(known);
             if (all.isEmpty()) {
                 // The next login goes to a slot nobody had.
-                write(directory, now.next, now.next + 1, all);
+                if (!write(directory, now.next, now.next + 1, all)) throw new IllegalStateException("accounts not written");
                 return null;
             }
             Account first = all.get(0);
             for (Account one : all) if (one.slot == now.open) first = one;
-            write(directory, first.slot, now.next, all);
+            if (!write(directory, first.slot, now.next, all)) throw new IllegalStateException("accounts not written");
             return first.id;
         }
     }
