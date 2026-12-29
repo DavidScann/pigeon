@@ -388,7 +388,7 @@ impl Core {
     fn read_vault(&mut self, cx: &mut Context<Self>) {
         self.accounts = Accounts::read();
         // Nobody signed in yet, so the system need not ask for a keyring.
-        if !keep::any() { self.stage = Stage::SignedOut; return cx.notify(); }
+        if !keep::any() && self.accounts.all.is_empty() { self.stage = Stage::SignedOut; return cx.notify(); }
         let vault = self.accounts.vault();
         let found = cx.read_credentials(&vault);
         self.go(cx, async move |this, cx| {

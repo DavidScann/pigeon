@@ -17,6 +17,11 @@ pub struct Account {
     pub vault: String,
 }
 
+impl Account {
+    /// The name comes with the inbox, so one that was never opened has none.
+    pub fn shown(&self) -> &str { if self.name.is_empty() { "Facebook account" } else { &self.name } }
+}
+
 /// In the order they were added.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Accounts {
@@ -109,7 +114,9 @@ mod tests {
         let mut accounts = Accounts::at(file.clone());
         assert_eq!(accounts.vault(), VAULT, "the login of an earlier version is found");
         accounts.opened("1", VAULT);
+        assert_eq!(accounts.all[0].shown(), "Facebook account");
         accounts.named("Robin Hale");
+        assert_eq!(accounts.all[0].shown(), "Robin Hale");
         let second = accounts.vault_of("2");
         assert_ne!(second, VAULT, "a login of its own");
         accounts.opened("2", &second);

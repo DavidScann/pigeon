@@ -188,7 +188,7 @@ impl Shell {
                 this.flex().flex_col().items_center().gap(px(10.))
                     .child(wide("log-in", "Log in with Facebook", colors.fill, gpui::white()).h(px(44.)).px(px(28.)).on_click(cx.listener(|this, _, _, cx| this.core.update(cx, |core, cx| core.sign_in(cx)))))
                     // The login of one could not be read. The others are still here.
-                    .children(known.into_iter().filter(|one| !one.name.is_empty()).map(|one| wide(gpui::SharedString::from(format!("as-{}", one.id)), format!("Continue as {}", one.name), colors.button, colors.ink)
+                    .children(known.into_iter().map(|one| wide(gpui::SharedString::from(format!("as-{}", one.id)), format!("Continue as {}", one.shown()), colors.button, colors.ink)
                         .on_click(cx.listener(move |this, _, _, cx| this.core.update(cx, |core, cx| core.turn_to(&one.id, cx))))))
             }))
             .child(quiet("You’ll log in on Facebook. Pigeon never sees your password."))
@@ -204,8 +204,7 @@ fn accounts(core: &Entity<Core>, cx: &mut Context<Shell>) -> Vec<over::Item> {
     std::iter::once(item("plus", "Add account", move |_, cx| add.update(cx, |core, cx| core.sign_in(cx))).off(!can).after_line())
         .chain(others.into_iter().map(|one| {
             let core = core.clone();
-            let name = if one.name.is_empty() { "Facebook account".to_owned() } else { one.name };
-            over::person(crate::shelf::face_of(&one.id), name, move |_, cx| core.update(cx, |core, cx| core.turn_to(&one.id, cx))).off(!can)
+            over::person(crate::shelf::face_of(&one.id), one.shown().to_owned(), move |_, cx| core.update(cx, |core, cx| core.turn_to(&one.id, cx))).off(!can)
         }))
         .chain([over::person(own, me, |_, _| {}).on()]).collect()
 }
