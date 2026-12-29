@@ -28,6 +28,18 @@ pub(crate) struct Place<'a> {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) struct Mention { person: String, at: i32, length: i32 }
 
+/// The card of a link in a text for an encrypted chat, as [`Ask::LinkCard`] answered it. `matched` is the link as it
+/// stands in the text, `picture` a small JPEG.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) struct LinkCard {
+    matched: String, url: String, title: String,
+    #[serde(default)] description: String,
+    picture: Option<PathBuf>,
+    #[serde(default)] width: u32,
+    #[serde(default)] height: u32,
+}
+
 /// The pictures one is sent together with, and its place among them. In an encrypted chat each is a message of its own.
 /// In an ordinary one they become one message: each is `held` once it is uploaded, until [`Ask::SettleSet`].
 #[derive(Deserialize)]
@@ -85,7 +97,12 @@ pub(crate) enum Ask {
     Keys { key: String, members: Vec<String> },
     Look {},
     // Sending
-    Text { text: String, reply: Option<String>, #[serde(default)] mentions: Vec<Mention> },
+    /// `card` goes along in an encrypted chat. In an ordinary one the server makes it.
+    Text { text: String, reply: Option<String>, #[serde(default)] mentions: Vec<Mention>, card: Option<Box<LinkCard>> },
+    /// Opens the page of a link as any visitor would, with nothing of the account, and says what its card shows.
+    LinkCard { link: String },
+    /// Writes the picture that a page names, as the site has it.
+    LinkPicture { url: String, to: PathBuf },
     LargeEmoji { emoji: String, size: u8 },
     React { message: String, emoji: String },
     Edit { message: String, text: String },
@@ -539,6 +556,13 @@ impl Place<'_> {
             |shared| shared.queue_e2ee_mention(self.thread, reply, text, found()?))
     }
 
+    /// A text with the card of its link, or without what of it cannot be sent.
+    fn linked(&self, text: &str, reply: Option<String>, card: &LinkCard) -> Answer {
+        let Some(made) = link_preview::card(text, &card.matched, &card.url, &card.title, &card.description) else { return self.text(text, reply.as_deref(), &[]) };
+        let picture = card.picture.as_ref().and_then(|path| std::fs::read(path).ok()).unwrap_or_default();
+        requested(self.shared()?.queue_e2ee_linked(self.thread, text, link_preview::linked(made, Zeroizing::new(picture), card.width, card.height, reply)))
+    }
+
     fn remove(&self, message: &str) -> Answer {
         let session = session(self.session);
         let kind = {
@@ -645,7 +669,13 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
             Ok(json!({ "own": own, "others": groups(others, 3).into_iter().map(|k| json!({ "person": k[0], "device": k[1], "key": k[2] })).collect::<Vec<_>>() }))
         }
 
-        Ask::Text { text, reply, mentions } => place.text(&text, reply.as_deref(), &mentions),
+        Ask::Text { text, reply, mentions, card: Some(card) } if mentions.is_empty() && place.kind() == SEND_ENCRYPTED => place.linked(&text, reply, &card),
+        Ask::Text { text, reply, mentions, .. } => place.text(&text, reply.as_deref(), &mentions),
+        Ask::LinkCard { link } => {
+            let (card, picture) = link_preview::read(&link, messenger_e2ee::link_page::read).ok_or("none")?;
+            Ok(json!({ "url": card.url, "host": card.host, "title": card.title, "description": card.subtitle, "picture": picture }))
+        }
+        Ask::LinkPicture { url, to } => write(&to, &messenger_e2ee::link_page::picture(&url).ok_or("none")?),
         Ask::LargeEmoji { emoji, size } => place.route(|shared, key| shared.queue_large(key, &emoji, size), |shared| shared.queue_e2ee_text(thread, &emoji)),
         Ask::React { message, emoji } => place.route(|shared, _| shared.queue_plain_reaction(thread, &message, &emoji),
             |shared| shared.queue_e2ee_reaction(thread, &message, &emoji)),

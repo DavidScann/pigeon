@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(chat("", json!({"worn_themes":{}})), json!({"ok":true,"lines":[]}));
 
         // Whatever sends or changes something for others needs a session, and says so.
-        for what in [json!({"text":{"text":"x"}}), json!({"react":{"message":"m1","emoji":"👍"}}), json!({"leave":{}}), json!({"restore_pin":{"pin":"000000"}}),
+        for what in [json!({"text":{"text":"x"}}), json!({"text":{"text":"x","card":{"matched":"x","url":"https://example.org","title":"T"}}}), json!({"react":{"message":"m1","emoji":"👍"}}), json!({"leave":{}}), json!({"restore_pin":{"pin":"000000"}}),
             json!({"file":{"file":{"path":"/x","name":"x","mime":"image/jpeg","set":{"id":"A","size":2,"index":0}}}}), json!({"picture":{"key":"c:7","to":"/x"}}), json!({"now":{}}), json!({"settle_set":{"set":"A","send":true}}),
             json!({"story_tray":{}}), json!({"took_call":{"token":"a1"}}), json!({"story_song":{"story":"1","to":"/x"}}), json!({"new_note":{"text":"x","audience":"FRIENDS"}}), json!({"story_reply":{"story":"1","text":"x"}}), json!({"one_theme":{"theme":7}})] {
             assert_eq!(chat("101", what.clone()), json!({"ok":false,"error":"no_session"}), "{what}");
