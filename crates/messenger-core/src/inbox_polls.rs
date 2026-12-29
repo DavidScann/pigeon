@@ -1,7 +1,8 @@
 //! Polls of unencrypted group chats: the question, the options and who voted.
 //!
-//! Three additive tables. A poll is shown on the event line that announced it (see
-//! `inbox_events`), so it is never a message: nothing that reads messages can pick one up.
+//! Four additive tables. A poll is shown on an event line (see `inbox_events`), so it is never a
+//! message: nothing that reads messages can pick one up. The line is the newest one about the poll,
+//! as in Messenger: each vote moves it to the end of the chat, and the older lines stay as text.
 //! Rows of one poll may arrive in any order and any number of times. Some name no chat, so
 //! options and votes are kept by poll ID until a row says which chat the poll is in. A vote
 //! taken back stays as an absent row, so an older copy of the vote cannot bring it back.
@@ -15,6 +16,8 @@ use std::path::Path;
 pub(super) const POLLS_DDL: &str = "CREATE TABLE inbox_polls(thread_id TEXT NOT NULL,poll_id INTEGER NOT NULL UNIQUE,question TEXT NOT NULL,message_id TEXT NOT NULL,anchor INTEGER NOT NULL CHECK(anchor BETWEEN 0 AND 2),PRIMARY KEY(thread_id,poll_id)) STRICT, WITHOUT ROWID";
 pub(super) const OPTIONS_DDL: &str = "CREATE TABLE inbox_poll_options(poll_id INTEGER NOT NULL,option_id INTEGER NOT NULL,text TEXT NOT NULL CHECK(length(text)>0),sort_key INTEGER NOT NULL,PRIMARY KEY(poll_id,option_id)) STRICT, WITHOUT ROWID";
 pub(super) const VOTES_DDL: &str = "CREATE TABLE inbox_poll_votes(poll_id INTEGER NOT NULL,option_id INTEGER NOT NULL,voter_id TEXT NOT NULL,at_ms INTEGER NOT NULL CHECK(at_ms>=0),present INTEGER NOT NULL CHECK(present IN(0,1)),PRIMARY KEY(poll_id,option_id,voter_id)) STRICT, WITHOUT ROWID";
+/// Every line about a poll, so that the one before is known when the newest is removed.
+pub(super) const LINES_DDL: &str = "CREATE TABLE inbox_poll_lines(poll_id INTEGER NOT NULL,message_id TEXT NOT NULL,PRIMARY KEY(poll_id,message_id)) STRICT, WITHOUT ROWID";
 
 /// Most rows accepted by one call.
 pub const MAX_POLL_ROWS: usize = 5_000;
@@ -28,6 +31,7 @@ pub(super) const MAX_VOTER_NAMES: usize = 100;
 const MAX_POLLS: i64 = 10_000;
 const MAX_OPTION_ROWS: i64 = 100_000;
 const MAX_VOTE_ROWS: i64 = 200_000;
+const MAX_LINE_ROWS: i64 = 100_000;
 
 /// `inbox_polls.anchor`: how sure it is that `message_id` announced the poll.
 const NO_LINE: i64 = 0;
@@ -101,6 +105,7 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
         ("inbox_polls", POLLS_DDL),
         ("inbox_poll_options", OPTIONS_DDL),
         ("inbox_poll_votes", VOTES_DDL),
+        ("inbox_poll_lines", LINES_DDL),
     ] {
         if !state::exact(tx, name, ddl)? {
             tx.execute_batch(ddl)?;
@@ -113,7 +118,8 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
 pub(super) fn available(db: &Connection) -> Result<bool, StorageError> {
     Ok(state::exact(db, "inbox_polls", POLLS_DDL)?
         && state::exact(db, "inbox_poll_options", OPTIONS_DDL)?
-        && state::exact(db, "inbox_poll_votes", VOTES_DDL)?)
+        && state::exact(db, "inbox_poll_votes", VOTES_DDL)?
+        && state::exact(db, "inbox_poll_lines", LINES_DDL)?)
 }
 
 fn usable(text: &str) -> bool {
@@ -127,6 +133,7 @@ fn delete(tx: &Transaction<'_>, poll: i64) -> Result<usize, StorageError> {
     for sql in [
         "DELETE FROM inbox_poll_options WHERE poll_id=?1",
         "DELETE FROM inbox_poll_votes WHERE poll_id=?1",
+        "DELETE FROM inbox_poll_lines WHERE poll_id=?1",
         "DELETE FROM inbox_polls WHERE poll_id=?1",
     ] {
         changed += tx.prepare_cached(sql)?.execute([poll])?;
@@ -156,7 +163,7 @@ pub(super) fn retire_thread(tx: &Transaction<'_>, thread: &str) -> Result<(), St
     if !available(tx)? {
         return Ok(());
     }
-    for table in ["inbox_poll_options", "inbox_poll_votes"] {
+    for table in ["inbox_poll_options", "inbox_poll_votes", "inbox_poll_lines"] {
         tx.execute(
             &format!(
                 "DELETE FROM {table} WHERE poll_id IN (SELECT poll_id FROM inbox_polls WHERE thread_id=?1)
@@ -196,6 +203,7 @@ struct Counts {
     polls: i64,
     options: i64,
     votes: i64,
+    lines: i64,
 }
 
 fn count(tx: &Transaction<'_>, table: &str) -> Result<i64, StorageError> {
@@ -366,6 +374,7 @@ impl InboxStore {
             polls: count(&tx, "inbox_polls")?,
             options: count(&tx, "inbox_poll_options")?,
             votes: count(&tx, "inbox_poll_votes")?,
+            lines: count(&tx, "inbox_poll_lines")?,
         };
         // Cards last: an undeclared one needs its poll named first.
         let cards = |u: &&PollUpdate| matches!(u.change, PollChange::Card { .. });
@@ -396,6 +405,15 @@ impl InboxStore {
                     Some(thread) => !withdrawn(&tx, thread, message).unwrap_or(true),
                     None => false,
                 });
+            if let Some(message) = line.filter(|message| known && valid_id(message).is_ok())
+                && counts.lines < MAX_LINE_ROWS
+            {
+                let new = tx
+                    .prepare_cached("INSERT OR IGNORE INTO inbox_poll_lines(poll_id,message_id) VALUES(?1,?2)")?
+                    .execute(params![poll, message])?;
+                counts.lines += new as i64;
+                changed += new;
+            }
             match &update.change {
                 PollChange::Card { question, options, .. } => {
                     if !known {
@@ -544,8 +562,8 @@ fn selection(db: &Connection, account: &str, thread: &str, poll: i64) -> Result<
     }))
 }
 
-/// The polls announced by these event lines of one chat, by line ID. One indexed lookup when
-/// the chat has none.
+/// The polls shown on these event lines of one chat, by line ID: each on the newest line about it
+/// that is still in the chat. One indexed lookup when the chat has none.
 pub(super) fn for_lines(
     db: &Connection,
     account: &str,
@@ -557,11 +575,17 @@ pub(super) fn for_lines(
         return Ok(found);
     }
     let polls = db
-        .prepare_cached("SELECT poll_id,message_id,question FROM inbox_polls WHERE thread_id=?1 AND anchor>0")?
-        .query_map([thread], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+        .prepare_cached(
+            "SELECT p.poll_id,(SELECT e.message_id FROM inbox_events e WHERE e.thread_id=p.thread_id
+                AND (e.message_id=p.message_id OR e.message_id IN (SELECT l.message_id FROM inbox_poll_lines l WHERE l.poll_id=p.poll_id))
+                ORDER BY e.timestamp_ms DESC,e.message_id DESC LIMIT 1),p.question
+             FROM inbox_polls p WHERE p.thread_id=?1",
+        )?
+        .query_map([thread], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?)))?
         .collect::<Result<Vec<_>, _>>()?;
     let mut names = HashMap::<String, String>::new();
     for (poll, line, question) in polls {
+        let Some(line) = line else { continue };
         if !lines.contains(line.as_str()) || found.contains_key(&line) {
             continue;
         }

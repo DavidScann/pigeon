@@ -243,27 +243,38 @@ fn a_vote_taken_back_stays_back_until_it_is_cast_again() {
 }
 
 #[test]
-fn a_poll_hangs_off_the_line_that_created_it() {
+fn a_poll_moves_to_the_newest_line_about_it() {
+    let seen = |message: &str, at: u64| on(row(PollChange::Seen), message, false, at);
     let db = Database::new();
     let mut store = db.group();
     // An undeclared card alone could be any list, so it makes no poll.
     assert_eq!(keep(&mut store, &[card(CREATED, false)]), 0);
     assert_eq!(db.rows(), [0, 0, 0]);
-    // A later "voted" line with a card never takes the poll.
-    keep(&mut store, &[on(row(PollChange::Seen), VOTED, false, 20), option(1, "Ramen", 1), card(VOTED, true)]);
-    assert!(db.shown().is_empty(), "no announcing line yet");
-    keep(&mut store, &[created()]);
+    keep(&mut store, &full_poll());
     assert_eq!(db.shown()[0].0, CREATED);
-    keep(&mut store, &[card(VOTED, true)]);
-    assert_eq!(db.shown()[0].0, CREATED, "the creation line stays");
+    let mut voted = vote(2, SAM, 20);
+    (voted.message_id, voted.creation) = (Some(VOTED.into()), Some(false));
+    keep(&mut store, &[voted]);
+    let shown = db.shown();
+    assert_eq!(shown.len(), 1, "it is on one line only");
+    assert_eq!((shown[0].0.as_str(), shown[0].1.options[0].votes), (VOTED, 2));
+    // An older row that arrives late does not take it back.
+    keep(&mut store, &[card(CREATED, true), created()]);
+    assert_eq!(db.shown()[0].0, VOTED);
+    // A line that is not in the chat yet waits for its text.
+    keep(&mut store, &[seen("mid.later", 40)]);
+    assert_eq!(db.shown()[0].0, VOTED);
+    store.store_events(ME, &[line("mid.later", 40)]).unwrap();
+    assert_eq!(db.shown()[0].0, "mid.later");
+    // When the newest line is removed, the poll is on the one before.
+    store.remove_plain(ME, &[PlainRemoval::Message { thread: CHAT, id: "mid.later" }]).unwrap();
+    assert_eq!(db.shown()[0].0, VOTED);
 
-    // A card that arrived first on a later line lets go once its row says so.
+    // The line that created it may be too far back to be loaded.
     let db = Database::new();
     let mut store = db.group();
-    keep(&mut store, &[card(VOTED, true)]);
+    keep(&mut store, &[seen(VOTED, 20), option(1, "Ramen", 1)]);
     assert_eq!(db.shown()[0].0, VOTED);
-    keep(&mut store, &[on(row(PollChange::Seen), VOTED, false, 20)]);
-    assert!(db.shown().is_empty());
 }
 
 #[test]
@@ -344,7 +355,7 @@ fn an_existing_inbox_gains_the_tables_and_keeps_its_rows() {
     drop(db.group());
     Connection::open(db.path())
         .unwrap()
-        .execute_batch("DROP TABLE inbox_polls; DROP TABLE inbox_poll_options; DROP TABLE inbox_poll_votes;")
+        .execute_batch("DROP TABLE inbox_polls; DROP TABLE inbox_poll_options; DROP TABLE inbox_poll_votes; DROP TABLE inbox_poll_lines;")
         .unwrap();
     // A reader of the older inbox shows the plain lines.
     let page = InboxReader::default()
