@@ -62,10 +62,20 @@ impl Default for Saved {
     }
 }
 
+impl Saved {
+    /// What another account on this computer was set to and is of the computer: how the window looks, sounds and stays.
+    pub fn take_ways(&mut self, other: Self) {
+        (self.dark, self.still, self.zoom, self.volume, self.gear) = (other.dark, other.still, other.zoom, other.volume, other.gear);
+        (self.folded, self.list, self.side, self.stays, self.emoticons) = (other.folded, other.list, other.side, other.stays, other.emoticons);
+    }
+}
+
 #[derive(Default)]
 pub struct Keep {
     pub saved: Saved,
     file: Option<PathBuf>,
+    /// The account was not open on this computer before.
+    new: bool,
     /// A draft is not in the file yet.
     left: std::cell::Cell<bool>,
 }
@@ -74,8 +84,10 @@ impl Keep {
     pub fn open(folder: &Path) -> Self {
         let file = folder.join("keep.json");
         let saved = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        Self { saved, file: Some(file), left: Default::default() }
+        Self { saved, new: !file.exists(), file: Some(file), left: Default::default() }
     }
+
+    pub fn is_new(&self) -> bool { self.new }
 
     pub fn change(&mut self, edit: impl FnOnce(&mut Saved)) {
         let before = self.saved.clone();
@@ -153,7 +165,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("pigeon-keep-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let mut keep = Keep::open(&folder);
-        assert!(keep.saved.notices && keep.saved.drafts.is_empty());
+        assert!(keep.is_new() && keep.saved.notices && keep.saved.drafts.is_empty());
         let written = || Keep::open(&folder).saved.drafts.get("1").cloned();
         assert!(keep.draft("1", "half"), "to be written soon");
         assert!(!keep.draft("1", "half a") && !keep.draft("1", "half a"), "with the one before");
@@ -166,6 +178,10 @@ mod tests {
         keep.change(|saved| { saved.dark = Some(true); saved.muted.insert("1".into(), 50); saved.muted.insert("2".into(), -1); });
         let again = Keep::open(&folder);
         assert_eq!(again.saved, keep.saved);
+        assert!(!again.is_new());
+        let mut other = Saved::default();
+        other.take_ways(again.saved.clone());
+        assert!(other.dark == Some(true) && other.drafts.is_empty() && other.muted.is_empty(), "the look, and nothing of the chats");
         assert_eq!(again.saved.drafts.len(), 1);
         assert_eq!((again.muted("1", 49), again.muted("1", 50), again.muted("2", 99), again.muted("3", 0)), (true, false, true, false));
         std::fs::remove_dir_all(folder).unwrap();

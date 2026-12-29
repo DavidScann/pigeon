@@ -7,6 +7,7 @@ macro_rules! main_key {
     ($key:literal) => { if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) } };
 }
 
+mod accounts;
 mod brand;
 mod call;
 mod calls;

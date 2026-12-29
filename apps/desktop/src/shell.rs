@@ -28,6 +28,8 @@ pub struct Shell {
     /// Whether the open chat was looked at when the window was last drawn.
     watched: bool,
     title: String,
+    /// Whose chats are shown.
+    account: std::sync::Arc<str>,
     framing: Task<()>,
     /// The column whose edge is held.
     pub drag: Option<Drag>,
@@ -78,14 +80,18 @@ impl Shell {
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let mut shell = Self { core, chats, room: None, details: None, over, focus, mark: cx.new(|_| Mark::new(88., true)), pin: None, aim: None, watched: true, title: String::new(), framing: Task::ready(()), drag: None, glide: Default::default(), _subs: subs };
+        let mut shell = Self { core, chats, room: None, details: None, over, focus, mark: cx.new(|_| Mark::new(88., true)), pin: None, aim: None, watched: true, title: String::new(), account: "".into(), framing: Task::ready(()), drag: None, glide: Default::default(), _subs: subs };
         // The window was closed over this chat while the app went on.
         if shell.core.read(cx).open.is_some() { shell.opened(window, cx); }
         shell
     }
 
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let spot = self.core.read(cx).open.clone();
+        let (spot, account) = { let core = self.core.read(cx); (core.open.clone(), core.place.account.clone()) };
+        if std::mem::replace(&mut self.account, account.clone()) != account {
+            self.aim = None;
+            self.chats.update(cx, |chats, cx| chats.search_nothing(window, cx));
+        }
         self.details = None;
         self.core.update(cx, |core, _| core.covered = false);
         self.room = spot.map(|spot| cx.new(|cx| Room::new(&self.core, spot, window, cx)));
@@ -121,11 +127,13 @@ impl Shell {
                 .child(div().id("me").cursor_pointer().rounded_full().reach_picture("Settings and more", colors.ink).hover(|s| s.opacity(0.85)).tooltip(tip("Settings and more")).child(person_face(&self.core, &account, &me, 32., cx))
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                         let (one, two) = (this.core.clone(), this.core.clone());
-                        over::menu(vec![
+                        let mut items = vec![
                             item("settings", "Preferences", move |window, cx| Settings::open(&one, window, cx)),
                             item("triangle-alert", "Spam", move |_, cx| two.update(cx, |core, cx| core.show_list(List::Spam, cx))),
                             item("external-link", "Source code", |_, cx| cx.open_url("https://github.com/DavidScann/pigeon")),
-                        ], event.position(), Anchor::BottomLeft, window, cx);
+                        ];
+                        items.extend(accounts(&this.core, cx));
+                        over::menu(items, event.position(), Anchor::BottomLeft, window, cx);
                     })))
                 .child(crate::parts::round("fold", "panel-left", 36., colors.ink, Some(colors.button), if folded { "Show chat list" } else { "Hide chat list" })
                     .on_click(cx.listener(|this, _, _, cx| this.core.update(cx, |core, cx| { core.keep.change(|saved| saved.folded = !saved.folded); cx.notify(); })))))
@@ -176,11 +184,30 @@ impl Shell {
             .child(div().pt(px(12.)).map(|this| if stage == Stage::SigningIn {
                 this.flex().flex_col().items_center().gap(px(14.)).child(dots("signing-in", colors.quiet, 8.)).child(quiet("Continue in the Facebook window."))
             } else {
-                this.child(wide("log-in", "Log in with Facebook", colors.fill, gpui::white()).h(px(44.)).px(px(28.)).on_click(cx.listener(|this, _, _, cx| this.core.update(cx, |core, cx| core.sign_in(cx)))))
+                let known = self.core.read(cx).accounts.all.clone();
+                this.flex().flex_col().items_center().gap(px(10.))
+                    .child(wide("log-in", "Log in with Facebook", colors.fill, gpui::white()).h(px(44.)).px(px(28.)).on_click(cx.listener(|this, _, _, cx| this.core.update(cx, |core, cx| core.sign_in(cx)))))
+                    // The login of one could not be read. The others are still here.
+                    .children(known.into_iter().filter(|one| !one.name.is_empty()).map(|one| wide(gpui::SharedString::from(format!("as-{}", one.id)), format!("Continue as {}", one.name), colors.button, colors.ink)
+                        .on_click(cx.listener(move |this, _, _, cx| this.core.update(cx, |core, cx| core.turn_to(&one.id, cx))))))
             }))
             .child(quiet("You’ll log in on Facebook. Pigeon never sees your password."))
             .into_any_element()
     }
+}
+
+/// The accounts of this computer at the foot of the menu, the open one last, where the menu was opened from.
+fn accounts(core: &Entity<Core>, cx: &mut Context<Shell>) -> Vec<over::Item> {
+    let (others, me, account, can) = { let core = core.read(cx); (core.accounts.others().cloned().collect::<Vec<_>>(), core.me.clone(), core.place.account.to_string(), core.can_turn()) };
+    let own = core.update(cx, |core, cx| core.face(&[&format!("c:{account}")], cx));
+    let add = core.clone();
+    std::iter::once(item("plus", "Add account", move |_, cx| add.update(cx, |core, cx| core.sign_in(cx))).off(!can).after_line())
+        .chain(others.into_iter().map(|one| {
+            let core = core.clone();
+            let name = if one.name.is_empty() { "Facebook account".to_owned() } else { one.name };
+            over::person(crate::shelf::face_of(&one.id), name, move |_, cx| core.update(cx, |core, cx| core.turn_to(&one.id, cx))).off(!can)
+        }))
+        .chain([over::person(own, me, |_, _| {}).on()]).collect()
 }
 
 impl Render for Shell {

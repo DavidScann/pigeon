@@ -1,7 +1,7 @@
 //! What lies over the window: menus and pickers beside what was clicked, questions before something that
 //! cannot be undone, whole pages like the settings, and one picture shown large.
 
-use crate::{icons::icon, input::TextBox, motion::{CALM, Comes, LEAVES, QUICK, eased}, parts::{heading, paint, wide}, look::faded};
+use crate::{icons::icon, input::TextBox, motion::{CALM, Comes, LEAVES, QUICK, eased}, parts::{face, heading, paint, wide}, look::faded};
 use crate::reach::Reach;
 use crate::scale::px;
 use gpui::{
@@ -182,16 +182,25 @@ impl Render for Over {
 }
 
 /// One line of a menu.
-pub struct Item { icon: &'static str, words: SharedString, danger: bool, off: bool, act: Act }
+pub struct Item { icon: &'static str, words: SharedString, danger: bool, off: bool, act: Act, face: Option<Option<std::path::PathBuf>>, on: bool, line: bool }
 
 pub fn item(icon: &'static str, words: impl Into<SharedString>, act: impl Fn(&mut Window, &mut App) + 'static) -> Item {
-    Item { icon, words: words.into(), danger: false, off: false, act: Rc::new(act) }
+    Item { icon, words: words.into(), danger: false, off: false, act: Rc::new(act), face: None, on: false, line: false }
+}
+
+/// A line for a person, with their picture.
+pub fn person(face: Option<std::path::PathBuf>, name: impl Into<SharedString>, act: impl Fn(&mut Window, &mut App) + 'static) -> Item {
+    Item { face: Some(face), ..item("circle-user-round", name, act) }
 }
 
 impl Item {
     pub fn danger(mut self) -> Self { self.danger = true; self }
     /// Shown, but it cannot be chosen now.
     pub fn off(mut self, off: bool) -> Self { self.off = off; self }
+    /// The one that is chosen now, with a tick.
+    pub fn on(mut self) -> Self { self.on = true; self }
+    /// Begins another part of the menu.
+    pub fn after_line(mut self) -> Self { self.line = true; self }
 }
 
 pub struct Menu { name: Option<SharedString>, items: Vec<Item> }
@@ -213,11 +222,15 @@ impl Render for Menu {
             .children(self.name.clone().map(|name| heading(name, px(16.)).max_w(px(300.)).truncate().px(px(10.)).pt(px(6.)).pb(px(4.))))
             .children(self.items.iter().enumerate().map(|(at, item)| {
             let (act, ink) = (item.act.clone(), if item.danger { colors.danger } else { colors.ink });
-            let line = div().id(at).h(px(38.)).px(px(10.)).gap(px(12.)).flex().items_center().rounded(px(8.))
-                .text_color(ink).child(icon(item.icon, px(20.), faded(ink, 0.9))).child(item.words.clone());
-            if item.off { return line.role(gpui::Role::MenuItem).aria_label(format!("{}, unavailable", item.words)).opacity(0.4); }
-            line.cursor_pointer().hover(|s| s.bg(colors.hover)).reach(gpui::Role::MenuItem, item.words.clone(), ink)
-                .on_click(move |_, window, cx| { close(window, cx); act(window, cx); })
+            let line = div().id(at).h(px(38.)).px(px(10.)).gap(px(12.)).flex().items_center().rounded(px(8.)).text_color(ink)
+                .map(|this| match &item.face { Some(file) => this.gap(px(10.)).pl(px(8.)).child(face(file.clone(), &item.words, 24.)), None => this.child(icon(item.icon, px(20.), faded(ink, 0.9))) })
+                .child(div().flex_1().min_w_0().max_w(px(260.)).truncate().child(item.words.clone()))
+                .when(item.on, |this| this.child(icon("check", px(18.), colors.accent)));
+            let line = if item.off { line.role(gpui::Role::MenuItem).aria_label(format!("{}, unavailable", item.words)).opacity(0.4) } else {
+                line.cursor_pointer().hover(|s| s.bg(colors.hover)).reach(gpui::Role::MenuItem, if item.on { format!("{}, selected", item.words).into() } else { item.words.clone() }, ink)
+                    .on_click(move |_, window, cx| { close(window, cx); act(window, cx); })
+            };
+            div().flex().flex_col().when(item.line, |this| this.child(div().h(px(1.)).mx(px(10.)).my(px(6.)).bg(colors.line))).child(line)
         }))
     }
 }

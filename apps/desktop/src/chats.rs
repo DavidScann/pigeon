@@ -61,6 +61,14 @@ impl Chats {
 
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) { let focus = self.field.focus_handle(cx); window.focus(&focus, cx); }
 
+    /// What was searched belongs to another account.
+    pub fn search_nothing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| field.set("", window, cx));
+        self.look(cx);
+        self.names.clear();
+        self.rows.reset(1);
+    }
+
     fn choose(&mut self, cx: &mut Context<Self>) {
         if let Some(chat) = self.found.get(self.pick) { let spot = chat.into(); return self.core.update(cx, |core, cx| core.show(spot, cx)); }
         if let Some(message) = self.said.get(self.pick - self.found.len().min(self.pick)) { cx.emit(Jump(message.thread.clone(), message.id.clone())); }

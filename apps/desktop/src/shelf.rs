@@ -49,6 +49,14 @@ impl Faces {
     pub fn again(&mut self) { self.due = true; }
 }
 
+/// The picture of an account that is not open, as it was when it last was.
+pub fn face_of(account: &str) -> Option<PathBuf> {
+    let start = format!("c_{account}.");
+    std::fs::read_dir(crate::keep::base().ok()?.join(format!("account-{account}")).join("faces")).ok()?.flatten()
+        .filter(|file| file.file_name().to_string_lossy().starts_with(&start))
+        .max_by_key(|file| file.metadata().and_then(|about| about.modified()).ok()).map(|file| file.path())
+}
+
 /// What is known of the files of one message.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shown {

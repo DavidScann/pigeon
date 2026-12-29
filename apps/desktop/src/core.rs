@@ -2,6 +2,7 @@
 //! and ask it for changes; nothing in here draws.
 
 use crate::{
+    accounts::Accounts,
     data::{Chat, Info, Kind, Message, NOBODY, same_emoji},
     engine::{self, Answer, Place, Read},
     files, keep::{self, Keep},
@@ -23,8 +24,6 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-/// The entry in the system's keyring.
-const VAULT: &str = "https://pigeon.saltcute.moe/session";
 const PAGE: usize = 40;
 /// How long a question for news waits. It is also how often the core is asked who types and who is active.
 const WAIT_MS: u64 = 1_500;
@@ -39,6 +38,21 @@ struct Secrets { cookies: String, key: String }
 
 impl Drop for Secrets {
     fn drop(&mut self) { self.cookies.zeroize(); self.key.zeroize(); }
+}
+
+impl Secrets {
+    fn read((_, bytes): (String, Vec<u8>)) -> Option<Self> { serde_json::from_slice(&Zeroizing::new(bytes)).ok() }
+}
+
+fn account_of(cookies: &str) -> Option<String> { engine::ask(&json!({ "op": "account", "cookies": cookies })).ok().and_then(|answer| answer.words("account")) }
+
+/// Waits a little for messages that are on their way, and tells whether none is any more. They would be lost.
+async fn all_sent(core: &Weak, cx: &mut AsyncApp) -> bool {
+    for _ in 0..50 {
+        if !core.update(cx, |core, _| core.items.iter().any(|item| matches!(item.way, Way::Waiting | Way::Sending))).unwrap_or(false) { return true; }
+        cx.background_executor().timer(Duration::from_millis(100)).await;
+    }
+    false
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -239,6 +253,11 @@ pub struct Core {
     pub demo: bool,
     life: u64,
     folder: PathBuf,
+    pub accounts: Accounts,
+    /// Facebook's login page is open.
+    pub adding: bool,
+    /// Another account is about to be opened.
+    turning: bool,
     secrets: Option<Secrets>,
     cursor: Option<String>,
     signature: String,
@@ -296,16 +315,20 @@ fn next_life() -> u64 {
 
 impl Core {
     pub fn new(demo: bool, cx: &mut Context<Self>) -> Self {
-        let mut core = Self {
+        let mut core = Self::blank(demo);
+        if demo { core.start_demo(cx); } else { core.read_vault(cx); }
+        core
+    }
+
+    fn blank(demo: bool) -> Self {
+        Self {
             stage: Stage::Opening, place: Place::default(), me: String::new(), list: List::Chats, chats: Vec::new(), loaded: false, requests: 0,
             phase: "starting".into(), sealed: "off".into(), expired: false, typing: HashMap::new(), active: HashMap::new(), open: None, items: Vec::new(),
             chosen: HashMap::new(), keep: Keep::default(), faces: Faces::default(), media: Media::default(), themes: Vec::new(), worn: HashMap::new(), theme_asked: HashMap::new(), stories: Stories::default(), pace: Pace::default(), restore: Restore::default(), asking: None, trying: false, toast: None,
             in_front: true, covered: false, under: false, to_themes: false, demo, life: next_life(), folder: PathBuf::new(), secrets: None, cursor: None, signature: String::new(), appearance: -1, failures: 0, registered: false,
             reading: None, pumping: false, dropped: Arc::default(), changing: false, swept: 0, toasts: 0, acts: HashMap::new(), themes_asked: false, syncing: false, synced: false, restore_looked: false, watching: None,
-            rings: Rings::default(), call: None, last_call: None,
-        };
-        if demo { core.start_demo(cx); } else { core.read_vault(cx); }
-        core
+            rings: Rings::default(), call: None, last_call: None, accounts: Accounts::default(), adding: false, turning: false,
+        }
     }
 
     pub fn online(&self) -> bool { self.phase == "live" }
@@ -360,20 +383,16 @@ impl Core {
     // Account
 
     fn read_vault(&mut self, cx: &mut Context<Self>) {
+        self.accounts = Accounts::read();
         // Nobody signed in yet, so the system need not ask for a keyring.
         if !keep::any() { self.stage = Stage::SignedOut; return cx.notify(); }
-        let found = cx.read_credentials(VAULT);
+        let vault = self.accounts.vault();
+        let found = cx.read_credentials(&vault);
         self.go(cx, async move |this, cx| {
             let found = found.await;
             let _ = this.update(cx, |core, cx| {
-                match found {
-                    Ok(Some((_, bytes))) => {
-                        let bytes = Zeroizing::new(bytes);
-                        match serde_json::from_slice::<Secrets>(&bytes) {
-                            Ok(secrets) => return core.enter(secrets, cx),
-                            Err(_) => core.stage = Stage::SignedOut,
-                        }
-                    }
+                match found.map(|found| found.and_then(Secrets::read)) {
+                    Ok(Some(secrets)) => return core.enter(secrets, &vault, cx),
                     Ok(None) => core.stage = Stage::SignedOut,
                     Err(_) => { core.stage = Stage::SignedOut; core.say(NO_VAULT, cx); }
                 }
@@ -382,47 +401,117 @@ impl Core {
         }).detach();
     }
 
-    /// Opens Facebook's own page and goes on once the person is signed in there.
+    /// Opens Facebook's own page and goes on once the person is signed in there. An account that is open stays so
+    /// until then.
     pub fn sign_in(&mut self, cx: &mut Context<Self>) {
-        if self.stage != Stage::SignedOut { return; }
-        self.stage = Stage::SigningIn;
+        if self.adding || self.turning || !matches!(self.stage, Stage::SignedOut | Stage::Inside) { return; }
+        self.adding = true;
+        if self.stage == Stage::SignedOut { self.stage = Stage::SigningIn; }
         cx.notify();
         let page = engine::aside(crate::login::show);
         self.go(cx, async move |this, cx| {
             let page = page.await.unwrap_or(Err("page"));
-            let secrets = match page {
-                Ok(Some(cookies)) => Secrets { cookies: cookies.to_string(), key: rand::random::<[u8; 32]>().iter().map(|byte| format!("{byte:02x}")).collect() },
-                other => {
-                    let _ = this.update(cx, |core, cx| {
-                        core.stage = Stage::SignedOut;
-                        if other.is_err() { core.say("Couldn’t open Facebook’s login page.", cx); }
+            let done: Result<Option<(Secrets, String)>, &'static str> = async {
+                let Some(cookies) = page.map_err(|_| "Couldn’t open Facebook’s login page.")? else { return Ok(None) };
+                let account = account_of(&cookies).ok_or(NO_LOGIN)?;
+                let vault = this.update(cx, |core, _| core.accounts.vault_of(&account)).map_err(|()| NO_LOGIN)?;
+                // One that is here already keeps its key, or its encrypted chats could not be read any more.
+                let known = cx.update(|cx| cx.read_credentials(&vault)).await.map_err(|_| NO_VAULT)?.and_then(Secrets::read);
+                let key = known.map_or_else(|| rand::random::<[u8; 32]>().iter().map(|byte| format!("{byte:02x}")).collect(), |known| known.key.clone());
+                let secrets = Secrets { cookies: cookies.to_string(), key };
+                // Kept before it is used: a device added to the account must not lose its key.
+                let bytes = Zeroizing::new(serde_json::to_vec(&secrets).unwrap_or_default());
+                cx.update(|cx| cx.write_credentials(&vault, "session", &bytes)).await.map_err(|_| NO_VAULT)?;
+                Ok(Some((secrets, vault)))
+            }.await;
+            let sent = !matches!(done, Ok(Some(_))) || all_sent(&this, cx).await;
+            let _ = this.update(cx, |core, cx| {
+                core.adding = false;
+                match done {
+                    Ok(Some((secrets, vault))) => {
+                        // It is in the list, to be opened when the call is over or everything is sent.
+                        if core.call.is_some() || !sent {
+                            if let Some(account) = account_of(&secrets.cookies) { core.accounts.added(&account, &vault); }
+                            return cx.notify();
+                        }
+                        core.change_to(secrets, &vault, cx);
+                        // Asked for before the first chat is seen, as in Messenger.
+                        if core.stage == Stage::Inside && !core.keep.saved.asked { core.asking = Some(Asking::First); }
+                    }
+                    other => {
+                        if core.stage == Stage::SigningIn { core.stage = Stage::SignedOut; }
+                        if let Err(why) = other { core.say(why, cx); }
                         cx.notify();
-                    });
-                    return;
+                    }
                 }
-            };
-            // Kept before it is used: a device added to the account must not lose its key.
-            let bytes = Zeroizing::new(serde_json::to_vec(&secrets).unwrap_or_default());
-            let kept = cx.update(|cx| cx.write_credentials(VAULT, "session", &bytes)).await;
-            let _ = this.update(cx, |core, cx| match kept {
-                Ok(()) => {
-                    core.enter(secrets, cx);
-                    // Asked for before the first chat is seen, as in Messenger.
-                    if core.stage == Stage::Inside && !core.keep.saved.asked { core.asking = Some(Asking::First); }
-                }
-                Err(_) => { core.stage = Stage::SignedOut; core.say(NO_VAULT, cx); }
             });
         }).detach();
     }
 
-    fn enter(&mut self, secrets: Secrets, cx: &mut Context<Self>) {
-        let account = engine::ask(&json!({ "op": "account", "cookies": secrets.cookies })).ok().and_then(|answer| answer.words("account"));
-        let opened = account.and_then(|account| Some((keep::folder(&account).ok()?, account)));
+    /// Whether another account can be opened now.
+    pub fn can_turn(&self) -> bool { self.call.is_none() && !self.adding && !self.turning }
+
+    /// Opens another account of this computer. The one that is open is left as it is, to be opened again.
+    pub fn turn_to(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.can_turn() || !matches!(self.stage, Stage::Inside | Stage::SignedOut) || self.stage == Stage::Inside && self.accounts.open == id { return; }
+        let Some(vault) = self.accounts.of(id).map(|one| one.vault.clone()) else { return };
+        #[cfg(feature = "demo")]
+        if self.demo {
+            self.accounts.open = id.into();
+            self.leave();
+            self.start_demo(cx);
+            return cx.emit(News::Open);
+        }
+        self.turning = true;
+        cx.notify();
+        let found = cx.read_credentials(&vault);
+        self.go(cx, async move |this, cx| {
+            let found = found.await;
+            let sent = all_sent(&this, cx).await;
+            let _ = this.update(cx, |core, cx| {
+                core.turning = false;
+                cx.notify();
+                // One that began to ring meanwhile.
+                if core.call.is_some() { return; }
+                if !sent { return core.say("Wait until your messages are sent, then try again.", cx); }
+                match found.map(|found| found.and_then(Secrets::read)) {
+                    Ok(Some(secrets)) => core.change_to(secrets, &vault, cx),
+                    Ok(None) => core.say(NO_LOGIN, cx),
+                    Err(_) => core.say(NO_VAULT, cx),
+                }
+            });
+        }).detach();
+    }
+
+    fn change_to(&mut self, secrets: Secrets, vault: &str, cx: &mut Context<Self>) {
+        // What belongs to this computer more than to an account goes along to a new one.
+        let before = (self.stage == Stage::Inside).then(|| self.keep.saved.clone());
+        self.leave();
+        self.enter(secrets, vault, cx);
+        if let Some(before) = before && self.keep.is_new() {
+            self.keep.change(|saved| saved.take_ways(before));
+            self.dress(cx);
+        }
+        cx.emit(News::Open);
+        cx.notify();
+    }
+
+    /// Leaves the account that is open. Nothing of it is deleted.
+    fn leave(&mut self) {
+        self.keep.finish();
+        let session = std::mem::take(&mut self.place.session);
+        if session != 0 { drop(engine::aside(move || engine::ask(&json!({ "op": "stop", "session": session })))); }
+        *self = Self { in_front: self.in_front, accounts: std::mem::take(&mut self.accounts), ..Self::blank(self.demo) };
+    }
+
+    fn enter(&mut self, secrets: Secrets, vault: &str, cx: &mut Context<Self>) {
+        let opened = account_of(&secrets.cookies).and_then(|account| Some((keep::folder(&account).ok()?, account)));
         let Some((folder, account)) = opened else {
             self.stage = Stage::SignedOut;
-            self.say("Couldn’t load your login.", cx);
+            self.say(NO_LOGIN, cx);
             return;
         };
+        self.accounts.opened(&account, vault);
         self.secrets = Some(secrets);
         self.move_in(folder, account, cx);
         self.connect(cx);
@@ -439,10 +528,7 @@ impl Core {
     fn move_in(&mut self, folder: PathBuf, account: String, cx: &mut Context<Self>) {
         self.place = Place { session: 0, inbox: Arc::new(folder.join("inbox.sqlite")), account: account.into() };
         self.keep = Keep::open(&folder);
-        crate::motion::person_asks(self.keep.saved.still, cx);
-        crate::scale::set(self.keep.saved.zoom);
-        crate::film::set_volume(self.keep.saved.volume);
-        crate::devices::set(&self.keep.saved.gear);
+        self.dress(cx);
         self.faces.open(&folder);
         self.media.open(&folder);
         let old = folder.clone();
@@ -458,6 +544,14 @@ impl Core {
         cx.notify();
     }
 
+    /// Does as the settings say.
+    fn dress(&self, cx: &mut Context<Self>) {
+        crate::motion::person_asks(self.keep.saved.still, cx);
+        crate::scale::set(self.keep.saved.zoom);
+        crate::film::set_volume(self.keep.saved.volume);
+        crate::devices::set(&self.keep.saved.gear);
+    }
+
     /// Takes this computer off the account's encrypted chats and forgets everything about the account.
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
         self.end_call(cx);
@@ -470,7 +564,8 @@ impl Core {
             if session != 0 { let _ = engine::ask(&json!({ "op": "sign_out", "session": session })); }
             if folder.is_absolute() { let _ = std::fs::remove_dir_all(folder); }
         });
-        let vault = cx.delete_credentials(VAULT);
+        let vault = cx.delete_credentials(&self.accounts.vault());
+        self.accounts.forget_open();
         cx.notify();
         self.go(cx, async move |this, cx| {
             let _ = gone.await;
@@ -706,7 +801,7 @@ impl Core {
                 // The list was changed meanwhile: what was read belongs to the other one.
                 if let Some((chats, cursor)) = chats.filter(|_| core.list == list) { (core.chats, core.cursor, core.loaded) = (chats, cursor, true); }
                 core.requests = requests;
-                if let Some(me) = me { core.me = me; }
+                if let Some(me) = me { core.accounts.named(&me); core.me = me; }
                 let again = core.reading.take() == Some(true);
                 cx.emit(News::Saved);
                 cx.notify();
@@ -1299,8 +1394,11 @@ impl Core {
     #[cfg(feature = "demo")]
     fn start_demo(&mut self, cx: &mut Context<Self>) {
         if std::env::args().any(|word| word == "welcome") { self.stage = Stage::SignedOut; return; }
-        const ME: &str = "100000000000001";
-        let folder = std::env::temp_dir().join(format!("pigeon-demo-{}", std::process::id()));
+        const ALL: [(&str, &str); 3] = [("100000000000001", "Robin Hale"), ("100000000000002", "Harbor Bakery"), ("100000000000003", "R. Hale")];
+        if self.accounts.current().is_none() { self.accounts = Accounts::demo(&ALL, ALL[0].0); }
+        #[allow(non_snake_case)]
+        let ME: &str = &self.accounts.open.clone();
+        let folder = std::env::temp_dir().join(format!("pigeon-demo-{}-{}", std::process::id(), &ME[14..]));
         for part in ["faces", "media", "outbox", "looks", "stories"] { let _ = std::fs::create_dir_all(folder.join(part)); }
         let _ = engine::ask(&json!({ "op": "demo", "inbox": folder.join("inbox.sqlite"), "account": ME }));
         self.media.demo = true;
@@ -1319,6 +1417,7 @@ impl Core {
     }
 }
 
+const NO_LOGIN: &str = "Couldn’t load your login.";
 const NO_VAULT: &str = "Pigeon needs a keyring to save your login. Unlock KWallet or GNOME Keyring, then try again.";
 
 /// Chats of one list, or those a search finds, from a place on.
