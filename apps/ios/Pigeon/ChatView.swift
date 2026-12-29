@@ -305,6 +305,7 @@ extension View {
 /// What lies behind the messages of a chat with a theme.
 struct Backdrop: View {
     @EnvironmentObject private var looks: Looks
+    @Environment(\.accessibilityReduceMotion) private var still
     let look: Look
 
     var body: some View {
@@ -319,6 +320,7 @@ struct Backdrop: View {
                 Color.black.opacity(0.38)
             }
         }
+        .animation(still ? nil : .easeInOut(duration: 0.2), value: look)
         .ignoresSafeArea()
         .task(id: look.photo) { await looks.showPhoto(look.photo) }
         .onAppear { looks.want(look.picture) }
