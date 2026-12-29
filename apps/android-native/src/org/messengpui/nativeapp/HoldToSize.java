@@ -2,27 +2,47 @@ package org.messengpui.nativeapp;
 
 /**
  * One press on the quick reaction, with no Android types so a host test can drive it. A short press is left
- * to the button as a tap. A held one grows through three sizes while the finger rests and sends the size it
- * reached when let go; slid away first, or with the touch lost, it sends nothing. The step time is an
- * implementation choice.
+ * to the button as a tap. A held one swells like a balloon while the finger rests, fast at first and then slower,
+ * and sends the size nearest to it when let go. Slid away first, or with the touch lost, it sends nothing. Held
+ * too long it pops, and sends nothing either. All as in Messenger, whose balloon takes these five seconds.
  */
 final class HoldToSize {
     static final int LARGEST = 3;
-    /** How long the finger rests before the next size. */
-    static final long STEP_MILLIS = 600;
+    /** From the first growing to the pop. */
+    static final long GROWS_MILLIS = 5000;
+    private static final float STEP = 0.3f, MOST = 1.05f;
 
-    /** How much larger the held look is at {@code size}, 1 to {@link #LARGEST}. A received held emoji is drawn by it too. */
+    /** How much larger an emoji is that was sent at {@code size}, 1 to {@link #LARGEST}. */
     static float scale(int size) {
-        return 1 + size * 0.3f;
+        return 1 + size * STEP;
+    }
+
+    /** How much larger it is this far on its way to the pop, 0 to 1. */
+    static float swelled(float part) {
+        float left = 1 - Math.max(0, Math.min(1, part));
+        return 1 + MOST * (1 - left * left);
+    }
+
+    /** The size it is sent in from there. */
+    static int size(float part) {
+        return Math.max(1, Math.min(LARGEST, Math.round((swelled(part) - 1) / STEP)));
+    }
+
+    /** Its tilt in degrees: a small shake, which gets stronger towards the pop. */
+    static float shake(long millis) {
+        float part = millis / (float) GROWS_MILLIS;
+        return (0.5f + 2 * part * part) * (float) Math.sin(millis * 2 * Math.PI / 130);
     }
 
     interface Holder {
-        /** The hold reached this size. False when holding is not possible, which ends the press. */
-        boolean show(int size);
-        /** Let go on a held size: send it, at most once. */
+        /** The finger rested. False when holding is not possible, which ends the press. */
+        boolean begin();
+        /** Let go: send it in this size, at most once. */
         void send(int size);
-        /** Ends the held look. {@code thrownAway} when the finger slid away. */
-        void end(boolean thrownAway);
+        /** Ends the held look, with nothing sent. */
+        void drop();
+        /** Held too long: it bursts, with nothing sent. */
+        void pop();
     }
 
     private enum State { IDLE, PRESSED, HELD, SPENT }
@@ -32,7 +52,7 @@ final class HoldToSize {
     private final float away;
     private State state = State.IDLE;
     private float x, y;
-    private int size;
+    private long since, last;
     private boolean leaving;
 
     HoldToSize(Holder holder, float away) {
@@ -44,19 +64,24 @@ final class HoldToSize {
         state = State.PRESSED;
         x = atX;
         y = atY;
-        size = 0;
         leaving = false;
     }
 
-    /** The long-press delay, or one more step, passed with the finger still down. */
-    void rest() {
-        if (state == State.PRESSED) state = State.HELD;
-        else if (state != State.HELD || leaving || size >= LARGEST) return;
-        size++;
-        if (!holder.show(size)) {
-            state = State.SPENT;
-            holder.end(false);
-        }
+    /** The long-press delay passed with the finger still down. */
+    void rest(long now) {
+        if (state != State.PRESSED) return;
+        since = last = now;
+        state = holder.begin() ? State.HELD : State.SPENT;
+    }
+
+    /** Time goes on. How long it has grown, or -1 when it does not. */
+    long grow(long now) {
+        if (state != State.HELD) return -1;
+        last = now;
+        if (now - since < GROWS_MILLIS) return now - since;
+        state = State.SPENT;
+        holder.pop();
+        return -1;
     }
 
     void move(float atX, float atY) {
@@ -71,8 +96,8 @@ final class HoldToSize {
         State was = state;
         state = State.IDLE;
         if (was == State.HELD) {
-            holder.end(leaving);
-            if (!leaving) holder.send(size);
+            if (leaving) holder.drop();
+            else holder.send(size((last - since) / (float) GROWS_MILLIS));
         }
         return was == State.PRESSED;
     }
@@ -81,7 +106,7 @@ final class HoldToSize {
     void cancel() {
         State was = state;
         state = State.IDLE;
-        if (was == State.HELD) holder.end(false);
+        if (was == State.HELD) holder.drop();
     }
 
     boolean holding() { return state == State.HELD; }

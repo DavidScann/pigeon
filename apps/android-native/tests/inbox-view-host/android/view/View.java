@@ -200,6 +200,7 @@ public class View implements Drawable.Callback {
     public void setRotation(float degrees) { rotation = degrees; }
     public float getRotation() { return rotation; }
     public void setScaleY(float scale) {}
+    public void postOnAnimation(Runnable action) { post(action); }
     public boolean postDelayed(Runnable task, long delay) {
         if (delay <= 0) throw new AssertionError("missing delay");
         later = task;

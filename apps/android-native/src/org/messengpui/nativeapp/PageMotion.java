@@ -113,10 +113,28 @@ final class PageMotion {
         View row = rows.getChildAt(last);
         Lift lift = LIFTS.get(rows);
         if (lift == null) LIFTS.put(rows, lift = new Lift());
-        lift.start(rows, Math.min(row.getHeight(), rows.getHeight() / 2f));
+        // Room was made for it: it is in its place at once, and only the rows before it still move.
+        lift.there = lift.left < 0 ? row : null;
+        lift.start(rows, Math.min(row.getHeight(), rows.getHeight() / 2f), 0);
         if (own) return;
         row.setAlpha(0);
         row.animate().alpha(1).setDuration(ROW_MS).setInterpolator(ENTER).withEndAction(() -> row.setAlpha(1));
+    }
+
+    /** Draws the rows this much higher, for something at their foot that is no row yet. The row that comes for it uses that room. */
+    static void make(ViewGroup rows, float room) {
+        Lift lift = LIFTS.get(rows);
+        if (lift == null) LIFTS.put(rows, lift = new Lift());
+        if (lift.way != null) lift.way.cancel();
+        lift.there = null;
+        lift.place(rows, -room);
+    }
+
+    /** Gives back what is left of that room, after {@code delay} milliseconds. */
+    static void close(ViewGroup rows, int delay) {
+        Lift lift = LIFTS.get(rows);
+        if (lift == null || lift.left >= 0 || lift.there != null) return;
+        if (allowed()) lift.start(rows, 0, delay); else lift.place(rows, 0);
     }
 
     private static final Map<ViewGroup, Lift> LIFTS = new WeakHashMap<>();
@@ -125,14 +143,17 @@ final class PageMotion {
     private static final class Lift {
         private ValueAnimator way;
         private float left;
+        /** A row that stands still, or null. */
+        private View there;
         /** What was moved, also a row the list has let go of since. */
         private final Set<View> moved = new HashSet<>();
 
-        void start(ViewGroup rows, float by) {
+        void start(ViewGroup rows, float by, int delay) {
             if (way != null) way.cancel();
             float from = left + by;
             way = ValueAnimator.ofFloat(from, 0).setDuration(ROW_MS);
             way.setInterpolator(ENTER);
+            way.setStartDelay(delay);
             way.addUpdateListener(at -> place(rows, (Float) at.getAnimatedValue()));
             way.start();
             place(rows, from);
@@ -143,7 +164,7 @@ final class PageMotion {
             Set<View> now = new HashSet<>();
             for (int i = 0; i < rows.getChildCount(); i++) {
                 View row = rows.getChildAt(i);
-                row.setTranslationY(by);
+                row.setTranslationY(row == there ? 0 : by);
                 now.add(row);
             }
             for (View row : moved) if (!now.contains(row)) row.setTranslationY(0);
