@@ -226,15 +226,15 @@ fn party(guests: &[Guest], wide: f32, high: f32) -> Div {
 const SEEN: usize = 12;
 const GAP: f32 = 8.;
 
-/// How large each of so many tiles can be in this room.
-fn tile(count: usize, wide: f32, high: f32) -> (f32, f32) {
+/// How many of so many tiles go in a row, and how large each can be in this room.
+fn tile(count: usize, wide: f32, high: f32) -> (usize, (f32, f32)) {
     let cell = |across: usize| {
         let down = count.div_ceil(across);
         ((wide - GAP * (across - 1) as f32) / across as f32, (high - GAP * (down - 1) as f32) / down as f32)
     };
     // As large as a picture of a camera gets in it.
     let large = |(wide, high): (f32, f32)| wide.min(high * 16. / 9.);
-    (1..=count.max(1)).map(cell).max_by(|one, other| large(*one).total_cmp(&large(*other))).unwrap_or((wide, high))
+    (1..=count.max(1)).map(|across| (across, cell(across))).max_by(|one, other| large(one.1).total_cmp(&large(other.1))).unwrap_or((1, (wide, high)))
 }
 
 /// One of those in the call of a group: what they show, or their picture.
@@ -307,18 +307,21 @@ impl Render for Stage {
                 seats.sort_by_key(|(guest, view)| (view.is_none(), guest.ringing));
                 let (count, own) = (seats.len(), 1);
                 let fits = if count + own > SEEN { SEEN - own - 1 } else { count };
-                let size = tile((count + own).min(SEEN), room.0, room.1);
+                let (across, size) = tile((count + own).min(SEEN), room.0, room.1);
                 let round = (size.0.min(size.1) * 0.45).clamp(28., 128.);
                 let core = cx.global::<Shared>().0.clone();
                 let me = core.read(cx).place.account.clone();
                 let own = seat(parts::person_face(&core, &me, "You", round, cx), "You".into(), mine.clone(), ObjectFit::Cover, muted, size);
-                div().absolute().top_0().left_0().size_full().bg(ground).child(div().absolute().top(px(72.)).left(px(20.)).w(px(room.0)).h(px(room.1)).flex().flex_wrap().content_center().justify_center().gap(px(GAP))
-                    .children(seats.into_iter().take(fits).map(|(guest, view)| {
-                        let name = if guest.ringing { format!("{} · Ringing…", guest.name) } else { guest.name.clone() };
-                        seat(parts::face(guest.face.clone(), &guest.name, round), name, view, ObjectFit::Contain, guest.muted && !guest.ringing, size).when(guest.ringing, |this| this.opacity(0.6))
-                    }))
-                    .when(count > fits, |this| this.child(div().w(px(size.0)).h(px(size.1)).rounded(px(12.)).bg(rgba(0xffffff1f)).flex().items_center().justify_center().text_size(px(22.)).child(format!("+{}", count - fits))))
-                    .child(own)).into_any_element()
+                let mut tiles: Vec<Div> = seats.into_iter().take(fits).map(|(guest, view)| {
+                    let name = if guest.ringing { format!("{} · Ringing…", guest.name) } else { guest.name.clone() };
+                    seat(parts::face(guest.face.clone(), &guest.name, round), name, view, ObjectFit::Contain, guest.muted && !guest.ringing, size).when(guest.ringing, |this| this.opacity(0.6))
+                }).collect();
+                if count > fits { tiles.push(div().w(px(size.0)).h(px(size.1)).flex_none().rounded(px(12.)).bg(rgba(0xffffff1f)).flex().items_center().justify_center().text_size(px(22.)).child(format!("+{}", count - fits))); }
+                tiles.push(own);
+                // Rows of their own: where a row wraps by itself, a rounded pixel too many sends its last tile to the next one.
+                let mut rows = Vec::new();
+                while !tiles.is_empty() { rows.push(div().flex_none().flex().justify_center().gap(px(GAP)).children(tiles.drain(..across.min(tiles.len())).collect::<Vec<_>>())); }
+                div().absolute().top_0().left_0().size_full().bg(ground).child(div().absolute().top(px(72.)).left(px(20.)).w(px(room.0)).h(px(room.1)).flex().flex_col().justify_center().gap(px(GAP)).children(rows)).into_any_element()
             }
             Some(theirs) => div().absolute().top_0().left_0().size_full().bg(gpui::black()).child(img(theirs).size_full().object_fit(ObjectFit::Contain)).into_any_element(),
             None => div().absolute().top_0().left_0().size_full()
@@ -420,12 +423,12 @@ mod tests {
 
     #[test]
     fn everyone_fits_and_is_as_large_as_can_be() {
-        assert_eq!(tile(1, 800., 400.), (800., 400.));
-        assert_eq!(tile(2, 800., 400.), (396., 400.));
-        assert_eq!(tile(2, 340., 600.), (340., 296.));
+        assert_eq!(tile(1, 800., 400.), (1, (800., 400.)));
+        assert_eq!(tile(2, 800., 400.), (2, (396., 400.)));
+        assert_eq!(tile(2, 340., 600.), (1, (340., 296.)));
         for count in 1..=SEEN {
             for (wide, high) in [(340., 270.), (860., 430.), (2_500., 1_200.)] {
-                let (one, tall) = tile(count, wide, high);
+                let (_, (one, tall)) = tile(count, wide, high);
                 let across = ((wide + GAP) / (one + GAP) + 0.01) as usize;
                 assert!(one > 60. && tall > 20. && count.div_ceil(across) as f32 * (tall + GAP) - GAP <= high + 0.1, "{count} in {wide}x{high}");
             }
