@@ -2013,6 +2013,8 @@ final class WebChatTools implements NativeInboxView.Features {
 
     /** The chat to float once Android allows it, and its name. */
     private String floating, floatingName;
+    /** Android's page for all chats was opened for it, not that of this one. */
+    private boolean floatsAny;
 
     private void bubble(String thread, String name) {
         if (!Bubbles.opens(activity, ShortcutSync.id(account, thread))) {
@@ -2020,6 +2022,7 @@ final class WebChatTools implements NativeInboxView.Features {
             note(Bubbles.settings(activity) ? "Turn on bubbles for Pigeon" : "Bubbles are off in Android settings");
             floating = thread;
             floatingName = name;
+            floatsAny = true;
             return;
         }
         try {
@@ -2041,6 +2044,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     note("Turn on the bubble for this chat");
                     floating = thread;
                     floatingName = name;
+                    floatsAny = false;
                 });
             });
         } catch (RejectedExecutionException busy) { note("Could not open a bubble"); }
@@ -2050,8 +2054,9 @@ final class WebChatTools implements NativeInboxView.Features {
     void resumed() {
         String thread = floating;
         floating = null;
-        if (thread != null && !disposed && !MessengerSyncState.signingOut
-                && Bubbles.opens(activity, ShortcutSync.id(account, thread))) bubble(thread, floatingName);
+        if (thread == null || disposed || MessengerSyncState.signingOut) return;
+        // Where only chosen chats may float now, this one still has to be chosen.
+        if (Bubbles.opens(activity, ShortcutSync.id(account, thread)) || floatsAny && Bubbles.selected(activity)) bubble(thread, floatingName);
     }
 
     private void openMessenger() {
