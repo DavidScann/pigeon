@@ -17,10 +17,13 @@ final class NativeCallLine {
     static native boolean enterNative(String directory, String account, byte[] dataKey, String cookies, String group, boolean video);
 
     /**
-     * Who is in the call of a group now, without this side: an id and "1" where muted, else "0", for each. Null when there
-     * is no call. Asked again after {@link #PEOPLE}.
+     * Who is in the call of a group now, without this side: an id and how they are, for each. "2" is only rung so far,
+     * "1" is muted, "0" can be heard. Null when there is no call. Asked again after {@link #PEOPLE}.
      */
     static native String[] peopleNative();
+
+    /** Rings these people of the group, 50 at most. */
+    static native void inviteNative(String[] people);
 
     /** Waits so long for something new. */
     static native int newsNative(int waitMs);

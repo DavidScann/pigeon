@@ -45,6 +45,9 @@ final class CallStage extends FrameLayout {
     private final TextView title;
     /** Who is in the call of a group, or null for a call with one person. */
     private final CallGrid people;
+    /** Under the group's name while nobody is there: whom to ring. */
+    private final LinearLayout asks;
+    private final TextView whole;
     private boolean crowd;
 
     /** @param picture the other person's or the group's, or null */
@@ -97,6 +100,18 @@ final class CallStage extends FrameLayout {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
         person.addView(status);
         people = group ? new CallGrid(activity) : null;
+        asks = new LinearLayout(activity);
+        asks.setOrientation(LinearLayout.VERTICAL);
+        asks.setGravity(Gravity.CENTER_HORIZONTAL);
+        asks.setVisibility(group ? INVISIBLE : GONE);
+        whole = pill("Ring everyone", INK, paper.ground());
+        asks.addView(whole);
+        TextView some = pill("Choose people", 0, INK);
+        some.setOnClickListener(view -> { view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); choosesPeople.run(); });
+        asks.addView(some);
+        LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        under.topMargin = dp(16);
+        person.addView(asks, under);
         if (group) {
             people.setVisibility(INVISIBLE);
             LayoutParams below = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
@@ -120,12 +135,11 @@ final class CallStage extends FrameLayout {
         LayoutParams beside = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.CENTER_VERTICAL);
         beside.setMarginEnd(dp(64));
         head.addView(names, beside);
-        flip = button(view -> flips.run());
-        flip.setContentDescription("Switch camera");
-        flip.setTooltipText("Switch camera");
-        flip.setTag(ChatHeaderIcon.Icon.FLIP);
         // The camera of a group is not used yet.
-        if (group) flip.setVisibility(GONE);
+        flip = button(view -> { if (group) choosesPeople.run(); else flips.run(); });
+        flip.setContentDescription(group ? "People" : "Switch camera");
+        flip.setTooltipText(flip.getContentDescription());
+        flip.setTag(group ? ChatHeaderIcon.Icon.PEOPLE : ChatHeaderIcon.Icon.FLIP);
         dress(flip, KEY, INK);
         head.addView(flip, new LayoutParams(dp(48), dp(48), Gravity.END | Gravity.CENTER_VERTICAL));
         head.setVisibility(GONE);
@@ -170,8 +184,12 @@ final class CallStage extends FrameLayout {
         for (View shade : shades) fade(shade, on && controls);
     }
 
-    /** These are in the call of the group. */
-    void crowd(List<CallParty.Guest> tiles, java.util.Map<String, Bitmap> faces) {
+    /** What "People" and "Choose people" open. */
+    Runnable choosesPeople = () -> {};
+
+    /** These are in the call of the group, or rung for it. */
+    void crowd(List<CallParty.Guest> guests, java.util.Map<String, Bitmap> faces) {
+        List<CallParty.Guest> tiles = CallParty.tiles(guests);
         // The last one to go is seen until the tiles are gone.
         boolean some = !tiles.isEmpty();
         if (some) people.show(tiles, faces);
@@ -181,6 +199,13 @@ final class CallStage extends FrameLayout {
         fade(person, !some);
         fade(people, some);
         fade(head, some);
+    }
+
+    /** Whether people can be rung, and what rings all of them at once, or null where they are too many for that. */
+    void asks(boolean on, Runnable everyone) {
+        whole.setVisibility(everyone == null ? GONE : VISIBLE);
+        whole.setOnClickListener(view -> { view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); if (everyone != null) everyone.run(); });
+        if (on != (asks.getVisibility() == VISIBLE)) { if (on) fade(asks, true); else asks.setVisibility(INVISIBLE); }
     }
 
     boolean controls() { return controls; }
@@ -220,7 +245,7 @@ final class CallStage extends FrameLayout {
     /** Said once and read out, as the last thing. */
     void farewell(String words) {
         paper.waiting(false);
-        if (people != null) people.animate().alpha(.4f).setDuration(SWAP_MS);
+        if (people != null) { people.animate().alpha(.4f).setDuration(SWAP_MS); flip.setVisibility(GONE); asks.setVisibility(INVISIBLE); }
         say(words);
         announceForAccessibility(words);
         for (int i = 0; i < keys.getChildCount(); i++) ((ViewGroup) keys.getChildAt(i)).getChildAt(0).setEnabled(false);
@@ -236,6 +261,8 @@ final class CallStage extends FrameLayout {
             boolean low = MeasureSpec.getSize(height) < dp(600);
             face.getLayoutParams().width = face.getLayoutParams().height = dp(low ? 48 : FACE_DP);
             title.setPadding(0, dp(low ? 4 : 40), 0, dp(low ? 0 : 8));
+            asks.setOrientation(low ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+            ((LinearLayout.LayoutParams) asks.getLayoutParams()).topMargin = dp(low ? 4 : 16);
         }
         super.onMeasure(width, height);
     }
@@ -382,6 +409,24 @@ final class CallStage extends FrameLayout {
         LayerDrawable face = new LayerDrawable(new Drawable[]{round(fill), ChatHeaderIcon.drawable((ChatHeaderIcon.Icon) button.getTag(), ink)});
         face.setLayerInset(1, dp(6), dp(6), dp(6), dp(6));
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40ffffff & (ink | 0xff000000)), face, null));
+    }
+
+    private TextView pill(String label, int fill, int ink) {
+        TextView pill = button(view -> {});
+        pill.setText(label);
+        pill.setTextSize(16);
+        pill.setTextColor(ink);
+        pill.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        pill.setGravity(Gravity.CENTER);
+        pill.setMinHeight(dp(48));
+        pill.setPadding(dp(24), 0, dp(24), 0);
+        GradientDrawable shape = new GradientDrawable(), edge = new GradientDrawable();
+        shape.setColor(fill);
+        shape.setCornerRadius(dp(24));
+        edge.setColor(INK);
+        edge.setCornerRadius(dp(24));
+        pill.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40ffffff & (ink | 0xff000000)), shape, edge));
+        return pill;
     }
 
     private TextView text(String words, int sp, int color) {

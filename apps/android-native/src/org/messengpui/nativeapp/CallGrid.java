@@ -129,7 +129,7 @@ final class CallGrid extends ScrollView {
     /** One person: their picture in the middle, their name in the corner. */
     private final class Tile extends FrameLayout {
         private final ImageView face;
-        private final TextView name;
+        private final TextView name, state;
         private final GradientDrawable ground = new GradientDrawable();
         private Bitmap picture;
         private String letter;
@@ -154,6 +154,9 @@ final class CallGrid extends ScrollView {
             name = line(context, 14);
             name.setCompoundDrawablePadding(dp(4));
             words.addView(name);
+            state = line(context, 12);
+            state.setText(CallParty.RINGS);
+            words.addView(state);
             addView(words, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START));
         }
 
@@ -169,11 +172,11 @@ final class CallGrid extends ScrollView {
 
         /** @param theirs their picture, or null for their initial */
         void show(CallParty.Guest guest, Bitmap theirs) {
-            String first = NativeInboxAdapter.initial(guest.name);
+            String first = guest.id.isEmpty() ? "+" + guest.more : NativeInboxAdapter.initial(guest.name);
             if (letter == null || picture != theirs || !letter.equals(first)) {
                 picture = theirs;
                 letter = first;
-                int color = NativeInboxAdapter.avatarColor(guest.id);
+                int color = guest.id.isEmpty() ? 0xff5c6066 : NativeInboxAdapter.avatarColor(guest.id);
                 if (theirs != null) { face.setImageBitmap(theirs); color = Bitmap.createScaledBitmap(theirs, 1, 1, true).getPixel(0, 0); }
                 else face.setImageDrawable(new InitialDrawable(color, first));
                 ground.setColor(deep(color));
@@ -184,7 +187,11 @@ final class CallGrid extends ScrollView {
                 if (mark != null) mark.setBounds(0, 0, dp(20), dp(20));
                 name.setCompoundDrawablesRelative(mark, null, null, null);
             }
-            setContentDescription(guest.muted ? guest.name + ", muted" : guest.name);
+            // Paler until they are in it.
+            state.setVisibility(guest.ringing && !guest.id.isEmpty() ? VISIBLE : GONE);
+            face.setAlpha(guest.ringing ? 0.5f : 1);
+            ground.setAlpha(guest.ringing ? 0x80 : 0xff);
+            setContentDescription(guest.id.isEmpty() ? guest.name : guest.ringing ? guest.name + ", ringing" : guest.muted ? guest.name + ", muted" : guest.name);
         }
 
         /** The picture has what the words leave free. */

@@ -67,6 +67,11 @@ public final class CallActivity extends Activity {
     private String[] guests = {};
     private ChatManageFlow.Chat members;
     private final Map<String, Bitmap> faces = new HashMap<>();
+    /** Whose picture was looked for already. */
+    private final java.util.Set<String> looked = new java.util.HashSet<>();
+    private final java.util.concurrent.ExecutorService reads = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private CallPeople list;
+    private android.app.Dialog opened;
     private final Runnable hideKeys = () -> controls(false);
     /** The other person's picture, or null. */
     Bitmap picture;
@@ -200,6 +205,10 @@ public final class CallActivity extends Activity {
             if (browser != null) browser.tap(muted ? CallPage.Tap.UNMUTE : CallPage.Tap.MUTE);
             stage.shown(mute, muted = !muted);
         });
+        if (group) {
+            stage.choosesPeople = this::people;
+            read();
+        }
         stage.key(ChatHeaderIcon.Icon.HANG_UP, "End call", CallStage.RED, view -> hangUp());
         if (has(Manifest.permission.RECORD_AUDIO) && (!wanted || has(Manifest.permission.CAMERA))) begin();
         else requestPermissions(wanted ? new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA}
@@ -268,50 +277,81 @@ public final class CallActivity extends Activity {
         // The page has the last word on what is heard, whatever was tapped.
         if (now.phase != CallPage.Phase.OPENING) stage.shown(mute, muted = now.muted);
         // In a group one waits for as long as nobody else is there, and again once all have left.
-        boolean alone = group && (now.people == null || now.people.length == 0);
+        boolean alone = group && CallParty.alone(now.people);
         if (group) {
-            meet(now.people);
+            boolean others = now.people != null && !Arrays.equals(now.people, guests);
+            if (others) guests = now.people;
+            // Someone was added to the group since.
+            if (others && members != null && !CallParty.known(members, guests)) read();
+            if (others || asking != (talkingSince != 0)) show();
             if (talkingSince != 0) stage.waiting(alone);
         }
-        stage.say(now.cut ? "Reconnecting…" : now.phase == CallPage.Phase.TALKING ? alone ? CallParty.ALONE
+        stage.say(now.cut ? "Reconnecting…" : now.phase == CallPage.Phase.TALKING ? alone ? CallParty.waits(now.people)
                 : group ? CallParty.line(now.people, length()) : length()
                 : now.phase == CallPage.Phase.OPENING || incoming ? "Connecting…" : "Calling…");
     }
 
     private String length() { return CallPage.length(SystemClock.elapsedRealtime() - talkingSince); }
 
-    /** These are in the call of the group now. Their names and pictures are read, then shown. */
-    private void meet(String[] said) {
-        if (said == null || Arrays.equals(said, guests)) return;
-        guests = said;
-        if (members != null || said.length == 0) show();
-        if (said.length == 0) return;
+    /** The saved group, which names who is in the call and can be rung for it. */
+    private void read() {
         String account = String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)), thread = getIntent().getStringExtra(EXTRA_PEER);
         String inbox = new File(getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getAbsolutePath();
-        AvatarDisk disk = new AvatarDisk(getCacheDir(), account);
-        new Thread(() -> {
-            ChatManageFlow.Chat chat = null;
+        reads.execute(() -> {
+            ChatManageFlow.Chat chat;
             try { chat = ChatManageFlow.Chat.parse(NativeChatManager.infoNative(inbox, account, thread)); }
-            catch (RuntimeException | LinkageError unreadable) { /* The names stay as they are. */ }
-            Map<String, Bitmap> found = new HashMap<>();
-            for (CallParty.Guest guest : CallParty.guests(said, null)) {
-                // As the group's messages keep it, or else as their own chat does.
-                AvatarDisk.Entry saved = disk.last(NativeInboxAdapter.PERSON + guest.id);
-                if (saved == null) saved = disk.last(guest.id);
-                Bitmap face = saved == null ? null : BitmapFactory.decodeByteArray(saved.jpeg, 0, saved.jpeg.length);
-                if (face != null) found.put(guest.id, face);
-            }
-            ChatManageFlow.Chat read = chat;
-            main.post(() -> {
-                if (closing) return;
-                if (read != null) members = read;
-                faces.putAll(found);
-                show();
-            });
-        }, "call-people").start();
+            catch (RuntimeException | LinkageError unreadable) { return; /* They stay without names. */ }
+            main.post(() -> { if (!closing && chat != null) { members = chat; show(); } });
+        });
     }
 
-    private void show() { stage.crowd(CallParty.guests(guests, members), faces); }
+    /** Their saved picture. Where it is not read yet, null, and it is shown once it is. */
+    private Bitmap face(String person) {
+        if (looked.add(person) && !reads.isShutdown()) {
+            AvatarDisk disk = new AvatarDisk(getCacheDir(), String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)));
+            reads.execute(() -> {
+                // As the group's messages keep it, or else as their own chat does.
+                AvatarDisk.Entry saved = disk.last(NativeInboxAdapter.PERSON + person);
+                if (saved == null) saved = disk.last(person);
+                Bitmap found = saved == null ? null : BitmapFactory.decodeByteArray(saved.jpeg, 0, saved.jpeg.length);
+                if (found == null) return;
+                main.post(() -> {
+                    if (closing) return;
+                    faces.put(person, found);
+                    if (list != null) list.refresh();
+                    for (int i = 0; i < guests.length; i += 2) if (guests[i].equals(person)) { stage.crowd(CallParty.guests(guests, members), faces); return; }
+                });
+            });
+        }
+        return faces.get(person);
+    }
+
+    private boolean asking;
+
+    private void show() {
+        // Only once it is on can others be rung for it.
+        asking = talkingSince != 0;
+        for (int i = 0; i < guests.length; i += 2) face(guests[i]);
+        stage.crowd(CallParty.guests(guests, members), faces);
+        String[] absent = absent();
+        stage.asks(asking && members != null && members.members.size() > 1, absent.length == 0 ? null : () -> NativeCallLine.inviteNative(absent));
+        if (list != null) list.show(CallParty.everyone(members, getIntent().getStringExtra(EXTRA_ACCOUNT), guests), absent);
+    }
+
+    /** Everyone of the group, in a sheet from the bottom edge. */
+    private void people() {
+        if (closing || opened != null) return;
+        list = new CallPeople(this, new CallPeople.Host() {
+            @Override public Bitmap face(String person) { return CallActivity.this.face(person); }
+            @Override public void ring(String[] people) { NativeCallLine.inviteNative(people); }
+        });
+        show();
+        opened = AttachSheet.showWhole(this, Palette.DARK, getResources().getDisplayMetrics().density, list);
+        FullScreen.underNavigation(opened.getWindow(), Palette.DARK);
+        opened.setOnDismissListener(gone -> { opened = null; list = null; });
+    }
+
+    private String[] absent() { return CallParty.absent(members, getIntent().getStringExtra(EXTRA_ACCOUNT), guests); }
 
     /** The page's pictures take the place of the paper, and the keys leave them alone after a while. */
     private void pictures(boolean theirs, boolean mine) {
@@ -352,6 +392,7 @@ public final class CallActivity extends Activity {
         ringing = false;
         said();
         if (choosing != null) choosing.dismiss();
+        if (opened != null) opened.dismiss();
         if (browser != null) browser.stop();
         main.removeCallbacks(hideKeys);
         stage.pictures(false);
@@ -413,6 +454,8 @@ public final class CallActivity extends Activity {
     private void release() {
         if (released) return;
         released = closing = true;
+        reads.shutdown();
+        if (opened != null) opened.dismiss();
         if (!left) said();
         if (current == this) current = null;
         try { unregisterReceiver(asks); } catch (IllegalArgumentException never) { /* It was closed at once. */ }

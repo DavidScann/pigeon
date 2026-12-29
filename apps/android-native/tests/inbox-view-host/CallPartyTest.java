@@ -41,7 +41,30 @@ public final class CallPartyTest {
         check(CallParty.guests(new String[]{"31", "0"}, null).get(0).name.equals("Messenger user"), "while the chat is not read");
         check(CallParty.guests(new String[0], group).isEmpty() && CallParty.guests(null, group).isEmpty(), "nobody else");
         check(CallParty.guests(new String[]{"31", "0", "32"}, group).size() == 1, "half a pair is left out");
-        check(CallParty.line(new String[]{"31", "1", "32", "0"}, "1:05").equals("3 people · 1:05"), "counted with this side");
+        check(CallParty.guests(new String[]{"31", "2"}, group).get(0).ringing, "rung only");
+        check(CallParty.alone(null) && CallParty.alone(new String[]{"31", "2"}) && !CallParty.alone(new String[]{"31", "2", "32", "1"}), "alone until one is in it");
+        check(java.util.Arrays.equals(CallParty.absent(group, "33", new String[]{"31", "2"}), new String[]{"32"}), "all but this account and who is rung or there");
+        check(CallParty.absent(null, "33", null).length == 0, "nobody before the chat is read");
+        String[] many = new String[4 * 52];
+        java.util.Arrays.fill(many, "0");
+        for (int i = 0; i < 52; i++) many[4 * i] = String.valueOf(100 + i);
+        check(CallParty.absent(chat(false, 2, true, many), "100", null).length == 0, "nobody where they are too many");
+
+        List<CallParty.Guest> few = CallParty.tiles(CallParty.guests(new String[]{"31", "2", "32", "0"}, group));
+        check(few.size() == 2 && few.get(0).id.equals("32") && few.get(1).id.equals("31"), "who is in it comes before who is rung");
+        String[] rung = {"1", "2", "2", "2", "3", "0", "4", "2", "5", "1", "6", "2", "7", "2"};
+        List<CallParty.Guest> tiles = CallParty.tiles(CallParty.guests(rung, null));
+        check(tiles.size() == 3 && tiles.get(2).name.equals("Calling 5 people") && tiles.get(2).more == 5, "many who are rung share a tile");
+        String[] only = {"1", "2", "2", "2", "3", "2", "4", "2", "5", "2", "6", "2", "7", "2"};
+        check(CallParty.tiles(CallParty.guests(only, null)).isEmpty() && CallParty.waits(only).equals("Calling 7 people"), "many who are rung, and nobody there");
+        check(CallParty.waits(null).equals(CallParty.ALONE) && CallParty.waits(new String[]{"1", "2"}).equals(CallParty.RINGS), "nobody, and one who is rung");
+        check(CallParty.line(rung, "1:05").equals("3 people · 1:05"), "counted with this side, without who is rung");
+        List<CallParty.Guest> all = CallParty.everyone(group, "33", new String[]{"31", "2"});
+        check(all.size() == 2 && all.get(0).ringing && !all.get(0).away && all.get(1).id.equals("32") && all.get(1).away, "everyone but this account");
+        check(CallParty.known(group, new String[]{"31", "2"}) && !CallParty.known(group, new String[]{"31", "2", "99", "0"}), "one who was added since");
+        check(CallParty.everyone(null, "33", null).isEmpty(), "nobody known yet");
+        List<CallParty.Guest> named = CallParty.everyone(chat(false, 2, true, "1", "Khang Đào", "", "", "2", "Mo", "", ""), "9", null);
+        check(CallParty.found(named, " dao ").size() == 1 && CallParty.found(named, "").size() == 2 && CallParty.found(named, "zed").isEmpty(), "found without the marks");
 
         for (int count = 1; count <= 60; count++) for (int[] room : new int[][]{{388, 560}, {850, 190}, {388, 200}, {300, 80}}) {
             TileMath at = TileMath.lay(count, room[0], room[1], 8, 112);

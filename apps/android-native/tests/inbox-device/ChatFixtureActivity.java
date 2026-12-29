@@ -97,7 +97,11 @@ public final class ChatFixtureActivity extends Activity {
     }
 
     private CallStage party;
+    private CallPeople list;
+    private String[] said = {};
+    private ChatManageFlow.Chat hikers;
 
+    /** The call of a made-up group: "group" has 3 people, a number so many, "alone" nobody yet, "ended" says goodbye. */
     private void party(String is) {
         if (party == null || !party.isAttachedToWindow()) {
             getWindow().setStatusBarColor(0);
@@ -108,23 +112,52 @@ public final class ChatFixtureActivity extends Activity {
             party.key(ChatHeaderIcon.Icon.SPEAKER, "Speaker", CallStage.KEY, key -> {});
             party.key(ChatHeaderIcon.Icon.MIC_OFF, "Mute", CallStage.KEY, key -> {});
             party.key(ChatHeaderIcon.Icon.HANG_UP, "End call", CallStage.RED, key -> party.farewell("Call ended"));
+            party.choosesPeople = () -> {
+                list = new CallPeople(this, new CallPeople.Host() {
+                    @Override public android.graphics.Bitmap face(String person) { return null; }
+                    @Override public void ring(String[] people) { rung(people); }
+                });
+                showParty();
+                android.app.Dialog sheet = AttachSheet.showWhole(this, Palette.DARK, getResources().getDisplayMetrics().density, list);
+                FullScreen.underNavigation(sheet.getWindow(), Palette.DARK);
+                sheet.setOnDismissListener(gone -> list = null);
+            };
             setContentView(party);
         }
         if (is.equals("ended")) { party.farewell("Call ended"); return; }
-        String[] names = {"Maya Chen", "Mo", "Priya Natarajan-Whitfield", "Sam", "", "Alex Kim", "Noor", "Jules", "Kenji", "Ada"};
-        int many = is.equals("alone") ? 0 : is.equals("group") ? 3 : is.equals("many") ? 24 : Integer.parseInt(is);
-        String[] said = new String[2 * many], chat = new String[15 + 4 * many];
+        String[] names = {"Maya Chen", "Mo", "Priya Natarajan-Whitfield", "Sam", "", "Alex Kim", "Noor", "Jules", "Kenji", "Ada", "Björn", "Đức"};
+        int many = is.equals("alone") ? 0 : is.equals("group") ? 3 : is.equals("many") ? 24 : Integer.parseInt(is), all = Math.max(many + 4, 12);
+        String[] chat = new String[15 + 4 * all];
+        said = new String[2 * many];
         java.util.Arrays.fill(chat, "");
         chat[1] = "2";
         chat[5] = chat[6] = "0";
-        for (int i = 0; i < many; i++) {
-            said[2 * i] = chat[15 + 4 * i] = String.valueOf(31 + i);
-            said[2 * i + 1] = i == 1 ? "1" : "0";
-            chat[16 + 4 * i] = names[i % names.length];
+        for (int i = 0; i < all; i++) {
+            chat[15 + 4 * i] = String.valueOf(31 + i);
+            chat[16 + 4 * i] = i < names.length ? names[i] : names[i % 4] + " " + i;
+            if (i >= many) continue;
+            said[2 * i] = chat[15 + 4 * i];
+            said[2 * i + 1] = i == 1 ? "1" : i == 2 ? "2" : "0";
         }
-        party.crowd(CallParty.guests(said, ChatManageFlow.Chat.parse(chat)), new java.util.HashMap<>());
-        party.say(many == 0 ? CallParty.ALONE : CallParty.line(said, "1:05"));
-        party.waiting(many == 0);
+        hikers = ChatManageFlow.Chat.parse(chat);
+        showParty();
+    }
+
+    private void rung(String[] people) {
+        String[] more = java.util.Arrays.copyOf(said, said.length + 2 * people.length);
+        for (int i = 0; i < people.length; i++) { more[said.length + 2 * i] = people[i]; more[said.length + 2 * i + 1] = "2"; }
+        said = more;
+        showParty();
+    }
+
+    private void showParty() {
+        String[] absent = CallParty.absent(hikers, "0", said);
+        party.crowd(CallParty.guests(said, hikers), new java.util.HashMap<>());
+        party.asks(true, absent.length == 0 ? null : () -> rung(absent));
+        boolean alone = CallParty.alone(said);
+        party.say(!alone ? CallParty.line(said, "1:05") : CallParty.waits(said));
+        party.waiting(alone);
+        if (list != null) list.show(CallParty.everyone(hikers, "0", said), absent);
     }
 
     private void call(String is) {

@@ -7,7 +7,7 @@ use crate::{
 };
 use jni::{
     JNIEnv,
-    objects::{JByteArray, JClass, JLongArray, JObject, JShortArray, JString},
+    objects::{JByteArray, JClass, JLongArray, JObject, JObjectArray, JShortArray, JString},
     sys::{jboolean, jint, jlong, jobjectArray},
 };
 use messenger_call::{
@@ -50,6 +50,9 @@ fn number(news: News) -> jint {
         News::Over(End::Unanswered) => 15,
     }
 }
+
+/// So many people can be rung for one call.
+const MOST_RUNG: jint = 50;
 
 /// Opens a call with what Java gave, and keeps it as the one there is. False when this device cannot.
 fn keep(
@@ -109,9 +112,28 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_enterNative(
     keep(&mut env, &directory, &account, &data_key, &cookies, &group, |between| enter(between, video != 0))
 }
 
-/// An id and whether they are muted, "1" or "0", for each who is in the call. Who is only rung is not in it.
+/// An id and how they are, for each: "2" is only rung so far, "1" is muted, "0" can be heard.
 fn pairs(people: Vec<Person>) -> Vec<String> {
-    people.into_iter().filter(|person| !person.ringing).flat_map(|person| [person.id, u8::from(person.muted).to_string()]).collect()
+    let one = |person: Person| {
+        let is = if person.ringing { "2" } else if person.muted { "1" } else { "0" };
+        [person.id, is.to_owned()]
+    };
+    people.into_iter().flat_map(one).collect()
+}
+
+/// Rings these people of the group.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeCallLine_inviteNative(mut env: JNIEnv<'_>, _class: JClass<'_>, people: JObjectArray<'_>) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let mut all = Vec::new();
+        for at in 0..env.get_array_length(&people).ok()?.min(MOST_RUNG) {
+            let id = JString::from(env.get_object_array_element(&people, at).ok()?);
+            all.push(identifier(&mut env, &id).ok()?);
+            env.delete_local_ref(id).ok()?;
+        }
+        live()?.invite(all);
+        Some(())
+    }));
 }
 
 /// Who is in the call of a group now, without this side, as [`pairs`] has them. Null when there is no call.
@@ -282,9 +304,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn people_are_an_id_and_whether_muted_without_those_only_rung() {
+    fn people_are_an_id_and_how_they_are() {
         let person = |id: &str, ringing, muted| Person { id: id.into(), ringing, muted, shows: Vec::new() };
-        assert_eq!(pairs(vec![person("31", false, true), person("32", true, false), person("33", false, false)]), ["31", "1", "33", "0"]);
+        assert_eq!(pairs(vec![person("31", false, true), person("32", true, false), person("33", false, false)]), ["31", "1", "32", "2", "33", "0"]);
         assert!(pairs(Vec::new()).is_empty());
     }
 }
