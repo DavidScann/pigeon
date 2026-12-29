@@ -93,7 +93,7 @@ cd apps/desktop && cargo run --features demo -- --demo      # a made-up inbox, w
 Logging in happens on Facebook's own page in a small window. It adds the computer to your account's end-to-end encrypted
 chats, as the phone app does. On Linux and Windows you can call one person in an encrypted chat or an
 ordinary group, with sound and video. This is new and has had little testing. The speaker, microphone, camera and volumes are chosen in the preferences or in the call's
-window. Other calls open in the browser, and voice messages open in the system's player. View-once
+window. Other calls open in the browser. Voice messages and songs play in the chat. View-once
 media can't be opened and voice messages can't be recorded there yet. macOS is untested.
 
 ## Test
