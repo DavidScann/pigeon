@@ -1005,7 +1005,7 @@ impl Room {
         };
         let title = self.title();
         // One that this side is in already is gone back to with the keys.
-        let joins = self.spot.group && !self.spot.encrypted && self.info.as_ref().is_some_and(|info| info.call) && self.core.read(cx).call.as_ref().is_none_or(|call| call.read(cx).whom.thread != self.spot.id);
+        let joins = self.spot.group && !self.spot.encrypted && self.info.as_ref().is_some_and(|info| info.call && info.closed().is_none()) && self.core.read(cx).call.as_ref().is_none_or(|call| call.read(cx).whom.thread != self.spot.id);
         let call = |id, icon, says, video| round(id, icon, 36., keys, None, says).on_click({ let core = self.core.clone(); let spot = self.spot.clone(); move |_, _, cx| core.update(cx, |core, cx| core.call(&spot, video, cx)) });
         let details = self.core.read(cx).keep.saved.details && !crate::shell::narrow(window);
         div().flex_none().h(px(64.)).rounded_t(px(12.)).px(px(12.)).gap(px(10.)).flex().items_center().bg(ground).text_color(ink)
