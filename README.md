@@ -34,6 +34,8 @@ A lot of inspiration was taken from [mautrix/meta](https://github.com/mautrix/me
 ## What works
 - One-to-one chats with end-to-end encryption, and ordinary chats and groups
 - Basic audio/video call support (may break at any point)
+- Calls of ordinary groups: voice on Android and desktop, video on desktop (new)
+- Several accounts on Android and desktop, one open at a time
 - Photos, videos, files, voice messages, stickers, GIFs, replies, reactions, edits and unsends
 - Search and chat themes
 - Notifications with reply, bubbles 
