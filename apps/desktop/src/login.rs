@@ -22,10 +22,24 @@ const PAGE: &str = "https://www.facebook.com/login/";
 const SITE: &str = "https://www.facebook.com/";
 const LONGEST: u64 = 64 * 1024;
 
+/// This program once more. On Linux an update can have put another file in its place while it runs, or taken it away:
+/// what runs is still found there.
+fn again() -> std::io::Result<Command> {
+    let own = std::env::current_exe()?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        let mut program = Command::new("/proc/self/exe");
+        program.arg0(own.file_name().unwrap_or(own.as_os_str()));
+        Ok(program)
+    }
+    #[cfg(not(target_os = "linux"))]
+    Ok(Command::new(own))
+}
+
 /// Shows the page and waits until the person is signed in or closed it. Never call it on the window's thread.
 pub fn show() -> Result<Option<Zeroizing<String>>, &'static str> {
-    let program = std::env::current_exe().map_err(|_| "start")?;
-    let mut page = Command::new(program).arg(ARGUMENT).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(|_| "start")?;
+    let mut page = again().map_err(|_| "start")?.arg(ARGUMENT).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(|_| "start")?;
     let mut cookies = Zeroizing::new(String::new());
     let read = page.stdout.take().ok_or("start")?.take(LONGEST).read_to_string(&mut cookies);
     let ended = page.wait().map_err(|_| "page")?;
@@ -77,6 +91,21 @@ fn finished(url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn it_starts_itself_although_its_file_is_gone() {
+        const COPY: &str = "PIGEON_TEST_COPY";
+        if std::env::var_os(COPY).is_some() {
+            std::fs::remove_file(std::env::current_exe().unwrap()).unwrap();
+            assert!(super::again().unwrap().arg("--list").env_remove(COPY).stdout(std::process::Stdio::null()).status().unwrap().success());
+            return;
+        }
+        let copy = std::env::temp_dir().join(format!("pigeon-again-{}", std::process::id()));
+        std::fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
+        let ran = std::process::Command::new(&copy).args(["--exact", "login::tests::it_starts_itself_although_its_file_is_gone"]).env(COPY, "1").output().unwrap();
+        assert!(ran.status.success() && !copy.exists(), "{}", String::from_utf8_lossy(&ran.stdout));
+    }
+
     use super::finished;
 
     #[test]
