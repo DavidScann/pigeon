@@ -101,6 +101,7 @@ public final class CallActivity extends Activity {
         if (last != null) last.release();
         token = String.valueOf(getIntent().getStringExtra(EXTRA_TOKEN));
         incoming = getIntent().hasExtra(EXTRA_TOKEN);
+        hidden = incoming && !named();
         group = getIntent().getBooleanExtra(EXTRA_GROUP, false);
         boolean video = getIntent().getBooleanExtra(EXTRA_VIDEO, false);
         // Pictures of a group are not taken yet.
@@ -327,20 +328,23 @@ public final class CallActivity extends Activity {
     }
 
     private boolean asking;
+    /** The ring came without a name because of the app lock: nobody of the group is shown before the phone's check. */
+    private boolean hidden;
 
     private void show() {
         // Only once it is on can others be rung for it.
         asking = talkingSince != 0;
-        for (int i = 0; i < guests.length; i += 2) face(guests[i]);
-        stage.crowd(CallParty.guests(guests, members), faces);
+        if (!hidden) for (int i = 0; i < guests.length; i += 2) face(guests[i]);
+        stage.crowd(CallParty.guests(guests, hidden ? null : members), faces);
         String[] absent = absent();
-        stage.asks(asking && members != null && members.members.size() > 1, absent.length == 0 ? null : () -> NativeCallLine.inviteNative(absent));
+        stage.asks(asking && members != null && members.members.size() > 1, hidden || absent.length == 0 ? null : () -> NativeCallLine.inviteNative(absent));
         if (list != null) list.show(CallParty.everyone(members, getIntent().getStringExtra(EXTRA_ACCOUNT), guests), absent);
     }
 
     /** Everyone of the group, in a sheet from the bottom edge. */
     private void people() {
         if (closing || opened != null) return;
+        if (hidden) { LockGate.confirm(this, "Unlock Pigeon", this::unlocked); return; }
         list = new CallPeople(this, new CallPeople.Host() {
             @Override public Bitmap face(String person) { return CallActivity.this.face(person); }
             @Override public void ring(String[] people) { NativeCallLine.inviteNative(people); }
@@ -349,6 +353,19 @@ public final class CallActivity extends Activity {
         opened = AttachSheet.showWhole(this, Palette.DARK, getResources().getDisplayMetrics().density, list);
         FullScreen.underNavigation(opened.getWindow(), Palette.DARK);
         opened.setOnDismissListener(gone -> { opened = null; list = null; });
+    }
+
+    private void unlocked() {
+        if (closing) return;
+        hidden = false;
+        show();
+        people();
+    }
+
+    /** The phone's check, below Android 11. */
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == LockGate.CONFIRM_REQUEST && result == RESULT_OK && hidden) unlocked();
     }
 
     private String[] absent() { return CallParty.absent(members, getIntent().getStringExtra(EXTRA_ACCOUNT), guests); }

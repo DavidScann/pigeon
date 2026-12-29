@@ -904,6 +904,7 @@ public final class WebSessionStatusActivity extends Activity {
             if (on) {
                 // Names and text in notifications and shortcuts would show past the lock.
                 new ChatAlerts(this, accountId).previews(false);
+                for (Accounts.Account one : Accounts.read(getNoBackupFilesDir()).all) new ChatAlerts(this, one.id).previews(false);
                 MessageNotifier.hidePreviews(this);
             }
             if (settings != null) settings.refresh();

@@ -11,6 +11,7 @@ final class ChatAlerts {
     static final long[] DURATIONS = {15*MINUTE, 60*MINUTE, 8*60*MINUTE, 24*60*MINUTE, ALWAYS};
     static final String[] LABELS = {"15 minutes", "1 hour", "8 hours", "24 hours", "Until I turn them back on"};
     private static final String HIDE = "hide_previews";
+    private final Context context;
     private final SharedPreferences preferences;
     private AccountMute accountMute;
 
@@ -18,6 +19,7 @@ final class ChatAlerts {
     interface AccountMute { boolean muted(String thread); }
 
     ChatAlerts(Context context, String account) {
+        this.context = context;
         this.preferences = context.getSharedPreferences(file(account), Context.MODE_PRIVATE);
     }
 
@@ -74,7 +76,8 @@ final class ChatAlerts {
         editor.apply();
     }
 
-    boolean previews() { return !preferences.getBoolean(HIDE,false); }
+    /** Without a choice of its own, an account shows none past the app lock, which is for all of them. */
+    boolean previews() { return !preferences.getBoolean(HIDE, LockGate.on(context)); }
     void previews(boolean show) { preferences.edit().putBoolean(HIDE,!show).apply(); }
     void clear() { preferences.edit().clear().apply(); }
 }
