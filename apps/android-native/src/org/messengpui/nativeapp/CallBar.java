@@ -38,7 +38,7 @@ import java.util.List;
 final class CallBar extends FrameLayout {
     static final String ACTION_ASK = "org.messengpui.nativeapp.CALL_ASK";
     private static final String ACTION_STATE = "org.messengpui.nativeapp.CALL_STATE";
-    private static final String EXTRA_NAME = "name", EXTRA_SINCE = "since", EXTRA_ON = "on";
+    private static final String EXTRA_NAME = "name", EXTRA_SINCE = "since", EXTRA_ON = "on", EXTRA_GROUP = "group";
     /** Dark enough for white letters. */
     private static final int GREEN = 0xff1f7a3a;
     private static final int HIGH = 48;
@@ -56,7 +56,7 @@ final class CallBar extends FrameLayout {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final List<CallBar> SHOWN = new ArrayList<>();
     private static Ring ring;
-    private static boolean on, listening;
+    private static boolean on, group, listening;
     private static String with;
     private static long since, heard;
     private static final Runnable TICK = CallBar::tick;
@@ -83,10 +83,10 @@ final class CallBar extends FrameLayout {
 
     static void quiet() { MAIN.post(() -> { ring = null; refresh(); }); }
 
-    /** From the call's process. {@code since} is when they began to talk, or 0. */
-    static void tell(Context context, boolean on, String name, long since) {
+    /** From the call's process. {@code since} is when they began to talk, or 0. A {@code group}'s call rings nobody. */
+    static void tell(Context context, boolean on, String name, long since, boolean group) {
         context.sendBroadcast(new Intent(ACTION_STATE).setPackage(context.getPackageName())
-                .putExtra(EXTRA_ON, on).putExtra(EXTRA_NAME, name).putExtra(EXTRA_SINCE, since));
+                .putExtra(EXTRA_ON, on).putExtra(EXTRA_NAME, name).putExtra(EXTRA_SINCE, since).putExtra(EXTRA_GROUP, group));
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag") // Older versions have no such flag; the sender names this app.
@@ -98,6 +98,7 @@ final class CallBar extends FrameLayout {
                 on = intent.getBooleanExtra(EXTRA_ON, false);
                 with = intent.getStringExtra(EXTRA_NAME);
                 since = intent.getLongExtra(EXTRA_SINCE, 0);
+                group = intent.getBooleanExtra(EXTRA_GROUP, false);
                 heard = SystemClock.elapsedRealtime();
                 refresh();
             }
@@ -249,7 +250,7 @@ final class CallBar extends FrameLayout {
             String who = LockGate.on(getContext()) ? null : on ? with : ring.name;
             String kind = on ? "Ongoing call" : ring.video ? "Incoming video call" : "Incoming audio call";
             boolean named = who != null && !who.trim().isEmpty();
-            String says = !on ? named ? kind : "Tap to answer" : since == 0 ? "Calling…" : CallPage.length(System.currentTimeMillis() - since);
+            String says = !on ? named ? kind : "Tap to answer" : since == 0 ? group ? "Connecting…" : "Calling…" : CallPage.length(System.currentTimeMillis() - since);
             // Only words of another kind fade in: the time counts on in place.
             boolean turned = shows && !kind.contentEquals(kindShown);
             kindShown = kind;

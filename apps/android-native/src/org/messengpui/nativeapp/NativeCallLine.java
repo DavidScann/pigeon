@@ -5,13 +5,22 @@ final class NativeCallLine {
     static { System.loadLibrary("messenger_android"); }
 
     /** What {@link #newsNative} says. From {@link #ENDED} on the call is over. */
-    static final int NOTHING = 0, RINGS = 1, RINGS_WITH_VIDEO = 2, NOT_FOR_US = 3, CONNECTING = 4, TALKING = 5, CUT = 6, SHOWS = 7, SHOWS_NOT = 8,
+    static final int NOTHING = 0, RINGS = 1, RINGS_WITH_VIDEO = 2, NOT_FOR_US = 3, CONNECTING = 4, TALKING = 5, CUT = 6, SHOWS = 7, SHOWS_NOT = 8, PEOPLE = 9,
             ENDED = 10, ELSEWHERE = 11, LOST = 12, UNPROVEN = 13, FAILED = 14, UNANSWERED = 15;
 
     private NativeCallLine() {}
 
     /** Waits for {@code peer}, who calls already, or {@code calls} them, with the camera on or not. False when this device can't. Reads a file. */
     static native boolean openNative(String directory, String account, byte[] dataKey, String cookies, String peer, boolean calls, boolean video);
+
+    /** Goes into the call of a {@code group}, or begins one where there is none. Nobody is rung. Otherwise as {@link #openNative}. */
+    static native boolean enterNative(String directory, String account, byte[] dataKey, String cookies, String group, boolean video);
+
+    /**
+     * Who is in the call of a group now, without this side: an id and "1" where muted, else "0", for each. Null when there
+     * is no call. Asked again after {@link #PEOPLE}.
+     */
+    static native String[] peopleNative();
 
     /** Waits so long for something new. */
     static native int newsNative(int waitMs);

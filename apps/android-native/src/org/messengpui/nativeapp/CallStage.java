@@ -22,7 +22,10 @@ import android.widget.PopupWindow;
 import android.widget.TextView;
 import java.util.List;
 
-/** What {@link CallActivity} shows: the other person on paper in the colors of their picture, over a row of keys. */
+/**
+ * What {@link CallActivity} shows: the other person, or the group, on paper in the colors of their picture, over a row
+ * of keys. For a group the people in its call stand under its name.
+ */
 final class CallStage extends FrameLayout {
     static final int RED = 0xffe53935, GREEN = 0xff2e9e4f, KEY = 0x33ffffff;
     private static final int INK = 0xffffffff, FACE_DP = 144, KEY_DP = 64, SWAP_MS = 150;
@@ -39,9 +42,12 @@ final class CallStage extends FrameLayout {
     private final TextView time, flip;
     private boolean pictures, controls = true;
     private final ImageView face;
+    private final TextView title;
+    /** Who is in the call of a group, or null for a call with one person. */
+    final CallRow people;
 
-    /** @param picture the other person's, or null */
-    CallStage(Activity activity, String name, Bitmap picture, Runnable flips) {
+    /** @param picture the other person's or the group's, or null */
+    CallStage(Activity activity, String name, Bitmap picture, boolean group, Runnable flips) {
         super(activity);
         paper = new CallPaper(pixels(picture));
         sheet = new View(activity);
@@ -72,9 +78,9 @@ final class CallStage extends FrameLayout {
         });
         face.setClipToOutline(true);
         if (picture != null) face.setImageBitmap(picture);
-        else { face.setBackground(round(KEY)); face.setImageDrawable(ChatHeaderIcon.drawable(ChatHeaderIcon.Icon.PERSON, INK)); }
+        else { face.setBackground(round(KEY)); face.setImageDrawable(ChatHeaderIcon.drawable(group ? ChatHeaderIcon.Icon.PEOPLE : ChatHeaderIcon.Icon.PERSON, INK)); }
         person.addView(face, new LinearLayout.LayoutParams(dp(FACE_DP), dp(FACE_DP)));
-        TextView title = text(name, 32, INK);
+        title = text(name, 32, INK);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         title.setMaxLines(2);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -84,6 +90,12 @@ final class CallStage extends FrameLayout {
         status.setFontFeatureSettings("tnum"); // The time does not shake as it counts.
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
         person.addView(status);
+        people = group ? new CallRow(activity) : null;
+        if (people != null) {
+            LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            under.topMargin = dp(16);
+            person.addView(people, under);
+        }
         person.addView(new View(activity), new LinearLayout.LayoutParams(1, 0, 3));
         head = new FrameLayout(activity);
         LinearLayout names = new LinearLayout(activity);
@@ -182,6 +194,7 @@ final class CallStage extends FrameLayout {
     /** Said once and read out, as the last thing. */
     void farewell(String words) {
         paper.waiting(false);
+        if (people != null) people.animate().alpha(0).setDuration(SWAP_MS).withEndAction(() -> people.setVisibility(INVISIBLE));
         say(words);
         status.announceForAccessibility(words);
         for (int i = 0; i < keys.getChildCount(); i++) ((ViewGroup) keys.getChildAt(i)).getChildAt(0).setEnabled(false);
@@ -190,6 +203,16 @@ final class CallStage extends FrameLayout {
 
     /** Whether someone is being waited for, for which the paper moves. */
     void waiting(boolean on) { paper.waiting(on); }
+
+    /** In a low window, as with the phone on its side, the group's picture makes room for the people under its name. */
+    @Override protected void onMeasure(int width, int height) {
+        if (people != null) {
+            boolean low = MeasureSpec.getSize(height) < dp(600);
+            face.getLayoutParams().width = face.getLayoutParams().height = dp(low ? 64 : FACE_DP);
+            title.setPadding(0, dp(low ? 8 : 40), 0, dp(low ? 0 : 8));
+        }
+        super.onMeasure(width, height);
+    }
 
     /** The paper is folded around wherever the picture came to be. */
     @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {

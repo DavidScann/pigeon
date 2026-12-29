@@ -51,7 +51,7 @@ public final class CallRingingService extends Service {
         String token = intent.getStringExtra(CallActivity.EXTRA_TOKEN);
         CallCarrier.elsewhere = () -> CallActivity.tell(this, MessengerSyncService.ACTION_JOINED_CALL, token);
         CallCarrier.open(this, String.valueOf(intent.getStringExtra(CallActivity.EXTRA_ACCOUNT)),
-                String.valueOf(intent.getStringExtra(CallActivity.EXTRA_PEER)), true,
+                String.valueOf(intent.getStringExtra(CallActivity.EXTRA_PEER)), false, true,
                 intent.getBooleanExtra(CallActivity.EXTRA_VIDEO, false));
         return new Binder();
     }

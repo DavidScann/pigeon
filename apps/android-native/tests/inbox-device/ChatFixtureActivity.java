@@ -101,9 +101,9 @@ public final class ChatFixtureActivity extends Activity {
         else CallBar.quiet();
         long since = is.equals("talking") ? System.currentTimeMillis() - 65_000 : 0;
         boolean on = is.equals("talking") || is.equals("calling");
-        if (!on) { CallBar.tell(this, false, null, 0); return; }
+        if (!on) { CallBar.tell(this, false, null, 0, false); return; }
         new Runnable() {
-            @Override public void run() { CallBar.tell(ChatFixtureActivity.this, true, "Morgan", since); pretended.postDelayed(this, 1_000); }
+            @Override public void run() { CallBar.tell(ChatFixtureActivity.this, true, "Morgan", since, false); pretended.postDelayed(this, 1_000); }
         }.run();
     }
 

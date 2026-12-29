@@ -31,6 +31,8 @@ final class CallPage {
         boolean theirs, mine;
         /** Whether nothing gets through for now. */
         boolean cut;
+        /** Who else is in the call of a group, as {@code NativeCallLine.peopleNative} has them, or null. */
+        String[] people;
         /** Why it ended, in the page's own words, or null. */
         final String reason;
         Reading(Phase phase, boolean start, boolean muted, String reason) {
