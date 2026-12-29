@@ -167,6 +167,7 @@ pub struct Room {
     before: String,
     picked: Vec<PathBuf>,
     mentions: Vec<(String, String)>,
+    pub linking: crate::preview::Linking,
     composed: bool,
     /// The quick emoji under the pressed mouse button.
     held: Option<Held>,
@@ -215,13 +216,15 @@ impl Room {
         let mut room = Self {
             core: core.clone(), spot, info: None, shares: HashMap::new(), marks: HashMap::new(), voting: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), wears: None, wore: None, pins: Vec::new(), pins_open: false,
             loaded: false, arranged: false, more: None, complete: false, fetching: false, settled: false, count: 60, asked_at: (String::new(), 0), refused: 0, naming: 0, failed: false, reading: None, back: None, holes: (0, 0), below: false, seek: None, near: false, marked: None, marking: None, away: false,
-            field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, held: None, lands: false, selection: Default::default(), _subs: subs,
+            field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), linking: Default::default(), composed: false, held: None, lands: false, selection: Default::default(), _subs: subs,
         };
         room.read(cx);
         room
     }
 
-    fn sealed(&self) -> bool { self.info.as_ref().is_some_and(|info| info.send_kind == 2) }
+    pub fn sealed(&self) -> bool { self.info.as_ref().is_some_and(|info| info.send_kind == 2) }
+
+    pub fn is_editing(&self) -> bool { self.editing.is_some() }
 
     pub fn can_send(&self) -> bool { self.info.as_ref().is_some_and(|info| info.closed().is_none() && !info.request()) }
 
@@ -304,7 +307,7 @@ impl Room {
         cx.spawn(async move |this, cx| {
             let (info, pins, stretch, older) = read.await;
             let _ = this.update(cx, |room, cx| {
-                if let Some(info) = info { room.info = Some(info); }
+                if let Some(info) = info { room.info = Some(info); room.look_at_link(cx); }
                 let mut coming = false;
                 if let Some(pins) = pins { (coming, room.pins) = pins; }
                 if older { room.rows.extend(stretch.rows); } else { room.rows = stretch.rows; }
@@ -585,6 +588,7 @@ impl Room {
                     self.core.update(cx, |core, cx| core.draft(&self.spot.id, &text, cx));
                     self.composing(!text.trim().is_empty(), cx);
                 }
+                self.look_at_link(cx);
                 cx.notify();
             }
             Typed::Submit => {
@@ -720,6 +724,7 @@ impl Room {
         if !text.is_empty() {
             let mut item = Item::new(&self.spot.id, What::Text, text);
             item.mentions = named(&item.text, &std::mem::take(&mut self.mentions));
+            item.card = self.linking.take(&item.text);
             self.post(item, cx);
         }
         self.field.update(cx, |field, cx| field.set("", window, cx));
@@ -1145,6 +1150,7 @@ impl Room {
             .capture_action(cx.listener(|room, _: &Down, _, cx| room.go_through(1, cx)))
             .when(!names.is_empty(), |this| this.child(div().py(px(6.)).border_t_1().border_color(faded(ink, 0.1)).children(names)))
             .children(head)
+            .children(self.preview(ink.into(), cx))
             .when(!self.picked.is_empty(), |this| this.child(div().id("picked").flex().gap(px(8.)).px(px(16.)).pt(px(12.)).overflow_x_scroll().children(self.picked.iter().enumerate().map(|(at, file)| {
                 let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
                 let picture = files::is_picture(file);

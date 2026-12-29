@@ -40,6 +40,7 @@ mod parts;
 mod people;
 mod pick;
 mod pin;
+mod preview;
 mod reach;
 mod recent;
 mod room;

@@ -115,6 +115,8 @@ pub struct Item {
     /// Person, place and length in UTF-16 units.
     pub mentions: Vec<(String, usize, usize)>,
     pub reply: Option<crate::data::Quote>,
+    /// Of a link in the text, for an encrypted chat.
+    pub card: Option<crate::preview::Preview>,
     pub what: What,
     pub way: Way,
     pub at: i64,
@@ -133,7 +135,7 @@ pub struct Item {
 
 impl Item {
     pub fn new(thread: &str, what: What, text: String) -> Self {
-        Self { id: rand::random(), thread: thread.into(), text, mentions: Vec::new(), reply: None, what, way: Way::Waiting, at: now_ms(), part: None,
+        Self { id: rand::random(), thread: thread.into(), text, mentions: Vec::new(), reply: None, card: None, what, way: Way::Waiting, at: now_ms(), part: None,
             request: None, sealed: false, joined: false, held: false, saved: None, settled: 0 }
     }
 
@@ -183,7 +185,7 @@ impl Item {
             _ => {}
         }
         place.chat(&self.thread, match &self.what {
-            What::Text => json!({ "text": { "text": self.text, "reply": reply, "mentions": self.mentions.iter()
+            What::Text => json!({ "text": { "text": self.text, "reply": reply, "card": self.card.as_ref().map(crate::preview::Preview::told), "mentions": self.mentions.iter()
                 .map(|(person, at, length)| json!({ "person": person, "at": at, "length": length })).collect::<Vec<_>>() } }),
             What::Large(size) => json!({ "large_emoji": { "emoji": self.text, "size": size } }),
             What::File(file) => { let mut file = file.clone(); file["reply"] = json!(reply); json!({ "file": { "file": file } }) }
@@ -1047,6 +1049,7 @@ impl Core {
         let (out, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.items).into_iter().partition(gone);
         self.items = rest;
         for item in out {
+            if let Some((picture, ..)) = item.card.and_then(|card| card.picture) { let _ = std::fs::remove_file(picture); }
             let What::File(file) = &item.what else { continue };
             for path in [file.text("path"), file.text("thumbnail")] {
                 // Only the app's own copies, never the person's file.
