@@ -1120,13 +1120,13 @@ impl Room {
                 .when(info.blocked, |this| this.child(wide("unblock", "Unblock", colors.button, colors.ink)
                     .on_click(move |_, _, cx| core.update(cx, |core, cx| core.change(&thread, json!({ "block": { "block": false } }), "Unblocked", cx).detach())))).into_any_element();
         }
-        // The theme's own foot carries the box in a darker or lighter shade of itself.
-        let boxed = |look: &Look| match look.foot { Some(_) if colors.dark => gpui::rgba(0x00000073), Some(_) => gpui::rgba(0xffffff99), None => colors.field };
+        let boxed = |look: &Look| look.field.map_or(colors.field, solid);
         let box_ground: gpui::Hsla = match (&self.wore, &self.wears) {
             (Some((before, _)), Some(now)) => crate::look::blend(boxed(before), boxed(now), self.changed()),
             _ => boxed(&self.look),
         }.into();
-        self.field.update(cx, |field, _| field.colors(ink, faded(ink, 0.6), solid(self.look.keys)));
+        let written = self.look.field.map_or(ink, |field| solid(better(&[field])));
+        self.field.update(cx, |field, _| field.colors(written, faded(written, 0.6), solid(self.look.keys)));
         let keys = solid(self.look.keys);
         let empty = self.field.read(cx).text().trim().is_empty() && self.picked.is_empty();
         let (writing, editing) = (!self.field.read(cx).text().is_empty(), self.editing.is_some());
