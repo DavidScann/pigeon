@@ -6,13 +6,14 @@ use crate::{
     data::{Info, Kind, Member, Message, Quote},
     engine::Read,
     files, icons::icon, input::{TextBox, Typed}, look::{Look, along, better, between, faded, ground_ink, solid},
-    motion::{CALM, eased},
+    motion::{CALM, eased, firm},
     over::{self, Question, item},
     parts::{chat_face, dots, paint, person_face, round, wide},
     pick::{EmojiPicker, Tray},
     viewer::Viewer, when,
 };
 use crate::reach::{Follow, Reach};
+use crate::row::JUMBO;
 use crate::scale::px;
 use gpui::{
     Anchor, AnimationExt, AnyElement, App, ClipboardEntry, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
@@ -652,8 +653,10 @@ impl Room {
 
     fn quick_down(&mut self, cx: &mut Context<Self>) {
         self.grown = 0;
+        // An encrypted chat takes only the usual size.
+        let steps = if self.sealed() { 0 } else { 3 };
         self.growing = Some(cx.spawn(async move |this, cx| {
-            for step in 1..=3 {
+            for step in 1..=steps {
                 cx.background_executor().timer(Duration::from_millis(600)).await;
                 let _ = this.update(cx, |room, cx| { room.grown = step; cx.notify(); });
             }
@@ -964,8 +967,15 @@ impl Room {
                     this.child(round("send", if editing { "check" } else { "send" }, 36., keys, None, if editing { "Save" } else { "Send" }).on_click(cx.listener(|room, _, window, cx| room.send(window, cx))))
                 } else {
                     this.child(div().id("quick").relative().size(px(36.)).flex_none().flex().items_center().justify_center().rounded_full().cursor_pointer().hover(|s| s.bg(colors.hover))
-                        .text_size(px(22.)).child(quick.clone()).tooltip(crate::parts::tip("Hold for a bigger one"))
-                        .when(grown > 0, |this| this.child(div().absolute().bottom(px(30.)).right_0().text_size(px(22. + 16. * f32::from(grown))).line_height(px(30. + 18. * f32::from(grown))).child(quick)))
+                        .text_size(px(22.)).child(div().when(grown > 0, |this| this.opacity(0.)).child(quick.clone())).when(!self.sealed() && self.growing.is_none(), |this| this.tooltip(crate::parts::tip("Hold for a bigger one")))
+                        // It rises from the button and grows to the size it will be sent in.
+                        .when(grown > 0, |this| this.child(div().absolute().right_0().w(px(36.)).flex().justify_end().child(quick)
+                            .with_spring("held", firm(JUMBO * messenger_app::emoji::grown(grown)).from(22.), |this, size| {
+                                let up = ((size - 22.) / (JUMBO * messenger_app::emoji::grown(1) - 22.)).min(1.);
+                                // In whole steps, for each size is a picture of its own to the graphics card.
+                                let size = (size / 2.).round() * 2.;
+                                this.bottom(px(5. + 31. * up)).text_size(px(size)).line_height(px(size * 1.2))
+                            })))
                         .on_mouse_down(MouseButton::Left, cx.listener(|room, _, _, cx| room.quick_down(cx)))
                         .on_mouse_up(MouseButton::Left, cx.listener(|room, _, _, cx| room.quick_up(true, cx)))
                         .on_mouse_up_out(MouseButton::Left, cx.listener(|room, _, _, cx| room.quick_up(false, cx))))

@@ -132,6 +132,9 @@ fn veil(name: &'static str, part: Option<f32>) -> Div {
         }))
 }
 
+/// An emoji alone.
+pub const JUMBO: f32 = 38.;
+
 /// A photo, film, GIF or sticker of a message, `token` telling which of its files.
 fn picture(room: &Room, message: &Message, token: i64, name: &str, square: Option<f32>, cx: &mut Context<Room>) -> AnyElement {
     let colors = paint(cx);
@@ -320,11 +323,11 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
             Kind::Voice | Kind::Audio | Kind::Document => parts.push(file(room, line, message, cx)),
             _ => {}
         }
-        if message.jumbo() { parts.push(div().text_size(px(38.)).line_height(px(48.)).child({
+        if message.jumbo() { let size = JUMBO * message.grown(); parts.push(div().text_size(px(size)).line_height(px(size * 1.25)).child({
             let (text, unseen, drawn) = crate::faces::laid_out(&message.body, &[]);
             let text = StyledText::new(text).with_highlights(unseen);
             let layout = text.layout().clone();
-            select(room, message, layout.clone(), ground_ink(&room.look, colors.ink), cx).child(text).children((!drawn.is_empty()).then(|| crate::faces::faces(layout, drawn, px(38.))))
+            select(room, message, layout.clone(), ground_ink(&room.look, colors.ink), cx).child(text).children((!drawn.is_empty()).then(|| crate::faces::faces(layout, drawn, px(size))))
         }).into_any_element()); }
         else if !message.body.is_empty() {
             parts.push(bubble(room, own, line.first, line.last, cx).max_w(px(wide)).child(div().relative().px(px(12.)).py(px(8.)).text_size(px(15.)).line_height(px(20.)).child(words(room, message, solid(fill_of(room, own, cx).ink).into(), cx))).into_any_element());
@@ -514,7 +517,7 @@ fn waiting(room: &Room, item: &Item, cx: &mut Context<Room>) -> AnyElement {
     let body = match &item.what {
         What::Text if !messenger_app::emoji::large(&item.text) && !messenger_app::emoticons::alone(&item.text) => bubble(room, true, true, true, cx).child(div().relative().px(px(12.)).py(px(8.)).text_size(px(15.)).line_height(px(20.)).child(faced(&item.text, 15.))).into_any_element(),
         What::Text => div().text_size(px(38.)).line_height(px(48.)).child(faced(&item.text, 38.)).into_any_element(),
-        What::Large(size) => { let size = 38. + 22. * f32::from(*size); div().text_size(px(size)).line_height(px(size * 1.25)).child(item.text.clone()).into_any_element() }
+        What::Large(size) => { let size = JUMBO * messenger_app::emoji::grown(*size); div().text_size(px(size)).line_height(px(size * 1.25)).child(item.text.clone()).into_any_element() }
         What::File(file) if file.text("mime").starts_with("image/") || file.flag("gif") => {
             let still = Still { file: file.text("path").into(), width: file.number("width").max(1) as u32, height: file.number("height").max(1) as u32 };
             let size = if file.number("width") > 0 { if item.kind() == Kind::Gif { fit(&still, 280., 280.) } else { fit(&still, 340., 400.) } } else { (240., 180.) };
