@@ -32,4 +32,7 @@ final class CallParty {
         }
         return all;
     }
+
+    /** Over the tiles: how many are in it with this side, and for how long. */
+    static String line(String[] said, String length) { return 1 + (said == null ? 0 : said.length / 2) + " people · " + length; }
 }

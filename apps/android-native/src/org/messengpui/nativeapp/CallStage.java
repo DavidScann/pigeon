@@ -24,7 +24,7 @@ import java.util.List;
 
 /**
  * What {@link CallActivity} shows: the other person, or the group, on paper in the colors of their picture, over a row
- * of keys. For a group the people in its call stand under its name.
+ * of keys. For a group, tiles of the people in its call take the place of that once there are some.
  */
 final class CallStage extends FrameLayout {
     static final int RED = 0xffe53935, GREEN = 0xff2e9e4f, KEY = 0x33ffffff;
@@ -44,12 +44,15 @@ final class CallStage extends FrameLayout {
     private final ImageView face;
     private final TextView title;
     /** Who is in the call of a group, or null for a call with one person. */
-    final CallRow people;
+    private final CallGrid people;
+    private boolean crowd;
 
     /** @param picture the other person's or the group's, or null */
     CallStage(Activity activity, String name, Bitmap picture, boolean group, Runnable flips) {
         super(activity);
         paper = new CallPaper(pixels(picture));
+        // What is behind the tiles.
+        if (group) setBackgroundColor(0xff0f1113);
         sheet = new View(activity);
         sheet.setBackground(paper);
         addView(sheet, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -69,7 +72,10 @@ final class CallStage extends FrameLayout {
         person = new LinearLayout(activity);
         person.setOrientation(LinearLayout.VERTICAL);
         person.setGravity(Gravity.CENTER_HORIZONTAL);
-        screen.addView(person, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        person.setPadding(dp(24), 0, dp(24), 0);
+        FrameLayout middle = new FrameLayout(activity);
+        middle.addView(person, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        screen.addView(middle, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         person.addView(new View(activity), new LinearLayout.LayoutParams(1, 0, 2));
         face = new ImageView(activity);
         face.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -90,11 +96,12 @@ final class CallStage extends FrameLayout {
         status.setFontFeatureSettings("tnum"); // The time does not shake as it counts.
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
         person.addView(status);
-        people = group ? new CallRow(activity) : null;
-        if (people != null) {
-            LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            under.topMargin = dp(16);
-            person.addView(people, under);
+        people = group ? new CallGrid(activity) : null;
+        if (group) {
+            people.setVisibility(INVISIBLE);
+            LayoutParams below = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            below.setMargins(dp(12), headed(), dp(12), dp(16));
+            middle.addView(people, below);
         }
         person.addView(new View(activity), new LinearLayout.LayoutParams(1, 0, 3));
         head = new FrameLayout(activity);
@@ -117,16 +124,19 @@ final class CallStage extends FrameLayout {
         flip.setContentDescription("Switch camera");
         flip.setTooltipText("Switch camera");
         flip.setTag(ChatHeaderIcon.Icon.FLIP);
+        // The camera of a group is not used yet.
+        if (group) flip.setVisibility(GONE);
         dress(flip, KEY, INK);
         head.addView(flip, new LayoutParams(dp(48), dp(48), Gravity.END | Gravity.CENTER_VERTICAL));
         head.setVisibility(GONE);
-        addView(head, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64), Gravity.TOP));
+        addView(head, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, headed(), Gravity.TOP));
         keys = new LinearLayout(activity);
         keys.setGravity(Gravity.CENTER);
+        keys.setPadding(dp(24), 0, dp(24), 0);
         screen.addView(keys);
         setOnApplyWindowInsetsListener((view, insets) -> {
-            screen.setPadding(dp(24) + insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
-                    dp(24) + insets.getSystemWindowInsetRight(), dp(40) + insets.getSystemWindowInsetBottom());
+            screen.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), dp(group ? 20 : 40) + insets.getSystemWindowInsetBottom());
             head.setPadding(dp(20) + insets.getSystemWindowInsetLeft(), 0, dp(16) + insets.getSystemWindowInsetRight(), 0);
             head.setTranslationY(insets.getSystemWindowInsetTop());
             return insets;
@@ -160,6 +170,19 @@ final class CallStage extends FrameLayout {
         for (View shade : shades) fade(shade, on && controls);
     }
 
+    /** These are in the call of the group. */
+    void crowd(List<CallParty.Guest> tiles, java.util.Map<String, Bitmap> faces) {
+        // The last one to go is seen until the tiles are gone.
+        boolean some = !tiles.isEmpty();
+        if (some) people.show(tiles, faces);
+        if (crowd == some) return;
+        crowd = some;
+        fade(sheet, !some);
+        fade(person, !some);
+        fade(people, some);
+        fade(head, some);
+    }
+
     boolean controls() { return controls; }
 
     /** The keys and the name over the pictures. Without pictures they always stay. */
@@ -177,9 +200,12 @@ final class CallStage extends FrameLayout {
     /** How much at the top or the bottom is drawn over the pictures, in dp. */
     int edge(boolean top) {
         int inset = getRootWindowInsets() == null ? 0 : top ? getRootWindowInsets().getSystemWindowInsetTop() : getRootWindowInsets().getSystemWindowInsetBottom();
-        int all = !controls ? inset : top ? inset + dp(64) : inset + dp(40) + keys.getHeight();
+        int all = !controls ? inset : top ? inset + headed() : inset + dp(40) + keys.getHeight();
         return Math.round(all / getResources().getDisplayMetrics().density);
     }
+
+    /** How high the name over the pictures or tiles is, which grows with the phone's text size. */
+    private int headed() { return Math.round(dp(64) * Math.max(1, Math.min(2, getResources().getConfiguration().fontScale * .85f))); }
 
     /** Whether there is a key here, in this view. */
     boolean keyAt(float x, float y) { return y > getHeight() - dp(edge(false)) || y < dp(edge(true)); }
@@ -194,9 +220,9 @@ final class CallStage extends FrameLayout {
     /** Said once and read out, as the last thing. */
     void farewell(String words) {
         paper.waiting(false);
-        if (people != null) people.animate().alpha(0).setDuration(SWAP_MS).withEndAction(() -> people.setVisibility(INVISIBLE));
+        if (people != null) people.animate().alpha(.4f).setDuration(SWAP_MS);
         say(words);
-        status.announceForAccessibility(words);
+        announceForAccessibility(words);
         for (int i = 0; i < keys.getChildCount(); i++) ((ViewGroup) keys.getChildAt(i)).getChildAt(0).setEnabled(false);
         keys.animate().alpha(.4f).setDuration(SWAP_MS);
     }
@@ -204,12 +230,12 @@ final class CallStage extends FrameLayout {
     /** Whether someone is being waited for, for which the paper moves. */
     void waiting(boolean on) { paper.waiting(on); }
 
-    /** In a low window, as with the phone on its side, the group's picture makes room for the people under its name. */
+    /** In a low window, as with the phone on its side, the group's picture makes room for what is under its name. */
     @Override protected void onMeasure(int width, int height) {
         if (people != null) {
             boolean low = MeasureSpec.getSize(height) < dp(600);
-            face.getLayoutParams().width = face.getLayoutParams().height = dp(low ? 64 : FACE_DP);
-            title.setPadding(0, dp(low ? 8 : 40), 0, dp(low ? 0 : 8));
+            face.getLayoutParams().width = face.getLayoutParams().height = dp(low ? 48 : FACE_DP);
+            title.setPadding(0, dp(low ? 4 : 40), 0, dp(low ? 0 : 8));
         }
         super.onMeasure(width, height);
     }

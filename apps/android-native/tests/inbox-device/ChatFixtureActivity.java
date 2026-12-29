@@ -112,7 +112,7 @@ public final class ChatFixtureActivity extends Activity {
         }
         if (is.equals("ended")) { party.farewell("Call ended"); return; }
         String[] names = {"Maya Chen", "Mo", "Priya Natarajan-Whitfield", "Sam", "", "Alex Kim", "Noor", "Jules", "Kenji", "Ada"};
-        int many = is.equals("alone") ? 0 : is.equals("many") ? names.length : 3;
+        int many = is.equals("alone") ? 0 : is.equals("group") ? 3 : is.equals("many") ? 24 : Integer.parseInt(is);
         String[] said = new String[2 * many], chat = new String[15 + 4 * many];
         java.util.Arrays.fill(chat, "");
         chat[1] = "2";
@@ -120,16 +120,16 @@ public final class ChatFixtureActivity extends Activity {
         for (int i = 0; i < many; i++) {
             said[2 * i] = chat[15 + 4 * i] = String.valueOf(31 + i);
             said[2 * i + 1] = i == 1 ? "1" : "0";
-            chat[16 + 4 * i] = names[i];
+            chat[16 + 4 * i] = names[i % names.length];
         }
-        party.people.show(CallParty.guests(said, ChatManageFlow.Chat.parse(chat)), new java.util.HashMap<>());
-        party.say(many == 0 ? CallParty.ALONE : "1:05");
+        party.crowd(CallParty.guests(said, ChatManageFlow.Chat.parse(chat)), new java.util.HashMap<>());
+        party.say(many == 0 ? CallParty.ALONE : CallParty.line(said, "1:05"));
         party.waiting(many == 0);
     }
 
     private void call(String is) {
         pretended.removeCallbacksAndMessages(null);
-        if (is.equals("group") || is.equals("many") || is.equals("alone") || is.equals("ended")) { party(is); return; }
+        if (is.matches("group|many|alone|ended|\\d+")) { party(is); return; }
         if (is.equals("rings")) CallBar.ring(new Intent(this, ChatFixtureActivity.class).setData(android.net.Uri.parse("pigeon-test:call")),
                 "Morgan", false, System.currentTimeMillis() + 60_000);
         else CallBar.quiet();

@@ -273,9 +273,12 @@ public final class CallActivity extends Activity {
             meet(now.people);
             if (talkingSince != 0) stage.waiting(alone);
         }
-        stage.say(now.cut ? "Reconnecting…" : now.phase == CallPage.Phase.TALKING ? alone ? CallParty.ALONE : CallPage.length(SystemClock.elapsedRealtime() - talkingSince)
+        stage.say(now.cut ? "Reconnecting…" : now.phase == CallPage.Phase.TALKING ? alone ? CallParty.ALONE
+                : group ? CallParty.line(now.people, length()) : length()
                 : now.phase == CallPage.Phase.OPENING || incoming ? "Connecting…" : "Calling…");
     }
+
+    private String length() { return CallPage.length(SystemClock.elapsedRealtime() - talkingSince); }
 
     /** These are in the call of the group now. Their names and pictures are read, then shown. */
     private void meet(String[] said) {
@@ -308,7 +311,7 @@ public final class CallActivity extends Activity {
         }, "call-people").start();
     }
 
-    private void show() { stage.people.show(CallParty.guests(guests, members), faces); }
+    private void show() { stage.crowd(CallParty.guests(guests, members), faces); }
 
     /** The page's pictures take the place of the paper, and the keys leave them alone after a while. */
     private void pictures(boolean theirs, boolean mine) {
