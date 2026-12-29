@@ -107,15 +107,17 @@ struct Line: Identifiable, Equatable {
         guard loaded, !fetching, !complete || floor > 0, model.online, let oldest = rows.last, askedAt != "\(oldest.id):\(floor)" else { return }
         askedAt = "\(oldest.id):\(floor)"
         let shown = floor > 0 ? floor : Int(oldest.at.timeIntervalSince1970 * 1000)
-        guard var state = (try? await model.ask("older", ["shown_ms": shown], in: spot.id))?.number("state") else { return }
+        guard var state = (try? await model.ask("older", ["shown_ms": shown], in: spot.id))?.number("state") else { askedAt = nil; return }
         fetching = state == 1
-        for _ in 0..<60 where state == 1 {
+        // The core gives up after 30 seconds, and its word is waited for.
+        for _ in 0..<80 where state == 1 {
             try? await Task.sleep(nanoseconds: 500_000_000)
             state = (try? await model.ask("older_state", in: spot.id))?.number("state") ?? 4
         }
         fetching = false
         complete = state == 3
-        if state == 4 { askedAt = nil }
+        // Without an answer the same place is asked about again.
+        if ![2, 3, 5].contains(state) { askedAt = nil }
         if state == 2 || state == 5 { count += 60 }
         await read(model, seen: false)
     }
