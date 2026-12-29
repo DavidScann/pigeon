@@ -1147,7 +1147,7 @@ final class NativeInboxAdapter extends BaseAdapter {
 
         /** A recycled row lets go of every picture it no longer shows. */
         private void bindReaders(NativeInbox.Message message, boolean own) {
-            String[] who = own && !message.unsent ? message.readers : null;
+            String[] who = !message.unsent ? message.readers : null;
             int count = who == null ? 0 : who.length / 2;
             if (readers == null) {
                 if (count == 0) return;
@@ -1163,10 +1163,18 @@ final class NativeInboxAdapter extends BaseAdapter {
                 readers.addView(more, new LinearLayout.LayoutParams(-2, -2));
                 LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(-2, -2);
                 under.topMargin = dp(2);
-                under.setMarginEnd(dp(4));
+                // At the end of the row under anyone's message, as in Messenger.
+                under.gravity = Gravity.END;
                 container.addView(readers, container.indexOfChild(seen), under);
             }
             readers.setVisibility(count == 0 ? View.GONE : View.VISIBLE);
+            // The rows of others end further in, and a picture must not step aside on its way down.
+            LinearLayout.LayoutParams end = (LinearLayout.LayoutParams) readers.getLayoutParams();
+            int margin = dp(own ? 4 : 4 + OWN_END_DP - 16);
+            if (end.getMarginEnd() != margin) {
+                end.setMarginEnd(margin);
+                readers.setLayoutParams(end);
+            }
             while (faces.size() < count) {
                 TextView face = new TextView(context);
                 face.setGravity(Gravity.CENTER);

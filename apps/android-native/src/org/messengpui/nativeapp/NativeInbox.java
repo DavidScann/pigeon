@@ -232,7 +232,7 @@ final class NativeInbox {
          * empty, and the kind of the message. Set once by the reader, on a chat list row.
          */
         String[] reacted;
-        /** ID and name pairs of those whose newest read message of ours is this one, or null. Set once by the reader. */
+        /** ID and name pairs of those whose newest read message is this one, or null. Set once by the reader. */
         String[] readers;
         /** How many such people there are beyond {@link #readers}. Set once by the reader. */
         int moreReaders;
