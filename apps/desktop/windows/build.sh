@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build from Linux. Pass "test" to package the Windows test runner instead.
+# Build from Linux. The demo and test runner are separate from the release ZIP.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$(realpath ../..)
@@ -8,8 +8,9 @@ target=x86_64-pc-windows-gnu
 mode=${1:-build}
 case "$mode" in
     build) args=(build) ;;
-    test) args=(test --no-run) ;;
-    *) echo "usage: $0 [build|test]" >&2; exit 2 ;;
+    test) args=(test --no-run --features demo) ;;
+    demo) args=(build --features demo) ;;
+    *) echo "usage: $0 [build|test|demo]" >&2; exit 2 ;;
 esac
 windows/prepare.sh >&2
 sdk="$cache/gstreamer-1.28.10"
@@ -35,7 +36,7 @@ loader, = [p for p in packages if p["name"] == "webview2-com-sys"]
 print(pathlib.Path(loader["manifest_path"]).parent / "x64/WebView2Loader.dll")
 PY
 )
-python3 windows/package.py "$exe" "$loader" "$sdk" "$stage/Pigeon"
+python3 windows/package.py "$exe" "$loader" "$sdk" "$stage/Pigeon" "$mode"
 echo "$stage/Pigeon/Pigeon.exe"
 if [[ "$mode" == build ]]; then
     version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)

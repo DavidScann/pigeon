@@ -89,3 +89,23 @@ pub fn story(id: &str) -> PathBuf {
     if !file.exists() { let _ = sunset(id.bytes().map(u32::from).sum(), Some((900, 1600))).save(&file); }
     file
 }
+
+#[test]
+fn a_fresh_inbox_shows_chats_on_the_first_launch() {
+    use crate::engine::ask;
+    use serde_json::json;
+
+    let dir = std::env::temp_dir().join(format!("pigeon-first-{}", rand::random::<u64>()));
+    std::fs::create_dir(&dir).unwrap();
+    let inbox = dir.join("inbox.sqlite");
+    let me = "100000000000001";
+    ask(&json!({"op":"demo","inbox":inbox,"account":me})).unwrap();
+    let chats = || ask(&json!({"op":"threads","inbox":inbox,"account":me,"limit":20})).unwrap();
+    let page = chats();
+    assert_eq!(page["rows"][0]["name"], "Maya Chen");
+    assert_eq!(page["rows"][0]["unread"], 1);
+    let viewed = ask(&json!({"op":"viewed","session":0,"inbox":inbox,"account":me,"thread":"101","message":"m9"})).unwrap();
+    assert_eq!(viewed["changed"], true);
+    assert_eq!(chats()["rows"][0]["unread"], 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}

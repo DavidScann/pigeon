@@ -34,8 +34,8 @@ if sys.argv[1] == "--sdk":
         shutil.copy(source / modules / f"libgst{name}.dll", sdk / modules)
     sys.exit(0)
 
-exe, loader, sdk, dest = map(Path, sys.argv[1:])
-if exe.name != "pigeon.exe":
+exe, loader, sdk, dest = map(Path, sys.argv[1:5])
+if sys.argv[5] in {"test", "demo"}:
     plugins.extend(test_plugins)
 
 dest.mkdir(parents=True, exist_ok=False)

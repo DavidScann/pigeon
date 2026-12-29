@@ -32,10 +32,24 @@ PROTON_DIR="$HOME/.steam/root/compatibilitytools.d/GE-Proton11-19-x86_64" apps/d
 ```
 
 These run the Windows tests under Wine or GE-Proton's Wine runtime. They use synthetic media and
-separate prefixes. Staged test files are removed when the runner exits. Test coverage includes replay from a path with spaces and Unicode, conversion
-of animated GIFs to MP4, device selection, echo cancellation and camera loopback. To run just the
+separate prefixes. Staged test files are removed when the runner exits. Tests cover creating a fresh
+inbox, replay from a path with spaces and Unicode, conversion of animated GIFs to MP4, device
+selection, echo cancellation and camera loopback. To run just the
 player test, append `the_player_reads`. Wine and Proton can fail on Direct Manipulation or DXGI
 composition when opening the full app. Use Windows for the UI and hardware checks.
+
+## Check playback without an account
+
+Run `apps/desktop/windows/build.sh demo` on Linux. Copy the printed executable's whole folder to
+Windows. In PowerShell in that folder, point the demo at a local MP4 and start it.
+
+```powershell
+$env:PIGEON_DEMO_FILM = (Resolve-Path .\sample.mp4).Path
+.\Pigeon.exe --demo
+```
+
+Open Jordan Lee's chat, click the video and press Space to pause or resume. The demo uses a
+synthetic camera for a one-to-one call. The regular release does not include the demo inbox.
 
 ## Optional local Windows VM
 
