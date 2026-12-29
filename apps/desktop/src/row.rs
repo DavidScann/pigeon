@@ -165,14 +165,24 @@ fn picture(room: &Room, message: &Message, token: i64, name: &str, square: Optio
         .into_any_element()
 }
 
+/// What a file is called. Of a sealed message only its words tell that.
+fn name_of(room: &Room, message: &Message, token: i64, cx: &gpui::App) -> String {
+    let said = room.core.read(cx).media.of(&message.id).and_then(|shown| shown.parts.iter().find(|part| part.0 == token)).map(|part| part.1.clone()).unwrap_or_default();
+    if said.is_empty() && message.kind == Kind::Document { message.body.clone() } else { said }
+}
+
+/// Whether the words of a message are only the name of its file, which its bubble shows.
+fn names_file(room: &Room, message: &Message, cx: &gpui::App) -> bool { message.kind == Kind::Document && name_of(room, message, first_token(room, message, cx), cx) == message.body }
+
 /// A voice message or a file, in a bubble.
 fn file(room: &Room, line: &Line, message: &Message, cx: &mut Context<Room>) -> AnyElement {
     let shown = room.core.read(cx).media.of(&message.id).cloned().unwrap_or_default();
     let ink = solid(fill_of(room, message.own, cx).ink);
     let parts = if shown.parts.is_empty() { vec![(0, String::new())] } else { shown.parts.clone() };
     let heard = matches!(message.kind, Kind::Voice | Kind::Audio);
-    div().flex().flex_col().gap(px(2.)).items_start().children(parts.into_iter().map(|(token, name)| {
+    div().flex().flex_col().gap(px(2.)).items_start().children(parts.into_iter().map(|(token, _)| {
         let clicked = message.clone();
+        let name = name_of(room, message, token, cx);
         let part = shown.fetching.get(&token).copied();
         bubble(room, message.own, line.first, line.last, cx).id(gpui::ElementId::Name(format!("file-{}-{token}", message.id).into())).cursor_pointer()
             .reach(gpui::Role::Button, if name.is_empty() { message.kind.words().to_owned() } else { name.clone() }, ink)
@@ -185,7 +195,7 @@ fn file(room: &Room, line: &Line, message: &Message, cx: &mut Context<Room>) -> 
                     this.child(div().h(px(28.)).flex().items_center().gap(px(2.)).children(shown.bars.iter().step_by(step).take(40).map(|bar| div().w(px(3.)).rounded_full().bg(ink).h(px(3. + 23. * f32::from(*bar).min(100.) / 100.)))))
                 } else {
                     let name = if name.is_empty() { message.kind.words().to_owned() } else { name };
-                    this.child(div().min_w_0().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name)).when(shown.size > 0 && !heard, |this| this.child(div().text_size(px(12.)).text_color(faded(ink, 0.75)).child(size_words(shown.size)))))
+                    this.child(div().min_w_0().max_w(px(260.)).child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name)).when(shown.size > 0 && !heard, |this| this.child(div().text_size(px(12.)).text_color(faded(ink, 0.75)).child(size_words(shown.size)))))
                 })
                 .when(heard && shown.seconds > 0., |this| this.child(div().text_size(px(12.)).child(when::clock(shown.seconds))))).into_any_element()
     })).into_any_element()
@@ -466,7 +476,7 @@ fn row(room: &mut Room, line: &Line, _: &mut Window, cx: &mut Context<Room>) -> 
             let layout = text.layout().clone();
             select(room, message, layout.clone(), ground_ink(&room.look, colors.ink), cx).child(text).children((!drawn.is_empty()).then(|| crate::faces::faces(layout, drawn, px(size))))
         }).into_any_element()); }
-        else if !message.body.is_empty() {
+        else if !message.body.is_empty() && !names_file(room, message, cx) {
             parts.push(bubble(room, own, line.first, line.last, cx).max_w(px(wide)).child(div().relative().px(px(12.)).py(px(8.)).text_size(px(15.)).line_height(px(20.)).child(words(room, message, solid(fill_of(room, own, cx).ink).into(), cx))).into_any_element());
         }
         parts.extend(card(room, message, wide, cx));
