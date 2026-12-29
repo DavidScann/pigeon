@@ -55,6 +55,7 @@ public final class ChatFixtureActivity extends Activity {
     private final android.content.BroadcastReceiver changed = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context context, Intent intent) {
             if (CALL.equals(intent.getAction())) call(String.valueOf(intent.getStringExtra("is")));
+            else if (STORY.equals(intent.getAction())) story();
             else if (LIVE.equals(intent.getAction())) goLive(intent.getStringExtra("thread"),
                     intent.getStringExtra("reaction"), intent.getBooleanExtra("mention", false));
             else if (path != null) NativeInbox.Changes.publish(path, "7");
@@ -71,7 +72,27 @@ public final class ChatFixtureActivity extends Activity {
      * or {@code calling}, {@code talking} and {@code over}. One that goes on is told every second, as by the call itself.
      */
     private static final String CALL = "org.messengpui.chatfixture.CALL";
+    /** Two people's stories, whose pictures cannot be loaded: {@code adb shell am broadcast -a org.messengpui.chatfixture.STORY -p org.messengpui.chatfixture} */
+    private static final String STORY = "org.messengpui.chatfixture.STORY";
     private final android.os.Handler pretended = new android.os.Handler(android.os.Looper.getMainLooper());
+
+    private void story() {
+        java.util.List<Stories.Person> people = new java.util.ArrayList<>();
+        for (String name : new String[] {"Morgan", "Maya"}) {
+            Stories.Person one = new Stories.Person(name, name, true, false);
+            one.cards = new java.util.ArrayList<>();
+            for (int i = 0; i < 2; i++) one.cards.add(new Stories.Card(name + i, System.currentTimeMillis() / 1000 - 3_600, false, false, "photo", "", "", -1, ""));
+            people.add(one);
+        }
+        StoryScreen.show(this, people, people.get(0), work -> new Thread(work).start(), new StoryScreen.Host() {
+            @Override public long handle() { return 0; }
+            @Override public void face(TextView view, String person) {}
+            @Override public void message(Stories.Person person) {}
+            @Override public boolean sending() { return false; }
+            @Override public void note(String text) {}
+            @Override public void removed() {}
+        }, () -> {});
+    }
 
     private void call(String is) {
         pretended.removeCallbacksAndMessages(null);
@@ -173,6 +194,7 @@ public final class ChatFixtureActivity extends Activity {
         android.content.IntentFilter filter = new android.content.IntentFilter("org.messengpui.chatfixture.CHANGED");
         filter.addAction(LIVE);
         filter.addAction(CALL);
+        filter.addAction(STORY);
         if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(changed, filter, RECEIVER_EXPORTED);
         else registerReceiver(changed, filter);
         CallBar.over(getWindow());
