@@ -104,7 +104,7 @@ final class CallDirect extends CallCarrier {
     private void take() {
         NativeCallLine.muteNative(muted);
         NativeCallLine.cameraNative(camera != null);
-        if (incoming) NativeCallLine.answerNative();
+        if (incoming && !group) NativeCallLine.answerNative();
     }
 
     private void heard(int news) {

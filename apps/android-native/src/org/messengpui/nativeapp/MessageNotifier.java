@@ -89,22 +89,24 @@ final class MessageNotifier {
      * Rings: one high-importance notification with a looping ringtone-style sound, which stays until
      * {@link #cancelCall} or its own timeout. {@code title} is the conversation, when the caller maps to
      * one; the lock screen shows neither it nor the caller. A refresh with the title does not ring again.
-     * {@code account} is given when the chat's calls can be answered here.
+     * {@code account} is given when the chat's calls can be answered here, and {@code group} says that an ordinary group
+     * calls, which is the peer then.
      *
      * @return whether it only shows, as a call is under way here. Once that is over it has to ring.
      */
-    static boolean ring(Context context, CallPlanner.Ring call, String title, String peer, String account) {
+    static boolean ring(Context context, CallPlanner.Ring call, String title, String peer, String account, boolean group) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) return false;
         long left = call.until - System.currentTimeMillis();
         if (left <= 0) { manager.cancel(CALL_ID); return false; }
         Intent own = account == null || peer == null ? null
+                : group ? CallActivity.ringing(context, account, call.thread, title, call.token, call.until, call.video)
                 : CallActivity.incoming(context, account, call.thread, peer, title, call.token, call.until, call.video);
         boolean busy = CallService.busy(context);
         // In the app it is seen without notifications too.
         if (own != null && !busy) CallBar.ring(own, title, call.video, call.until);
         if (!allowed(context)) return false;
-        if (own != null && !busy) CallRingingService.begin(context, account, peer, call.token, call.video);
+        if (own != null && !busy && !group) CallRingingService.begin(context, account, peer, call.token, call.video);
         manager.notify(CALL_ID, incomingCall(context, call, title, peer, left, own, busy, official(context) != null));
         return busy;
     }

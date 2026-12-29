@@ -144,7 +144,10 @@ public final class MessengerSyncService extends Service {
             callHandled(this, token);
             long handle = MessengerSyncState.get().handle;
             if (joined && token != null && handle != 0) NativeWebSession.joinedCallNative(handle, token);
-            else CallActivity.ringOver(this, token);
+            else {
+                if (token != null && handle != 0 && !intent.getBooleanExtra(EXTRA_QUIET, false)) NativeWebSession.declinedCallNative(handle, token);
+                CallActivity.ringOver(this, token);
+            }
             if (!begun) { stopSelf(startId); return START_NOT_STICKY; }
             return START_STICKY;
         }
@@ -493,7 +496,7 @@ public final class MessengerSyncService extends Service {
             String[] named = lookup(step.ring.thread);
             synchronized (calls) {
                 if (!stopped && !MessengerSyncState.signingOut && calls.ringing(step.ring.token))
-                    waits = MessageNotifier.ring(this, step.ring, shownCaller(named[1]), named[0], named[2] == null ? null : account) ? step.ring : null;
+                    waits = MessageNotifier.ring(this, step.ring, shownCaller(named[1]), named[0], named[2] == null ? null : account, GROUP.equals(named[2])) ? step.ring : null;
             }
         }
     }
@@ -503,13 +506,19 @@ public final class MessengerSyncService extends Service {
         return LockGate.on(this) && !new ChatAlerts(this, account).previews() ? null : title;
     }
 
-    /** {peer, title, "encrypted" or null} of the conversation, or nulls. Read from the saved inbox, used at once, never kept. */
+    private static final String GROUP = "group";
+
+    /** {peer, title, "encrypted", {@link #GROUP} for an ordinary group, which is the peer then, or null} of the conversation, or nulls. Read from the saved inbox, used at once, never kept. */
     private String[] lookup(String thread) {
         String[] none = {null, null, null};
         if (thread == null || inboxPath == null || account == null) return none;
         try {
             JSONObject target = new JSONObject(NativeCalls.targetNative(inboxPath, account, thread));
             if (!target.optBoolean("ok")) return none;
+            if (target.isNull("peer") && CallParty.goes(ChatManageFlow.Chat.parse(NativeChatManager.infoNative(inboxPath, account, thread)), false)) {
+                String name = NativeInbox.chatHeadingNative(inboxPath, account, thread);
+                return new String[]{thread, thread.equals(name) ? null : name, GROUP};
+            }
             return new String[]{target.isNull("peer") ? null : target.optString("peer"),
                     target.isNull("title") ? null : target.optString("title"), target.optBoolean("encrypted") ? "encrypted" : null};
         } catch (Exception | LinkageError unreadable) {

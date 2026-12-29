@@ -257,7 +257,10 @@ impl Session {
 
     /// The person wants the call. It is taken with [`Session::answer`], as soon as it rings here too.
     pub fn wanted(&mut self, now: Instant) {
-        self.until.get_or_insert(now + PATIENCE);
+        // Into the call of a group one goes by oneself.
+        if self.group.is_none() {
+            self.until.get_or_insert(now + PATIENCE);
+        }
     }
 
     fn end(&mut self, why: End, out: &mut Vec<Do>) {

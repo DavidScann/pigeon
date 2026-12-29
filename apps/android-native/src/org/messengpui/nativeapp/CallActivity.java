@@ -97,7 +97,9 @@ public final class CallActivity extends Activity {
         token = String.valueOf(getIntent().getStringExtra(EXTRA_TOKEN));
         incoming = getIntent().hasExtra(EXTRA_TOKEN);
         group = getIntent().getBooleanExtra(EXTRA_GROUP, false);
-        wanted = getIntent().getBooleanExtra(EXTRA_VIDEO, false);
+        boolean video = getIntent().getBooleanExtra(EXTRA_VIDEO, false);
+        // Pictures of a group are not taken yet.
+        wanted = video && !group;
         // A call is answered and ended without unlocking the phone.
         if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(incoming); }
         else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | (!incoming ? 0 : WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON));
@@ -114,13 +116,13 @@ public final class CallActivity extends Activity {
         if (!incoming) { inCall(); return; }
         IntentFilter filter = new IntentFilter(ACTION_RING_OVER);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(ringOver, filter, RECEIVER_NOT_EXPORTED); else registerReceiver(ringOver, filter);
-        // It takes a while to open, so it does while this still rings.
-        if (!browse()) return;
+        // It takes a while to open, so it does while this still rings. Nobody goes into the call of a group before that.
+        if (!group && !browse()) return;
         if (getIntent().getBooleanExtra(EXTRA_ANSWER, false)) { answer(); return; }
         long rings = getIntent().getLongExtra(EXTRA_UNTIL, 0) - System.currentTimeMillis();
         if (rings <= 0) { finish(); return; }
         ringing = true;
-        stage.say(wanted ? "Video call" : "Audio call");
+        stage.say(video ? "Video call" : "Audio call");
         stage.waiting(true);
         stage.key(ChatHeaderIcon.Icon.HANG_UP, "Decline", CallStage.RED, view -> decline());
         stage.key(wanted ? ChatHeaderIcon.Icon.VIDEO : ChatHeaderIcon.Icon.PHONE, "Answer", CallStage.GREEN, view -> answer());
@@ -155,9 +157,10 @@ public final class CallActivity extends Activity {
     private void leave() {
         ringing = false;
         closing = left = true;
-        browser.leave();
-        // Later than that service ever closes it, in case it never ran.
         CallCarrier rings = browser;
+        if (rings == null) { finish(); return; }
+        rings.leave();
+        // Later than that service ever closes it, in case it never ran.
         new Handler(Looper.getMainLooper()).postDelayed(() -> { if (current == null) rings.end(CallActivity::gone); }, 90_000);
         finish();
     }
@@ -241,7 +244,7 @@ public final class CallActivity extends Activity {
     /** Gets the browser that the call goes through. It may have been opened when the call began to ring. */
     private boolean browse() {
         browser = CallCarrier.open(this, String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)), getIntent().getStringExtra(EXTRA_PEER), group,
-                incoming, getIntent().getBooleanExtra(EXTRA_VIDEO, false));
+                incoming, getIntent().getBooleanExtra(EXTRA_VIDEO, false) && !group);
         if (browser == null) { over("Couldn’t start the call"); return false; }
         browser.show(root, new CallCarrier.Listener() {
             @Override public void read(CallPage.Reading now) { if (!closing) seen(now); }
@@ -280,7 +283,7 @@ public final class CallActivity extends Activity {
         guests = said;
         if (members != null || said.length == 0) show();
         if (said.length == 0) return;
-        String account = String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)), thread = getIntent().getStringExtra(EXTRA_THREAD);
+        String account = String.valueOf(getIntent().getStringExtra(EXTRA_ACCOUNT)), thread = getIntent().getStringExtra(EXTRA_PEER);
         String inbox = new File(getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getAbsolutePath();
         AvatarDisk disk = new AvatarDisk(getCacheDir(), account);
         new Thread(() -> {
@@ -464,6 +467,11 @@ public final class CallActivity extends Activity {
         return intent(context, account, name == null ? null : thread, peer, name, video).putExtra(EXTRA_TOKEN, token)
                 .putExtra(EXTRA_UNTIL, until).setData(android.net.Uri.fromParts("messengpui", "ringing/" + token, null))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
+    /** An ordinary group that rings here. */
+    static Intent ringing(Context context, String account, String thread, String name, String token, long until, boolean video) {
+        return incoming(context, account, thread, thread, name, token, until, video).putExtra(EXTRA_GROUP, true);
     }
 
     /** The voice call of a group, which is gone into or begun. */
