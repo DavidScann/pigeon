@@ -862,6 +862,9 @@ final class MessageNotifier {
 
     /** Apart, so that older Android never loads it. */
     private static final class Bubble {
+        /** In dp, and more than any screen has: Android gives a bubble what there is, as a chat can use it. */
+        private static final int TALLEST = 10_000;
+
         @SuppressWarnings("deprecation")
         static Notification.BubbleMetadata of(Context context, String account, String thread, boolean unseen,
                 boolean expanded) {
@@ -874,7 +877,7 @@ final class MessageNotifier {
                     | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
             return new Notification.BubbleMetadata.Builder(PendingIntent.getActivity(context, 11, open, flags),
                     Icon.createWithResource(context, android.R.drawable.stat_notify_chat))
-                    .setDesiredHeight(600).setSuppressNotification(unseen).setAutoExpandBubble(expanded).build();
+                    .setDesiredHeight(TALLEST).setSuppressNotification(unseen).setAutoExpandBubble(expanded).build();
         }
     }
 
