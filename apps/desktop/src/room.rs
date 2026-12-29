@@ -5,7 +5,7 @@ use crate::{
     core::{Core, Item, News, Outcome, Spot, Way, What},
     data::{Info, Kind, Member, Message, Quote},
     engine::Read,
-    files, icons::icon, input::{TextBox, Typed}, look::{Look, along, better, between, faded, ground_ink, solid},
+    files, icons::icon, input::{Down, TextBox, Typed, Up}, look::{Look, along, better, between, faded, ground_ink, solid},
     motion::{CALM, QUICK, eased},
     over::{self, Question, item},
     parts::{chat_face, dots, paint, person_face, round, wide},
@@ -124,6 +124,8 @@ pub struct Room {
     asked_at: (String, i64),
     /// When messages could not be had last.
     refused: i64,
+    /// Which of the names offered Enter takes.
+    naming: usize,
     /// The last request for older messages brought none, though there are some.
     failed: bool,
     reading: Option<bool>,
@@ -191,7 +193,7 @@ impl Room {
         ];
         let mut room = Self {
             core: core.clone(), spot, info: None, shares: HashMap::new(), marks: HashMap::new(), voting: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), wears: None, wore: None, pins: Vec::new(), pins_open: false,
-            loaded: false, arranged: false, more: None, complete: false, fetching: false, settled: false, count: 60, asked_at: (String::new(), 0), refused: 0, failed: false, reading: None, back: None, holes: (0, 0), below: false, seek: None, near: false, marked: None, marking: None, away: false,
+            loaded: false, arranged: false, more: None, complete: false, fetching: false, settled: false, count: 60, asked_at: (String::new(), 0), refused: 0, naming: 0, failed: false, reading: None, back: None, holes: (0, 0), below: false, seek: None, near: false, marked: None, marking: None, away: false,
             field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, held: None, lands: false, selection: Default::default(), _subs: subs,
         };
         room.read(cx);
@@ -540,6 +542,7 @@ impl Room {
     fn typed(&mut self, field: &Entity<TextBox>, typed: &Typed, window: &mut Window, cx: &mut Context<Self>) {
         match typed {
             Typed::Changed => {
+                self.naming = 0;
                 if self.core.read(cx).keep.saved.emoticons {
                     let names: Vec<&str> = self.mentions.iter().map(|name| name.1.as_str()).collect();
                     field.update(cx, |field, cx| field.turn_emoticon(&names, window, cx));
@@ -552,7 +555,8 @@ impl Room {
                 cx.notify();
             }
             Typed::Submit => {
-                if let Some(first) = self.offered(cx).first().cloned() { self.name(&first.id, &first.written, window, cx) } else { self.send(window, cx) }
+                let offered = self.offered(cx);
+                if let Some(chosen) = offered.get(self.naming).or(offered.last()).cloned() { self.name(&chosen.id, &chosen.written, window, cx) } else { self.send(window, cx) }
             }
             // Up in the empty box takes up the last message again, as in Messenger.
             Typed::Step(-1) if self.editing.is_none() && self.picked.is_empty() && self.can_send() => {
@@ -611,6 +615,15 @@ impl Room {
             let under = if id.is_empty() { "Mention everyone in this chat" } else if own == name { "" } else { own };
             Named { id: id.into(), name: name.into(), under: under.into(), written: called(name, own, word).into() }
         }).collect()
+    }
+
+    /// Up and down go through the names offered, and are the text box's own while there are none.
+    fn go_through(&mut self, by: isize, cx: &mut Context<Self>) {
+        let count = self.offered(cx).len();
+        if count == 0 { return; }
+        self.naming = around(self.naming, by, count);
+        cx.stop_propagation();
+        cx.notify();
     }
 
     fn name(&mut self, person: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1082,9 +1095,11 @@ impl Room {
         let head = if let Some(message) = &self.editing { Some(head("Edit message".into(), message.short())) }
             else { self.replying.as_ref().map(|message| head(format!("Replying to {}", if message.own { "yourself" } else { message.sender_name.as_deref().unwrap_or("this message") }), message.short())) };
         let offered = self.offered(cx);
-        let names: Vec<AnyElement> = offered.into_iter().map(|Named { id, name, under, written }| {
+        let naming = self.naming.min(offered.len().saturating_sub(1));
+        let names: Vec<AnyElement> = offered.into_iter().enumerate().map(|(at, Named { id, name, under, written })| {
             let picture = if id.is_empty() { div().size(px(28.)).rounded_full().bg(colors.button).flex().items_center().justify_center().child("@") } else { person_face(&self.core, &id, &name, 28., cx) };
-            div().id(gpui::ElementId::Name(format!("name-{id}").into())).h(px(if under.is_empty() { 40. } else { 48. })).px(px(16.)).flex().items_center().gap(px(10.)).cursor_pointer().hover(|s| s.bg(colors.hover))
+            div().id(gpui::ElementId::Name(format!("name-{id}").into())).h(px(if under.is_empty() { 40. } else { 48. })).px(px(16.)).flex().items_center().gap(px(10.)).cursor_pointer().when(at == naming, |this| this.bg(colors.hover))
+                .on_mouse_move(cx.listener(move |room, _, _, cx| if room.naming != at { room.naming = at; cx.notify(); }))
                 .reach(gpui::Role::Button, if under.is_empty() { name.clone() } else { format!("{name}, {under}") }, colors.ink).child(picture)
                 .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().child(name))
                     .when(!under.is_empty(), |this| this.child(div().truncate().text_size(px(12.)).text_color(faded(ink, 0.75)).child(under))))
@@ -1093,6 +1108,8 @@ impl Room {
         let polls = info.can_poll();
         let quick = self.emoji();
         div().flex_none().rounded_b(px(12.)).bg(ground).text_color(ink)
+            .capture_action(cx.listener(|room, _: &Up, _, cx| room.go_through(-1, cx)))
+            .capture_action(cx.listener(|room, _: &Down, _, cx| room.go_through(1, cx)))
             .when(!names.is_empty(), |this| this.child(div().py(px(6.)).border_t_1().border_color(faded(ink, 0.1)).children(names)))
             .children(head)
             .when(!self.picked.is_empty(), |this| this.child(div().id("picked").flex().gap(px(8.)).px(px(16.)).pt(px(12.)).overflow_x_scroll().children(self.picked.iter().enumerate().map(|(at, file)| {
@@ -1181,6 +1198,9 @@ impl Room {
     }
 }
 
+/// The next place in a list that goes on at its other end.
+fn around(at: usize, by: isize, count: usize) -> usize { (at.min(count - 1) as isize + by).rem_euclid(count as isize) as usize }
+
 /// Not at the newest message. The list itself cannot say it before each of its rows was measured, and in a long chat that never comes.
 fn scrolled(list: &ListState) -> bool { list.logical_scroll_top().item_ix < list.item_count() }
 
@@ -1246,7 +1266,7 @@ pub fn way_words(way: Way) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{cut, may_ask, scrolled};
+    use super::{around, cut, may_ask, scrolled};
     use gpui::{ListAlignment, ListOffset, ListState, px};
 
     #[test]
@@ -1256,6 +1276,11 @@ mod tests {
         assert!(may_ask(&last, "a:1", 0, 115_000), "an answer that was lost does not end the chat");
         assert!(may_ask(&last, "a:2", 0, 101_000), "the hole moved");
         assert!(!may_ask(&last, "a:2", 100_000, 101_000), "a request that failed is not repeated at once");
+    }
+
+    #[test]
+    fn the_names_offered_go_round() {
+        assert_eq!([around(0, 1, 3), around(2, 1, 3), around(0, -1, 3), around(4, -1, 2)], [1, 0, 2, 0]);
     }
 
     #[test]
