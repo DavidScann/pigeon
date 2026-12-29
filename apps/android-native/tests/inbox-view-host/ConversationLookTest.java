@@ -417,7 +417,23 @@ public final class ConversationLookTest {
             PollFlow flow = new PollFlow(null, null, null);
             PollCard card = new PollCard(new Context(), Palette.LIGHT, GROUP,
                     Polls.parse(new String[] {"7", "Lunch?", "1", "Soup", "0", "2", "0"}), flow, choice -> {},
-                    (thread, poll) -> {});
+                    (thread, poll) -> {}, (face, id, name, thread) -> {});
+            check(!"Vote".contentEquals(((TextView) card.getChildAt(card.getChildCount() - 1)).getText()),
+                    "nothing to send yet, so no button");
+            PollFlow marked = new PollFlow(null, null, new PollFlow.Screen() {
+                public void confirm(PollFlow.Command command, Runnable yes, Runnable no) {}
+                public void status(String text) {}
+                public void changed() {}
+            });
+            Polls.Poll lunch = Polls.parse(new String[] {"7", "Lunch?", "1", "Soup", "0", "2", "1", "Ada", "ada"});
+            marked.toggle(lunch, 1);
+            card = new PollCard(new Context(), Palette.LIGHT, GROUP, lunch, marked, choice -> {},
+                    (thread, poll) -> {}, (face, id, name, thread) -> {
+                        if (id != null) check("ada".equals(id) && "Ada".equals(name) && GROUP.equals(thread), "who voted");
+                    });
+            PollChoice soup = (PollChoice) card.getChildAt(2);
+            check(soup.isClickable() && soup.isSelected() && soup.faces.length == 1 && soup.who.isClickable()
+                    && ((PollChoice.Bar) soup.getBackground()).share == 1000, "marked, with who voted for it");
             TextView vote = (TextView) card.getChildAt(card.getChildCount() - 1);
             check("Vote".contentEquals(vote.getText()) && vote.getLayoutParams().height == -2
                     && vote.getMinHeight() == 48 && vote.getMinimumHeight() == 48, "a minimum, so large text is not cut");
@@ -436,6 +452,29 @@ public final class ConversationLookTest {
         } finally {
             Configuration.current = new Configuration();
         }
+    }
+
+    private static void aLongPollIsFolded() {
+        List<String> row = new ArrayList<>(Arrays.asList("8", "Which day?"));
+        for (int day = 1; day <= 12; day++) {
+            row.addAll(Arrays.asList(String.valueOf(day), "Day " + day, day == 9 ? "1" : "0", day == 11 ? "2" : day == 9 ? "1" : "0", "0"));
+        }
+        Polls.Poll poll = Polls.parse(row.toArray(new String[0]));
+        StringBuilder shown = new StringBuilder();
+        for (Polls.Choice choice : Polls.leading(poll, poll.mine())) shown.append(choice.id).append(' ');
+        check("1 2 3 9 11 ".contentEquals(shown), "yours and the leading ones, in the poll's order: " + shown);
+        check(Polls.folds(poll) && !Polls.folds(Polls.parse(row.subList(0, 32).toArray(new String[0]))), "six are all shown");
+        PollFlow flow = new PollFlow(null, null, new PollFlow.Screen() {
+            public void confirm(PollFlow.Command command, Runnable yes, Runnable no) {}
+            public void status(String text) {}
+            public void changed() {}
+        });
+        PollCard card = new PollCard(new Context(), Palette.LIGHT, GROUP, poll, flow, choice -> {}, (thread, one) -> {}, null);
+        check(card.getChildCount() == 2 + 5 + 2 && "Show all 12 options".contentEquals(((TextView) card.getChildAt(7)).getText())
+                && "Add option".contentEquals(((TextView) card.getChildAt(8)).getText()), "folded, and another can be added");
+        card.getChildAt(7).performClick();
+        card.render();
+        check(card.getChildCount() == 2 + 12 + 2 && "Show fewer".contentEquals(((TextView) card.getChildAt(14)).getText()), "unfolded");
     }
 
     private static void bumpsSayWhoBumpedWhose() {
@@ -864,6 +903,7 @@ public final class ConversationLookTest {
         rightToLeftMovesTheWholeReply();
         onlyTheMessageIsDraggedToAnswerIt();
         pollCardFitsLargeTextAndWideScreens();
+        aLongPollIsFolded();
         aHeldEmojiIsDrawnLargerThanAnOrdinaryOne();
         aHeldEmojiOnItsWayKeepsItsSizeWhenSaved();
         System.out.println("ConversationLookTest: " + assertions + " assertions passed");

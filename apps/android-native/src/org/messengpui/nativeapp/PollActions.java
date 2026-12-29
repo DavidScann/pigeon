@@ -4,6 +4,10 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
+import android.graphics.Typeface;
+import android.view.Gravity;
+import android.widget.TextView;
+import java.util.function.BiConsumer;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -48,17 +52,55 @@ final class PollActions implements PollFlow.Port, PollFlow.Screen {
     }
 
     /** The card for a history row's poll, or null to keep the plain line. */
-    View card(String thread, String[] row) {
+    View card(String thread, String[] row, PollChoice.Faces faces, BiConsumer<TextView, String> picture) {
         Polls.Poll poll = Polls.parse(row);
         if (poll == null || !usable()) return null;
-        PollCard card = new PollCard(activity, palette, thread, poll, flow, this::showVoters, this::addOption);
+        PollCard card = new PollCard(activity, palette, thread, poll, flow, choice -> showVoters(choice, picture),
+                this::addOption, faces);
         cards.put(card, Boolean.TRUE);
         return card;
     }
 
-    void showVoters(Polls.Choice choice) {
-        if (usable()) ask(new ChatQuestion(activity).setTitle(choice.text)
-                .setMessage(Polls.voters(choice)).setPositiveButton("Close", null).create());
+    /** Who voted for one option, in a sheet from the bottom edge. {@code picture} draws a person's saved picture. */
+    void showVoters(Polls.Choice choice, BiConsumer<TextView, String> picture) {
+        if (!usable()) return;
+        LinearLayout list = new LinearLayout(activity);
+        list.setOrientation(LinearLayout.VERTICAL);
+        int side = ScreenParts.dp(activity, 16), half = side / 2;
+        list.setPadding(0, half, 0, half);
+        TextView title = ScreenParts.text(activity, choice.text, 16, palette.ink);
+        title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        title.setPadding(side, half, side, 0);
+        ScreenParts.heading(title);
+        list.addView(title, new LinearLayout.LayoutParams(-1, -2));
+        TextView count = ScreenParts.text(activity, Polls.count(choice.votes), 14, palette.muted);
+        count.setPadding(side, 0, side, half);
+        list.addView(count, new LinearLayout.LayoutParams(-1, -2));
+        for (int i = 0; i < choice.voters.size(); i++) {
+            LinearLayout row = new LinearLayout(activity);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(ScreenParts.dp(activity, 56));
+            row.setPadding(side, half, side, half);
+            TextView circle = new TextView(activity);
+            circle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            InitialDrawable.fill(circle, choice.voterIds.get(i), choice.voters.get(i));
+            picture.accept(circle, choice.voterIds.get(i));
+            int size = ScreenParts.dp(activity, 40);
+            row.addView(circle, new LinearLayout.LayoutParams(size, size));
+            LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(0, -2, 1);
+            beside.setMarginStart(side);
+            row.addView(ScreenParts.text(activity, choice.voters.get(i), 16, palette.ink), beside);
+            list.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        }
+        int more = choice.votes - choice.voters.size();
+        if (more > 0) {
+            TextView rest = ScreenParts.text(activity, "and " + more + " more", 14, palette.muted);
+            rest.setPadding(side, half, side, half);
+            list.addView(rest, new LinearLayout.LayoutParams(-1, -2));
+        }
+        dismiss(question);
+        question = AttachSheet.show(activity, palette, activity.getResources().getDisplayMetrics().density, list);
+        FullScreen.underNavigation(question.getWindow(), palette);
     }
 
     /** One field for one more option. Its Add button is what sends it. */

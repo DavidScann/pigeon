@@ -303,7 +303,7 @@ mod android {
     }
 
     /// Set the row's `poll`: poll ID, question, then for each option its ID, text, whether the
-    /// account chose it, its vote count, how many names follow and the names. Matches
+    /// account chose it, its vote count, how many names follow, the names and as many IDs. Matches
     /// `Polls.parse`.
     fn attach_poll(env: &mut JNIEnv<'_>, item: &JObject<'_>, poll: &Poll) -> jni::errors::Result<()> {
         let mut values = vec![poll.id.to_string(), poll.question.clone()];
@@ -315,7 +315,7 @@ mod android {
                 option.votes.to_string(),
                 option.voters.len().to_string(),
             ]);
-            values.extend(option.voters.iter().cloned());
+            values.extend(option.voters.iter().chain(&option.voter_ids).cloned());
         }
         let array = env.new_object_array(values.len() as i32, "java/lang/String", JObject::null())?;
         for (index, value) in values.iter().enumerate() {

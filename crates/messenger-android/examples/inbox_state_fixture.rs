@@ -402,7 +402,8 @@ fn add_events(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
         row("e4", "8", "Ada named the group Group events and changed the theme to a synthetic color with a long name.", 3),
         row("e5", "9", "Morgan changed the emoji.", 90),
         row("e6", "8", "Ada created a poll.", 100),
-        row("e7", "9", "Morgan voted in the poll.", 101),
+        row("e7", "9", "Morgan voted for \"The pier\" in the poll.", 101),
+        row("e8", "8", "Ada created a poll.", 102),
     ])?;
     // A poll on the line that announced it, with votes from the account and both others.
     let poll = |change: PollChange| PollUpdate {
@@ -420,6 +421,17 @@ fn add_events(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     }
     for (option_id, voter) in [(1, ACCOUNT), (1, "8"), (2, "9")] {
         rows.push(poll(PollChange::Vote { option_id, voter_id: voter.into(), removed: false }));
+    }
+    // The vote moved the poll to its own line.
+    rows.push(PollUpdate { message_id: Some("e7".into()), creation: Some(false), ..poll(PollChange::Seen) });
+    // One with more options than a card shows at once.
+    let many = |change: PollChange| PollUpdate { poll_id: 501, message_id: Some("e8".into()), creation: Some(true), ..poll(change) };
+    rows.push(many(PollChange::Card { question: "Which day?".into(), options: Vec::new(), declared: true }));
+    for day in 1..=12 {
+        rows.push(many(PollChange::Option { option_id: day, text: format!("Day {day}"), sort_key: Some(day) }));
+    }
+    for (option_id, voter) in [(9, ACCOUNT), (11, "8"), (11, "9")] {
+        rows.push(many(PollChange::Vote { option_id, voter_id: voter.into(), removed: false }));
     }
     store.store_polls(ACCOUNT, &rows)?;
     store.store_pins(ACCOUNT, &[pin(CHAT, "e2", 8000), pin(CHAT, "e-not-saved", 9000)])?;

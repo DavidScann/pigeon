@@ -2,6 +2,7 @@
 
 use crate::{emoji, emoticons, read::Read, rights::{Folder, Offer, Standing}, words::{self, Newest}};
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 /// What a message is. The names are the core's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -179,7 +180,12 @@ pub struct Choice {
     pub text: String,
     pub votes: i64,
     pub mine: bool,
+    /// Some who chose it, by ID and name, the account first. There can be fewer than votes.
+    pub voters: Vec<(String, String)>,
 }
+
+/// Options a poll's card shows before it is unfolded.
+pub const SHORT_POLL: usize = 5;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Poll {
@@ -193,10 +199,33 @@ pub struct Poll {
 impl Poll {
     fn read(row: &Value, open: bool) -> Self {
         let choices = row.rows("options").iter().enumerate().map(|(at, option)| match option.as_str() {
-            Some(text) => Choice { id: at as i64, text: text.into(), votes: 0, mine: false },
-            None => Choice { id: option.number("id"), text: option.text("text").into(), votes: option.number("votes"), mine: option.flag("mine") },
+            Some(text) => Choice { id: at as i64, text: text.into(), votes: 0, mine: false, voters: Vec::new() },
+            None => {
+                let words = |key: &str| option.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
+                Choice { id: option.number("id"), text: option.text("text").into(), votes: option.number("votes"), mine: option.flag("mine"),
+                    voters: words("voter_ids").into_iter().zip(words("voters")).collect() }
+            }
         }).collect();
         Self { id: row.number("id"), question: row.text("question").into(), choices, open }
+    }
+
+    /// Whether a card leaves some options out. One alone is not worth a button.
+    pub fn folds(&self) -> bool { self.choices.len() > SHORT_POLL + 1 }
+
+    /// The options that count as the account's vote.
+    pub fn mine(&self) -> BTreeSet<i64> { self.choices.iter().filter(|choice| choice.mine).map(|choice| choice.id).collect() }
+
+    /// The options of a folded card, in their order: the marked ones first of all, then those that lead.
+    pub fn leading(&self, marked: &BTreeSet<i64>) -> Vec<&Choice> {
+        let mut ranked: Vec<usize> = (0..self.choices.len()).collect();
+        ranked.sort_by_key(|at| {
+            let choice = &self.choices[*at];
+            // The vote that counts stays too, so that a mark can be taken back and set again.
+            (!(choice.mine || marked.contains(&choice.id)), -choice.votes)
+        });
+        ranked.truncate(SHORT_POLL);
+        ranked.sort_unstable();
+        ranked.into_iter().map(|at| &self.choices[at]).collect()
     }
 }
 
@@ -472,6 +501,17 @@ pub fn named(text: &str, mentions: &[(String, String)]) -> Vec<(String, usize, u
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_long_poll_shows_ones_own_choice_and_the_leading_ones() {
+        let options: Vec<Value> = (1..=12).map(|day| json!({ "id": day, "text": format!("Day {day}"), "mine": day == 9,
+            "votes": match day { 9 => 1, 11 => 2, _ => 0 }, "voters": ["Ada"], "voter_ids": ["8"] })).collect();
+        let poll = Poll::read(&json!({ "id": 1, "question": "Which day?", "options": options }), true);
+        assert!(poll.folds());
+        assert_eq!(poll.leading(&poll.mine()).iter().map(|choice| choice.id).collect::<Vec<_>>(), [1, 2, 3, 9, 11]);
+        assert_eq!(poll.choices[0].voters, [("8".to_owned(), "Ada".to_owned())]);
+        assert!(!Poll::read(&json!({ "options": options[..6] }), true).folds());
+    }
 
     #[test]
     fn a_line_of_a_call_says_what_its_card_shows() {

@@ -271,7 +271,7 @@ fn folder(folder: ThreadFolder) -> &'static str {
 
 fn poll_value(poll: &Poll) -> Value {
     json!({ "id": poll.id, "question": poll.question, "options": poll.options.iter().map(|option| json!({
-        "id": option.id, "text": option.text, "votes": option.votes, "mine": option.mine, "voters": option.voters,
+        "id": option.id, "text": option.text, "votes": option.votes, "mine": option.mine, "voters": option.voters, "voter_ids": option.voter_ids,
     })).collect::<Vec<_>>() })
 }
 

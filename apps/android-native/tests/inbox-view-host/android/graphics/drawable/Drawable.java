@@ -21,6 +21,7 @@ public class Drawable {
     public void setAlpha(int value) {}
     public void setColorFilter(android.graphics.ColorFilter filter) {}
     public int getOpacity() { return 0; }
+    public int getLayoutDirection() { return 0; }
     public void invalidateSelf() { invalidations++; }
     public int getIntrinsicWidth() { return -1; }
     public int getIntrinsicHeight() { return -1; }

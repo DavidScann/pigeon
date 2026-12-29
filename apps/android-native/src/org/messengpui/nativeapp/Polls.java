@@ -10,7 +10,7 @@ import java.util.TreeSet;
 /** A poll as a history row carries it, and what may be voted or created. No Android types. */
 final class Polls {
     /** The same caps as {@code gateway/polls.rs}. Characters are code points. */
-    static final int MIN_OPTIONS = 2, MAX_OPTIONS = 10, MAX_QUESTION = 200, MAX_OPTION = 100,
+    static final int MIN_OPTIONS = 2, MAX_OPTIONS = 100, MAX_QUESTION = 200, MAX_OPTION = 100,
             MAX_SELECTED = 100;
 
     private Polls() {}
@@ -23,8 +23,11 @@ final class Polls {
         final int votes;
         /** Some of the voters, "You" first. There can be fewer names than votes. */
         final List<String> voters;
+        /** Who they are, in the same order. */
+        final List<String> voterIds;
 
-        private Choice(long id, String text, boolean mine, int votes, List<String> voters) {
+        private Choice(long id, String text, boolean mine, int votes, List<String> voters, List<String> voterIds) {
+            this.voterIds = voterIds;
             this.id = id;
             this.text = text;
             this.mine = mine;
@@ -55,6 +58,13 @@ final class Polls {
             return out;
         }
 
+        /** All votes together. */
+        int votes() {
+            int all = 0;
+            for (Choice choice : choices) all += choice.votes;
+            return all;
+        }
+
         /** The votes of the leading choice. */
         int most() {
             int most = 0;
@@ -65,7 +75,7 @@ final class Polls {
 
     /**
      * {@code [poll, question, then for each option: id, text, "1" when voted by the account, votes,
-     * the number of names, the names]}. Null when there is nothing that can be shown.
+     * the number of names, the names, as many IDs]}. Null when there is nothing that can be shown.
      */
     static Poll parse(String[] row) {
         if (row == null || row.length < 2 || row[1] == null) return null;
@@ -78,12 +88,14 @@ final class Polls {
                 long option = Long.parseLong(row[at]);
                 int votes = Integer.parseInt(row[at + 3]);
                 int names = Integer.parseInt(row[at + 4]);
-                if (option <= 0 || votes < 0 || names < 0 || names > row.length - at - 5) return null;
+                if (option <= 0 || votes < 0 || names < 0 || names > (row.length - at - 5) / 2) return null;
                 List<String> voters = new ArrayList<>(names);
                 for (int i = 0; i < names; i++) voters.add(row[at + 5 + i]);
+                List<String> ids = new ArrayList<>(names);
+                for (int i = 0; i < names; i++) ids.add(row[at + 5 + names + i]);
                 choices.add(new Choice(option, row[at + 1], "1".equals(row[at + 2]), votes,
-                        Collections.unmodifiableList(voters)));
-                at += 5 + names;
+                        Collections.unmodifiableList(voters), Collections.unmodifiableList(ids)));
+                at += 5 + 2 * names;
             }
             return id <= 0 || choices.isEmpty() ? null
                     : new Poll(id, row[1], Collections.unmodifiableList(choices));
@@ -92,22 +104,32 @@ final class Polls {
         }
     }
 
+    /** Options a card shows before it is unfolded. */
+    static final int SHORT = 5;
+
+    /** Whether a card leaves some options out. One alone is not worth a button. */
+    static boolean folds(Poll poll) { return poll.choices.size() > SHORT + 1; }
+
+    /** The options of a folded card, in their order: the marked ones first of all, then those that lead. */
+    static List<Choice> leading(Poll poll, Set<Long> marked) {
+        List<Choice> ranked = new ArrayList<>(poll.choices);
+        // The sort is stable, so among equals the earlier option stays.
+        ranked.sort((a, b) -> {
+            // The vote that counts stays too, so that a mark can be taken back and set again.
+            int by = Boolean.compare(b.mine || marked.contains(b.id), a.mine || marked.contains(a.id));
+            return by != 0 ? by : Integer.compare(b.votes, a.votes);
+        });
+        Set<Choice> kept = new HashSet<>(ranked.subList(0, Math.min(SHORT, ranked.size())));
+        List<Choice> out = new ArrayList<>();
+        for (Choice choice : poll.choices) if (kept.contains(choice)) out.add(choice);
+        return out;
+    }
+
     static String count(int votes) { return votes == 1 ? "1 vote" : votes + " votes"; }
 
     /** The length of a choice's bar, out of 1000, against the leading choice. */
     static int share(int votes, int most) {
         return most <= 0 ? 0 : (int) (Math.min(votes, most) * 1000L / most);
-    }
-
-    static String voters(Choice choice) {
-        StringBuilder out = new StringBuilder();
-        for (String name : choice.voters) {
-            if (out.length() > 0) out.append('\n');
-            out.append(name);
-        }
-        int more = choice.votes - choice.voters.size();
-        if (more > 0 && !choice.voters.isEmpty()) out.append("\nand ").append(more).append(" more");
-        return out.toString();
     }
 
     /** A vote is worth sending only when it differs from what the server shows. */

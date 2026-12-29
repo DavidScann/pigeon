@@ -126,7 +126,7 @@ pub(super) fn fill(db: &Connection, account: &str, found: &mut HashMap<String, M
             .optional()?;
         let Some(thread) = thread else { continue };
         let mut options: Vec<PollChoice> = text.options.iter().enumerate()
-            .map(|(at, option)| PollChoice { id: at as i64 + 1, text: option.clone(), votes: 0, mine: false, voters: Vec::new() })
+            .map(|(at, option)| PollChoice { id: at as i64 + 1, text: option.clone(), votes: 0, mine: false, voters: Vec::new(), voter_ids: Vec::new() })
             .collect();
         let mut query = db.prepare_cached(
             "SELECT voter_id,choices FROM inbox_sealed_votes WHERE message_id=?1
@@ -143,6 +143,7 @@ pub(super) fn fill(db: &Connection, account: &str, found: &mut HashMap<String, M
                 if option.voters.len() >= polls::MAX_VOTER_NAMES {
                     continue;
                 }
+                option.voter_ids.push(voter.clone());
                 let name = if voter == account {
                     "You".to_owned()
                 } else {

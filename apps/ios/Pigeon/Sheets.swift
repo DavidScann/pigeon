@@ -308,7 +308,7 @@ struct NewPoll: View {
                 Section { TextField("Ask a question", text: $question) }
                 Section("Options") {
                     ForEach(options.indices, id: \.self) { TextField("Option \($0 + 1)", text: $options[$0]) }
-                    if options.count < 10 { Button("Add option") { options.append("") } }
+                    if options.count < 100 { Button("Add option") { options.append("") } }
                 }
             }
             .navigationTitle("Create poll").navigationBarTitleDisplayMode(.inline)
