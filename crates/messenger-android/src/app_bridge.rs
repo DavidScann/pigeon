@@ -117,7 +117,11 @@ fn run(question: Question) -> Answer {
             let key = key.map(|text| unhex(&text.0).ok_or("key")).transpose()?;
             match web_connector::start(record.as_bytes(), inbox, send, key.as_deref().map(Vec::as_slice)) {
                 0 => Err("not_signed_in"),
-                session => Ok(json!({ "session": session, "account": account })),
+                session => {
+                    #[cfg(feature = "calls")]
+                    if key.is_some() && let Some(shared) = web_connector::session(session) { shared.hear_groups(&cookies.0, &account); }
+                    Ok(json!({ "session": session, "account": account }))
+                }
             }
         }
         Question::Status { session } => {
