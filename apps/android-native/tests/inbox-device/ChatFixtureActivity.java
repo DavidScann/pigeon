@@ -70,6 +70,8 @@ public final class ChatFixtureActivity extends Activity {
      * The green bar of a call that is only pretended:
      * {@code adb shell am broadcast -a org.messengpui.chatfixture.CALL --es is rings -p org.messengpui.chatfixture},
      * or {@code calling}, {@code talking} and {@code over}. One that goes on is told every second, as by the call itself.
+     * With {@code group}, {@code many} or {@code alone} it is the screen of a group's call, with made-up people, which
+     * {@code ended} says goodbye on.
      */
     private static final String CALL = "org.messengpui.chatfixture.CALL";
     /** Two people's stories, whose pictures cannot be loaded: {@code adb shell am broadcast -a org.messengpui.chatfixture.STORY -p org.messengpui.chatfixture} */
@@ -94,8 +96,40 @@ public final class ChatFixtureActivity extends Activity {
         }, () -> {});
     }
 
+    private CallStage party;
+
+    private void party(String is) {
+        if (party == null || !party.isAttachedToWindow()) {
+            getWindow().setStatusBarColor(0);
+            getWindow().setNavigationBarColor(0);
+            getWindow().getDecorView().setSystemUiVisibility(android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+            party = new CallStage(this, "Weekend hikers", null, true, () -> {});
+            party.key(ChatHeaderIcon.Icon.SPEAKER, "Speaker", CallStage.KEY, key -> {});
+            party.key(ChatHeaderIcon.Icon.MIC_OFF, "Mute", CallStage.KEY, key -> {});
+            party.key(ChatHeaderIcon.Icon.HANG_UP, "End call", CallStage.RED, key -> party.farewell("Call ended"));
+            setContentView(party);
+        }
+        if (is.equals("ended")) { party.farewell("Call ended"); return; }
+        String[] names = {"Maya Chen", "Mo", "Priya Natarajan-Whitfield", "Sam", "", "Alex Kim", "Noor", "Jules", "Kenji", "Ada"};
+        int many = is.equals("alone") ? 0 : is.equals("many") ? names.length : 3;
+        String[] said = new String[2 * many], chat = new String[15 + 4 * many];
+        java.util.Arrays.fill(chat, "");
+        chat[1] = "2";
+        chat[5] = chat[6] = "0";
+        for (int i = 0; i < many; i++) {
+            said[2 * i] = chat[15 + 4 * i] = String.valueOf(31 + i);
+            said[2 * i + 1] = i == 1 ? "1" : "0";
+            chat[16 + 4 * i] = names[i];
+        }
+        party.people.show(CallParty.guests(said, ChatManageFlow.Chat.parse(chat)), new java.util.HashMap<>());
+        party.say(many == 0 ? CallParty.ALONE : "1:05");
+        party.waiting(many == 0);
+    }
+
     private void call(String is) {
         pretended.removeCallbacksAndMessages(null);
+        if (is.equals("group") || is.equals("many") || is.equals("alone") || is.equals("ended")) { party(is); return; }
         if (is.equals("rings")) CallBar.ring(new Intent(this, ChatFixtureActivity.class).setData(android.net.Uri.parse("pigeon-test:call")),
                 "Morgan", false, System.currentTimeMillis() + 60_000);
         else CallBar.quiet();
