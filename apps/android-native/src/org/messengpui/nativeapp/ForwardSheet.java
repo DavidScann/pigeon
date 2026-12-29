@@ -427,6 +427,8 @@ final class ForwardSheet {
     /** Closes the sheet. Chats already pressed are still sent to. */
     void dismiss() { if (dialog != null) dialog.dismiss(); }
 
+    boolean open() { return dialog != null && !hidden; }
+
     private void hidden() {
         if (hidden) return;
         hidden = true;

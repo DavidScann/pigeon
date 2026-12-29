@@ -1112,6 +1112,13 @@ final class WebChatTools implements NativeInboxView.Features {
         forwarding.show();
     }
 
+    /** Closes the list as its own key does. False where none is open. */
+    boolean closeForward() {
+        if (forwarding == null || !forwarding.open()) return false;
+        forwarding.dismiss();
+        return true;
+    }
+
     /** The chat the next {@link #share} lists first. */
     void shareTo(NativeInbox.Message chat) { shareFirst = chat; }
 

@@ -26,6 +26,9 @@ import java.util.concurrent.Executors;
 public final class ShareActivity extends Activity {
     private static final long POLL_MS = 300, START_GRACE_MS = 5_000, START_TIMEOUT_MS = 30_000;
 
+    /** The share before this one. Nothing leads back to it, so the next one closes it. */
+    private static java.lang.ref.WeakReference<ShareActivity> last = new java.lang.ref.WeakReference<>(null);
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Runnable poll = this::poll;
@@ -49,6 +52,9 @@ public final class ShareActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        ShareActivity before = last.get();
+        last = new java.lang.ref.WeakReference<>(this);
+        if (before != null) before.leave();
         Palette palette = Palette.forUiMode(getResources().getConfiguration().uiMode);
         int pad = Math.round(24 * getResources().getDisplayMetrics().density);
         LinearLayout root = new LinearLayout(this);
@@ -95,6 +101,12 @@ public final class ShareActivity extends Activity {
         try { MessengerSyncService.start(getApplicationContext()); }
         catch (RuntimeException refused) { line.setText("The connection service could not start."); return; }
         main.post(poll);
+    }
+
+    /** What was pressed in the list still goes out: closing it is what Done does. */
+    private void leave() {
+        if (isFinishing() || isDestroyed() || tools != null && tools.closeForward()) return;
+        finish();
     }
 
     private void poll() {
