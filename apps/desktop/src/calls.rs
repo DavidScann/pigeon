@@ -5,9 +5,9 @@ use crate::{core::{Core, Spot}, data::Info, devices::{self, Kind}, engine::{self
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AppContext, AsyncApp, Context, Entity, RenderImage, SystemNotification, SystemNotificationAction, WeakEntity};
 use messenger_app::rings::{Ring, Step};
-use messenger_call::{live::Live, session::{End, News}};
+use messenger_call::{live::Live, session::{End, News, Person}};
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc, time::{Duration, Instant}};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::{Duration, Instant}};
 
 /// How long the window still says how the call ended.
 const FAREWELL: Duration = Duration::from_millis(1_400);
@@ -17,9 +17,13 @@ const LAST_WORDS: Duration = Duration::from_millis(1_500);
 /// What a notice of a call that rings is known by, before its token.
 const TAG: &str = "call:";
 
-/// Who is called or calls.
+/// Who is called or calls. For the call of a group the peer is the group.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Whom { pub thread: String, pub peer: String, pub name: String, pub face: Option<PathBuf> }
+pub struct Whom { pub thread: String, pub peer: String, pub name: String, pub face: Option<PathBuf>, pub group: bool }
+
+/// Someone who is in the call of a group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Guest { pub id: String, pub name: String, pub face: Option<PathBuf>, pub muted: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {
@@ -67,6 +71,10 @@ pub struct Call {
     pictures: Option<Pictures>,
     /// The other person's camera is on.
     shows: bool,
+    /// Who is in the call of a group, without this side.
+    pub guests: Vec<Guest>,
+    /// The names of the group's members, by their ids.
+    names: HashMap<String, String>,
     pub theirs: Option<Arc<RenderImage>>,
     pub mine: Option<Arc<RenderImage>>,
     signs: mpsc::UnboundedSender<Sign>,
@@ -89,7 +97,7 @@ impl Call {
             }).detach();
             cx.on_release(|call: &mut Self, cx| { swap(&mut call.theirs, None, cx); swap(&mut call.mine, None, cx); }).detach();
             Self { core: core.downgrade(), demo, whom, phase: if token.is_some() { Phase::Rings } else { Phase::Connecting }, token, video, cut: false, muted: false, since: None, live: None, line: None,
-                elsewhere: false, rang: false, sound: None, usual: false, tone: None, clock: Instant::now(), filming: false, camera: None, which: devices::now().camera.map(|camera| camera.id), asked: 0, pictures: None, shows: false, theirs: None, mine: None, signs, trouble: None }
+                elsewhere: false, rang: false, sound: None, usual: false, tone: None, clock: Instant::now(), filming: false, camera: None, which: devices::now().camera.map(|camera| camera.id), asked: 0, pictures: None, shows: false, guests: Vec::new(), names: HashMap::new(), theirs: None, mine: None, signs, trouble: None }
         })
     }
 
@@ -106,6 +114,7 @@ impl Call {
             _ if self.cut => "Reconnecting…".into(),
             Phase::Connecting => "Connecting…".into(),
             Phase::Calling => "Calling…".into(),
+            Phase::Talking if self.whom.group && self.guests.is_empty() => "Waiting for others to join".into(),
             Phase::Talking => crate::when::clock(self.since.map_or(0., |since| since.elapsed().as_secs() as f64)),
         }
     }
@@ -148,8 +157,7 @@ impl Call {
             News::NotForUs => return self.browse(cx),
             News::Connecting => { self.tone = None; if !matches!(self.phase, Phase::Rings) { self.phase = Phase::Connecting; } }
             News::Talking => self.talk(cx),
-            // Only the call of a group has people, and none goes on here.
-            News::People => {}
+            News::People => { let people = self.live.as_ref().map(|live| live.people()).unwrap_or_default(); self.meet(people, cx); }
             News::Cut => self.cut = true,
             News::Shows(on) => { self.shows = on; if !on { swap(&mut self.theirs, None, cx); } }
             // Nothing says so but this line, and it was not missed.
@@ -166,6 +174,30 @@ impl Call {
         cx.notify();
     }
 
+    /// These are in the call of the group now.
+    fn meet(&mut self, people: Vec<Person>, cx: &mut Context<Self>) {
+        let people: Vec<_> = people.into_iter().filter(|person| !person.ringing).collect();
+        self.guests = people.into_iter().map(|person| {
+            Guest { name: self.names.get(&person.id).cloned().unwrap_or_else(|| "Messenger user".into()), id: person.id, face: None, muted: person.muted }
+        }).collect();
+        self.show_faces(cx);
+        cx.notify();
+    }
+
+    /// The pictures of who has none yet, which may only be on their way.
+    fn show_faces(&mut self, cx: &mut Context<Self>) {
+        for guest in self.guests.iter_mut().filter(|guest| guest.face.is_none()) {
+            guest.face = self.core.update(cx, |core, cx| core.face(&[&format!("c:{}", guest.id)], cx)).ok().flatten();
+        }
+    }
+
+    /// Learns the names of the group's members.
+    fn named(&mut self, names: HashMap<String, String>, cx: &mut Context<Self>) {
+        for guest in &mut self.guests { if let Some(name) = names.get(&guest.id) { guest.name.clone_from(name); } }
+        self.names = names;
+        cx.notify();
+    }
+
     fn talk(&mut self, cx: &mut Context<Self>) {
         (self.phase, self.cut, self.tone) = (Phase::Talking, false, None);
         if let Some(camera) = &self.camera { camera.send(); }
@@ -174,7 +206,7 @@ impl Call {
         self.sounds(true, cx);
         cx.spawn(async move |this: Weak, cx: &mut AsyncApp| loop {
             cx.background_executor().timer(Duration::from_millis(500)).await;
-            if !this.update(cx, |call, cx| { cx.notify(); !call.over() }).unwrap_or(false) { return; }
+            if !this.update(cx, |call, cx| { call.show_faces(cx); cx.notify(); !call.over() }).unwrap_or(false) { return; }
         }).detach();
     }
 
@@ -330,8 +362,8 @@ impl Call {
         // While it only rings, nothing is opened.
         if self.phase == Phase::Rings { self.elsewhere = true; return; }
         if let Some(live) = &self.live { live.leave(); }
-        let (core, thread) = (self.core.clone(), self.whom.thread.clone());
-        cx.defer(move |cx| { let _ = core.update(cx, |core, cx| core.call_in_browser(&thread, true, cx)); });
+        let (core, thread, group) = (self.core.clone(), self.whom.thread.clone(), self.whom.group);
+        cx.defer(move |cx| { let _ = core.update(cx, |core, cx| core.call_in_browser(&thread, !group, cx)); });
         self.end("Calls open in your browser.", cx);
     }
 
@@ -341,10 +373,16 @@ impl Call {
         let ours = !self.incoming();
         self.line = Some(Arc::new(crate::wires::Mirror::default()));
         self.watch();
-        if ours { self.phase = Phase::Calling; }
+        let group = self.whom.group;
+        if ours && !group { self.phase = Phase::Calling; }
         cx.spawn(async move |this: Weak, cx: &mut AsyncApp| {
             cx.background_executor().timer(Duration::from_secs(if ours { 4 } else { 1 })).await;
-            let _ = this.update(cx, |call, cx| if !call.over() { call.shows = true; call.talk(cx); cx.notify(); });
+            let _ = this.update(cx, |call, cx| if !call.over() {
+                call.shows = !group;
+                call.talk(cx);
+                if group { let person = |id: &str, muted| Person { id: id.into(), ringing: false, muted, shows: false }; call.meet(vec![person("10", false), person("8", true), person("9", false)], cx); }
+                cx.notify();
+            });
         }).detach();
     }
 
@@ -365,8 +403,9 @@ impl Core {
             }
             return cx.defer(move |cx| crate::call::show(&call, cx));
         }
-        // Those of groups and of ordinary chats go over servers of Facebook's, in a way that only its own page knows.
-        if !WORKS || spot.group || !spot.encrypted { return self.call_in_browser(&spot.id, spot.encrypted, cx); }
+        // Pictures of groups are not taken yet, and encrypted groups and ordinary chats between two only in Facebook's own page.
+        if !WORKS || spot.group == spot.encrypted || spot.group && video { return self.call_in_browser(&spot.id, spot.encrypted, cx); }
+        if spot.group { return self.enter_call(spot, cx); }
         let thread = spot.id.clone();
         let peer = self.ask(cx, { let thread = thread.clone(); move |place| place.chat(&thread, json!({ "peer": {} })) });
         self.go(cx, async move |this, cx| {
@@ -381,6 +420,20 @@ impl Core {
         }).detach();
     }
 
+    /// Goes into the call of this group. Where there is none this begins one, and nobody is rung.
+    fn enter_call(&mut self, spot: &Spot, cx: &mut Context<Self>) {
+        let whom = Whom { thread: spot.id.clone(), peer: spot.id.clone(), name: spot.name.clone(), face: self.face(&[&spot.id], cx), group: true };
+        let call = self.begin_call(whom, None, false, cx);
+        let info = self.ask(cx, { let thread = spot.id.clone(); move |place| place.chat(&thread, json!({ "info": {} })).map(|row| Info::read(&row)) });
+        let there = call.downgrade();
+        self.go(cx, async move |_, cx| {
+            let Ok(info) = info.await else { return };
+            let names = info.members.iter().map(|member| (member.id.clone(), member.shown().to_owned())).collect();
+            let _ = there.update(cx, |call, cx| call.named(names, cx));
+        }).detach();
+        cx.defer(move |cx| crate::call::show(&call, cx));
+    }
+
     pub fn call_in_browser(&mut self, thread: &str, encrypted: bool, cx: &mut Context<Self>) {
         cx.open_url(&format!("https://www.facebook.com/messages/{}t/{thread}", if encrypted { "e2ee/" } else { "" }));
         self.say("Calls open in your browser.", cx);
@@ -389,13 +442,13 @@ impl Core {
     fn whom(&mut self, thread: &str, peer: &Value, cx: &mut Context<Self>) -> Option<Whom> {
         let id = peer.words("peer").filter(|_| peer.flag("encrypted"))?;
         let name = peer.words("title").or_else(|| self.chats.iter().find(|chat| chat.id == thread).map(|chat| chat.name.clone())).unwrap_or_else(|| "Messenger user".into());
-        Some(Whom { thread: thread.to_owned(), face: self.face(&[&format!("c:{id}"), thread], cx), peer: id, name })
+        Some(Whom { thread: thread.to_owned(), face: self.face(&[&format!("c:{id}"), thread], cx), peer: id, name, group: false })
     }
 
     /// The one call there is from now on.
     fn begin_call(&mut self, whom: Whom, token: Option<String>, video: bool, cx: &mut Context<Self>) -> Entity<Call> {
         let core = cx.entity();
-        let (peer, comes) = (whom.peer.clone(), token.is_some());
+        let (peer, group, comes) = (whom.peer.clone(), whom.group, token.is_some());
         let call = Call::new(&core, whom, token, video, self.demo, cx);
         self.call = Some(call.clone());
         cx.notify();
@@ -403,7 +456,7 @@ impl Core {
             if !comes { call.update(cx, |call, cx| call.pretend(cx)); }
             return call;
         }
-        let opened = if WORKS { self.call_line(peer, (!comes).then_some(video)).map(engine::aside) } else { None };
+        let opened = if WORKS { self.call_line(peer, group, (!comes).then_some(video)).map(engine::aside) } else { None };
         let there = call.downgrade();
         cx.spawn(async move |_, cx: &mut AsyncApp| {
             let live = match opened { Some(opened) => opened.await.ok().flatten(), None => None };
@@ -504,7 +557,7 @@ impl Core {
     /// A call that rings, for the screenshots.
     #[cfg(feature = "demo")]
     pub fn demo_ring(&mut self, cx: &mut Context<Self>) {
-        let whom = Whom { thread: "101".into(), peer: "7".into(), name: "Maya Chen".into(), face: None };
+        let whom = Whom { thread: "101".into(), peer: "7".into(), name: "Maya Chen".into(), face: None, group: false };
         self.rings_for(whom, "1".into(), true, cx);
     }
 }

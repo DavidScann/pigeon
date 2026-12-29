@@ -614,10 +614,14 @@ impl Core {
         cx.notify();
     }
 
-    /// How a call with this person is opened: `calls` them, with the camera on or not, or takes theirs. Reads a file.
-    pub fn call_line(&self, peer: String, calls: Option<bool>) -> Option<impl FnOnce() -> Option<messenger_call::live::Live> + Send + use<>> {
+    /// How a call with this person is opened: `calls` them, with the camera on or not, or takes theirs. For a `group`
+    /// it goes into the one that is on, or begins one. Reads a file.
+    pub fn call_line(&self, peer: String, group: bool, calls: Option<bool>) -> Option<impl FnOnce() -> Option<messenger_call::live::Live> + Send + use<>> {
         let (secrets, place) = (self.secrets.clone()?, self.place.clone());
-        Some(move || messenger_android::app_bridge::open_call(&place.inbox, &place.account, &secrets.key, &secrets.cookies, &peer, calls))
+        Some(move || {
+            let (inbox, account, key, cookies) = (&place.inbox, &place.account, &secrets.key, &secrets.cookies);
+            if group { messenger_android::app_bridge::enter_call(inbox, account, key, cookies, &peer, false) } else { messenger_android::app_bridge::open_call(inbox, account, key, cookies, &peer, calls) }
+        })
     }
 
     fn disconnect(&mut self, cx: &mut Context<Self>) {

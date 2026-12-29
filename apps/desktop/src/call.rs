@@ -2,7 +2,7 @@
 //! over a row of keys. What it shows and does is in `calls.rs`.
 
 use crate::{
-    ID, calls::{Call, Phase}, core::{Core, Shared}, devices::Devices, engine, files, frame, icons::icon, look::{faded, solid}, motion::{CALM, Comes, QUICK, eased}, parts::{self, tip}, reach::Reach, scale::{self, px},
+    ID, calls::{Call, Guest, Phase}, core::{Core, Shared}, devices::Devices, engine, files, frame, icons::icon, look::{faded, solid}, motion::{CALM, Comes, QUICK, eased}, parts::{self, tip}, reach::Reach, scale::{self, px},
     shell::{NextKey, PreviousKey},
 };
 use gpui::{
@@ -175,6 +175,21 @@ fn draw(sheet: &Sheet, origin: Point<Pixels>, middle: [f32; 2], radius: f32, bre
     disc(radius * 1.06, window);
 }
 
+/// Who is in the call of a group. In a low window only their names, since the keys are right below.
+fn party(guests: &[Guest], wide: f32, high: f32) -> Div {
+    let all = div().max_w_full().flex().justify_center().text_size(px(13.)).line_height(px(17.));
+    if high < 600. { return all.child(div().truncate().child(guests.iter().map(|guest| guest.name.as_str()).collect::<Vec<_>>().join(", "))); }
+    // One more place says how many others there are.
+    let fits = (((wide - 48.) / 88.) as usize).clamp(3, 8);
+    let shown = if guests.len() > fits { fits - 1 } else { guests.len() };
+    all.mt(px(10.)).gap(px(8.)).children(guests[..shown].iter().map(|guest| {
+        div().w(px(80.)).flex().flex_col().items_center().gap(px(6.))
+            .child(div().relative().child(parts::face(guest.face.clone(), &guest.name, 48.))
+                .when(guest.muted, |this| this.child(div().absolute().right(px(-4.)).bottom(px(-4.)).size(px(22.)).rounded_full().bg(rgba(0x000000b0)).flex().items_center().justify_center().child(icon("mic-off", px(13.), solid(0xffffff))))))
+            .child(div().w_full().text_center().truncate().child(guest.name.clone()))
+    })).when(shown < guests.len(), |this| this.child(div().size(px(48.)).rounded_full().bg(rgba(KEY)).flex().items_center().justify_center().text_size(px(15.)).child(format!("+{}", guests.len() - shown))))
+}
+
 /// A large round key over its name.
 fn key(id: &'static str, name: &'static str, says: &'static str, ground: Rgba, ink: Rgba, act: impl Fn(&mut Window, &mut App) + 'static) -> Div {
     div().w(px(92.)).flex().flex_col().items_center().gap(px(8.))
@@ -190,9 +205,9 @@ fn circle(id: &'static str, name: &'static str, says: &'static str, large: f32, 
 impl Render for Stage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::sharp::begins(window, cx);
-        let (whom, words, phase, trouble, muted, filming, flips, theirs, mine, waits) = {
+        let (whom, words, phase, trouble, muted, filming, flips, theirs, mine, waits, guests) = {
             let call = self.call.read(cx);
-            (call.whom.clone(), call.words(), call.phase, call.trouble, call.muted, call.filming, call.flips(), call.theirs.clone(), call.mine.clone(), matches!(call.phase, Phase::Connecting | Phase::Calling))
+            (call.whom.clone(), call.words(), call.phase, call.trouble, call.muted, call.filming, call.flips(), call.theirs.clone(), call.mine.clone(), matches!(call.phase, Phase::Connecting | Phase::Calling), call.guests.clone())
         };
         let (wide, high) = scale::room(window);
         let over = matches!(phase, Phase::Over(_));
@@ -210,7 +225,8 @@ impl Render for Stage {
 
         let person = || div().absolute().top(px(high * 0.36 + large / 2. + 24.)).left_0().w_full().px(px(24.)).flex().flex_col().items_center().gap(px(6.)).text_center()
             .child(div().max_w_full().text_size(px(30.)).line_height(px(38.)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(whom.name.clone()))
-            .child(div().text_size(px(17.)).line_height(px(24.)).child(words.clone())).children(trouble.map(|words| div().text_size(px(14.)).child(words)));
+            .child(div().text_size(px(17.)).line_height(px(24.)).child(words.clone())).children(trouble.map(|words| div().text_size(px(14.)).child(words)))
+            .when(!over && !guests.is_empty(), |this| this.child(party(&guests, wide, high)));
         let paper = |breath: f32| { let sheet = sheet.clone(); canvas(|_, _, _| {}, move |bounds, _, window, _| draw(&sheet, bounds.origin, middle, radius, breath, window)).size_full() };
         let still = || div().size_full().bg(ground).child(paper(-1.));
         let body: AnyElement = match theirs {
@@ -229,7 +245,7 @@ impl Render for Stage {
         let (camera, microphone) = (kept(filming), kept(muted));
         let keys = div().absolute().bottom_0().left_0().w_full().pb(px(28.)).pt(px(48.)).flex().justify_center()
             .when(shows, |this| this.bg(linear_gradient(180., linear_color_stop(rgba(0x00000000), 0.), linear_color_stop(rgba(0x000000b0), 1.))))
-            .child(key("camera", "video", "Camera", camera.0, camera.1, act(|call, cx| { let on = !call.filming; call.film(on, cx) })))
+            .when(!whom.group, |this| this.child(key("camera", "video", "Camera", camera.0, camera.1, act(|call, cx| { let on = !call.filming; call.film(on, cx) }))))
             .child(key("mute", "mic-off", "Mute", microphone.0, microphone.1, act(Call::mute)))
             .when(flips, |this| this.child(key("flip", "refresh", "Switch camera", clear, white, act(Call::flip))))
             .child(key("end", "hang-up", "End call", solid(RED), white, act(Call::leave)))
