@@ -82,6 +82,7 @@ final class NativeSendBar {
     private Runnable holdTimer, hideHint;
     /** The quick reaction held on Send, and what it was when the finger went down. */
     private HoldToSize sizing;
+    private final HeldEmoji heldEmoji = new HeldEmoji();
     private Runnable sizeTimer;
     private String sizedEmoji;
     private long sizedIn;
@@ -351,7 +352,7 @@ final class NativeSendBar {
         send.setOnClickListener(view -> press());
         sizable(send);
         bar.addView(send, new LinearLayout.LayoutParams(-2, -2));
-        // A held quick reaction grows past its row.
+        // What the record bar throws away or sends moves past its row.
         bar.setClipChildren(false);
         bar.setClipToPadding(false);
         root.setClipChildren(false);
@@ -453,25 +454,17 @@ final class NativeSendBar {
             @Override public boolean show(int size) {
                 if (!sizes() || flow.generation() != sizedIn) return false;
                 button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                // Up and inward: the button sits in the corner of the screen.
-                button.setPivotX(button.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? 0 : button.getWidth());
-                button.setPivotY(button.getHeight());
-                button.setScaleX(HoldToSize.scale(size));
-                button.setScaleY(HoldToSize.scale(size));
+                heldEmoji.grow(button, size);
                 return true;
             }
             @Override public void send(int size) { press(size); }
             @Override public void end(boolean thrownAway) {
-                button.setScaleX(1);
-                button.setScaleY(1);
-                holdHint.setVisibility(View.GONE);
-                if (thrownAway) flash("Nothing was sent");
+                heldEmoji.end(thrownAway);
             }
         }, dp(48));
         sizeTimer = new Runnable() {
             @Override public void run() {
                 sizing.rest();
-                showSizing();
                 if (sizing.holding()) button.postDelayed(this, HoldToSize.STEP_MILLIS);
             }
         };
@@ -497,7 +490,7 @@ final class NativeSendBar {
                 if (action == MotionEvent.ACTION_CANCEL) sizing.cancel();
                 else if (sizing.up()) view.performClick();
             }
-            showSizing();
+            if (sizing.holding()) heldEmoji.leaving(sizing.leaving());
             return true;
         });
     }
@@ -506,14 +499,6 @@ final class NativeSendBar {
     private boolean sizes() {
         return ready() && flow.kind() == NativeSendFlow.Kind.PLAIN && flow.canWrite() && !recording && !choosing
                 && !editing() && !carrying() && quote == null && input.getText().length() == 0;
-    }
-
-    private void showSizing() {
-        if (!sizing.holding()) return;
-        holdHint.removeCallbacks(hideHint);
-        holdHint.setText(sizing.leaving() ? "Let go to send nothing"
-                : "Let go to send it larger. Slide away to cancel.");
-        holdHint.setVisibility(View.VISIBLE);
     }
 
     private void dropSizing() {
