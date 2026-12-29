@@ -84,11 +84,10 @@ pub fn open_call(inbox: &Path, account: &str, key: &str, cookies: &str, peer: &s
     crate::call_open::open(&crate::call_open::Between { directory: inbox.parent()?, account, data_key: &data_key, cookies, peer }, calls)
 }
 
-/// Goes into the call of a `group`, or begins one where there is none. Nobody is rung. Otherwise as [`open_call`].
+/// Goes into the call of a `group`, or begins one where there is none. Nobody is rung.
 #[cfg(feature = "calls")]
-pub fn enter_call(inbox: &Path, account: &str, key: &str, cookies: &str, group: &str, video: bool) -> Option<messenger_call::live::Live> {
-    let data_key = unhex(key)?;
-    crate::call_open::enter(&crate::call_open::Between { directory: inbox.parent()?, account, data_key: &data_key, cookies, peer: group }, video)
+pub fn enter_call(account: &str, cookies: &str, group: &str, video: bool) -> Option<messenger_call::live::Live> {
+    crate::call_open::enter(account, cookies, group, video)
 }
 
 /// Answers one question. Never panics, whatever the input.

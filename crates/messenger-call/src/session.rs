@@ -92,6 +92,12 @@ pub struct Myself {
 }
 
 impl Myself {
+    /// For the call of a group. Its server knows this side by the session, so nothing is proven with a device there, and
+    /// one that encrypted chats do not know yet can go into it. What stands in for that is used by nobody.
+    pub fn in_group(account: String, rng: &mut (impl RngCore + CryptoRng)) -> Self {
+        Self { account, device: 0, identity: messenger_signal::KeyPair::generate(rng), known: Vec::new() }
+    }
+
     fn named(&self) -> Me<'_> {
         Me { account: &self.account, device: self.device, identity: &self.identity }
     }

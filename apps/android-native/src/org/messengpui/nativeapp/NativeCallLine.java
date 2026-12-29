@@ -13,8 +13,8 @@ final class NativeCallLine {
     /** Waits for {@code peer}, who calls already, or {@code calls} them, with the camera on or not. False when this device can't. Reads a file. */
     static native boolean openNative(String directory, String account, byte[] dataKey, String cookies, String peer, boolean calls, boolean video);
 
-    /** Goes into the call of a {@code group}, or begins one where there is none. Nobody is rung. Otherwise as {@link #openNative}. */
-    static native boolean enterNative(String directory, String account, byte[] dataKey, String cookies, String group, boolean video);
+    /** Goes into the call of a {@code group}, or begins one where there is none. Nobody is rung. */
+    static native boolean enterNative(String account, String cookies, String group, boolean video);
 
     /**
      * Who is in the call of a group now, without this side: an id and how they are, for each. "2" is only rung so far,
