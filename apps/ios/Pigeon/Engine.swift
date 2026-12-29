@@ -143,7 +143,7 @@ struct Chat: Identifiable, Equatable {
 }
 
 struct Poll: Equatable {
-    struct Option: Equatable, Identifiable { let id: Int; let text: String; let votes: Int; let mine: Bool; let voters: [String] }
+    struct Option: Equatable, Identifiable { let id: Int; let text: String; let votes: Int; let mine: Bool; let voters, voterIDs: [String] }
     let id: Int, question: String, options: [Option]
     /// Votes can be sent.
     let open: Bool
@@ -153,8 +153,24 @@ struct Poll: Equatable {
         question = row.text("question")
         self.open = open
         options = row.rows("options").map {
-            Option(id: $0.number("id"), text: $0.text("text"), votes: $0.number("votes"), mine: $0.flag("mine"), voters: $0["voters"] as? [String] ?? [])
+            Option(id: $0.number("id"), text: $0.text("text"), votes: $0.number("votes"), mine: $0.flag("mine"), voters: $0["voters"] as? [String] ?? [], voterIDs: $0["voter_ids"] as? [String] ?? [])
         }
+    }
+
+    /// Options a card shows before it is unfolded.
+    static let short = 5
+    /// Whether a card leaves some options out. One alone is not worth a button.
+    var folds: Bool { options.count > Poll.short + 1 }
+
+    /// The options of a folded card, in their order: the marked ones first of all, then those that lead.
+    func leading(_ marked: Set<Int>) -> [Option] {
+        let ranked = options.enumerated().sorted { a, b in
+            // The vote that counts stays too, so that a mark can be taken back and set again.
+            let (x, y) = (a.element.mine || marked.contains(a.element.id), b.element.mine || marked.contains(b.element.id))
+            if x != y { return x }
+            return a.element.votes != b.element.votes ? a.element.votes > b.element.votes : a.offset < b.offset
+        }
+        return ranked.prefix(Poll.short).sorted { $0.offset < $1.offset }.map(\.element)
     }
 }
 
