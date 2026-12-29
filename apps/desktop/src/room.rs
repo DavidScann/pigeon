@@ -171,6 +171,7 @@ pub struct Room {
     composed: bool,
     /// The quick emoji under the pressed mouse button.
     held: Option<Held>,
+    pub tune: Option<crate::sounds::Tune>,
     /// Its message comes next, and is in its place already.
     lands: bool,
     pub selection: crate::select::Selection,
@@ -216,7 +217,7 @@ impl Room {
         let mut room = Self {
             core: core.clone(), spot, info: None, shares: HashMap::new(), marks: HashMap::new(), voting: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), wears: None, wore: None, pins: Vec::new(), pins_open: false,
             loaded: false, arranged: false, more: None, complete: false, fetching: false, settled: false, count: 60, asked_at: (String::new(), 0), refused: 0, naming: 0, failed: false, reading: None, back: None, holes: (0, 0), below: false, seek: None, near: false, marked: None, marking: None, away: false,
-            field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), linking: Default::default(), composed: false, held: None, lands: false, selection: Default::default(), _subs: subs,
+            field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), linking: Default::default(), composed: false, held: None, tune: None, lands: false, selection: Default::default(), _subs: subs,
         };
         room.read(cx);
         room
@@ -914,7 +915,7 @@ impl Room {
         self.core.update(cx, |core, cx| core.change(&message.thread, json!({ "pin": { "message": message.id, "pin": pin } }), if pin { "Pinned" } else { "Unpinned" }, cx).detach());
     }
 
-    /// Photos and videos in the window; sounds with the system's player; other files to be saved.
+    /// Photos and videos in the window; sounds in their bubble; other files to be saved.
     pub fn open(&mut self, message: &Message, token: i64, window: &mut Window, cx: &mut Context<Self>) {
         match message.kind {
             Kind::Sticker => {}
@@ -922,10 +923,8 @@ impl Room {
                 let all: Vec<Message> = self.rows.iter().rev().filter(|row| matches!(row.kind, Kind::Image | Kind::Gif | Kind::Video) && !row.unsent).cloned().collect();
                 Viewer::open(&self.core, all, message, token, window, cx);
             }
-            Kind::Document => self.save(message, token, cx),
-            _ => self.core.update(cx, |core, cx| core.with_file(message, token, cx, |core, file, cx| {
-                if files::plays(&file) { cx.open_with_system(&file); } else { core.say("Can’t open this file here. Save it instead.", cx); }
-            })),
+            Kind::Document if !crate::row::sounds(message, &crate::row::name_of(self, message, token, cx)) => self.save(message, token, cx),
+            _ => self.sound(message, token, cx),
         }
     }
 

@@ -52,6 +52,7 @@ mod shelf;
 mod sharp;
 mod shell;
 mod song;
+mod sounds;
 mod stories;
 mod story;
 mod viewer;

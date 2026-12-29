@@ -30,7 +30,9 @@ pub fn known(head: &[u8]) -> Option<(&'static str, &'static str)> {
         () if at(4, b"ftypM4A") => ("m4a", "audio/mp4"),
         () if at(4, b"ftyp") => ("mp4", "video/mp4"),
         () if at(0, b"OggS") => ("ogg", "audio/ogg"),
-        () if at(0, b"ID3") || at(0, b"\xff\xfb") => ("mp3", "audio/mpeg"),
+        () if at(0, b"RIFF") && at(8, b"WAVE") => ("wav", "audio/wav"),
+        () if at(0, b"fLaC") => ("flac", "audio/flac"),
+        () if at(0, b"ID3") || [b"\xff\xfb", b"\xff\xfa", b"\xff\xf3", b"\xff\xf2"].iter().any(|sign| at(0, *sign)) => ("mp3", "audio/mpeg"),
         () if at(0, b"\xff\xf1") || at(0, b"\xff\xf9") => ("aac", "audio/aac"),
         () if at(0, b"\x1a\x45\xdf\xa3") => ("webm", "video/webm"),
         () if at(0, b"%PDF") => ("pdf", "application/pdf"),
@@ -41,7 +43,7 @@ pub fn known(head: &[u8]) -> Option<(&'static str, &'static str)> {
 fn head(file: &Path) -> Vec<u8> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    let _ = std::fs::File::open(file).and_then(|file| file.take(16).read_to_end(&mut bytes));
+    let _ = std::fs::File::open(file).and_then(|file| file.take(64).read_to_end(&mut bytes));
     bytes
 }
 
@@ -63,7 +65,6 @@ fn by_name(name: &str) -> &'static str {
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        "wav" => "audio/wav",
         _ => "application/octet-stream",
     }
 }

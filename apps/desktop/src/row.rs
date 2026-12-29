@@ -13,7 +13,7 @@ use crate::reach::Reach;
 use crate::scale::px;
 use crate::sharp;
 use gpui::{
-    Anchor, AnimationExt, AnyElement, BorderStyle, ClickEvent, Context, Corners, Div, Focusable, FontWeight, HighlightStyle, InteractiveText, MouseButton, MouseDownEvent, ObjectFit, Pixels, SharedString,
+    Anchor, AnimationExt, AnyElement, BorderStyle, ClickEvent, Context, Corners, Div, Entity, Focusable, FontWeight, HighlightStyle, InteractiveText, MouseButton, MouseDownEvent, ObjectFit, Pixels, SharedString,
     StyledText, UnderlineStyle, Window, canvas, div, linear_color_stop, linear_gradient, prelude::*, quad,
 };
 use serde_json::json;
@@ -166,7 +166,7 @@ fn picture(room: &Room, message: &Message, token: i64, name: &str, square: Optio
 }
 
 /// What a file is called. Of a sealed message only its words tell that.
-fn name_of(room: &Room, message: &Message, token: i64, cx: &gpui::App) -> String {
+pub fn name_of(room: &Room, message: &Message, token: i64, cx: &gpui::App) -> String {
     let said = room.core.read(cx).media.of(&message.id).and_then(|shown| shown.parts.iter().find(|part| part.0 == token)).map(|part| part.1.clone()).unwrap_or_default();
     if said.is_empty() && message.kind == Kind::Document { message.body.clone() } else { said }
 }
@@ -174,30 +174,54 @@ fn name_of(room: &Room, message: &Message, token: i64, cx: &gpui::App) -> String
 /// Whether the words of a message are only the name of its file, which its bubble shows.
 fn names_file(room: &Room, message: &Message, cx: &gpui::App) -> bool { message.kind == Kind::Document && name_of(room, message, first_token(room, message, cx), cx) == message.body }
 
+/// Whether it is heard. Some send songs as files.
+pub fn sounds(message: &Message, name: &str) -> bool { matches!(message.kind, Kind::Voice | Kind::Audio) || message.kind == Kind::Document && crate::sounds::named(name) }
+
+/// The bars of a sound. Those before `done` have been heard. `seek` is told of the part that was clicked.
+fn bars(id: &str, heights: &[u8], ink: gpui::Rgba, done: Option<f32>, seek: Option<Entity<Room>>) -> gpui::Div {
+    let step = heights.len().div_ceil(40).max(1);
+    let shown: Vec<u8> = heights.chunks(step).map(|part| part.iter().copied().max().unwrap_or(0).min(100)).collect();
+    let count = shown.len();
+    div().h(px(28.)).flex().items_center().children(shown.into_iter().enumerate().map(|(at, bar)| {
+        let from = at as f32 / count as f32;
+        let heard = done.is_none_or(|done| from < done);
+        div().id(gpui::ElementId::Name(format!("bar-{id}-{at}").into())).h_full().px(px(1.)).flex().items_center()
+            .child(div().w(px(3.)).rounded_full().bg(if heard { ink.into() } else { faded(ink, 0.4) }).h(px(3. + 23. * f32::from(bar) / 100.)))
+            .when_some(seek.clone(), |this, room| this.on_click(move |_, _, cx| { cx.stop_propagation(); room.update(cx, |room, cx| room.seek_sound(f64::from(from), cx)); }))
+    }))
+}
+
 /// A voice message or a file, in a bubble.
 fn file(room: &Room, line: &Line, message: &Message, cx: &mut Context<Room>) -> AnyElement {
     let shown = room.core.read(cx).media.of(&message.id).cloned().unwrap_or_default();
     let ink = solid(fill_of(room, message.own, cx).ink);
     let parts = if shown.parts.is_empty() { vec![(0, String::new())] } else { shown.parts.clone() };
-    let heard = matches!(message.kind, Kind::Voice | Kind::Audio);
     div().flex().flex_col().gap(px(2.)).items_start().children(parts.into_iter().map(|(token, _)| {
         let clicked = message.clone();
-        let name = name_of(room, message, token, cx);
         let part = shown.fetching.get(&token).copied();
-        bubble(room, message.own, line.first, line.last, cx).id(gpui::ElementId::Name(format!("file-{}-{token}", message.id).into())).cursor_pointer()
-            .reach(gpui::Role::Button, if name.is_empty() { message.kind.words().to_owned() } else { name.clone() }, ink)
+        let name = name_of(room, message, token, cx);
+        let heard = sounds(message, &name);
+        let tune = room.tune.as_ref().filter(|tune| tune.is(&message.id, token));
+        let (done, seek) = (tune.and_then(crate::sounds::Tune::part), tune.map(|_| cx.entity()));
+        let name = if name.is_empty() { message.kind.words().to_owned() } else { name };
+        let does = if !heard { name.clone() } else { format!("{} {name}", if tune.is_some_and(|tune| tune.playing) { "Pause" } else { "Play" }) };
+        let key = format!("{}-{token}", message.id);
+        let shaped = heard && !shown.bars.is_empty();
+        let time = match tune { Some(tune) => Some(if tune.under_way() { tune.at } else { tune.long }), None if heard && shown.seconds > 0. => Some(shown.seconds), None => None };
+        bubble(room, message.own, line.first, line.last, cx).id(gpui::ElementId::Name(format!("file-{key}").into())).cursor_pointer()
+            .reach(gpui::Role::Button, does, ink)
             .on_click(cx.listener(move |room, _, window, cx| room.open(&clicked, token, window, cx)))
             .child(div().relative().px(px(12.)).py(px(9.)).flex().items_center().gap(px(10.))
                 .child(div().size(px(34.)).flex_none().rounded_full().bg(faded(ink, 0.15)).flex().items_center().justify_center().map(|this| match part {
-                    Some(part) => this.text_size(px(11.)).child(format!("{:.0}%", part * 100.)), None => this.child(icon(if heard { "play" } else { "file" }, px(18.), ink)) }))
-                .map(|this| if heard && !shown.bars.is_empty() {
-                    let step = (shown.bars.len() / 32).max(1);
-                    this.child(div().h(px(28.)).flex().items_center().gap(px(2.)).children(shown.bars.iter().step_by(step).take(40).map(|bar| div().w(px(3.)).rounded_full().bg(ink).h(px(3. + 23. * f32::from(*bar).min(100.) / 100.)))))
-                } else {
-                    let name = if name.is_empty() { message.kind.words().to_owned() } else { name };
-                    this.child(div().min_w_0().max_w(px(260.)).child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name)).when(shown.size > 0 && !heard, |this| this.child(div().text_size(px(12.)).text_color(faded(ink, 0.75)).child(size_words(shown.size)))))
+                    Some(part) => this.text_size(px(11.)).child(format!("{:.0}%", part * 100.)),
+                    None => this.child(icon(if !heard { "file" } else if tune.is_some_and(|tune| tune.playing) { "pause" } else { "play" }, px(18.), ink)) }))
+                .map(|this| if shaped { this.child(bars(&key, &shown.bars, ink, done, seek)) } else {
+                    this.child(div().min_w_0().max_w(px(260.)).child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name)).map(|this| match done {
+                        Some(done) => this.child(bars(&key, &[0; 40], ink, Some(done), seek).h(px(16.))),
+                        None => this.when(shown.size > 0, |this| this.child(div().text_size(px(12.)).text_color(faded(ink, 0.75)).child(size_words(shown.size)))),
+                    }))
                 })
-                .when(heard && shown.seconds > 0., |this| this.child(div().text_size(px(12.)).child(when::clock(shown.seconds))))).into_any_element()
+                .when_some(time, |this, time| this.child(div().flex_none().text_size(px(12.)).child(when::clock(time))))).into_any_element()
     })).into_any_element()
 }
 

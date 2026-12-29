@@ -25,6 +25,11 @@ pub fn custom() -> Theme { theme(10, "Our lake", "006c7a 3b5bdb", "e0f4f1 eae6fb
 pub fn shown(message: &Message, media: &Path) -> Shown {
     let mut shown = Shown { encrypted: true, parts: vec![(0, String::new())], settled: true, seconds: 14., ..Shown::default() };
     if message.kind == Kind::Voice { shown.bars = (0..40).map(|at| (20 + at * 37 % 75) as u8).collect(); }
+    if message.kind.filed() && !message.kind.pictured() && let Some(song) = song() {
+        let home = media.join(hashed(&format!("{}/0", message.id)));
+        let _ = std::fs::create_dir_all(&home);
+        let _ = std::fs::copy(song, home.join("Song.mp3"));
+    }
     if !message.kind.pictured() { return shown; }
     if message.kind == Kind::Video && let Some(film) = film() {
         let home = media.join(hashed(&format!("{}/0", message.id)));
