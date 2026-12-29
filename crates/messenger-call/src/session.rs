@@ -174,11 +174,11 @@ impl Group {
 
     /// Everyone but `me`, if that is new.
     fn news(&mut self, me: &str) -> Option<Vec<Person>> {
-        let mut people: Vec<_> = self.states.iter().filter(|(id, state)| id != me && matches!(state, State::In | State::Ringing)).map(|(id, state)| {
+        let mut people: Vec<_> = self.states.iter().filter(|(id, state)| id != me && matches!(state, State::In | State::Ringing | State::Called)).map(|(id, state)| {
             let on = |pictures| self.tracks.iter().filter(move |track| track.person == *id && track.pictures == pictures && track.on);
             let mut shows: Vec<_> = on(true).map(|track| track.name.clone()).collect();
             shows.sort_unstable();
-            Person { id: id.clone(), ringing: *state == State::Ringing, muted: on(false).next().is_none(), shows }
+            Person { id: id.clone(), ringing: *state != State::In, muted: on(false).next().is_none(), shows }
         }).collect();
         people.sort_by(|one, other| one.id.cmp(&other.id));
         (people != self.told).then(|| self.told.clone_from(&people)).map(|()| people)
@@ -444,6 +444,14 @@ impl Session {
                 out.push(Do::Say(line.side.leave(Leave::Failed, rng)));
                 self.end(End::of(fault), out);
             }
+        }
+    }
+
+    /// Rings people of the group, once this side is in its call.
+    pub fn invite(&mut self, people: &[String], rng: &mut impl RngCore, out: &mut Vec<Do>) {
+        let line = self.line.as_mut().filter(|line| line.room.is_some() && self.group.is_some() && !self.over && !people.is_empty());
+        if let Some(line) = line {
+            out.push(Do::Say(line.side.invite(people, rng)));
         }
     }
 
@@ -1034,10 +1042,15 @@ mod tests {
             server.sdp_api().accept_answer(pending, answer).unwrap();
         }
         out.clear();
-        session.hear(&people(&[(ACCOUNT, 9), ("32", 9), ("31", 9), ("33", 1), ("34", 7)]), now, &mut OsRng, &mut out);
+        session.hear(&people(&[(ACCOUNT, 9), ("32", 9), ("31", 9), ("33", 1), ("34", 7), ("35", 6)]), now, &mut OsRng, &mut out);
         let person = |id: &str, ringing, muted| Person { id: id.into(), ringing, muted, shows: Vec::new() };
-        let now_in = vec![person("31", false, false), person("32", false, true), person("34", true, true)];
+        let now_in = vec![person("31", false, false), person("32", false, true), person("34", true, true), person("35", true, true)];
         assert!(out.contains(&Do::People(now_in)) && news(&out) == [News::People], "{out:?}");
+
+        out.clear();
+        session.invite(&["33".into()], &mut OsRng, &mut out);
+        let [Do::Say(invite)] = &out[..] else { panic!("an invitation: {out:?}") };
+        assert_eq!((invite.kind(), invite.body.inner(13).unwrap().each(1)), (Some(kind::INVITE), &[Value::text("33")][..]));
 
         for (line, piece) in lines.iter().zip([7u8, 8]) {
             let writer = server.writer(*line).unwrap();

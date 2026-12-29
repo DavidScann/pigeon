@@ -63,6 +63,8 @@ enum Input {
     Moved,
     /// Servers that say how this device looks from outside.
     Outside(Vec<SocketAddr>),
+    /// People of the group to be rung.
+    Invite(Vec<String>),
     Answer,
     Leave,
     /// The server cannot be reached.
@@ -176,6 +178,11 @@ impl Live {
     /// Who is in the call of a group now, without this side: asked again after [`News::People`].
     pub fn people(&self) -> Vec<Person> {
         lock(&self.people).clone()
+    }
+
+    /// Rings these people of the group. Whom that reaches is among [`Live::people`] soon.
+    pub fn invite(&self, people: Vec<String>) {
+        let _ = self.input.send(Input::Invite(people));
     }
 
     pub fn answer(&self) {
@@ -495,6 +502,7 @@ fn run(mut session: Session, calls: Option<bool>, inputs: &Receiver<Input>, ends
             Ok(Input::Shown(at, picture)) => session.show(&picture, at, Instant::now()),
             Ok(Input::Mute(muted)) => session.mute(muted),
             Ok(Input::Camera(on)) => session.camera(on),
+            Ok(Input::Invite(people)) => session.invite(&people, &mut rng, &mut all),
             Ok(Input::Refresh(track)) => session.refresh(&track),
             Ok(Input::Outside(servers)) => session.outside(servers),
             Ok(Input::Moved) => {

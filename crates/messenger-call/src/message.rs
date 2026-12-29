@@ -16,6 +16,8 @@ pub mod kind {
     pub const RING: i64 = 4;
     pub const DISMISS: i64 = 5;
     pub const STATE: i64 = 6;
+    /// Rings people for a call that is on already.
+    pub const INVITE: i64 = 7;
     /// Which pictures of the others the server is to send.
     pub const WATCH: i64 = 8;
     /// Of our own media.
@@ -261,6 +263,8 @@ pub enum Quality {
 /// Where someone called stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
+    /// Their devices are looked for. None of them rings yet.
+    Called,
     Ringing,
     In,
     Other(i64),
@@ -326,6 +330,7 @@ fn states(news: &Struct) -> Vec<(String, State)> {
     let state = |(person, state): &(Value, Value)| {
         let (Value::Binary(person), Value::Struct(state)) = (person, state) else { return None };
         let state = match state.number(1)? {
+            6 => State::Called,
             7 => State::Ringing,
             9 => State::In,
             other => State::Other(other),
@@ -492,6 +497,12 @@ impl Side {
         let media = Struct::new().with(1, Value::I64(version)).with(2, Value::Struct(answer));
         reply.body = Struct::new().with(4, Value::Struct(media));
         reply
+    }
+
+    /// Rings these people of the group for the call.
+    pub fn invite(&mut self, people: &[String], rng: &mut impl RngCore) -> Message {
+        let invite = Struct::new().with(1, Value::Set(people.iter().map(Value::text).collect()));
+        self.request(kind::INVITE, Struct::new().with(13, Value::Struct(invite)), rng)
     }
 
     /// Names the tracks of pictures that the server is to send, instead of those it was told before. Sound comes unasked.
@@ -776,7 +787,7 @@ pub(crate) mod tests {
         let person = |id: &str, state| (text(id), Value::Struct(Struct::new().with(1, Value::I32(state))));
         let people = Struct::new().with(2, Value::Map(vec![person("20", 7), person("10", 9), person("30", 6)]));
         assert_eq!(Event::of(&from_server(kind::STATE, Struct::new().with(11, Value::Struct(people)))),
-            Event::States(vec![("20".into(), State::Ringing), ("10".into(), State::In), ("30".into(), State::Other(6))]));
+            Event::States(vec![("20".into(), State::Ringing), ("10".into(), State::In), ("30".into(), State::Called)]));
         assert_eq!(Event::of(&from_server(99, Struct::new())), Event::Nothing);
     }
 
