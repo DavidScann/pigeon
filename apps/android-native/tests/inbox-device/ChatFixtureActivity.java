@@ -54,7 +54,8 @@ public final class ChatFixtureActivity extends Activity {
      * {@code adb shell am broadcast -a org.messengpui.chatfixture.CHANGED -p org.messengpui.chatfixture} */
     private final android.content.BroadcastReceiver changed = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context context, Intent intent) {
-            if (LIVE.equals(intent.getAction())) goLive(intent.getStringExtra("thread"),
+            if (CALL.equals(intent.getAction())) call(String.valueOf(intent.getStringExtra("is")));
+            else if (LIVE.equals(intent.getAction())) goLive(intent.getStringExtra("thread"),
                     intent.getStringExtra("reaction"), intent.getBooleanExtra("mention", false));
             else if (path != null) NativeInbox.Changes.publish(path, "7");
         }
@@ -64,6 +65,27 @@ public final class ChatFixtureActivity extends Activity {
      * {@code adb shell am broadcast -a org.messengpui.chatfixture.LIVE --es thread 700 -p org.messengpui.chatfixture},
      * a made-up reaction with {@code --es reaction} and an emoji, or a mention with {@code --ez mention true}. */
     private static final String LIVE = "org.messengpui.chatfixture.LIVE";
+    /**
+     * The green bar of a call that is only pretended:
+     * {@code adb shell am broadcast -a org.messengpui.chatfixture.CALL --es is rings -p org.messengpui.chatfixture},
+     * or {@code calling}, {@code talking} and {@code over}. One that goes on is told every second, as by the call itself.
+     */
+    private static final String CALL = "org.messengpui.chatfixture.CALL";
+    private final android.os.Handler pretended = new android.os.Handler(android.os.Looper.getMainLooper());
+
+    private void call(String is) {
+        pretended.removeCallbacksAndMessages(null);
+        if (is.equals("rings")) CallBar.ring(new Intent(this, ChatFixtureActivity.class).setData(android.net.Uri.parse("pigeon-test:call")),
+                "Morgan", false, System.currentTimeMillis() + 60_000);
+        else CallBar.quiet();
+        long since = is.equals("talking") ? System.currentTimeMillis() - 65_000 : 0;
+        boolean on = is.equals("talking") || is.equals("calling");
+        if (!on) { CallBar.tell(this, false, null, 0); return; }
+        new Runnable() {
+            @Override public void run() { CallBar.tell(ChatFixtureActivity.this, true, "Morgan", since); pretended.postDelayed(this, 1_000); }
+        }.run();
+    }
+
     private final LockGate gate = new LockGate(this, this::hideChats, () -> { if (path != null) ready(path); },
             () -> moveTaskToBack(true));
 
@@ -150,8 +172,10 @@ public final class ChatFixtureActivity extends Activity {
         }
         android.content.IntentFilter filter = new android.content.IntentFilter("org.messengpui.chatfixture.CHANGED");
         filter.addAction(LIVE);
+        filter.addAction(CALL);
         if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(changed, filter, RECEIVER_EXPORTED);
         else registerReceiver(changed, filter);
+        CallBar.over(getWindow());
         new Thread(() -> {
             String stage = "fixture";
             try {

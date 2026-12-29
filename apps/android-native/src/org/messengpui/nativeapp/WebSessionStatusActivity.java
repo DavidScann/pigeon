@@ -222,6 +222,7 @@ public final class WebSessionStatusActivity extends Activity {
         root.setFitsSystemWindows(false);
         statusRoot.addView(root);
         setContentView(statusRoot);
+        CallBar.over(getWindow());
         status.setText("Loading the saved session…");
         ScreenParts.heading(title);
         backToSettings = state != null && state.getBoolean(STATE_BACK_TO_SETTINGS);

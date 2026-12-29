@@ -98,10 +98,12 @@ final class MessageNotifier {
         if (manager == null) return false;
         long left = call.until - System.currentTimeMillis();
         if (left <= 0) { manager.cancel(CALL_ID); return false; }
-        if (!allowed(context)) return false;
         Intent own = account == null || peer == null ? null
                 : CallActivity.incoming(context, account, call.thread, peer, title, call.token, call.until, call.video);
         boolean busy = CallService.busy(context);
+        // In the app it is seen without notifications too.
+        if (own != null && !busy) CallBar.ring(own, title, call.video, call.until);
+        if (!allowed(context)) return false;
         if (own != null && !busy) CallRingingService.begin(context, account, peer, call.token, call.video);
         manager.notify(CALL_ID, incomingCall(context, call, title, peer, left, own, busy, official(context) != null));
         return busy;
@@ -174,6 +176,7 @@ final class MessageNotifier {
 
     /** Stops the ringing: the call ended, timed out, was handled, or the service is going away. */
     static void cancelCall(Context context) {
+        CallBar.quiet();
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager != null) manager.cancel(CALL_ID);
         CallRingingService.end(context);
