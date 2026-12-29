@@ -76,6 +76,14 @@ final class PersonPage {
         return menu;
     }
 
+    /** The short menu at their name in a message. Nobody writes to themselves from it. */
+    List<String> tagged(boolean chat, boolean self) {
+        List<String> menu = new ArrayList<>();
+        if (!self && reachable(chat)) menu.add(SEND);
+        menu.add(PROFILE);
+        return menu;
+    }
+
     /** Whether a message can be written: into the saved chat, or a new one with whoever the name finds. */
     private boolean reachable(boolean chat) { return !blocked && (chat || !name.isEmpty()); }
 

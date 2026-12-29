@@ -136,9 +136,11 @@ fn only_spans_that_fit_are_kept_and_shown() {
     assert_eq!(save(&mut store, spans.clone()), 1);
     assert_eq!(save(&mut store, spans), 0, "a repeat changes nothing");
     assert_eq!(shown(&db), (body.into(), vec![(3, 4), (12, 3)]));
+    assert_eq!(page(&db).details["mid.1"].mentioned, ["7", ""], "whom each names, nobody in particular for everyone");
     // A damaged row is ignored; the text always shows.
     db.sql("UPDATE inbox_mentions SET length_units=500 WHERE offset_units=3");
     assert_eq!(shown(&db), (body.into(), vec![(12, 3)]));
+    assert_eq!(page(&db).details["mid.1"].mentioned, [""]);
     // Nothing is stored for a message that is not in that chat.
     let elsewhere = MessageMentions { thread_id: "43".into(), message_id: "mid.1".into(), spans: vec![span(0, 2, "")] };
     assert_eq!(store.store_mentions(ME, &[elsewhere]).unwrap(), 0);

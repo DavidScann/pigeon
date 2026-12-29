@@ -186,7 +186,7 @@ struct MessageBody: View {
 
     private var words: some View {
         filled {
-            DrawnFace.text(TextStyle.styled(message, own: message.own)).foregroundStyle(ink).tint(message.own || look.other != nil ? ink : Color(.link))
+            DrawnFace.text(TextStyle.styled(message, own: message.own, ink: ink)).foregroundStyle(ink).tint(message.own || look.other != nil ? ink : Color(.link))
                 .padding(.horizontal, 13).padding(.vertical, 8)
         }
         .onTapGesture { tap(message) }
@@ -208,7 +208,19 @@ enum TextStyle {
     private static let finder = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue | NSTextCheckingResult.CheckingType.phoneNumber.rawValue
         | NSTextCheckingResult.CheckingType.address.rawValue)
 
-    static func styled(_ message: Message, own: Bool) -> AttributedString {
+    /// The address behind a name in a message. It never leaves the app.
+    static func person(_ id: String) -> URL? { id.isEmpty || !id.allSatisfy { $0.isASCII && $0.isNumber } ? nil : URL(string: "\(scheme):" + id) }
+    static func person(in url: URL) -> String? { url.scheme == scheme ? String(url.absoluteString.dropFirst(scheme.count + 1)) : nil }
+    private static let scheme = "pigeon-person"
+
+    static func styled(_ message: Message, own: Bool, ink: Color) -> AttributedString {
+        var text = marked(message)
+        // A name can be tapped as a link can, but it keeps the color of the text.
+        for run in text.runs where run.link.flatMap(person(in:)) != nil { text[run.range].swiftUI.foregroundColor = ink }
+        return text
+    }
+
+    private static func marked(_ message: Message) -> AttributedString {
         let key = "\(message.id)#\(message.body.hashValue)" as NSString
         if let found = cache.object(forKey: key) { return AttributedString(found) }
         let text = NSMutableAttributedString(string: message.body)
@@ -218,8 +230,9 @@ enum TextStyle {
             text.addAttribute(.link, value: url, range: match.range)
             text.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: match.range)
         }
-        for range in message.mentions where range.location >= 0 && NSMaxRange(range) <= text.length {
+        for (at, range) in message.mentions.enumerated() where range.location >= 0 && NSMaxRange(range) <= text.length {
             text.addAttribute(.font, value: UIFont.preferredFont(forTextStyle: .headline), range: range)
+            if at < message.mentioned.count, let url = person(message.mentioned[at]) { text.addAttribute(.link, value: url, range: range) }
         }
         cache.setObject(text, forKey: key)
         return (try? AttributedString(text, including: \.uiKit)) ?? AttributedString(message.body)

@@ -549,7 +549,16 @@ final class WebChatTools implements NativeInboxView.Features {
         });
     }
 
-    @Override public boolean openLink(TextView message, float x, float y) { return ChatLinks.openAt(message, x, y); }
+    @Override public boolean openLink(TextView message, float x, float y) {
+        if (ChatLinks.openAt(message, x, y)) return true;
+        MentionStyle name = ChatLinks.at(message, x, y, MentionStyle.class);
+        // "@everyone" names nobody in particular.
+        if (name == null || !PersonPage.account(name.person)) return false;
+        android.text.Spanned text = (android.text.Spanned) message.getText();
+        String shown = text.subSequence(text.getSpanStart(name), text.getSpanEnd(name)).toString();
+        tagged(name.person, shown.startsWith("@") ? shown.substring(1) : shown);
+        return true;
+    }
 
     @Override public void open(String url) { ChatLinks.open(activity, url); }
 
@@ -1766,6 +1775,33 @@ final class WebChatTools implements NativeInboxView.Features {
                 default: break;
             }
         });
+    }
+
+    /** The short menu at someone's name in a message. {@code shown} is what the message calls them. */
+    private void tagged(String id, String shown) {
+        if (disposed || MessengerSyncState.signingOut) return;
+        String path = inboxPath();
+        try {
+            NativeInbox.execute(() -> {
+                PersonPage read = PersonPage.parse(NativePeople.personNative(path, account, id));
+                String chat = NativePeople.findChatNative(path, account, id);
+                activity.runOnUiThread(() -> {
+                    if (disposed || MessengerSyncState.signingOut) return;
+                    if (read == null) {
+                        note("Could not open this profile");
+                        return;
+                    }
+                    String[] labels = read.tagged(chat != null, id.equals(account)).toArray(new String[0]);
+                    show(new ChatQuestion(activity).setTitle(read.name.isEmpty() ? shown : read.name)
+                            .setItems(labels, (d, index) -> {
+                                if (disposed || MessengerSyncState.signingOut) return;
+                                if (PersonPage.PROFILE.equals(labels[index])) openPerson(id, shown);
+                                else if (chat != null) jumpTo(chat);
+                                else find(id, read.name);
+                            }).create());
+                });
+            });
+        } catch (RejectedExecutionException busy) { note("Could not open this profile"); }
     }
 
     /** Looks for a person there is no chat with yet, by their own name: a nickname finds nobody. */

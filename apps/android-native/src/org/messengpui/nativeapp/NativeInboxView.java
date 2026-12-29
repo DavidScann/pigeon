@@ -229,7 +229,7 @@ final class NativeInboxView {
          * change the view's size.
          */
         default void addresses(TextView message) {}
-        /** Opens the address at this point of a message, if there is one. */
+        /** Opens the address at this point of a message, or the menu of the person named there, if there is one. */
         default boolean openLink(TextView message, float x, float y) { return false; }
         /** Puts message text on the clipboard. */
         default void copy(String text) {}

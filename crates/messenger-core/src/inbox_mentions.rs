@@ -47,6 +47,8 @@ pub(super) struct Presented {
     pub body: Option<String>,
     /// Offset and length in UTF-16 units of the shown body.
     pub spans: Vec<(u32, u32)>,
+    /// Whom each span names, in the same order. Empty for everyone.
+    pub people: Vec<String>,
     /// The viewer is named personally.
     pub names_viewer: bool,
 }
@@ -163,7 +165,7 @@ pub(super) fn present(
     if spans.is_empty() {
         return Ok(None);
     }
-    let mut shown = Presented { body: None, spans: Vec::new(), names_viewer: false };
+    let mut shown = Presented { body: None, spans: Vec::new(), people: Vec::new(), names_viewer: false };
     let mut text = String::new();
     let (mut copied, mut units) = (0usize, 0u32);
     let mut replaced = false;
@@ -195,6 +197,7 @@ pub(super) fn present(
         };
         let length = word.encode_utf16().count() as u32;
         shown.spans.push((units, length));
+        shown.people.push(span.target);
         text.push_str(&word);
         units += length;
         copied = end;

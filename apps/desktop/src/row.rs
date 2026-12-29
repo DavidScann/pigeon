@@ -72,7 +72,7 @@ fn words(room: &Room, message: &Message, ink: gpui::Hsla, cx: &mut Context<Room>
     let mut marks: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
     let links = links(&text);
     for link in &links { marks.push((link.clone(), HighlightStyle { underline: Some(UnderlineStyle { thickness: px(1.), ..Default::default() }), ..Default::default() })); }
-    for name in &message.mentions {
+    for (name, _) in &message.mentions {
         if !links.iter().any(|link| link.start < name.end && name.start < link.end) { marks.push((name.clone(), HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() })); }
     }
     let taken: Vec<_> = marks.iter().map(|mark| mark.0.clone()).collect();

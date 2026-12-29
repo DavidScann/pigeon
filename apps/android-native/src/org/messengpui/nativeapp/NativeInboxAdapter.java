@@ -1318,7 +1318,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setTextSize(big ? 16 * EmojiText.bigScale(said.hotEmoji) : 16);
             CharSequence text = features == null || said.unsent ? shown : features.links(shown);
             if (said.mentions != null && !said.unsent && shown.startsWith(caption)) {
-                text = MentionStyle.marked(text, caption.length(), said.mentions);
+                text = MentionStyle.marked(text, caption.length(), said.mentions, said.mentioned);
             }
             body.setText(said.unsent ? text : DrawnFace.marked(text));
             if (features != null && !said.unsent) features.addresses(body);

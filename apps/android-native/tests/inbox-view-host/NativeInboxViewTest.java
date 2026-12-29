@@ -3285,6 +3285,7 @@ public final class NativeInboxViewTest {
             check("Seen by Ada and Sam".equals(group.apply(false).with(null,null).seenBy), "readers survive local projections");
             NativeInbox.Message decorated = group.apply(false);
             decorated.mentions = new int[]{0,2};
+            decorated.mentioned = new String[]{"9"};
             decorated.poll = new String[]{"1","q"};
             decorated.card = new LinkCard("t", "", "https://example.org/", "example.org", false, 1, false);
             decorated.delivered = true;
@@ -3293,10 +3294,17 @@ public final class NativeInboxViewTest {
             NativeInbox.Message copied = decorated.with(null,null);
             check(copied.delivered && copied.readers == decorated.readers && copied.moreReaders == 2,
                     "delivery state survives local projections");
-            check(decorated.with(null,null).mentions != null && decorated.with(null,null).poll != null
+            check(decorated.with(null,null).mentions != null && decorated.with(null,null).mentioned != null
+                    && decorated.with(null,null).poll != null
                     && decorated.with(null,null).card != null,
                     "mentions, a poll and a card survive local projections");
             check(group.apply(true).seenBy == null, "an unsent message shows no readers");
+            PersonPage known = PersonPage.parse(new String[]{"Ada",""}), gone = PersonPage.parse(new String[]{"Ada","1"});
+            check(known.tagged(false,false).equals(java.util.Arrays.asList("Send message","View profile")),
+                    "a name in a message offers a message and the profile");
+            check(known.tagged(true,true).equals(java.util.Collections.singletonList("View profile"))
+                    && gone.tagged(true,false).equals(java.util.Collections.singletonList("View profile")),
+                    "one's own name and a blocked person's offer the profile alone");
         } finally { senderForNext=null; featuresForNext=null; }
     }
 

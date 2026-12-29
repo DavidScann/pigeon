@@ -213,7 +213,8 @@ impl InboxReader {
                 let shown = super::mentions::present(tx, account, &m.thread_id, &m.id, &m.body)
                     .unwrap_or_default();
                 if let Some(shown) = shown.filter(|shown| !shown.spans.is_empty()) {
-                    details.entry(m.id.clone()).or_default().mentions = shown.spans;
+                    let detail = details.entry(m.id.clone()).or_default();
+                    (detail.mentions, detail.mentioned) = (shown.spans, shown.people);
                     if let Some(body) = shown.body {
                         bodies.insert(m.id.clone(), body);
                     }
