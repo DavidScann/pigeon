@@ -164,10 +164,10 @@ impl Room {
         field.update(cx, |field, cx| field.set(&draft, window, cx));
         let list = ListState::new(1, ListAlignment::Bottom, px(600.));
         list.set_scroll_handler({ let this = cx.weak_entity(); move |event, _, cx| {
-            let (start, end, away) = (event.visible_range.start, event.visible_range.end + 4 > event.count, !event.is_scrolled || event.visible_range.end + 1 < event.count);
+            let (start, end, away) = (event.visible_range.start, event.visible_range.end + 4 > event.count, event.visible_range.end + 1 < event.count);
             let this = this.clone();
             cx.defer(move |cx| { let _ = this.update(cx, |room: &mut Self, cx| {
-                if room.away != (away && event_scrolled(room)) { room.away = !room.away; cx.notify(); }
+                if room.away != (away && scrolled(&room.list)) { room.away = !room.away; cx.notify(); }
                 if start < 4 { room.reached_top(cx); }
                 if end { room.reached_end(cx); }
             }); });
@@ -331,7 +331,7 @@ impl Room {
         let (out, came) = (same..self.entries.len() - tail, next.len() - tail - same);
         let top = self.list.logical_scroll_top();
         // Rows put in above must not move those one looks at.
-        let hold = self.list.is_scrolled_to_end() == Some(false) && top.item_ix < out.end && same <= 1 && tail > 0;
+        let hold = scrolled(&self.list) && top.item_ix < out.end && same <= 1 && tail > 0;
         let kept = self.entries.len() - top.item_ix.max(out.end);
         // Own messages moved in when they were sent, and a chat that opens is there at once.
         if self.arranged && !self.below && came <= 4 && (tail == 0 || tail == 1 && next.last() == Some(&Entry::Typing)) {
@@ -1162,7 +1162,8 @@ impl Room {
     }
 }
 
-fn event_scrolled(room: &Room) -> bool { room.list.is_scrolled_to_end() == Some(false) }
+/// Not at the newest message. The list itself cannot say it before each of its rows was measured, and in a long chat that never comes.
+fn scrolled(list: &ListState) -> bool { list.logical_scroll_top().item_ix < list.item_count() }
 
 /// Where to put a file of a message: asked with the system's own dialog.
 pub fn save(core: &Entity<Core>, message: &Message, token: i64, cx: &mut App) {
@@ -1226,7 +1227,17 @@ pub fn way_words(way: Way) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::cut;
+    use super::{cut, scrolled};
+    use gpui::{ListAlignment, ListOffset, ListState, px};
+
+    #[test]
+    fn a_list_with_rows_that_were_never_drawn_can_be_scrolled() {
+        let list = ListState::new(200, ListAlignment::Bottom, px(600.));
+        assert!(!scrolled(&list));
+        list.scroll_to(ListOffset { item_ix: 150, offset_in_item: px(0.) });
+        assert_eq!(list.is_scrolled_to_end(), None);
+        assert!(scrolled(&list));
+    }
 
     #[test]
     fn a_hole_hides_nothing_that_is_on_screen() {
