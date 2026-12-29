@@ -5,7 +5,8 @@ use crate::{
     core::{Core, Item, News, Outcome, Spot, Way, What},
     data::{Info, Kind, Member, Message, Quote},
     engine::Read,
-    files, icons::icon, input::{TextBox, Typed}, look::{Look, along, better, faded, ground_ink, solid},
+    files, icons::icon, input::{TextBox, Typed}, look::{Look, along, better, between, faded, ground_ink, solid},
+    motion::{CALM, eased},
     over::{self, Question, item},
     parts::{chat_face, dots, paint, person_face, round, wide},
     pick::{EmojiPicker, Tray},
@@ -14,7 +15,7 @@ use crate::{
 use crate::reach::{Follow, Reach};
 use crate::scale::px;
 use gpui::{
-    Anchor, AnyElement, App, ClipboardEntry, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
+    Anchor, AnimationExt, AnyElement, App, ClipboardEntry, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
     ObjectFit, Point, Pixels, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, list, prelude::*, };
 use messenger_app::{data::named, lines::lines, names::{called, meant}, photos::join, rights::Offer};
 pub use messenger_app::lines::Line;
@@ -78,6 +79,9 @@ pub struct Room {
     /// How large its rows were when they were measured.
     scale: u32,
     pub look: Look,
+    /// The look this chat has, once it was read, and the one it had before while it goes over.
+    wears: Option<Look>,
+    wore: Option<(Look, Instant)>,
     /// Id, who and what of the pinned messages, newest first.
     pub pins: Vec<(String, String, String)>,
     pins_open: bool,
@@ -150,7 +154,7 @@ impl Room {
             cx.observe(core, |room, _, cx| { room.arrange(cx); cx.notify(); }),
         ];
         let mut room = Self {
-            core: core.clone(), spot, info: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), pins: Vec::new(), pins_open: false,
+            core: core.clone(), spot, info: None, rows: Vec::new(), entries: vec![Entry::Top], list, came: HashMap::new(), pane: 700., scale: crate::scale::percent(), look: Look::plain(None, paint(cx).dark), wears: None, wore: None, pins: Vec::new(), pins_open: false,
             loaded: false, arranged: false, more: None, complete: false, fetching: false, count: 60, asked_at: String::new(), refused: 0, reading: None, back: None, holes: (0, 0), below: false, seek: None, near: false, marked: None, marking: None, away: false,
             field, replying: None, editing: None, before: String::new(), picked: Vec::new(), mentions: Vec::new(), composed: false, grown: 0, growing: None, selection: Default::default(), _subs: subs,
         };
@@ -835,21 +839,51 @@ impl Room {
             .into_any_element())
     }
 
+    /// Takes the look the chat has now. A new one comes over the old one.
+    fn dress(&mut self, info: &Info, window: &mut Window, cx: &mut Context<Self>) {
+        let colors = paint(cx);
+        let look = self.core.update(cx, |core, cx| core.look(&self.spot.id, info, colors.dark, cx));
+        if self.info.is_some() && self.wears.as_ref() != Some(&look) {
+            let before = self.wears.replace(look.clone());
+            self.wore = before.filter(|_| !cx.reduce_motion()).map(|before| (before, Instant::now()));
+        }
+        if self.changed() >= 1. { self.wore = None; } else { window.request_animation_frame(); }
+        self.look = match &self.wore { Some((before, _)) => between(before, &look, self.changed(), &colors), None => look };
+    }
+
+    /// How far a new look has come over the old one, 0 to 1.
+    fn changed(&self) -> f32 {
+        self.wore.as_ref().map_or(1., |(_, since)| gpui::ease_out_quint()((since.elapsed().as_secs_f32() / CALM.as_secs_f32()).min(1.)))
+    }
+
+    /// What lies behind the messages, with what lay there before under it while the look changes.
+    fn grounds(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some((before, _)) = &self.wore else { return self.backdrop(&self.look, cx).into_iter().collect() };
+        let part = self.changed();
+        let panel = paint(cx).panel;
+        let whole = |shown: Option<AnyElement>, there: f32| div().absolute().top_0().left_0().size_full().opacity(there).bg(panel).children(shown).into_any_element();
+        let (old, new) = (self.backdrop(before, cx), self.backdrop(&self.look, cx));
+        // Named, for both can have the same picture.
+        vec![div().id("ground-before").absolute().top_0().left_0().size_full().child(whole(old, 1.)).into_any_element(), whole(new, part)]
+    }
+
     /// What lies behind the messages of a chat with a theme.
-    fn backdrop(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.look.themed() { return None; }
-        let stops = &self.look.back;
+    fn backdrop(&self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !look.themed() { return None; }
+        let stops = &look.back;
         // The person's own photo is dimmed, so that times and names read on whatever it shows.
-        if let Some(photo) = self.look.photo.clone() {
+        if let Some(photo) = look.photo.clone() {
             return Some(div().absolute().top_0().left_0().size_full().bg(gpui::rgb(0x2a2a2a)).child(img(photo).size_full().object_fit(ObjectFit::Cover))
                 .child(div().absolute().top_0().left_0().size_full().bg(gpui::black().opacity(0.38))).into_any_element());
         }
         let shade = |from: u32, to: u32| div().flex_1().bg(linear_gradient(180., linear_color_stop(solid(from), 0.), linear_color_stop(solid(to), 1.)));
-        let picture = (!self.look.picture.is_empty()).then(|| { let address = self.look.picture.clone();
+        let picture = (!look.picture.is_empty()).then(|| { let address = look.picture.clone();
             self.core.update(cx, |core, cx| core.side_picture(&address, "", |to| json!({ "theme_picture": { "address": address, "to": to } }), cx)) }).flatten();
         Some(div().absolute().top_0().left_0().size_full().flex().flex_col().overflow_hidden()
             .map(|this| match stops.len() { 0 => this, 1 => this.bg(solid(stops[0])), _ => this.children(stops.windows(2).map(|two| shade(two[0], two[1]))) })
-            .when_some(picture, |this, file| this.child(img(file).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover)))
+            // Its colors held its place while it was fetched.
+            .when_some(picture, |this, file| this.child(img(file).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover)
+                .with_animation(gpui::ElementId::Name(format!("ground-{}", look.picture).into()), eased(CALM), |this, part| this.opacity(part))))
             .into_any_element())
     }
 
@@ -867,7 +901,11 @@ impl Room {
                     .on_click(move |_, _, cx| core.update(cx, |core, cx| core.change(&thread, json!({ "block": { "block": false } }), "Unblocked", cx).detach())))).into_any_element();
         }
         // The theme's own foot carries the box in a darker or lighter shade of itself.
-        let box_ground: gpui::Hsla = match self.look.foot { Some(_) if colors.dark => gpui::black().opacity(0.45), Some(_) => gpui::white().opacity(0.6), None => colors.field.into() };
+        let boxed = |look: &Look| match look.foot { Some(_) if colors.dark => gpui::rgba(0x00000073), Some(_) => gpui::rgba(0xffffff99), None => colors.field };
+        let box_ground: gpui::Hsla = match (&self.wore, &self.wears) {
+            (Some((before, _)), Some(now)) => crate::look::blend(boxed(before), boxed(now), self.changed()),
+            _ => boxed(&self.look),
+        }.into();
         self.field.update(cx, |field, _| field.colors(ink, faded(ink, 0.6), solid(self.look.keys)));
         let keys = solid(self.look.keys);
         let empty = self.field.read(cx).text().trim().is_empty() && self.picked.is_empty();
@@ -1011,7 +1049,7 @@ impl Render for Room {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = paint(cx);
         let info = self.info.clone().unwrap_or_default();
-        self.look = self.core.update(cx, |core, cx| core.look(&self.spot.id, &info, colors.dark, cx));
+        self.dress(&info, window, cx);
         if self.scale != crate::scale::percent() { self.scale = crate::scale::percent(); self.list.remeasure(); }
         let this = cx.entity();
         let pointer = self.follow_pointer(this.clone());
@@ -1024,7 +1062,7 @@ impl Render for Room {
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_2().border_color(colors.accent))
             .child(self.header(window, cx)).children(self.pinned(cx))
             .child(div().relative().flex_1().min_h_0().follow_list(&self.list)
-                .on_mouse_down(MouseButton::Right, cx.listener(|room, event: &MouseDownEvent, window, cx| room.ground_menu(event.position, window, cx))).children(self.backdrop(cx)).child(rows)
+                .on_mouse_down(MouseButton::Right, cx.listener(|room, event: &MouseDownEvent, window, cx| room.ground_menu(event.position, window, cx))).children(self.grounds(cx)).child(rows)
                 .when(self.away || self.back.is_some(), |this| this.child(div().absolute().bottom(px(14.)).left_0().w_full().flex().justify_center()
                     .child(round("end", "arrow-down", 38., solid(self.look.keys), Some(colors.popup), "Go to the newest message").shadow_md().on_click(cx.listener(|room, _, _, cx| room.to_end(cx)))))))
             .child(composer)

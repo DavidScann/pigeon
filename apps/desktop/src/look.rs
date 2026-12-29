@@ -46,6 +46,30 @@ pub fn ground_ink(look: &Look, usual: Rgba) -> Hsla {
     if !look.picture.is_empty() || look.photo.is_some() { faded(rgb(WHITE), 0.95) } else if look.back.is_empty() { usual.into() } else { faded(solid(better(&look.back)), 0.85) }
 }
 
+/// A color between two, which may be seen through.
+pub fn blend(from: Rgba, to: Rgba, part: f32) -> Rgba {
+    let mix = |one: f32, two: f32| one + (two - one) * part;
+    Rgba { r: mix(from.r, to.r), g: mix(from.g, to.g), b: mix(from.b, to.b), a: mix(from.a, to.a) }
+}
+
+/// One look on its way to another. What lies behind the messages, and the words on it, are the new one's already.
+pub fn between(from: &Look, to: &Look, part: f32, usual: &Palette) -> Look {
+    let plain = |color: Rgba| u32::from(color) >> 8;
+    let bar = |one: Option<u32>, two: Option<u32>| (one.is_some() || two.is_some()).then(|| along(&[one.unwrap_or(plain(usual.panel)), two.unwrap_or(plain(usual.panel))], part));
+    let fill = |one: &Fill, two: &Fill| {
+        let last = one.stops.len().max(two.stops.len()).max(2) - 1;
+        let stops = (0..=last).map(|at| { let at = at as f32 / last as f32; along(&[along(&one.stops, at), along(&two.stops, at)], part) }).collect();
+        Fill { stops, ink: if part < 0.5 { one.ink } else { two.ink } }
+    };
+    let theirs = Fill { stops: vec![plain(usual.incoming)], ink: plain(usual.ink) };
+    Look {
+        own: fill(&from.own, &to.own),
+        other: (from.other.is_some() || to.other.is_some()).then(|| fill(from.other.as_ref().unwrap_or(&theirs), to.other.as_ref().unwrap_or(&theirs))),
+        bar: bar(from.bar, to.bar), foot: bar(from.foot, to.foot), keys: along(&[from.keys, to.keys], part),
+        back: to.back.clone(), picture: to.picture.clone(), photo: to.photo.clone(),
+    }
+}
+
 /// A color as the window draws it.
 pub fn solid(color: u32) -> Rgba { rgb(color & WHITE) }
 
@@ -54,6 +78,16 @@ pub fn faded(color: impl Into<Hsla>, opacity: f32) -> Hsla { color.into().opacit
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_goes_over_into_another() {
+        let usual = palette(true);
+        let (one, two) = (Look::plain(Some(0xff0000), true), Look { bar: Some(0x0000ff), back: vec![1, 2, 3], ..Look::plain(Some(0x0000ff), true) });
+        let (start, end) = (between(&one, &two, 0., &usual), between(&one, &two, 1., &usual));
+        assert_eq!((along(&start.own.stops, 0.), start.bar), (one.own.stops[0], Some(0x1f1f1f)));
+        assert_eq!((along(&end.own.stops, 0.), end.bar, end.keys), (two.own.stops[0], two.bar, two.keys));
+        assert!(start.other.is_none() && start.foot.is_none() && start.back == two.back);
+    }
 
     #[test]
     fn the_windows_own_text_reads_on_its_grounds() {
