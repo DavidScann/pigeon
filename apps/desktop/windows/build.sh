@@ -16,8 +16,8 @@ windows/prepare.sh >&2
 sdk="$cache/gstreamer-1.28.10"
 export CARGO_TARGET_DIR="$root/target/win-media" GPUI_SHADERS_DIR="$cache/shaders"
 export PKG_CONFIG_LIBDIR_x86_64_pc_windows_gnu="$sdk/lib/pkgconfig" PKG_CONFIG_ALLOW_CROSS_x86_64_pc_windows_gnu=1
-export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="--remap-path-prefix=$root=/pigeon --remap-path-prefix=$HOME=/build -C target-feature=+crt-static"
-export CFLAGS="-ffile-prefix-map=$root=/pigeon -ffile-prefix-map=$HOME=/build" CXXFLAGS="-ffile-prefix-map=$root=/pigeon -ffile-prefix-map=$HOME=/build"
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$root=/pigeon -C target-feature=+crt-static"
+export CFLAGS="-ffile-prefix-map=$HOME=/build -ffile-prefix-map=$root=/pigeon" CXXFLAGS="-ffile-prefix-map=$HOME=/build -ffile-prefix-map=$root=/pigeon"
 export CARGO_PROFILE_RELEASE_LTO=${CARGO_PROFILE_RELEASE_LTO:-false}
 mkdir -p "$root/target"
 stage=$(mktemp -d "${PIGEON_STAGE_PARENT:-$root/target}/win-media.XXXXXXXX")
