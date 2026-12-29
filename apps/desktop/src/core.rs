@@ -1349,6 +1349,20 @@ impl Core {
 
     // Notices
 
+    /// What names the notice of a chat. It can stay on the screen until another account is open.
+    pub fn tag(&self, thread: &str) -> String { format!("{} {thread}", self.place.account) }
+
+    /// The person pressed the notice of a chat, or a button on it.
+    pub fn chat_notice(&mut self, tag: &str, action: Option<&str>, cx: &mut Context<Self>) {
+        let (account, thread) = tag.split_once(' ').unwrap_or_default();
+        let here = account == &*self.place.account;
+        match action {
+            Some("read") => if here { self.mark_read(thread, cx) },
+            _ if here => self.show_thread(thread, cx),
+            _ => self.turn_to(account, cx),
+        }
+    }
+
     /// Tells of what came since the last look.
     fn tell(&mut self, cx: &mut Context<Self>) {
         if self.demo { return; }
@@ -1385,7 +1399,7 @@ impl Core {
                 match title { Some(title) => (title, format!("{sender}: {words}")), None => (sender, words) }
             };
             cx.show_system_notification(SystemNotification {
-                tag: thread.to_owned().into(), title: title.into(), body: body.into(),
+                tag: self.tag(thread).into(), title: title.into(), body: body.into(),
                 actions: vec![SystemNotificationAction { id: "read".into(), label: "Mark as read".into() }],
             });
         }

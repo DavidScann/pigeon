@@ -115,11 +115,10 @@ fn open(demo: bool, cx: &mut App) {
     cx.set_global(Shared(core.clone()));
     cx.on_system_notification_response(|response, cx| {
         let core = cx.global::<Shared>().0.clone();
-        let thread = response.tag.to_string();
-        if core.update(cx, |core, cx| core.call_notice(&thread, response.action_id.as_deref(), cx)) { return; }
-        if response.action_id.as_deref() == Some("read") { return core.update(cx, |core, cx| core.mark_read(&thread, cx)); }
-        frame::show(cx);
-        core.update(cx, |core, cx| core.show_thread(&thread, cx));
+        let (tag, action) = (response.tag.to_string(), response.action_id.as_deref());
+        if core.update(cx, |core, cx| core.call_notice(&tag, action, cx)) { return; }
+        if action != Some("read") { frame::show(cx); }
+        core.update(cx, |core, cx| core.chat_notice(&tag, action, cx));
     });
     if !demo { frame::listen(cx); }
     frame::show(cx);

@@ -637,7 +637,7 @@ impl Core {
             let name = info.await.ok().and_then(|info| if info.group { Some(info.name.clone()).filter(|name| !name.is_empty()) } else { info.peer_name().map(str::to_owned) });
             let _ = this.update(cx, |core, cx| {
                 let title = name.filter(|_| core.keep.saved.previews).unwrap_or_else(|| "Pigeon".into());
-                cx.show_system_notification(SystemNotification { tag: thread.into(), title: title.into(), body: missed_words(ring.video).into(), actions: Vec::new() });
+                cx.show_system_notification(SystemNotification { tag: core.tag(&thread).into(), title: title.into(), body: missed_words(ring.video).into(), actions: Vec::new() });
             });
         }).detach();
     }
