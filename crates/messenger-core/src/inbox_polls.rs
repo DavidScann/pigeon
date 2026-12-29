@@ -73,6 +73,8 @@ pub struct PollChoice {
     pub mine: bool,
     /// Ready to show, the account first as "You". Bounded.
     pub voters: Vec<String>,
+    /// The IDs of `voters`, in the same order.
+    pub voter_ids: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -592,7 +594,7 @@ pub(super) fn for_lines(
         let mut options = db
             .prepare_cached("SELECT option_id,text FROM inbox_poll_options WHERE poll_id=?1 ORDER BY sort_key,option_id")?
             .query_map([poll], |r| {
-                Ok(PollChoice { id: r.get(0)?, text: r.get(1)?, votes: 0, mine: false, voters: Vec::new() })
+                Ok(PollChoice { id: r.get(0)?, text: r.get(1)?, votes: 0, mine: false, voters: Vec::new(), voter_ids: Vec::new() })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         if options.is_empty() {
@@ -611,6 +613,7 @@ pub(super) fn for_lines(
                 if option.voters.len() >= MAX_VOTER_NAMES {
                     continue;
                 }
+                option.voter_ids.push(voter.clone());
                 let name = if voter == account {
                     "You".to_owned()
                 } else {
