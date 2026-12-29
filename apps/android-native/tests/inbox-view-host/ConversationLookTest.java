@@ -414,35 +414,34 @@ public final class ConversationLookTest {
         Configuration.current = new Configuration();
         Configuration.current.fontScale = 2;
         try {
-            PollFlow flow = new PollFlow(null, null, null);
-            PollCard card = new PollCard(new Context(), Palette.LIGHT, GROUP,
-                    Polls.parse(new String[] {"7", "Lunch?", "1", "Soup", "0", "2", "0"}), flow, choice -> {},
-                    (thread, poll) -> {}, (face, id, name, thread) -> {});
-            check(!"Vote".contentEquals(((TextView) card.getChildAt(card.getChildCount() - 1)).getText()),
-                    "nothing to send yet, so no button");
-            PollFlow marked = new PollFlow(null, null, new PollFlow.Screen() {
-                public void confirm(PollFlow.Command command, Runnable yes, Runnable no) {}
-                public void status(String text) {}
-                public void changed() {}
-            });
+            PollFlow marked = quiet();
             Polls.Poll lunch = Polls.parse(new String[] {"7", "Lunch?", "1", "Soup", "0", "2", "1", "Ada", "ada"});
-            marked.toggle(lunch, 1);
-            card = new PollCard(new Context(), Palette.LIGHT, GROUP, lunch, marked, choice -> {},
-                    (thread, poll) -> {}, (face, id, name, thread) -> {
-                        if (id != null) check("ada".equals(id) && "Ada".equals(name) && GROUP.equals(thread), "who voted");
-                    });
+            PollChoice.Faces ada = (face, id, name, thread) -> {
+                if (id != null) check("ada".equals(id) && "Ada".equals(name) && GROUP.equals(thread), "who voted");
+            };
+            int[] opened = new int[1];
+            PollCard card = new PollCard(new Context(), Palette.LIGHT, GROUP, lunch, marked, ada, 0xff0060df, () -> opened[0]++);
             PollChoice soup = (PollChoice) card.getChildAt(2);
-            check(soup.isClickable() && soup.isSelected() && soup.faces.length == 1 && soup.who.isClickable()
-                    && ((PollChoice.Bar) soup.getBackground()).share == 1000, "marked, with who voted for it");
+            check(!soup.isClickable() && !soup.who.isClickable() && soup.faces.length == 1 && soup.bar.share == 1000,
+                    "the card only shows the votes");
             TextView vote = (TextView) card.getChildAt(card.getChildCount() - 1);
-            check("Vote".contentEquals(vote.getText()) && vote.getLayoutParams().height == -2
-                    && vote.getMinHeight() == 48 && vote.getMinimumHeight() == 48, "a minimum, so large text is not cut");
-            for (int i = 0; i < card.getChildCount(); i++) {
-                View child = card.getChildAt(i);
-                check(!(child instanceof TextView) || child.getLayoutParams().height == -2, "no fixed height around words");
-                check(!(child instanceof TextView) || !child.isClickable() || ((TextView) child).getMinHeight() >= 48,
-                        "everything to press is at least 48dp high");
+            vote.performClick();
+            check("Vote".contentEquals(vote.getText()) && opened[0] == 1 && !marked.sending(7), "its button opens the sheet");
+            PollSheet sheet = new PollSheet(new Context(), Palette.LIGHT, GROUP, lunch, marked, ada, 0xff0060df, () -> {}, (field, on) -> {});
+            check(!sheet.vote.isEnabled(), "nothing to send yet");
+            sheet.options.getChildAt(0).performClick();
+            sheet.render();
+            soup = (PollChoice) sheet.options.getChildAt(0);
+            check(soup.isSelected() && soup.who.isClickable() && sheet.vote.isEnabled(), "marked, and can be sent");
+            check(soup.getChildAt(0).getMinimumHeight() == 48 && soup.who.getMinimumHeight() == 48, "large enough to press");
+            soup.who.performClick();
+            check(sheet.options.getChildCount() == 3, "Ada and one more under the option");
+            for (TextView button : new TextView[] {vote, sheet.vote}) {
+                check(button.getLayoutParams().height == -2 && button.getMinHeight() == 48 && button.getMinimumHeight() == 48,
+                        "a minimum, so large text is not cut");
             }
+            marked.left(7);
+            check(!marked.canVote(lunch), "closing the sheet gives up what was not sent");
             int free = View.MeasureSpec.UNSPECIFIED;
             int wide = card.measureForTest(View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY), free);
             int narrow = card.measureForTest(View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY), free);
@@ -454,6 +453,14 @@ public final class ConversationLookTest {
         }
     }
 
+    private static PollFlow quiet() {
+        return new PollFlow(null, null, new PollFlow.Screen() {
+            public void confirm(PollFlow.Command command, Runnable yes, Runnable no) {}
+            public void status(String text) {}
+            public void changed() {}
+        });
+    }
+
     private static void aLongPollIsFolded() {
         List<String> row = new ArrayList<>(Arrays.asList("8", "Which day?"));
         for (int day = 1; day <= 12; day++) {
@@ -461,20 +468,18 @@ public final class ConversationLookTest {
         }
         Polls.Poll poll = Polls.parse(row.toArray(new String[0]));
         StringBuilder shown = new StringBuilder();
-        for (Polls.Choice choice : Polls.leading(poll, poll.mine())) shown.append(choice.id).append(' ');
-        check("1 2 3 9 11 ".contentEquals(shown), "yours and the leading ones, in the poll's order: " + shown);
-        check(Polls.folds(poll) && !Polls.folds(Polls.parse(row.subList(0, 32).toArray(new String[0]))), "six are all shown");
-        PollFlow flow = new PollFlow(null, null, new PollFlow.Screen() {
-            public void confirm(PollFlow.Command command, Runnable yes, Runnable no) {}
-            public void status(String text) {}
-            public void changed() {}
-        });
-        PollCard card = new PollCard(new Context(), Palette.LIGHT, GROUP, poll, flow, choice -> {}, (thread, one) -> {}, null);
-        check(card.getChildCount() == 2 + 5 + 2 && "Show all 12 options".contentEquals(((TextView) card.getChildAt(7)).getText())
-                && "Add option".contentEquals(((TextView) card.getChildAt(8)).getText()), "folded, and another can be added");
-        card.getChildAt(7).performClick();
-        card.render();
-        check(card.getChildCount() == 2 + 12 + 2 && "Show fewer".contentEquals(((TextView) card.getChildAt(14)).getText()), "unfolded");
+        for (Polls.Choice choice : Polls.leading(poll)) shown.append(choice.id).append(' ');
+        check("1 9 11 ".contentEquals(shown), "yours and the leading ones, in the poll's order: " + shown);
+        Polls.Poll two = Polls.parse(new String[] {"9", "Lunch?", "1", "Soup", "1", "2", "2", "You", "Ada", "900", "8",
+                "2", "Rice", "0", "1", "1", "Ada", "8", "3", "Bread", "0", "1", "1", "Bo", "9"});
+        check(two.people() == 3 && Polls.share(2, 3) == 666 && Polls.share(0, 0) == 0, "someone who chose two counts once");
+        PollFlow flow = quiet();
+        PollCard card = new PollCard(new Context(), Palette.LIGHT, GROUP, poll, flow, null, 0xff0060df, () -> {});
+        check(card.getChildCount() == 2 + 3 + 2 && "9 more options".contentEquals(((TextView) card.getChildAt(5)).getText())
+                && "Change vote".contentEquals(((TextView) card.getChildAt(6)).getText()), "short in the chat");
+        PollSheet sheet = new PollSheet(new Context(), Palette.LIGHT, GROUP, poll, flow, null, 0xff0060df, () -> {}, (field, on) -> {});
+        check(sheet.options.getChildCount() == 12, "all options in the sheet");
+        check(flow.before(500, 200) == 200 && flow.before(500, 700) == 200, "a bar grows from where it was");
     }
 
     private static void bumpsSayWhoBumpedWhose() {

@@ -123,7 +123,10 @@ final class FullScreen {
                 : now | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
     }
 
-    /** Lets a sheet at the bottom edge fill the space behind the navigation bar, with its rows kept clear of it. */
+    /**
+     * Lets a sheet at the bottom edge fill the space behind the navigation bar, with its rows kept clear of it and of the
+     * keyboard.
+     */
     static void underNavigation(Window window, Palette palette) {
         if (android.os.Build.VERSION.SDK_INT < 30) return;
         WindowManager.LayoutParams attributes = window.getAttributes();
@@ -131,7 +134,8 @@ final class FullScreen {
         window.setAttributes(attributes);
         View decor = window.getDecorView();
         decor.setOnApplyWindowInsetsListener((view, insets) -> {
-            Insets bars = insets.getInsets(WindowInsets.Type.navigationBars() | WindowInsets.Type.displayCutout());
+            Insets bars = insets.getInsets(WindowInsets.Type.navigationBars() | WindowInsets.Type.displayCutout()
+                    | WindowInsets.Type.ime());
             view.setPadding(bars.left, 0, bars.right, bars.bottom);
             return WindowInsets.CONSUMED;
         });

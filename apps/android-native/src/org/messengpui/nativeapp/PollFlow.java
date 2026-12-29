@@ -91,8 +91,8 @@ final class PollFlow {
     private final Screen screen;
     private final Map<Long, Set<Long>> picked = new HashMap<>();
     private final Map<Long, String> notes = new HashMap<>();
-    /** Polls with many options whose card shows all of them. */
-    private final Set<Long> unfolded = new HashSet<>();
+    /** The length of each option's bar as it was last shown in a chat. */
+    private final Map<Long, Integer> shares = new HashMap<>();
     private Command active;
     private Runnable poll;
     private boolean closed;
@@ -123,13 +123,15 @@ final class PollFlow {
         screen.changed();
     }
 
-    boolean unfolded(long id) { return unfolded.contains(id); }
+    /** What the bar of an option showed before, so that it grows from there. A new one is shown as it is. */
+    int before(long option, int share) {
+        Integer last = shares.put(option, share);
+        return last == null ? share : last;
+    }
 
-    /** Shows all options of a poll, or only the leading ones again. */
-    void fold(long id) {
-        if (closed) return;
-        if (!unfolded.remove(id)) unfolded.add(id);
-        screen.changed();
+    /** The sheet was closed: marks that were not sent are given up. */
+    void left(long id) {
+        if (!sending(id)) picked.remove(id);
     }
 
     boolean sending(long id) { return active != null && active.poll == id; }
@@ -202,8 +204,6 @@ final class PollFlow {
             return;
         }
         notes.remove(command.poll);
-        // So that the new option is in sight.
-        if (command.isAdd()) unfolded.add(command.poll);
         screen.changed();
         port.request(command, request -> {
             if (closed) return;
