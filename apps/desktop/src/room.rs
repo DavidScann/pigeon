@@ -37,6 +37,27 @@ impl Entry {
     }
 }
 
+/// Where each entry that stays is in the old list and in the new one, in order. Their contents may have changed.
+fn kept(old: &[Entry], new: &[Entry]) -> Vec<(usize, usize)> {
+    let least = old.len().min(new.len());
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let tail = old.iter().rev().zip(new.iter().rev()).take(least - head).take_while(|(a, b)| a == b).count();
+    let places: HashMap<_, _> = new[head..new.len() - tail].iter().enumerate().map(|(at, entry)| (entry.key(), head + at)).collect();
+    let mut found: Vec<_> = (0..head).map(|at| (at, at)).collect();
+    for (at, entry) in old[..old.len() - tail].iter().enumerate().skip(head) {
+        if let Some(place) = places.get(&entry.key()) && found.last().is_none_or(|last| last.1 < *place) { found.push((at, *place)); }
+    }
+    found.extend((0..tail).rev().map(|at| (old.len() - 1 - at, new.len() - 1 - at)));
+    found
+}
+
+/// The first entry that stays, from the one at the top of the view on, when that one goes away or older rows come in below
+/// the head of the chat. Else the list holds its place by itself.
+fn rests(top: usize, stay: &[(usize, usize)]) -> Option<usize> {
+    let next = stay.iter().find(|(old, _)| *old >= top.max(1))?;
+    (if top == 0 { next.1 > 1 } else { next.0 != top }).then_some(next.1)
+}
+
 /// A little longer than a row takes to move in, so that it is never cut short.
 const MOVES: Duration = Duration::from_millis(300);
 
@@ -219,6 +240,8 @@ impl Room {
         let (thread, count, here, back) = (self.spot.id.clone(), self.count, self.rows.len(), self.back.clone());
         // Until where the chat is on screen, when it is at its newest messages.
         let shown = self.rows.last().filter(|_| back.is_none() && self.settled).map(|row| row.at);
+        // While one looks further up, what is there stays, however much comes below it.
+        let until = shown.filter(|_| scrolled(&self.list));
         // What lies behind a hole is only left out while the hole can be filled.
         let online = self.core.read(cx).online();
         let read = self.core.read(cx).ask(cx, move |place| {
@@ -233,7 +256,12 @@ impl Room {
             };
             let holes = |at: Option<i64>| place.chat(&thread, json!({ "edges": { "at_ms": at } })).map_or((0, 0), |found| (found.number("from_ms"), found.number("to_ms")));
             let newest = |from: Option<String>, count: usize| {
-                let (mut rows, mut more, whole) = pages(from, count);
+                let (mut rows, mut more, mut whole) = pages(from, count);
+                while whole && more.is_some() && until.is_some_and(|until| rows.last().is_some_and(|row| row.at > until)) {
+                    let (older, on, all) = pages(more, 100);
+                    rows.extend(older);
+                    (more, whole) = (on, all);
+                }
                 let holes = (holes(None).0, 0);
                 let from = cut(holes.0, shown);
                 if online && holes.0 > 0 && rows.last().is_some_and(|row| row.at < from) { rows.retain(|row| row.at >= from); more = None; }
@@ -280,6 +308,7 @@ impl Room {
                 let mut coming = false;
                 if let Some(pins) = pins { (coming, room.pins) = pins; }
                 if older { room.rows.extend(stretch.rows); } else { room.rows = stretch.rows; }
+                if until.is_some() { room.count = room.count.max(room.rows.len()); }
                 (room.more, room.holes, room.loaded) = (stretch.more, stretch.holes, true);
                 if let Some(back) = &mut room.back { back.later = stretch.later; }
                 // A vote that counts now is no mark of this window any more.
@@ -334,20 +363,18 @@ impl Room {
         next.extend(items);
         if !back && core.typing.get(&self.spot.id).is_some_and(|names| !names.is_empty()) { next.push(Entry::Typing); }
         if next == self.entries { return; }
-        let same = next.iter().zip(&self.entries).take_while(|(a, b)| a == b).count();
-        let room = next.len().min(self.entries.len()) - same;
-        let tail = next.iter().rev().zip(self.entries.iter().rev()).take(room).take_while(|(a, b)| a == b).count();
-        let (out, came) = (same..self.entries.len() - tail, next.len() - tail - same);
+        let stay = kept(&self.entries, &next);
         let top = self.list.logical_scroll_top();
         // Rows put in above must not move those one looks at.
-        let hold = scrolled(&self.list) && top.item_ix < out.end && same <= 1 && tail > 0;
-        let kept = self.entries.len() - top.item_ix.max(out.end);
+        let hold = rests(top.item_ix, &stay).filter(|_| scrolled(&self.list));
+        // What stands below all that was there.
+        let last = stay.iter().rev().find(|(_, new)| next[*new] != Entry::Typing).map_or(0, |(_, new)| new + 1);
         // Own messages moved in when they were sent, and a chat that opens is there at once.
-        if self.arranged && !self.below && came <= 4 && (tail == 0 || tail == 1 && next.last() == Some(&Entry::Typing)) {
+        if self.arranged && !self.below && next.len() - last <= 4 {
             let now = Instant::now();
             self.came.retain(|_, until| *until > now);
-            for entry in &next[same..next.len() - tail] {
-                if matches!(entry, Entry::Line(line) if line.message.own) || self.entries[same..].iter().any(|old| old.key() == entry.key()) { continue; }
+            for (at, entry) in next.iter().enumerate().skip(last) {
+                if matches!(entry, Entry::Line(line) if line.message.own) || stay.iter().any(|(_, new)| *new == at) { continue; }
                 if matches!(entry, Entry::Item(_)) && std::mem::take(&mut self.lands) { continue; }
                 if let Some(key) = entry.key() { self.came.insert(key, now + MOVES); }
             }
@@ -362,9 +389,15 @@ impl Room {
         self.arranged = self.loaded;
         // At its end the list would go on to the new end.
         if self.below && top.item_ix >= self.entries.len() { self.list.scroll_by(-self.list.viewport_bounds().size.height); }
-        self.list.splice(out, came);
+        // From the end, so that the places before stay good.
+        let mut after = (self.entries.len(), next.len());
+        for (old, new) in stay.iter().rev().map(|(old, new)| (old + 1, new + 1)).chain([(0, 0)]) {
+            if (old, new) != after { self.list.splice(old..after.0, after.1 - new); }
+            after = (old.saturating_sub(1), new.saturating_sub(1));
+        }
+        for (old, new) in &stay { if self.entries[*old] != next[*new] { self.list.remeasure_items(*new..*new + 1); } }
         self.entries = next;
-        if hold { self.list.scroll_to(ListOffset { item_ix: self.entries.len() - kept, offset_in_item: px(0.) }); }
+        if let Some(item_ix) = hold { self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) }); }
         cx.notify();
     }
 
@@ -1266,7 +1299,7 @@ pub fn way_words(way: Way) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{around, cut, may_ask, scrolled};
+    use super::{Entry, Line, Message, Rc, around, cut, kept, rests, may_ask, scrolled};
     use gpui::{ListAlignment, ListOffset, ListState, px};
 
     #[test]
@@ -1276,6 +1309,27 @@ mod tests {
         assert!(may_ask(&last, "a:1", 0, 115_000), "an answer that was lost does not end the chat");
         assert!(may_ask(&last, "a:2", 0, 101_000), "the hole moved");
         assert!(!may_ask(&last, "a:2", 100_000, 101_000), "a request that failed is not repeated at once");
+    }
+
+    fn chat(ids: &[&str]) -> Vec<Entry> {
+        let line = |id: &&str| Entry::Line(Rc::new(Line { message: Message { id: id.trim_end_matches('*').into(), body: (*id).into(), ..Message::default() },
+            photos: Vec::new(), time: None, first: true, last: true, status: None, seen: false }));
+        std::iter::once(Entry::Top).chain(ids.iter().map(line)).collect()
+    }
+
+    #[test]
+    fn rows_stay_while_others_come_below_and_go_above() {
+        let (old, new) = (chat(&["a", "b", "c", "d"]), chat(&["b*", "c", "d*", "e"]));
+        let stay = kept(&old, &new);
+        assert_eq!(stay, [(0, 0), (2, 1), (3, 2), (4, 3)], "one that changed is still the same row");
+        assert_eq!(rests(3, &stay), None, "the list keeps a row that stays by itself");
+        assert_eq!(rests(1, &stay), Some(1), "the next one takes the place of one that went");
+        let older = kept(&old, &chat(&["x", "y", "a", "b", "c", "d"]));
+        assert_eq!(older, [(0, 0), (1, 3), (2, 4), (3, 5), (4, 6)]);
+        assert_eq!((rests(0, &older), rests(2, &older)), (Some(3), None));
+        assert_eq!(rests(0, &kept(&old, &chat(&["a", "b", "c", "d", "e"]))), None);
+        assert_eq!(kept(&old, &chat(&[])), [(0, 0)]);
+        assert_eq!(kept(&old, &chat(&["c", "a", "b"])), [(0, 0), (1, 2), (2, 3)], "never backwards");
     }
 
     #[test]
