@@ -16,16 +16,18 @@ public final class HoldToSizeTest {
     private static final class Fake implements HoldToSize.Holder {
         final List<String> did = new ArrayList<>();
         boolean refuses;
-        public boolean show(int size) {
-            did.add("show " + size);
+        public boolean begin() {
+            did.add("begin");
             return !refuses;
         }
         public void send(int size) { did.add("send " + size); }
-        public void end(boolean thrownAway) { did.add(thrownAway ? "away" : "end"); }
+        public void drop() { did.add("drop"); }
+        public void pop() { did.add("pop"); }
     }
 
     private static void did(Fake fake, String label, String... expected) {
         check(fake.did.equals(Arrays.asList(expected)), label + ": " + fake.did);
+        fake.did.clear();
     }
 
     public static void main(String[] args) {
@@ -37,63 +39,58 @@ public final class HoldToSizeTest {
         did(fake, "a tap sends nothing here");
         check(!hold.up(), "lifting twice is not a second tap");
 
-        for (int rests = 1; rests <= 5; rests++) {
-            fake.did.clear();
+        int last = 0;
+        for (long held = 0; held < HoldToSize.GROWS_MILLIS; held += 100) {
             hold.down(0, 0);
-            for (int i = 0; i < rests; i++) hold.rest();
-            check(hold.holding() && !hold.up(), "a held press is not a tap");
-            check(!hold.up(), "nothing left");
-            hold.rest();
-            int size = Math.min(rests, 3);
-            check(fake.did.size() == size + 2 && fake.did.get(size + 1).equals("send " + size)
-                    && fake.did.get(size).equals("end"), "one send of the size reached " + fake.did);
+            hold.rest(1000);
+            check(hold.grow(1000 + held) == held && hold.holding(), "it grows while it is held");
+            check(!hold.up() && !hold.up(), "a held press is not a tap");
+            int size = HoldToSize.size(held / (float) HoldToSize.GROWS_MILLIS);
+            check(size >= last && size <= HoldToSize.LARGEST, "never smaller for holding longer");
+            last = size;
+            did(fake, "one send of the size reached", "begin", "send " + size);
         }
+        check(last == HoldToSize.LARGEST, "the largest is reached before the pop");
 
-        fake.did.clear();
         hold.down(0, 0);
-        hold.rest();
+        hold.rest(0);
+        check(hold.grow(HoldToSize.GROWS_MILLIS) == -1 && !hold.holding() && !hold.up(), "held too long");
+        did(fake, "it pops once and sends nothing", "begin", "pop");
+
+        hold.down(0, 0);
+        hold.rest(0);
         hold.move(0, -101);
-        check(hold.leaving(), "slid away");
-        hold.rest();
-        check(!hold.up(), "not a tap");
-        did(fake, "slid away sends nothing and grows no more", "show 1", "away");
+        check(hold.leaving() && !hold.up(), "slid away");
+        did(fake, "slid away sends nothing", "begin", "drop");
 
-        fake.did.clear();
         hold.down(0, 0);
-        hold.rest();
+        hold.rest(0);
         hold.move(0, -101);
         hold.move(5, 5);
-        hold.rest();
         hold.up();
-        did(fake, "slid back sends", "show 1", "show 2", "end", "send 2");
+        did(fake, "slid back sends", "begin", "send 1");
 
-        fake.did.clear();
         hold.down(0, 0);
         hold.move(101, 0);
-        hold.rest();
+        hold.rest(0);
         check(!hold.up(), "gone before it was held");
         did(fake, "neither a tap nor a send");
 
-        fake.did.clear();
         hold.down(0, 0);
         hold.move(60, 60);
         check(hold.up(), "a small wobble is still a tap");
 
-        fake.did.clear();
         hold.down(0, 0);
-        hold.rest();
+        hold.rest(0);
         hold.cancel();
-        hold.rest();
-        check(!hold.up(), "cancelled");
-        did(fake, "a lost touch sends nothing", "show 1", "end");
+        check(hold.grow(100) == -1 && !hold.up(), "cancelled");
+        did(fake, "a lost touch sends nothing", "begin", "drop");
 
-        fake.did.clear();
         fake.refuses = true;
         hold.down(0, 0);
-        hold.rest();
-        hold.rest();
+        hold.rest(0);
         check(!hold.up(), "refused is not a tap");
-        did(fake, "a chat that cannot take it", "show 1", "end");
+        did(fake, "a chat that cannot take it", "begin");
         System.out.println("HoldToSizeTest ok (" + checks + " checks)");
     }
 }

@@ -9,7 +9,7 @@ import java.util.function.LongConsumer;
 /** Poll rows, selections, creation checks and the one-command flow. All data is synthetic. */
 public final class PollsTest {
     private static final String[] ROW = {"500", "Where to eat?",
-            "1", "Ramen", "1", "2", "2", "You", "Sam",
+            "1", "Ramen", "1", "2", "2", "You", "Sam", "1", "7",
             "2", "Tacos", "0", "0", "0"};
 
     private static final class Fake implements PollFlow.Port, PollFlow.Screen, NewMessageFlow.Timer {
@@ -123,11 +123,11 @@ public final class PollsTest {
         Polls.Poll poll = Polls.parse(ROW);
         assert poll.id == 500 && poll.title().equals("Where to eat?") && poll.choices.size() == 2;
         assert poll.choices.get(0).mine && poll.choices.get(0).votes == 2 && !poll.choices.get(1).mine;
-        assert poll.mine().equals(set(1L)) && poll.most() == 2;
-        assert Polls.voters(poll.choices.get(0)).equals("You\nSam");
+        assert poll.mine().equals(set(1L)) && poll.people() == 2;
+        assert poll.choices.get(0).voters.equals(Arrays.asList("You", "Sam")) && poll.choices.get(0).voterIds.size() == 2;
         assert Polls.parse(with(1, "")).title().equals("Poll");
         String[] many = with(5, "5");
-        assert Polls.voters(Polls.parse(many).choices.get(0)).equals("You\nSam\nand 3 more");
+        assert Polls.parse(many).people() == 5 : "more voted than are named";
         assert Polls.parse(null) == null && Polls.parse(new String[0]) == null;
         assert Polls.parse(new String[]{"500", "No options"}) == null;
         for (int cut = 1; cut < 5; cut++) assert Polls.parse(without(cut)) == null : cut;
@@ -155,7 +155,7 @@ public final class PollsTest {
         assert Polls.problem(long200 + "x", Arrays.asList("a", "b")) != null;
         assert Polls.problem("Q?", Arrays.asList(long100 + "x", "b")) != null;
         List<String> options = new ArrayList<>();
-        for (int i = 0; i < 10; i++) options.add("option " + i);
+        for (int i = 0; i < 100; i++) options.add("option " + i);
         assert Polls.problem("Q?", options) == null;
         options.add("one more");
         assert Polls.problem("Q?", options) != null;
