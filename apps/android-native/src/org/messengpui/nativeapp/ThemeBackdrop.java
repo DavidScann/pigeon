@@ -12,6 +12,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
+import android.os.SystemClock;
 import android.view.View;
 
 /**
@@ -37,6 +38,8 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
     private final int[] place = new int[2];
     /** Asks for the picture again, once, after the app was in the background and gave it up. */
     private Runnable reload, again;
+    /** When the picture was first drawn, 0 before that, or -1 once it is there in full. */
+    private long since = -1;
 
     /** {@code plain} is the screen's own colour, for a theme with only a picture. */
     ThemeBackdrop(ThemeLook look, int plain) {
@@ -86,6 +89,7 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
         this.top = top;
         reload = load;
         again = null;
+        since = PageMotion.allowed() ? 0 : -1;
         invalidateSelf();
     }
 
@@ -101,18 +105,38 @@ final class ThemeBackdrop extends Drawable implements ComponentCallbacks2 {
         if (picture != null) {
             Callback view = getCallback();
             if (view instanceof View) ((View) view).getLocationInWindow(place);
+            float there = there();
+            // It comes up over the colors that held its place.
+            if (there < 1) colors(canvas, bounds);
+            paint.setAlpha(Math.round(255 * there));
             canvas.drawBitmap(picture, bounds.left, bounds.top + top - place[1], paint);
+            paint.setAlpha(255);
+            if (there < 1) invalidateSelf();
             return;
         }
-        paint.setShader(gradient);
-        paint.setColor(stops.length > 0 ? stops[0] : plain);
-        canvas.drawRect(bounds, paint);
-        paint.setShader(null);
+        colors(canvas, bounds);
         if (again != null) {
             Runnable load = again;
             again = null;
             load.run();
         }
+    }
+
+    private void colors(Canvas canvas, Rect bounds) {
+        paint.setShader(gradient);
+        paint.setColor(stops.length > 0 ? stops[0] : plain);
+        canvas.drawRect(bounds, paint);
+        paint.setShader(null);
+    }
+
+    /** How much of the picture is there, from 0 to 1. */
+    private float there() {
+        if (since < 0) return 1;
+        long now = SystemClock.uptimeMillis();
+        if (since == 0) since = now;
+        float part = (now - since) / (float) PageMotion.PAGE_MS;
+        if (part >= 1) since = -1;
+        return Math.min(1, part);
     }
 
     @Override public void onTrimMemory(int level) {
