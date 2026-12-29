@@ -6,11 +6,11 @@ use crate::{
     shell::{NextKey, PreviousKey},
 };
 use gpui::{
-    AnimationExt, AnyElement, App, AsyncApp, Background, Bounds, BoxShadow, Context, Corners, Div, Entity, FocusHandle, FontWeight, Hsla, ObjectFit, PathBuilder, Pixels, Point, Rgba, Role, Stateful, Subscription, TitlebarOptions,
+    AnimationExt, AnyElement, App, AsyncApp, Background, Bounds, BoxShadow, Context, Corners, Div, Entity, FocusHandle, FontWeight, Hsla, ObjectFit, PathBuilder, Pixels, Point, RenderImage, Rgba, Role, Stateful, Subscription, TitlebarOptions,
     WeakEntity, Window, WindowBounds, WindowDecorations, WindowOptions, canvas, div, img, linear_color_stop, linear_gradient, point, prelude::*, rgba, size,
 };
 use messenger_app::paper::{Flap, Sheet, fold};
-use std::{rc::Rc, time::{Duration, Instant}};
+use std::{rc::Rc, sync::Arc, time::{Duration, Instant}};
 
 const LARGE: (f32, f32) = (900., 640.);
 const SMALLEST: (f32, f32) = (380., 480.);
@@ -178,7 +178,7 @@ fn draw(sheet: &Sheet, origin: Point<Pixels>, middle: [f32; 2], radius: f32, bre
 /// Who is in the call of a group. In a low window only their names, since the keys are right below.
 fn party(guests: &[Guest], wide: f32, high: f32) -> Div {
     let all = div().max_w_full().flex().justify_center().text_size(px(13.)).line_height(px(17.));
-    if high < 600. { return all.child(div().truncate().child(guests.iter().map(|guest| guest.name.as_str()).collect::<Vec<_>>().join(", "))); }
+    if high < 600. { return all.child(div().truncate().child(guests.iter().filter(|guest| !guest.ringing).map(|guest| guest.name.as_str()).collect::<Vec<_>>().join(", "))); }
     // One more place says how many others there are.
     let fits = (((wide - 48.) / 88.) as usize).clamp(3, 8);
     let shown = if guests.len() > fits { fits - 1 } else { guests.len() };
@@ -187,7 +187,32 @@ fn party(guests: &[Guest], wide: f32, high: f32) -> Div {
             .child(div().relative().child(parts::face(guest.face.clone(), &guest.name, 48.))
                 .when(guest.muted, |this| this.child(div().absolute().right(px(-4.)).bottom(px(-4.)).size(px(22.)).rounded_full().bg(rgba(0x000000b0)).flex().items_center().justify_center().child(icon("mic-off", px(13.), solid(0xffffff))))))
             .child(div().w_full().text_center().truncate().child(guest.name.clone()))
+            .when(guest.ringing, |this| this.opacity(0.6).child(div().mt(px(-6.)).text_size(px(12.)).child("Ringing…")))
     })).when(shown < guests.len(), |this| this.child(div().size(px(48.)).rounded_full().bg(rgba(KEY)).flex().items_center().justify_center().text_size(px(15.)).child(format!("+{}", guests.len() - shown))))
+}
+
+/// So many people are seen at once. The rest are only heard.
+const SEEN: usize = 12;
+const GAP: f32 = 8.;
+
+/// How large each of so many tiles can be in this room.
+fn tile(count: usize, wide: f32, high: f32) -> (f32, f32) {
+    let cell = |across: usize| {
+        let down = count.div_ceil(across);
+        ((wide - GAP * (across - 1) as f32) / across as f32, (high - GAP * (down - 1) as f32) / down as f32)
+    };
+    // As large as a picture of a camera gets in it.
+    let large = |(wide, high): (f32, f32)| wide.min(high * 16. / 9.);
+    (1..=count.max(1)).map(cell).max_by(|one, other| large(*one).total_cmp(&large(*other))).unwrap_or((wide, high))
+}
+
+/// One of those in the call of a group: what they show, or their picture.
+fn seat(face: Div, name: String, view: Option<Arc<RenderImage>>, fit: ObjectFit, muted: bool, (wide, high): (f32, f32)) -> Div {
+    let shows = view.is_some();
+    div().relative().w(px(wide)).h(px(high)).flex_none().rounded(px(12.)).overflow_hidden().bg(if shows { rgba(0x000000ff) } else { rgba(0xffffff1f) }).flex().items_center().justify_center()
+        .map(|this| match view { Some(view) => this.child(img(view).size_full().rounded(px(12.)).object_fit(fit)), None => this.child(face) })
+        .child(div().absolute().left(px(8.)).bottom(px(8.)).max_w(px(wide - 16.)).h(px(26.)).px(px(9.)).rounded_full().bg(rgba(0x00000080)).flex().items_center().gap(px(5.)).text_size(px(13.)).line_height(px(17.))
+            .when(muted, |this| this.child(icon("mic-off", px(13.), solid(0xffffff)))).child(div().min_w_0().truncate().child(name)))
 }
 
 /// A large round key over its name.
@@ -205,12 +230,15 @@ fn circle(id: &'static str, name: &'static str, says: &'static str, large: f32, 
 impl Render for Stage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::sharp::begins(window, cx);
-        let (whom, words, phase, trouble, muted, filming, flips, theirs, mine, waits, guests) = {
+        let (whom, words, phase, trouble, muted, filming, flips, views, mine, waits, guests) = {
             let call = self.call.read(cx);
-            (call.whom.clone(), call.words(), call.phase, call.trouble, call.muted, call.filming, call.flips(), call.theirs.clone(), call.mine.clone(), matches!(call.phase, Phase::Connecting | Phase::Calling), call.guests.clone())
+            (call.whom.clone(), call.words(), call.phase, call.trouble, call.muted, call.filming, call.flips(), call.views.clone(), call.mine.clone(), matches!(call.phase, Phase::Connecting | Phase::Calling), call.guests.clone())
         };
         let (wide, high) = scale::room(window);
         let over = matches!(phase, Phase::Over(_));
+        // Everyone has a tile as soon as one of them shows something.
+        let grid = whom.group && !over && guests.iter().any(|guest| !guest.ringing) && (mine.is_some() || !views.is_empty());
+        let theirs = views.iter().find(|(track, _)| track.is_empty()).map(|(_, view)| view.clone());
         let shows = theirs.is_some();
         // By the size of the window, as the picture is what one looks at.
         let large = (high * 0.225).clamp(104., 200.).min(wide * 0.4);
@@ -230,6 +258,31 @@ impl Render for Stage {
         let paper = |breath: f32| { let sheet = sheet.clone(); canvas(|_, _, _| {}, move |bounds, _, window, _| draw(&sheet, bounds.origin, middle, radius, breath, window)).size_full() };
         let still = || div().size_full().bg(ground).child(paper(-1.));
         let body: AnyElement = match theirs {
+            _ if grid => {
+                let room = (wide - 40., high - 72. - 136.);
+                let shown = |track: &String| views.iter().find(|(one, _)| **one == **track).map(|(_, view)| view.clone());
+                // Who shows more than one thing has a tile for each.
+                let mut seats: Vec<(&Guest, Option<Arc<RenderImage>>)> = guests.iter().flat_map(|guest| {
+                    let mut views: Vec<_> = guest.shows.iter().filter_map(shown).map(Some).collect();
+                    if views.is_empty() { views.push(None); }
+                    views.into_iter().map(move |view| (guest, view))
+                }).collect();
+                seats.sort_by_key(|(guest, view)| (view.is_none(), guest.ringing));
+                let (count, own) = (seats.len(), 1);
+                let fits = if count + own > SEEN { SEEN - own - 1 } else { count };
+                let size = tile((count + own).min(SEEN), room.0, room.1);
+                let round = (size.0.min(size.1) * 0.45).clamp(28., 128.);
+                let core = cx.global::<Shared>().0.clone();
+                let me = core.read(cx).place.account.clone();
+                let own = seat(parts::person_face(&core, &me, "You", round, cx), "You".into(), mine.clone(), ObjectFit::Cover, muted, size);
+                div().absolute().top_0().left_0().size_full().bg(ground).child(div().absolute().top(px(72.)).left(px(20.)).w(px(room.0)).h(px(room.1)).flex().flex_wrap().content_center().justify_center().gap(px(GAP))
+                    .children(seats.into_iter().take(fits).map(|(guest, view)| {
+                        let name = if guest.ringing { format!("{} · Ringing…", guest.name) } else { guest.name.clone() };
+                        seat(parts::face(guest.face.clone(), &guest.name, round), name, view, ObjectFit::Contain, guest.muted && !guest.ringing, size).when(guest.ringing, |this| this.opacity(0.6))
+                    }))
+                    .when(count > fits, |this| this.child(div().w(px(size.0)).h(px(size.1)).rounded(px(12.)).bg(rgba(0xffffff1f)).flex().items_center().justify_center().text_size(px(22.)).child(format!("+{}", count - fits))))
+                    .child(own)).into_any_element()
+            }
             Some(theirs) => div().absolute().top_0().left_0().size_full().bg(gpui::black()).child(img(theirs).size_full().object_fit(ObjectFit::Contain)).into_any_element(),
             None => div().absolute().top_0().left_0().size_full()
                 .child(if waits && !cx.reduce_motion() {
@@ -245,7 +298,7 @@ impl Render for Stage {
         let (camera, microphone) = (kept(filming), kept(muted));
         let keys = div().absolute().bottom_0().left_0().w_full().pb(px(28.)).pt(px(48.)).flex().justify_center()
             .when(shows, |this| this.bg(linear_gradient(180., linear_color_stop(rgba(0x00000000), 0.), linear_color_stop(rgba(0x000000b0), 1.))))
-            .when(!whom.group, |this| this.child(key("camera", "video", "Camera", camera.0, camera.1, act(|call, cx| { let on = !call.filming; call.film(on, cx) }))))
+            .child(key("camera", "video", "Camera", camera.0, camera.1, act(|call, cx| { let on = !call.filming; call.film(on, cx) })))
             .child(key("mute", "mic-off", "Mute", microphone.0, microphone.1, act(Call::mute)))
             .when(flips, |this| this.child(key("flip", "refresh", "Switch camera", clear, white, act(Call::flip))))
             .child(key("end", "hang-up", "End call", solid(RED), white, act(Call::leave)))
@@ -261,7 +314,7 @@ impl Render for Stage {
                 .occlude().on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .px(px(16.)).py(px(8.)).rounded(px(16.)).bg(colors.popup).text_color(colors.ink).shadow_lg().child(devices).comes("chooses-comes", QUICK, 0., -8.))));
         let small = if wide < 560. { (96., 128.) } else { (224., 126.) };
-        let head = shows.then(|| div().absolute().top_0().left_0().w_full().px(px(20.)).pt(px(16.)).pb(px(40.)).bg(linear_gradient(180., linear_color_stop(rgba(0x000000a0), 0.), linear_color_stop(rgba(0x00000000), 1.)))
+        let head = (shows || grid).then(|| div().absolute().top_0().left_0().w_full().pl(px(20.)).pr(px(128.)).pt(px(16.)).pb(px(40.)).when(shows, |this| this.bg(linear_gradient(180., linear_color_stop(rgba(0x000000a0), 0.), linear_color_stop(rgba(0x00000000), 1.))))
             .child(div().text_size(px(18.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).truncate().child(whom.name.clone())).child(div().text_size(px(14.)).child(words.clone())).children(trouble.map(|words| div().text_size(px(14.)).child(words))));
 
         div().id("call").relative().size_full().overflow_hidden().bg(ground).text_color(white).text_size(px(15.)).line_height(px(20.)).font(crate::letters::font()).track_focus(&self.focus).key_context("Call")
@@ -271,7 +324,7 @@ impl Render for Stage {
             .on_mouse_move(cx.listener(|this, _, _, cx| this.stirs(cx)))
             .child(body)
             // At the edge of what is seen of the other person, above the keys.
-            .when_some(mine, |this, mine| this.child(div().absolute().right(px(20.)).bottom(px(if hidden { 20. } else { 148. })).w(px(small.0)).h(px(small.1)).rounded(px(12.)).overflow_hidden().bg(gpui::black()).shadow_lg()
+            .when_some(mine.filter(|_| !grid), |this, mine| this.child(div().absolute().right(px(20.)).bottom(px(if hidden { 20. } else { 148. })).w(px(small.0)).h(px(small.1)).rounded(px(12.)).overflow_hidden().bg(gpui::black()).shadow_lg()
                 .child(img(mine).size_full().rounded(px(12.)).object_fit(ObjectFit::Cover))
                 // Two dark pictures would run into each other.
                 .child(div().absolute().top_0().left_0().size_full().rounded(px(12.)).border_1().border_color(rgba(0xffffff40)))))
@@ -318,6 +371,20 @@ mod tests {
                     let sides = [turn(a, b), turn(b, c), turn(c, a)];
                     sides.iter().all(|side| *side >= -1.) || sides.iter().all(|side| *side <= 1.)
                 }), "{width}x{height} at {part}");
+            }
+        }
+    }
+
+    #[test]
+    fn everyone_fits_and_is_as_large_as_can_be() {
+        assert_eq!(tile(1, 800., 400.), (800., 400.));
+        assert_eq!(tile(2, 800., 400.), (396., 400.));
+        assert_eq!(tile(2, 340., 600.), (340., 296.));
+        for count in 1..=SEEN {
+            for (wide, high) in [(340., 270.), (860., 430.), (2_500., 1_200.)] {
+                let (one, tall) = tile(count, wide, high);
+                let across = ((wide + GAP) / (one + GAP) + 0.01) as usize;
+                assert!(one > 60. && tall > 20. && count.div_ceil(across) as f32 * (tall + GAP) - GAP <= high + 0.1, "{count} in {wide}x{high}");
             }
         }
     }

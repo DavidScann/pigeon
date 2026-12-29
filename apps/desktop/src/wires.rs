@@ -5,7 +5,7 @@ use futures::channel::mpsc::UnboundedSender;
 use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::{AppSink, AppSinkCallbacks, AppSrc};
 use messenger_call::{live::Live, talk::{PICTURE_CLOCK, Seen}};
-use std::{sync::{Arc, PoisonError, atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}}, time::{Duration, Instant}};
+use std::{collections::HashMap, sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}}, time::{Duration, Instant}};
 
 pub use crate::film::works::Slot;
 use crate::{devices::{self, Device, Found}, film::works::keep};
@@ -21,7 +21,7 @@ pub trait Line: Send + Sync {
     fn wants_refresh(&self) -> bool;
     fn rate(&self) -> u32;
     fn seen(&self, wait: Duration) -> Option<Seen>;
-    fn refresh(&self);
+    fn refresh(&self, track: &Arc<str>);
 }
 
 impl Line for Live {
@@ -31,7 +31,7 @@ impl Line for Live {
     fn wants_refresh(&self) -> bool { Live::wants_refresh(self) }
     fn rate(&self) -> u32 { Live::rate(self) }
     fn seen(&self, wait: Duration) -> Option<Seen> { Live::seen(self, wait) }
-    fn refresh(&self) { Live::refresh(self, &Arc::default()); }
+    fn refresh(&self, track: &Arc<str>) { Live::refresh(self, track); }
 }
 
 /// What changed, for the call to take.
@@ -400,8 +400,11 @@ const DECODERS: [(&str, &str); 4] = [("avdec_h264", "thread-type=slice output-co
 const BEHIND: u64 = 30;
 const ASK: Duration = Duration::from_millis(500);
 
-/// The other person's pictures, for as long as this is kept.
-pub struct Pictures { pub theirs: Slot, over: Arc<AtomicBool> }
+/// A camera that showed nothing for so long is off. Its reader takes memory.
+const IDLE: Duration = Duration::from_secs(10);
+
+/// The pictures of the others, for as long as this is kept. Each track has its own place, and that between two no name.
+pub struct Pictures { theirs: Arc<Mutex<HashMap<Arc<str>, Slot>>>, over: Arc<AtomicBool> }
 
 impl Drop for Pictures { fn drop(&mut self) { self.over.store(true, Ordering::Relaxed); } }
 
@@ -427,30 +430,50 @@ impl Reader {
     }
 }
 
+/// What is read of one track.
+struct Watched { reader: Option<Reader>, lost: bool, asked: Option<Instant>, last: Instant }
+
 impl Pictures {
+    /// Those that are new since this was asked last, with their tracks.
+    pub fn taken(&self) -> Vec<(Arc<str>, Arc<gpui::RenderImage>)> {
+        self.theirs.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(|(track, slot)| Some((track.clone(), taken(slot)?))).collect()
+    }
+
     pub fn watch(line: &Arc<dyn Line>, tell: UnboundedSender<Sign>) -> Option<Self> {
-        let pictures = Self { theirs: Slot::default(), over: Arc::default() };
+        let pictures = Self { theirs: Arc::default(), over: Arc::default() };
         let (line, theirs, over) = (line.clone(), pictures.theirs.clone(), pictures.over.clone());
         std::thread::Builder::new().name("call-pictures".into()).spawn(move || {
-            let (mut reader, mut lost, mut asked) = (None::<Reader>, true, None::<Instant>);
+            let mut all: HashMap<Arc<str>, Watched> = HashMap::new();
             while !over.load(Ordering::Relaxed) {
-                let Some(seen) = line.seen(ASK) else { continue };
-                if seen.fresh { lost = false; } else if !seen.whole { lost = true; }
-                if !lost {
-                    if reader.is_none() { reader = Reader::open(&theirs, &tell); }
-                    if !reader.as_ref().is_some_and(|reader| reader.take(&seen.picture)) { (reader, lost) = (None, true); }
+                let seen = line.seen(ASK);
+                let count = all.len();
+                all.retain(|_, one| one.last.elapsed() < IDLE);
+                if all.len() < count { theirs.lock().unwrap_or_else(PoisonError::into_inner).retain(|track, _| all.contains_key(track)); }
+                let Some(seen) = seen else { continue };
+                let Watched { reader, lost, asked, last } = all.entry(seen.track.clone()).or_insert_with(|| Watched { reader: None, lost: true, asked: None, last: Instant::now() });
+                *last = Instant::now();
+                if seen.fresh { *lost = false; } else if !seen.whole { *lost = true; }
+                if !*lost {
+                    if reader.is_none() {
+                        let slot = theirs.lock().unwrap_or_else(PoisonError::into_inner).entry(seen.track.clone()).or_default().clone();
+                        *reader = Reader::open(&slot, &tell);
+                    }
+                    if !reader.as_ref().is_some_and(|reader| reader.take(&seen.picture)) { (*reader, *lost) = (None, true); }
                 }
-                if lost && asked.is_none_or(|at| at.elapsed() > ASK) { asked = Some(Instant::now()); line.refresh(); }
+                if *lost && asked.is_none_or(|at| at.elapsed() > ASK) { *asked = Some(Instant::now()); line.refresh(&seen.track); }
             }
         }).ok()?;
         Some(pictures)
     }
 }
 
-/// A call with oneself: what the camera shows comes back.
+/// A call with oneself: what the camera shows comes back, on each of these tracks if there are any.
 #[cfg(any(test, feature = "demo"))]
 #[derive(Default)]
-pub struct Mirror { coming: std::sync::Mutex<std::collections::VecDeque<Seen>>, came: std::sync::Condvar, refresh: AtomicBool, pub heard: AtomicUsize }
+pub struct Mirror { tracks: Vec<Arc<str>>, coming: std::sync::Mutex<std::collections::VecDeque<Seen>>, came: std::sync::Condvar, refresh: AtomicBool, pub heard: AtomicUsize }
+
+#[cfg(any(test, feature = "demo"))]
+impl Mirror { pub fn of(tracks: Vec<Arc<str>>) -> Self { Self { tracks, ..Self::default() } } }
 
 #[cfg(any(test, feature = "demo"))]
 impl Line for Mirror {
@@ -459,7 +482,9 @@ impl Line for Mirror {
     fn show(&self, picture: &[u8], at: u64) {
         // As the network does it: a picture that needs none before it brings what it is read with.
         let fresh = picture.windows(4).any(|four| four[..3] == [0, 0, 1] && four[3] & 0x1f == 7);
-        self.coming.lock().unwrap().push_back(Seen { at, track: Arc::default(), fresh, whole: true, picture: picture.into() });
+        let seen = |track| Seen { at, track, fresh, whole: true, picture: picture.into() };
+        if self.tracks.is_empty() { self.coming.lock().unwrap().push_back(seen(Arc::default())); }
+        self.coming.lock().unwrap().extend(self.tracks.iter().cloned().map(seen));
         self.came.notify_one();
     }
     fn wants_refresh(&self) -> bool { self.refresh.swap(false, Ordering::Relaxed) }
@@ -467,7 +492,7 @@ impl Line for Mirror {
     fn seen(&self, wait: Duration) -> Option<Seen> {
         self.came.wait_timeout_while(self.coming.lock().unwrap(), wait, |coming| coming.is_empty()).unwrap().0.pop_front()
     }
-    fn refresh(&self) { self.refresh.store(true, Ordering::Relaxed); }
+    fn refresh(&self, _: &Arc<str>) { self.refresh.store(true, Ordering::Relaxed); }
 }
 
 #[cfg(test)]
@@ -533,10 +558,9 @@ mod tests {
         assert!(mirror.coming.lock().unwrap().is_empty(), "nothing leaves before the call was taken");
         let pictures = Pictures::watch(&line, tell).unwrap();
         camera.send();
-        let mut seen = None;
-        until("is seen", || pictures.theirs.lock().unwrap().is_some());
-        seen = seen.or_else(|| taken(&pictures.theirs));
-        let picture = seen.unwrap();
+        let mut seen = Vec::new();
+        until("is seen", || { seen = pictures.taken(); !seen.is_empty() });
+        let (_, picture) = &seen[0];
         assert_eq!((picture.size(0).width.0, picture.size(0).height.0), (960, 540));
         let [blue, green, red] = [0, 1, 2].map(|at| picture.as_bytes(0).unwrap()[4 * (960 * 270 + 480) + at]);
         assert!(red > 200 && green < 60 && blue < 60, "{red} {green} {blue}");
@@ -553,7 +577,20 @@ mod tests {
         until("films", || mirror.coming.lock().unwrap().len() > 8);
         mirror.coming.lock().unwrap().clear();
         let pictures = Pictures::watch(&line, tell).unwrap();
-        until("is seen", || taken(&pictures.theirs).is_some());
+        until("is seen", || !pictures.taken().is_empty());
+    }
+
+    #[test]
+    fn everyone_in_a_group_is_seen_at_once() {
+        gst::init().unwrap();
+        let mirror = Arc::new(Mirror::of(vec!["a".into(), "b".into()]));
+        let (line, (tell, _signs)) = (mirror as Arc<dyn Line>, unbounded());
+        let source = gst::parse::bin_from_description("videotestsrc is-live=true ! capsfilter caps=video/x-raw,width=640,height=480,framerate=30/1", true).unwrap();
+        let camera = Camera::from(source.upcast(), (String::new(), 1), &line, Instant::now(), tell.clone()).unwrap();
+        let pictures = Pictures::watch(&line, tell).unwrap();
+        camera.send();
+        let mut seen = std::collections::BTreeSet::new();
+        until("both are seen", || { seen.extend(pictures.taken().into_iter().map(|(track, _)| track)); seen.len() == 2 });
     }
 
     #[test]

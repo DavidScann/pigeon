@@ -34,11 +34,15 @@ impl Camera {
     pub fn send(&self) {}
 }
 
-pub struct Pictures { pub theirs: Slot }
-impl Pictures { pub fn watch(_: &Arc<dyn Line>, _: UnboundedSender<Sign>) -> Option<Self> { None } }
+pub struct Pictures;
+impl Pictures {
+    pub fn watch(_: &Arc<dyn Line>, _: UnboundedSender<Sign>) -> Option<Self> { None }
+    pub fn taken(&self) -> Vec<(Arc<str>, Arc<RenderImage>)> { Vec::new() }
+}
 
 #[cfg(feature = "demo")]
-#[derive(Default)]
 pub struct Mirror;
+#[cfg(feature = "demo")]
+impl Mirror { pub fn of(_: Vec<Arc<str>>) -> Self { Self } }
 #[cfg(feature = "demo")]
 impl Line for Mirror {}
