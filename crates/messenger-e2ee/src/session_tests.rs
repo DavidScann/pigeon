@@ -1082,6 +1082,56 @@ pub(crate) mod receiving {
     }
 
     #[test]
+    fn a_backlog_is_stored_a_few_times_and_answered_only_then() {
+        let (mut h, upload) = online();
+        h.server().store_probe = Some(h.store.clone());
+        let mut bob = contact(CONTACT, 3);
+        bob.start_session(&upload, 0);
+        let before = h.store.save_count();
+        for n in 0..200 {
+            let cipher = bob.seal(&text_plaintext(&format!("text {n}")));
+            h.server().push_node(&stanza(&format!("B{n}"), bob.jid(), vec![enc_of(&cipher)]));
+        }
+        h.pump_until(200, |h| h.server().received_tagged("receipt").len() == 200);
+        assert_eq!(h.store.save_count() - before, 4, "64 at a time");
+        let texts: Vec<_> = messages(&h).iter().map(|m| m.content.plain_text().unwrap().to_owned()).collect();
+        assert_eq!(texts, (0..200).map(|n| format!("text {n}")).collect::<Vec<_>>());
+        // The session was stored before the first answer left.
+        assert_eq!(h.server().sessions_at_answer, [1; 200]);
+        assert!(h.store.load_state().unwrap().unwrap().has_seen("B199"));
+    }
+
+    #[test]
+    fn a_backlog_that_could_not_be_stored_is_neither_told_nor_answered() {
+        let (mut h, upload) = online();
+        let mut bob = contact(CONTACT, 3);
+        bob.start_session(&upload, 0);
+        for n in 0..3 {
+            let cipher = bob.seal(&text_plaintext("keep me"));
+            h.server().push_node(&stanza(&format!("L{n}"), bob.jid(), vec![enc_of(&cipher)]));
+        }
+        h.store.fail_saves(true);
+        h.pump_until(100, |h| h.closed().is_some());
+        assert!(messages(&h).is_empty());
+        assert_eq!(h.server().received_tagged("receipt").len(), 0);
+    }
+
+    #[test]
+    fn what_came_just_before_the_connection_ended_is_stored_and_told() {
+        let (mut h, upload) = online();
+        let mut bob = contact(CONTACT, 3);
+        bob.start_session(&upload, 0);
+        for n in 0..3 {
+            let cipher = bob.seal(&text_plaintext("last words"));
+            h.server().push_node(&stanza(&format!("E{n}"), bob.jid(), vec![enc_of(&cipher)]));
+        }
+        h.server().closed = Some(None);
+        h.pump_until(100, |h| h.closed().is_some());
+        assert_eq!(messages(&h).len(), 3);
+        assert!(h.store.load_state().unwrap().unwrap().has_seen("E2"));
+    }
+
+    #[test]
     fn a_storage_failure_while_receiving_sends_no_receipt_and_closes() {
         let (mut h, upload) = online();
         let mut bob = contact(CONTACT, 3);

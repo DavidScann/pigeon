@@ -50,6 +50,11 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+/// Messages that are already waiting are taken together, this many or for this long, because storing the
+/// state once for each of them is what makes a backlog slow.
+const GATHER_MESSAGES: usize = 64;
+const GATHER_TIME: Duration = Duration::from_millis(250);
+
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
     /// Passive unless the owner opts in; see [`Activity`].
@@ -134,6 +139,7 @@ pub struct Client<T: Transport> {
     setup_deadline: Option<Instant>,
     next_iq: u64,
     out: VecDeque<ClientEvent>,
+    gathered: Gathered,
     transport_closed: bool,
     /// Why we asked the machine to close, when it was our doing.
     close_override: Option<(ClientClose, Action, ErrorCode)>,
@@ -161,6 +167,16 @@ pub struct Client<T: Transport> {
     pub(crate) quoted: Option<(String, String)>,
     /// See [`Client::name_next`].
     pub(crate) named: Option<u64>,
+}
+
+/// Messages that were read since the state was last stored for them.
+#[derive(Default)]
+struct Gathered {
+    messages: usize,
+    /// Whether reading them changed the state.
+    dirty: bool,
+    /// Their answers, which leave only once the state is stored.
+    replies: Vec<Node>,
 }
 
 /// A device-removal request in flight.
@@ -284,6 +300,7 @@ impl<T: Transport> Client<T> {
             setup_deadline: None,
             next_iq: 0,
             out,
+            gathered: Gathered::default(),
             transport_closed: false,
             close_override: None,
             sign_out: None,
@@ -333,7 +350,8 @@ impl<T: Transport> Client<T> {
     }
 
     /// Runs one step: waits up to `wait` for a websocket message, feeds the
-    /// machine, fires due timers, and returns what happened.
+    /// machine, fires due timers, and returns what happened. Messages that
+    /// are already waiting behind the first one are taken with it.
     pub fn pump(&mut self, wait: Duration) -> Vec<ClientEvent> {
         self.step(wait);
         self.out.drain(..).collect()
@@ -350,20 +368,32 @@ impl<T: Transport> Client<T> {
                 .conn
                 .poll_timeout()
                 .map_or(wait, |at| at.saturating_duration_since(now));
-            let timeout = wait.min(until_timer).max(Duration::from_millis(1));
-            match self.transport.recv(timeout) {
-                Ok(Some(bytes)) => {
-                    // A rejected message is also queued as a `Closed` event.
-                    let _ = self.conn.receive(&bytes, Instant::now());
+            let mut timeout = wait.min(until_timer).max(Duration::from_millis(1));
+            loop {
+                match self.transport.recv(timeout) {
+                    Ok(Some(bytes)) => {
+                        // A rejected message is also queued as a `Closed` event.
+                        let _ = self.conn.receive(&bytes, Instant::now());
+                        self.work();
+                    }
+                    Ok(None) => break,
+                    Err(TransportError::Closed { code }) => {
+                        self.conn.transport_closed(code);
+                        break;
+                    }
+                    Err(_) => {
+                        self.diag.fail(ErrorCode::new(ErrorKind::Transport));
+                        self.conn.transport_closed(None);
+                        break;
+                    }
                 }
-                Ok(None) => {}
-                Err(TransportError::Closed { code }) => {
-                    self.conn.transport_closed(code);
+                if !(1..GATHER_MESSAGES).contains(&self.gathered.messages)
+                    || self.diag.phase() == Phase::Closed
+                    || now.elapsed() >= wait + GATHER_TIME
+                {
+                    break;
                 }
-                Err(_) => {
-                    self.diag.fail(ErrorCode::new(ErrorKind::Transport));
-                    self.conn.transport_closed(None);
-                }
+                timeout = Duration::ZERO;
             }
             let now = Instant::now();
             self.conn.handle_timeout(now);
@@ -435,8 +465,45 @@ impl<T: Transport> Client<T> {
         self.conn.send_node(node)
     }
 
-    /// Sends queued bytes and handles machine events until quiet.
+    /// Sends queued bytes and handles machine events until quiet, and answers
+    /// the messages that were read.
     pub(crate) fn settle(&mut self) {
+        self.work();
+        if self.answer_gathered() {
+            self.work();
+        }
+    }
+
+    /// Stores the state, then answers the messages it was stored for.
+    fn answer_gathered(&mut self) -> bool {
+        let gathered = std::mem::take(&mut self.gathered);
+        if gathered.messages == 0 {
+            return false;
+        }
+        // Durable before the server is told they were received.
+        if gathered.dirty && self.persist().is_err() {
+            // The server sends these again, and earlier ones are kept with the stored state.
+            self.out.retain(|event| !matches!(event, ClientEvent::Message(_)));
+            self.storage_failed();
+            return false;
+        }
+        for reply in gathered.replies {
+            let is_ack = reply.tag == "ack";
+            let is_retry = reply.attr_string("type").as_deref() == Some("retry");
+            if self.send(&reply).is_ok() {
+                if is_ack {
+                    self.diag.acks_sent += 1;
+                } else if is_retry {
+                    self.diag.retries_asked += 1;
+                } else {
+                    self.diag.receipts_sent += 1;
+                }
+            }
+        }
+        true
+    }
+
+    fn work(&mut self) {
         loop {
             self.flush();
             let mut any = false;
@@ -761,16 +828,14 @@ impl<T: Transport> Client<T> {
         }
     }
 
-    /// Decrypts a `<message>`, stores the result, then answers it.
+    /// Decrypts a `<message>`. [`Self::answer_gathered`] stores the result and answers it.
     fn on_message(&mut self, node: &Node) {
         self.diag.stanzas_received += 1;
         let processed =
             receive::process_message(&mut self.device, node, self.config.activity, &mut self.asked, &mut OsRng);
-        // Durable before the server is told it was received.
-        if processed.dirty && self.persist().is_err() {
-            self.storage_failed();
-            return;
-        }
+        self.gathered.messages += 1;
+        self.gathered.dirty |= processed.dirty;
+        self.gathered.replies.extend(processed.replies);
         if processed.duplicate {
             self.diag.duplicates += 1;
         }
@@ -785,19 +850,6 @@ impl<T: Transport> Client<T> {
                 _ => {}
             }
             self.emit(event);
-        }
-        for reply in processed.replies {
-            let is_ack = reply.tag == "ack";
-            let is_retry = reply.attr_string("type").as_deref() == Some("retry");
-            if self.send(&reply).is_ok() {
-                if is_ack {
-                    self.diag.acks_sent += 1;
-                } else if is_retry {
-                    self.diag.retries_asked += 1;
-                } else {
-                    self.diag.receipts_sent += 1;
-                }
-            }
         }
     }
 }
