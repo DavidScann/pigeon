@@ -1,10 +1,11 @@
 //! Messenger calls without a browser: what is said to set one up, and what is
-//! heard. Only `live` uses the network and has threads.
+//! heard. Only `live` and `bell` use the network and have threads.
 //!
 //! The form of the messages was read off calls between two accounts of ours on 2026-12-28. Nothing
 //! here is Meta's code.
 //!
 //! - `again`: pieces of pictures that got lost.
+//! - `bell`: hears when a group calls.
 //! - `bundle`: the keys that go with a join.
 //! - `crypto`: the cryptography of the connection.
 //! - `live`: a call that is really going on.
@@ -17,6 +18,7 @@
 //! - `thrift`: Thrift's compact protocol, in which the messages are written.
 
 mod again;
+pub mod bell;
 pub mod bundle;
 mod crypto;
 pub mod live;

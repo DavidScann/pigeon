@@ -118,6 +118,8 @@ pub struct Ring {
     pub transaction: String,
     pub video: bool,
     pub group: bool,
+    /// The chat, where an ordinary group calls.
+    pub thread: Option<String>,
     /// Whether the caller speaks only end to end encrypted.
     pub e2ee: bool,
     /// Media goes straight between the two; false where a server of Meta's stands between.
@@ -153,6 +155,7 @@ impl Ring {
             transaction: message.transaction().into(),
             video: matches!(form, 1 | 3 | 5) || ring.inner(11).is_some_and(shows_video),
             group: ring.each(2).len() > 1,
+            thread: group_of(ring),
             e2ee: ring.inner(16).and_then(|mode| mode.number(1)) == Some(i64::from(E2EE_ONLY)),
             direct: ring.number(15) == Some(i64::from(DIRECT)),
             offer: ring.inner(10).and_then(|offer| offer.text(1)).unwrap_or_default().into(),
@@ -160,6 +163,20 @@ impl Ring {
             sent_ms: message.header.number(head::SENT).unwrap_or_default(),
         })
     }
+}
+
+/// The group that calls: by a field of its own, or by what is told beside it. See [`context`].
+fn group_of(ring: &Struct) -> Option<String> {
+    let named = ring.inner(24).and_then(|chat| chat.text(1)).map(String::from);
+    let beside = || {
+        ring.each(8).iter().find_map(|beside| {
+            let Value::Struct(beside) = beside else { return None };
+            let context: serde_json::Value = serde_json::from_slice(beside.inner(3)?.inner(1)?.bytes(2)?).ok()?;
+            let id = &context["group_thread_id"];
+            id.as_str().map(String::from).or_else(|| id.as_u64().map(|id| id.to_string()))
+        })
+    };
+    named.or_else(beside).filter(|id| !matches!(id.as_str(), "" | "0"))
 }
 
 /// Whether a track of pictures is on.
@@ -665,6 +682,19 @@ pub(crate) mod tests {
         let [relay] = &read.relays[..] else { panic!("one relay") };
         assert_eq!((relay.addresses.len(), relay.udp, &*relay.user, &*relay.password), (2, 40003, "user", "word"));
         assert_eq!(relay.addresses[0].to_string(), "192.0.2.1");
+    }
+
+    #[test]
+    fn a_ring_names_the_group_that_calls() {
+        assert_eq!(read(ring()).unwrap().thread, None);
+        let named = Struct::new().with(1, text("900"));
+        assert_eq!(read(ring().with(24, Value::Struct(named))).unwrap().thread.as_deref(), Some("900"));
+        for id in [serde_json::json!("901"), serde_json::json!(901)] {
+            let beside = context(INVITING, &serde_json::json!({ "group_thread_id": id }));
+            assert_eq!(read(ring().with(8, beside)).unwrap().thread.as_deref(), Some("901"));
+        }
+        let pair = context(JOINING, &serde_json::json!({ "group_thread_id": null, "peer_id": "20" }));
+        assert_eq!(read(ring().with(8, pair)).unwrap().thread, None);
     }
 
     #[test]
