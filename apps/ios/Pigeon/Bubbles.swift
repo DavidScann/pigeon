@@ -22,7 +22,7 @@ struct MessageRow: View, Equatable {
         VStack(alignment: message.own ? .trailing : .leading, spacing: 2) {
             if line.unread { divider }
             if let time = line.time { Text(time).font(.caption).foregroundStyle(look.groundInk).frame(maxWidth: .infinity).padding(.vertical, 12) }
-            if message.event { event } else { Pulled(id: line.id) { bubble } }
+            if message.event { event } else { Pulled(id: line.id) { bubble }; readers }
         }
         .frame(maxWidth: .infinity, alignment: message.own ? .trailing : .leading)
         .padding(.bottom, line.last ? 8 : 2)
@@ -82,9 +82,13 @@ struct MessageRow: View, Equatable {
         let words = [shown ? message.at.formatted(date: Calendar.current.isDateInToday(message.at) ? .omitted : .abbreviated, time: .shortened) : nil,
                      message.edited && !message.unsent ? "Edited" : nil, status].compactMap { $0 }
         if !words.isEmpty { Text(words.joined(separator: " · ")).font(.caption2).foregroundStyle(look.groundInk).padding(.horizontal, 12) }
+    }
+
+    /// Whoever read up to here, at the end of the row under anyone's message.
+    @ViewBuilder private var readers: some View {
         if !message.readers.isEmpty {
             HStack(spacing: -4) { ForEach(message.readers.prefix(8), id: \.self) { reader in Face(person: reader, name: chat.info?.members.first { $0.id == reader }?.shown ?? "", size: 16) } }
-                .padding(.horizontal, 8).accessibilityElement(children: .ignore).accessibilityLabel(message.seenBy ?? "Seen")
+                .padding(.horizontal, 8).frame(maxWidth: .infinity, alignment: .trailing).accessibilityElement(children: .ignore).accessibilityLabel(message.seenBy ?? "Seen")
         }
     }
 }
