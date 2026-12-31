@@ -43,6 +43,8 @@ private struct ChatList: View {
     @EnvironmentObject private var keep: Keep
     @Environment(\.isSearching) private var searching
     @Binding var query: String
+    @AppStorage("stories") private var stories = false
+    @State private var storyRefresh = 0
     @State private var unreadOnly = false
     @State private var unread: [Chat] = []
 
@@ -52,6 +54,7 @@ private struct ChatList: View {
         List {
             if searching || !query.isEmpty { SearchResults(query: $query) } else {
                 if let notice = model.notice { Text(notice).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity).listRowSeparator(.hidden) }
+                if stories && !unreadOnly { StoryTray(refresh: storyRefresh) }
                 if !active.isEmpty && !unreadOnly { activeRow }
                 if model.chats.contains(where: \.unread) || unreadOnly { filter }
                 ForEach(unreadOnly ? unread : model.chats) { chat in
@@ -60,12 +63,12 @@ private struct ChatList: View {
             }
         }
         .listStyle(.plain)
-        .refreshable { await model.hurry() }
+        .refreshable { await model.hurry(); storyRefresh += 1 }
         .overlay {
             if !searching && query.isEmpty {
                 if !model.loaded { ProgressView() }
                 else if unreadOnly && unread.isEmpty { Text("No unread chats").foregroundStyle(.secondary) }
-                else if model.chats.isEmpty { Nothing() }
+                else if model.chats.isEmpty && !stories { Nothing() }
             }
         }
         .task(id: "\(unreadOnly) \(model.revision)") { if unreadOnly { unread = await model.rows(.unread, count: 200)?.rows ?? unread } }

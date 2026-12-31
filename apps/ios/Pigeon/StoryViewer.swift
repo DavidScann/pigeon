@@ -1,0 +1,319 @@
+import AVKit
+import SwiftUI
+
+@MainActor struct StoryViewer: View {
+    @EnvironmentObject private var model: Model
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scene
+    @AppStorage("stories") private var enabled = false
+    @ObservedObject var feed: StoryFeed
+    @StateObject private var playback = StoryPlayback()
+    @State private var cursor: StoryCursor?
+    @State private var clock = StoryClock()
+    @State private var progress = 0.0
+    @State private var pulled = 0.0
+    @State private var held = false
+    @State private var resting = false
+    @State private var deleting = false
+    @State private var busy = false
+    @State private var noticed = false
+    @State private var reply = ""
+    @State private var thread: String?
+    @State private var account: String?
+    @State private var session: Int?
+    @State private var lastTick = Date()
+    @FocusState private var writing: Bool
+    private let ticks = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
+
+    init(presentation: StoryPresentation, feed: StoryFeed) {
+        self.feed = feed
+        _cursor = State(initialValue: StoryCursor(people: presentation.people, start: presentation.start))
+    }
+
+    private var paused: Bool { resting || held || writing || deleting || busy || scene != .active || model.hidden || !enabled }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let cursor {
+                VStack(spacing: 12) {
+                    header(cursor)
+                    ZStack {
+                        if let player = playback.player { StoryVideoSurface(player: player) }
+                        else if let image = playback.image { Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("Story photo") }
+                        if !playback.ready && !playback.failed { ProgressView().tint(.white) }
+                        StoryTouchSurface(tapped: { move($0 ? -1 : 1) }, held: { held = $0 }, pulled: { pulled = $0 }, swiped: { direction in
+                            withAnimation { pulled = 0 }
+                            if let direction { if direction != 0 { move(direction) } } else { dismiss() }
+                        })
+                        .accessibilityLabel("Story by \(cursor.who.name)")
+                        .accessibilityHint("Tap left for the previous story or right for the next. Hold to pause. Swipe down to close.")
+                        .accessibilityAction(named: Text("Previous story")) { move(-1) }
+                        .accessibilityAction(named: Text("Next story")) { move(1) }
+                        .accessibilityAction(named: Text(paused ? "Play" : "Pause")) { resting.toggle() }
+                        if playback.failed {
+                            VStack(spacing: 12) {
+                                Text("Couldn’t load story")
+                                Button("Try again") { Task { await load() } }.buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).offset(y: pulled)
+                    footer(cursor)
+                }
+                .padding(.vertical, 8)
+            } else { Button("Close") { dismiss() } }
+        }
+        .foregroundStyle(.white).preferredColorScheme(.dark)
+        .statusBarHidden().interactiveDismissDisabled(busy)
+        .task(id: cursor?.shown.id) { await load() }
+        .onReceive(ticks) { tick($0) }
+        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { notice in
+            if let item = notice.object as? AVPlayerItem, item === playback.player?.currentItem, !paused { move(1) }
+        }
+        .onChange(of: paused) { playback.pause($0) }
+        .onChange(of: enabled) { if !$0 { dismiss() } }
+        .onChange(of: model.account) { if $0 != account { dismiss() } }
+        .onChange(of: model.online) { _ in if model.session != session { dismiss() } }
+        .onAppear { account = model.account; session = model.session; model.player.stop() }
+        .onDisappear { playback.close() }
+        .alert(cursor?.shown.kind == .video ? "Delete video?" : "Delete photo?", isPresented: $deleting) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) { Task { await remove() } }
+        } message: { Text("Delete this from your story on Facebook and Messenger?") }
+    }
+
+    private func header(_ cursor: StoryCursor) -> some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 3) {
+                ForEach(cursor.who.stories.indices, id: \.self) { index in
+                    GeometryReader { area in
+                        Capsule().fill(.white.opacity(0.35)).overlay(alignment: .leading) {
+                            Capsule().fill(.white).frame(width: area.size.width * (index < cursor.card ? 1 : index == cursor.card ? progress : 0))
+                        }
+                    }
+                    .frame(height: 3)
+                }
+            }
+            .accessibilityElement(children: .ignore).accessibilityLabel("Story \(cursor.card + 1) of \(cursor.who.stories.count)")
+            HStack(spacing: 10) {
+                StoryAvatar(person: cursor.who, files: playback.files)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(cursor.who.own ? "Your story" : cursor.who.name).font(.subheadline.bold())
+                    Text(Words.when(cursor.shown.at)).font(.caption).foregroundStyle(.white.opacity(0.8))
+                }
+                Spacer(minLength: 0)
+                Button { resting.toggle() } label: { Image(systemName: resting ? "play.fill" : "pause.fill").frame(width: 40, height: 44) }.accessibilityLabel(resting ? "Play story" : "Pause story")
+                if cursor.who.own { Button { deleting = true } label: { Image(systemName: "trash").frame(width: 40, height: 44) }.accessibilityLabel("Delete from your story").disabled(busy || !model.online) }
+                Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 40, height: 44) }.accessibilityLabel("Close stories")
+            }
+        }
+        .padding(.horizontal, 12).buttonStyle(.plain)
+    }
+
+    @ViewBuilder private func footer(_ cursor: StoryCursor) -> some View {
+        if !cursor.who.own {
+            VStack(spacing: 12) {
+                if cursor.shown.answer {
+                    HStack {
+                        ForEach(StoryRules.reactions, id: \.self) { emoji in
+                            Button { Task { await react(emoji) } } label: { Text(emoji).font(.system(size: 29)).frame(maxWidth: .infinity, minHeight: 44) }.accessibilityLabel("React \(emoji)")
+                        }
+                    }
+                    .disabled(busy || !model.online || !playback.ready)
+                    if thread != nil {
+                        HStack(spacing: 10) {
+                            TextField("Reply to \(cursor.who.name)…", text: $reply, axis: .vertical)
+                                .lineLimit(1...3).textFieldStyle(.plain).padding(12)
+                                .background(.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 22)).focused($writing)
+                            Button { Task { await answer() } } label: { Image(systemName: "paperplane.fill").font(.title3).frame(width: 44, height: 44) }
+                                .accessibilityLabel("Send story reply")
+                                .disabled(busy || !model.online || !StoryRules.validReply(reply))
+                        }
+                    }
+                }
+                if !cursor.shown.answer || thread == nil {
+                    Button("Open chat") { Task { await message(cursor.who) } }.buttonStyle(.bordered).disabled(busy)
+                }
+                if busy { ProgressView().tint(.white) }
+            }
+            .padding(.horizontal, 14).padding(.bottom, 8).buttonStyle(.plain)
+        }
+    }
+
+    private func load() async {
+        guard let cursor else { return }
+        let card = cursor.shown
+        clock = StoryClock(); progress = 0; noticed = false; reply = ""; thread = nil; writing = false; held = false; lastTick = Date()
+        await playback.load(card, model: model)
+        guard !Task.isCancelled, self.cursor?.shown.id == card.id else { return }
+        playback.pause(paused)
+        if !cursor.who.own {
+            let found = (try? await model.ask("chat_with", ["person": cursor.who.id]))?.words("thread")
+            if !Task.isCancelled, self.cursor?.shown.id == card.id { thread = found }
+        }
+    }
+
+    private func tick(_ now: Date) {
+        let delta = min(0.2, max(0, now.timeIntervalSince(lastTick)))
+        lastTick = now
+        guard let cursor, !paused else { return }
+        if let player = playback.player {
+            if player.currentItem?.status == .failed { playback.fail(); return }
+            let seconds = player.currentTime().seconds
+            if seconds.isFinite, seconds > 0, player.currentItem?.status == .readyToPlay { playback.started() }
+            if let duration = player.currentItem?.duration.seconds, duration.isFinite, duration > 0, seconds.isFinite {
+                progress = min(1, max(0, seconds / duration))
+                if progress >= 1 { move(1); return }
+            }
+        } else {
+            clock.tick(delta, ready: playback.ready, paused: paused)
+            progress = clock.progress
+            if clock.finished { move(1); return }
+        }
+        if playback.ready && !noticed {
+            noticed = true
+            Task { await feed.viewed(cursor.shown, own: cursor.who.own, model: model) }
+        }
+    }
+
+    private func move(_ direction: Int) {
+        guard !busy, !deleting, var next = cursor else { return }
+        writing = false; held = false; playback.pause(true)
+        if next.move(direction) {
+            if next == cursor { Task { await load() } }
+            else { cursor = next }
+        } else { dismiss() }
+    }
+
+    private func react(_ emoji: String) async {
+        guard !busy, model.online, enabled, model.account == account, model.session == session, let cursor, !cursor.who.own, cursor.shown.answer else { return }
+        busy = true
+        defer { busy = false }
+        let origin = model.storyEnvironment
+        let result = await model.storyChange(.react(story: cursor.shown.id, emoji: emoji), from: origin)
+        guard origin.accepts(model.storyEnvironment) else { return }
+        Toast.say(result == .done ? "Reaction sent" : result == .refused ? "Couldn’t send your reaction" : "Couldn’t confirm your reaction was sent. It won’t be sent again automatically.")
+    }
+
+    private func answer() async {
+        let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !busy, StoryRules.validReply(text), model.online, enabled, model.account == account, model.session == session, let cursor, let thread, !cursor.who.own, cursor.shown.answer else { return }
+        let origin = model.storyEnvironment
+        busy = true; reply = ""; writing = false
+        defer { busy = false }
+        let card = cursor.shown
+        let thumbnail = await StoryPhotoMaker.reply(playback.image)
+        defer { if let thumbnail { try? FileManager.default.removeItem(at: thumbnail.file) } }
+        let result = await model.storyChange(.reply(story: card.id, thread: thread, text: text, picture: thumbnail?.file.path, width: thumbnail?.width, height: thumbnail?.height), from: origin)
+        guard origin.accepts(model.storyEnvironment) else { return }
+        if result.restoreDraft, self.cursor?.shown.id == card.id, reply.isEmpty { reply = text }
+        Toast.say(result == .done ? "Reply sent" : result == .refused ? "Couldn’t send your reply" : "Couldn’t confirm your reply was sent. It won’t be sent again automatically.")
+    }
+
+    private func remove() async {
+        guard !busy, enabled, model.online, model.account == account, model.session == session, let cursor, cursor.who.own else { return }
+        busy = true
+        defer { busy = false }
+        let origin = model.storyEnvironment
+        let result = await model.storyChange(.delete(story: cursor.shown.id), from: origin)
+        guard origin.accepts(model.storyEnvironment) else { return }
+        Toast.say(result == .done ? "Deleted from your story" : result == .refused ? "Couldn’t delete this story" : "Couldn’t confirm this story was deleted. It won’t be sent again automatically.")
+        if result != .refused { dismiss() }
+    }
+
+    private func message(_ who: StoryPerson) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        var route = thread
+        if route == nil { route = (try? await model.ask("chat_with", ["person": who.id]))?.words("thread") }
+        if let route, let spot = await model.spot(route) { dismiss(); model.show(spot) }
+        else { dismiss(); model.way.append(.person(who.id, who.name)) }
+    }
+}
+
+@MainActor private final class StoryPlayback: ObservableObject {
+    @Published private(set) var image: UIImage?
+    @Published private(set) var player: AVPlayer?
+    @Published private(set) var ready = false
+    @Published private(set) var failed = false
+    let files = StoryFiles()
+    private var turn = UUID()
+
+    func load(_ card: StoryCard, model: Model) async {
+        player?.pause(); player = nil; image = nil; ready = false; failed = false
+        turn = UUID()
+        let mine = turn
+        if card.kind == .video {
+            async let clip = files.media(card, model: model)
+            if let still = await files.media(card, model: model, still: true), let preview = await Pictures.load(still, edge: 1600), turn == mine, !Task.isCancelled { image = preview }
+            guard let file = await clip, turn == mine, !Task.isCancelled else { if turn == mine && !Task.isCancelled { failed = true }; return }
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+            player = AVPlayer(url: file)
+        } else {
+            guard let file = await files.media(card, model: model), let photo = await Pictures.load(file, edge: 3000), turn == mine, !Task.isCancelled else {
+                if turn == mine && !Task.isCancelled { failed = true }; return
+            }
+            image = photo; ready = true
+        }
+    }
+
+    func pause(_ paused: Bool) { if paused { player?.pause() } else { player?.play() } }
+    func started() { if !ready { ready = true } }
+    func fail() { player?.pause(); ready = false; failed = true }
+    func close() { turn = UUID(); player?.pause(); player = nil; image = nil; files.close() }
+}
+
+private struct StoryVideoSurface: UIViewRepresentable {
+    let player: AVPlayer
+    final class Surface: UIView { override class var layerClass: AnyClass { AVPlayerLayer.self } }
+    func makeUIView(context: Context) -> Surface { Surface() }
+    func updateUIView(_ view: Surface, context: Context) {
+        (view.layer as? AVPlayerLayer)?.player = player
+        (view.layer as? AVPlayerLayer)?.videoGravity = .resizeAspect
+    }
+    static func dismantleUIView(_ view: Surface, coordinator: ()) { (view.layer as? AVPlayerLayer)?.player = nil }
+}
+
+/// Recognizers live over the media, leaving the reply field and viewer controls to SwiftUI.
+private struct StoryTouchSurface: UIViewRepresentable {
+    let tapped: (Bool) -> Void
+    let held: (Bool) -> Void
+    let pulled: (Double) -> Void
+    /// Nil dismisses, +/-1 changes story, zero restores a short drag.
+    let swiped: (Int?) -> Void
+
+    final class Surface: UIView {
+        var callbacks: StoryTouchSurface?
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            let tap = UITapGestureRecognizer(target: self, action: #selector(tap(_:)))
+            let hold = UILongPressGestureRecognizer(target: self, action: #selector(hold(_:)))
+            hold.minimumPressDuration = 0.25
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(pan(_:)))
+            pan.maximumNumberOfTouches = 1
+            tap.require(toFail: hold); tap.require(toFail: pan)
+            addGestureRecognizer(tap); addGestureRecognizer(hold); addGestureRecognizer(pan)
+        }
+        required init?(coder: NSCoder) { nil }
+        @objc private func tap(_ gesture: UITapGestureRecognizer) { callbacks?.tapped(gesture.location(in: self).x < bounds.width / 3) }
+        @objc private func hold(_ gesture: UILongPressGestureRecognizer) { callbacks?.held(gesture.state == .began || gesture.state == .changed) }
+        @objc private func pan(_ gesture: UIPanGestureRecognizer) {
+            let delta = gesture.translation(in: self)
+            let vertical = abs(delta.y) > abs(delta.x) * 1.5
+            switch gesture.state {
+            case .began, .changed: callbacks?.held(true); callbacks?.pulled(vertical ? Double(delta.y) : 0)
+            case .ended:
+                callbacks?.held(false)
+                if vertical && (abs(delta.y) > 130 || abs(delta.y) > 30 && abs(gesture.velocity(in: self).y) > 700) { callbacks?.swiped(nil) }
+                else if !vertical && abs(delta.x) > 60 { callbacks?.swiped(delta.x < 0 ? 1 : -1) }
+                else { callbacks?.swiped(0) }
+            case .cancelled, .failed: callbacks?.held(false); callbacks?.swiped(0)
+            default: break
+            }
+        }
+    }
+    func makeUIView(context: Context) -> Surface { Surface() }
+    func updateUIView(_ view: Surface, context: Context) { view.callbacks = self }
+}

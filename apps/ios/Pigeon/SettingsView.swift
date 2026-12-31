@@ -51,6 +51,7 @@ struct SettingsView: View {
                 NavigationLink("Restricted profiles", value: Page.people(.restricted))
                 Button { if let url = URL(string: "https://www.facebook.com/settings?tab=how_people_find_and_contact_you") { UIApplication.shared.open(url) } } label: { words("Message delivery", "Choose who can message you. Opens Facebook’s settings.") }.tint(.primary)
             }
+            Section("Experimental") { StorySettings() }
             Section("Encrypted chats") {
                 LabeledContent("End-to-end encryption", value: encryption)
                 NavigationLink(value: Page.restore) { words("Restore chat history", "See older messages of end-to-end encrypted chats on this device") }
