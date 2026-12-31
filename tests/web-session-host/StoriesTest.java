@@ -103,7 +103,7 @@ public final class StoriesTest {
         List<Stories.Person> row = Stories.row(all, active, minutes, 100);
         StringBuilder names = new StringBuilder();
         for (Stories.Person person : row) names.append(person.name).append(' ');
-        check(names.toString().equals("An Bo Cy Ed "), "close and active, or close with a new note and story: " + names);
+        check(names.toString().equals("An Cy Bo Ed "), "notes first, then who is close and active: " + names);
         check(Stories.viewable(row).equals(Collections.singletonList(an)), "the viewer goes through those with a story");
 
         order();
