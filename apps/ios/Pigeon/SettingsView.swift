@@ -64,6 +64,7 @@ struct SettingsView: View {
                 .disabled(!lock && !Lock.possible)
                 .onChange(of: lock) { _ in Notices.privacyChanged() }
                 if lock { Picker("Lock after", selection: $lockAfter) { Text("Immediately").tag(0); Text("After 1 minute").tag(1); Text("After 5 minutes").tag(5); Text("After 30 minutes").tag(30) } }
+                ChatShortcutsSetting(account: model.account)
                 NavigationLink("Blocked", value: Page.people(.blocked))
                 NavigationLink("Restricted profiles", value: Page.people(.restricted))
                 Button { if let url = URL(string: "https://www.facebook.com/settings?tab=how_people_find_and_contact_you") { UIApplication.shared.open(url) } } label: { words("Message delivery", "Choose who can message you. Opens Facebook’s settings.") }.tint(.primary)

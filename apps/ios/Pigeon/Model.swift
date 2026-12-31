@@ -64,6 +64,7 @@ import SwiftUI
     @Published var hidden = false { didSet {
         if oldValue != hidden {
             if hidden { cancelIncomingLink() }
+            ChatShortcuts.privacyChanged()
             Notices.privacyChanged()
         }
     } }
@@ -259,12 +260,13 @@ import SwiftUI
             registered = false
             appearance = -1
         }
+        ChatShortcuts.refresh(self)
     }
 
     func openSavedAccounts() async {
         guard !accountBusy else { return }
         opening = true
-        defer { opening = false }
+        defer { opening = false; ChatShortcuts.refresh(self) }
         do {
             if try Vault.needsMigration, let cookies = try Vault.legacy(.session) {
                 let answer = try await Engine.ask(["op": "account", "cookies": cookies])
@@ -282,6 +284,7 @@ import SwiftUI
     /// Both the first login and Add account; an existing account retains its encryption key.
     func signIn(_ cookies: String, expectedAccount: String? = nil) async -> Bool {
         guard !accountStorageUnavailable else { return false }
+        ChatShortcuts.accountChanged()
         Notices.accountChanged()
         do {
             try await accounts.signIn(cookies, expected: expectedAccount)
@@ -292,6 +295,7 @@ import SwiftUI
 
     @discardableResult func switchAccount(_ id: String) async -> Bool {
         guard !accountStorageUnavailable else { return false }
+        ChatShortcuts.accountChanged()
         Notices.accountChanged()
         do {
             try await accounts.select(id)
@@ -302,10 +306,12 @@ import SwiftUI
 
     @discardableResult func removeAccount(_ id: String) async -> Bool {
         guard !accountStorageUnavailable else { return false }
+        ChatShortcuts.accountChanged()
         Notices.accountChanged()
         do {
             try await accounts.remove(id)
             Sending.forget(id)
+            ChatShortcuts.forget(id)
             // Remove the complete Keychain entry before deleting only this account's files.
             let folder = Self.folder(id)
             if FileManager.default.fileExists(atPath: folder.path) {
@@ -326,6 +332,7 @@ import SwiftUI
     }
 
     private func invalidateAccount() {
+        ChatShortcuts.accountChanged()
         cancelIncomingLink()
         calls.stop()
         life += 1
@@ -485,7 +492,7 @@ import SwiftUI
         if ["failed", "disconnected", "stopped"].contains(nowPhase) {
             await disconnect()
             guard mine == life else { return }
-            if status.flag("permanent") { expired = true; return }
+            if status.flag("permanent") { expired = true; ChatShortcuts.privacyChanged(); return }
             failures += 1
             let wait = min(60, 2 << min(failures, 5))
             retrying?.cancel()
@@ -653,6 +660,7 @@ import SwiftUI
         cursor = page.more
         loaded = true
         if page.rows != chats { chats = page.rows }
+        ChatShortcuts.refresh(self)
     }
 
     func moreChats(after chat: Chat) async {

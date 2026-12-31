@@ -12,6 +12,7 @@ extension Dictionary where Key == String, Value == Any {
     func words(_ key: String) -> String? { (self[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
     func text(_ key: String) -> String { self[key] as? String ?? "" }
 }
+enum ChatShortcuts { @MainActor static func privacyChanged() {} }
 enum Notices { @MainActor static func privacyChanged() {} }
 
 @MainActor final class UIApplication {

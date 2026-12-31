@@ -1,6 +1,7 @@
 import SwiftUI
 
 @main struct PigeonApp: App {
+    @UIApplicationDelegateAdaptor(ChatShortcutsAppDelegate.self) private var shortcutsDelegate
     @StateObject private var model = Model.shared
     @StateObject private var lock = Lock()
     @State private var chooserLocked = Choice.on(Choice.lock) && Vault.read(.session) == nil
@@ -35,13 +36,14 @@ import SwiftUI
                 .alert("Account change", isPresented: Binding { model.accountError != nil } set: { if !$0 { model.accountError = nil } }) {
                     Button("OK") { model.accountError = nil }
                 } message: { Text(model.accountError ?? "") }
-                .onAppear { model.hidden = lock.locked || chooserLocked; lock.moved(to: scene, signedIn: model.account != nil || !model.savedAccounts.isEmpty) }
+                .onAppear { model.hidden = lock.locked || chooserLocked; lock.moved(to: scene, signedIn: model.account != nil || !model.savedAccounts.isEmpty); ChatShortcuts.refresh(model) }
                 .onChange(of: lock.locked) { model.hidden = $0 || chooserLocked }
                 .onChange(of: model.account) { _ in lock.moved(to: scene, signedIn: model.account != nil || !model.savedAccounts.isEmpty) }
                 .onChange(of: scene) { phase in
                     lock.moved(to: phase, signedIn: model.account != nil || !model.savedAccounts.isEmpty)
                     model.hidden = lock.locked || chooserLocked
                     model.moved(to: phase)
+                    ChatShortcuts.refresh(model)
                 }
                 .onOpenURL { url in
                     guard !model.hidden, !model.accountBusy else { return }
