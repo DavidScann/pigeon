@@ -23,7 +23,28 @@ tests=$(ls products/*.xctestrun)
 taps=0
 xcodebuild test-without-building -xctestrun "$tests" -destination "id=$phone" -resultBundlePath taps.xcresult 2>&1 |
     tee taps.txt | awk '/Test Case|error:|Executed/ {print substr($0, 1, 6000); fflush()}' || taps=$?
-if (( taps != 0 )); then tail -40 taps.txt; fi
+if (( taps != 0 )); then
+    tail -40 taps.txt
+    # XCTest can report only "crashed in <external symbol>". Print the faulting frames
+    # from one simulator crash without uploading a full system diagnostic report.
+    python3 - <<'PY' || true
+import json
+from pathlib import Path
+reports = (Path.home() / "Library/Logs/DiagnosticReports").glob("Pigeon-*.ips")
+for report in sorted(reports, key=lambda path: path.stat().st_mtime, reverse=True):
+    try:
+        data = json.loads(report.read_text().split("\n", 1)[1])
+        if data.get("procName") != "Pigeon":
+            continue
+        print("Pigeon exception", data.get("exception", {}).get("type"))
+        thread = next(item for item in data["threads"] if item.get("triggered"))
+        for frame in thread.get("frames", [])[:24]:
+            print(frame.get("symbol", "<unknown>")[:200], frame.get("symbolLocation", 0))
+        break
+    except (KeyError, ValueError, OSError, IndexError, StopIteration):
+        continue
+PY
+fi
 cp /tmp/pigeon-pictures/*.png pictures/ || true
 picture welcome
 picture chats -demo

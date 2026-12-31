@@ -34,6 +34,9 @@ import UserNotifications
     static func ready() {
         center.delegate = post
         guard observers.isEmpty else { return }
+        // Finish constructing Model.shared before observing defaults. A synchronous change
+        // delivered from its initializer must never re-enter the singleton initializer.
+        privacyChanged()
         for name in [UserDefaults.didChangeNotification, UIApplication.willResignActiveNotification, UIApplication.didBecomeActiveNotification,
                      UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataWillBecomeUnavailableNotification,
                      UIApplication.protectedDataDidBecomeAvailableNotification] {
@@ -47,7 +50,6 @@ import UserNotifications
                 }
             })
         }
-        privacyChanged()
     }
 
     /// Call before the first await of an account switch or sign-out. No old work may post afterwards.

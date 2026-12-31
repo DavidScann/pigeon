@@ -114,6 +114,11 @@ struct NoticeTestChat { let id: String, name: String; let unread: Bool, muted: B
 struct NoticeTestInfo { var timer = 0, held = false }
 @MainActor final class Model {
     static let shared = Model()
+    private init() {
+        // Simulate an iOS defaults write during singleton initialization. The privacy observer
+        // must be installed only after this initializer has finished.
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: nil)
+    }
     var sendingAllowed = true
     var account: String? = "A", accountGeneration = 0, demo = false, opening = false, hidden = false, online = true, sparing = false
     var keep = NoticeTestKeep(), chats: [NoticeTestChat] = []
