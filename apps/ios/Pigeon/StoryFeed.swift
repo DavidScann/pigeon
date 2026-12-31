@@ -81,6 +81,26 @@ extension Model {
         return people.first { $0.id == person }
     }
 
+    /// Mutations can settle before the new own bucket appears. Only these reads may repeat.
+    func refreshOwn(_ model: Model) async {
+        guard model.storyEnvironment.readable, let account = model.account,
+              scope == account + ":" + String(model.session ?? 0) else { return }
+        let mine = turn
+        guard let lines = (try? await model.ask("story_own", slow: true))?["lines"] as? [String],
+              current(model, account, mine), var own = StoryLines.people(lines, account: account).first(where: \.own) else { return }
+        if own.up {
+            own.cards = people.first(where: \.own)?.cards
+            if let cards = (try? await model.ask("story_cards", ["people": [account]], slow: true))?["lines"] as? [String] {
+                guard current(model, account, mine) else { return }
+                var me = [own]
+                StoryLines.fill(&me, asked: [account], lines: cards, opened: reads.opened)
+                own = me[0]
+            }
+        } else { own.cards = [] }
+        guard current(model, account, mine) else { return }
+        people.removeAll { $0.own }; people.insert(own, at: 0)
+    }
+
     /// Called only once media is actually visible or a video has started.
     func viewed(_ card: StoryCard, own: Bool, model: Model) async {
         guard model.storyEnvironment.readable, scope == (model.account ?? "") + ":" + String(model.session ?? 0) else { return }
@@ -102,7 +122,7 @@ extension Model {
     }
 
     private func current(_ model: Model, _ account: String, _ mine: UUID) -> Bool {
-        !Task.isCancelled && turn == mine && model.account == account && Choice.on("stories")
+        !Task.isCancelled && turn == mine && model.account == account && model.storyEnvironment.readable
             && scope == account + ":" + String(model.session ?? 0)
     }
 }
@@ -160,6 +180,7 @@ extension Model {
     @State private var writingPhoto = false
     @State private var choosing = false
     @State private var opening = false
+    @State private var followup: Task<Void, Never>?
     let refresh: Int
 
     private struct NotePresentation: Identifiable { let id = UUID(); let entry: NoteEntry? }
@@ -224,7 +245,7 @@ extension Model {
             }
         }
         .onChange(of: refresh) { _ in reload() }
-        .onDisappear { feed.cancel() }
+        .onDisappear { feed.cancel(); followup?.cancel() }
         .confirmationDialog("Your notes and story", isPresented: $choosing, titleVisibility: .visible) {
             if let me, !me.stories.isEmpty { Button("View story") { open(me) } }
             if let entry = me?.note { Button("View note") { showNote(entry) } }
@@ -232,12 +253,24 @@ extension Model {
             Button("Add photo to story") { writingPhoto = true }.disabled(!model.online)
             Button("Cancel", role: .cancel) {}
         }
-        .sheet(item: $note) { shown in NoteSheet(entry: shown.entry, refresh: { reload() }) }
-        .fullScreenCover(item: $viewing, onDismiss: { reload() }) { shown in StoryViewer(presentation: shown, feed: feed) }
-        .fullScreenCover(isPresented: $writingPhoto, onDismiss: { reload() }) { StoryComposer(refresh: { reload() }) }
+        .sheet(item: $note) { shown in NoteSheet(entry: shown.entry, refresh: { changed() }) }
+        .fullScreenCover(item: $viewing, onDismiss: { reload() }) { shown in StoryViewer(presentation: shown, feed: feed, changed: { changed() }) }
+        .fullScreenCover(isPresented: $writingPhoto, onDismiss: { reload() }) { StoryComposer(refresh: { changed() }) }
     }
 
     private func reload() { guard ready else { return }; Task { await feed.refresh(model, force: true) } }
+
+    private func changed() {
+        followup?.cancel()
+        let origin = model.storyEnvironment
+        followup = Task {
+            for attempt in 0..<4 {
+                if attempt > 0 { do { try await Task.sleep(nanoseconds: 4_000_000_000) } catch { return } }
+                guard !Task.isCancelled, ready, origin.accepts(model.storyEnvironment) else { return }
+                await feed.refreshOwn(model)
+            }
+        }
+    }
 
     private func showNote(_ entry: NoteEntry) {
         guard !opening else { return }

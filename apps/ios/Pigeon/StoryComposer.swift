@@ -74,6 +74,7 @@ import SwiftUI
         let result = try? await model.ask("story_audience", slow: true)
         guard !Task.isCancelled, enabled, model.account == owner, model.session == connection else { return }
         audience = result.flatMap(StoryAudience.init)
+        if audience != nil { account = owner; session = connection }
         if audience == nil { problem = "Couldn’t load who can see your story. Nothing has been shared." }
         else { problem = "" }
     }

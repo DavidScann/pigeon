@@ -7,7 +7,8 @@
 char *_Nullable pigeon_ask(const uint8_t *_Nonnull question, size_t length);
 void pigeon_free(char *_Nullable answer);
 
-// JSON controls: open / enter require consent:true and return a nonzero handle.
+// JSON controls: outgoing open / enter require consent:true and return a nonzero handle.
+// open with calls:null only listens; no PCM is accepted before answer with consent:true.
 // Other controls require that exact handle: news, people, invite, answer, mute, camera, moved, leave.
 // Call off the UI/audio thread; free the JSON reply with pigeon_free.
 char *_Nullable pigeon_call_ask(const uint8_t *_Nonnull question, size_t length);

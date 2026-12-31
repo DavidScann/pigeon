@@ -55,8 +55,38 @@ protocol ObservableObject: AnyObject {}
     @MainActor static func main() async throws {
         try await gating()
         try await loadAndRead()
+        try await ownChanges()
         try await failureAndCancellation()
         print("Stories feed: \(checks) production-controller regression checks passed")
+    }
+
+    @MainActor private static func ownChanges() async throws {
+        Choice.values = ["stories": true]
+        let model = Model(), feed = StoryFeed()
+        fixture(model)
+        await feed.refresh(model)
+        let friend = feed.people.first { $0.id == "friend" }!
+        model.calls = []
+        model.handler = { operation, fields, _ in
+            if operation == "story_own" { return ["lines": ["self\tSynthetic Self\t1\t0"]] }
+            if operation == "story_cards", fields["people"] as? [String] == ["self"] { return ["lines": [card("self", "new-own-photo")]] }
+            throw Model.Failure.unavailable
+        }
+        await feed.refreshOwn(model)
+        try expect(feed.people.first?.stories.first?.id == "new-own-photo", "a confirmed or uncertain post can refresh the actual own bucket")
+        try expect(feed.people.first(where: { $0.id == "friend" }) == friend, "own-post settlement leaves other people's cards intact")
+        try expect(model.calls.map(\.operation) == ["story_own", "story_cards"], "post settlement repeats only own reads and never the mutation or the tray")
+        model.calls = []
+        model.handler = { operation, _, _ in
+            if operation == "story_own" { return ["lines": ["self\tSynthetic Self\t0\t1"]] }
+            throw Model.Failure.unavailable
+        }
+        await feed.refreshOwn(model)
+        try expect(feed.people.first?.stories.isEmpty == true && feed.people.first?.ring == false, "a settled deletion clears the own story ring")
+        try expect(model.calls.count == 1, "an empty own bucket does not request cards")
+        Choice.values["stories"] = false
+        await feed.refreshOwn(model)
+        try expect(model.calls.count == 1, "turning the experiment off stops mutation follow-up reads")
     }
 
     @MainActor private static func gating() async throws {

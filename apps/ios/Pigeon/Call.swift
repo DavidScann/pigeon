@@ -368,6 +368,7 @@ import Foundation
     }
 
     private func terminate(_ call: CallSession, _ reason: String) {
+        guard !call.phase.ended else { return }
         call.monitor?.cancel(); call.monitor = nil
         call.listener?.cancel()
         // Drain the media callbacks before retiring their bridge handle.

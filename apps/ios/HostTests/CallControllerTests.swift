@@ -26,11 +26,12 @@ struct Info {
 @MainActor final class Model {
     struct Player { func stop() {} }
     let player = Player()
-    func callEnded() {}
+    func callEnded() { endedCalls += 1 }
     var account: String? = "1", session: Int? = 1
     var inbox = "/synthetic/inbox"
     var hidden = false, expired = false, demo = false
     var group = false, blocked = false
+    var endedCalls = 0
     lazy var calls = Calls()
     func ask(_ what: String, in thread: String) async throws -> Row {
         if what == "peer" { return ["peer":"2", "itself":false] }
@@ -158,6 +159,10 @@ struct Question {
             let call = model.calls.current!
             precondition(call.incoming && call.audio.starts.isEmpty && call.video.starts.isEmpty)
             precondition(CallBridge.messages.first { $0.text("op") == "open" }?["calls"] is NSNull)
+            model.hidden = true
+            await model.calls.answer(call,camera:true)
+            precondition(call.audio.starts.isEmpty && call.video.starts.isEmpty)
+            model.hidden = false
             await model.calls.answer(call,camera:false)
             precondition(call.audio.starts.count == 1 && call.video.starts.count == 1 && !call.camera)
             precondition(CallBridge.messages.contains { $0.text("op") == "answer" && $0.flag("consent") })
@@ -166,6 +171,8 @@ struct Question {
             let handle = call.audio.starts[0]
             model.calls.stop()
             precondition(CallBridge.ended.contains(handle) && call.phase.ended && !call.canControl)
+            model.calls.stop()
+            precondition(model.endedCalls == 1)
         }
         // Ring-free status retires an unaccepted offer, and retransmission does not re-open it.
         do {
@@ -230,6 +237,15 @@ struct Question {
             await model.calls.external(); await turns()
             precondition(Engine.messages.isEmpty && CallBridge.ended.isEmpty)
             model.calls.stop()
+        }
+        // An offer that ends during the asynchronous chat lookup never opens a listener.
+        do {
+            CallBridge.reset()
+            let model = Model()
+            model.calls.receive(status:ring,model:model)
+            model.calls.receive(status:["e2ee":[:]],model:model)
+            await turns()
+            precondition(model.calls.current == nil && CallBridge.messages.isEmpty)
         }
         print("Call controller: confirmation, account races, consent, ring expiry, group invites and permission denial passed")
     }

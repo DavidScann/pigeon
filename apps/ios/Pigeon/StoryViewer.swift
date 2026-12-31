@@ -22,15 +22,17 @@ import SwiftUI
     @State private var account: String?
     @State private var session: Int?
     @State private var lastTick = Date()
+    let changed: () -> Void
     @FocusState private var writing: Bool
     private let ticks = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
 
-    init(presentation: StoryPresentation, feed: StoryFeed) {
+    init(presentation: StoryPresentation, feed: StoryFeed, changed: @escaping () -> Void) {
         self.feed = feed
+        self.changed = changed
         _cursor = State(initialValue: StoryCursor(people: presentation.people, start: presentation.start))
     }
 
-    private var paused: Bool { resting || held || writing || deleting || busy || scene != .active || model.hidden || !enabled }
+    private var paused: Bool { resting || held || writing || !reply.isEmpty || deleting || busy || scene != .active || model.hidden || !enabled }
 
     var body: some View {
         ZStack {
@@ -74,6 +76,7 @@ import SwiftUI
         .onChange(of: paused) { playback.pause($0) }
         .onChange(of: enabled) { if !$0 { dismiss() } }
         .onChange(of: model.account) { if $0 != account { dismiss() } }
+        .onChange(of: model.hidden) { if $0 { dismiss() } }
         .onChange(of: model.online) { _ in if model.session != session { dismiss() } }
         .onAppear { account = model.account; session = model.session; model.player.stop() }
         .onDisappear { playback.close() }
@@ -219,7 +222,7 @@ import SwiftUI
         let result = await model.storyChange(.delete(story: cursor.shown.id), from: origin)
         guard origin.accepts(model.storyEnvironment) else { return }
         Toast.say(result == .done ? "Deleted from your story" : result == .refused ? "Couldn’t delete this story" : "Couldn’t confirm this story was deleted. It won’t be sent again automatically.")
-        if result != .refused { dismiss() }
+        if result != .refused { changed(); dismiss() }
     }
 
     private func message(_ who: StoryPerson) async {
