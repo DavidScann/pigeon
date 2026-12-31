@@ -18,7 +18,6 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 40
     env:
-      BUILD_NUMBER: ${{ github.run_number }}
       CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +35,8 @@ jobs:
           restore-keys: ios-${{ hashFiles('Cargo.lock') }}-
       - name: Tools
         run: |
+          # Continue after build 11, the last IPA from the original repository.
+          echo "BUILD_NUMBER=$((GITHUB_RUN_NUMBER + 11))" >> "$GITHUB_ENV"
           rustup toolchain install stable --profile minimal --target aarch64-apple-ios --target aarch64-apple-ios-sim
           rustup default stable
           xcodebuild -version

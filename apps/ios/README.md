@@ -13,7 +13,7 @@ Run these commands from the repository root.
 | `apps/ios/build.sh simulator` | Same Mac tools with `aarch64-apple-ios-sim`. Builds the arm64 simulator app and UI tests with a synthetic inbox. |
 | `apps/ios/pictures.sh` | After the simulator build, runs XCTest and collects iPhone and iPad screenshots in `apps/ios/Generated/pictures/`. |
 
-On `feat/ios-parity`, ordinary pushes type-check the phone and demo builds. Include `[build]` in the tip commit message for the unsigned IPA and simulator suite, or `[test]` for the simulator alone. These two triggers also work on `feat/ios`. Numbered `ios-` tags request a full build and `ios-check-` tags request a type check.
+On `feat/ios-parity`, ordinary pushes type-check the phone and demo builds. Include `[build]` in the tip commit message for the unsigned IPA and simulator suite, or `[test]` for the simulator alone. These two triggers also work on `feat/ios`. CI adds 11 to the workflow run number to keep new builds above the original repository’s build 11. Numbered `ios-` tags request a full build and `ios-check-` tags request a type check.
 
 ## Install a test build
 

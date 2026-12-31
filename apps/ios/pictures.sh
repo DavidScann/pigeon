@@ -21,8 +21,9 @@ picture() {
 rm -rf /tmp/pigeon-pictures
 tests=$(ls products/*.xctestrun)
 taps=0
-xcodebuild test-without-building -xctestrun "$tests" -destination "id=$phone" -resultBundlePath taps.xcresult >taps.txt 2>&1 || taps=$?
-grep -E "Test Case|error:|Executed" taps.txt | cut -c1-6000 || tail -40 taps.txt
+xcodebuild test-without-building -xctestrun "$tests" -destination "id=$phone" -resultBundlePath taps.xcresult 2>&1 |
+    tee taps.txt | awk '/Test Case|error:|Executed/ {print substr($0, 1, 6000); fflush()}' || taps=$?
+if (( taps != 0 )); then tail -40 taps.txt; fi
 cp /tmp/pigeon-pictures/*.png pictures/ || true
 picture welcome
 picture chats -demo
