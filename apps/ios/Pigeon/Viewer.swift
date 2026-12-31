@@ -3,6 +3,7 @@ import SwiftUI
 
 /// The photos and videos of a chat, whole and one after another.
 struct Viewer: View {
+    @EnvironmentObject private var model: Model
     @EnvironmentObject private var media: Media
     @Environment(\.dismiss) private var dismiss
     let start: Message
@@ -57,8 +58,10 @@ struct Viewer: View {
                         button("Save", "square.and.arrow.down") { Task { await Saving.save(shown, media) } }
                         button("Copy", "doc.on.doc") { Task { await Saving.clip(shown, media) } }
                         button("Share", "square.and.arrow.up") { Task { if let file = await media.file(shown) { Saving.share([file]) } } }
-                        button("Forward", "arrowshape.turn.up.right") { forwarding = shown }
-                        if let reply, chat.canReply { button("Reply", "arrowshape.turn.up.left") { reply(shown); dismiss() } }
+                        if model.sendingAllowed {
+                            button("Forward", "arrowshape.turn.up.right") { forwarding = shown }
+                            if let reply, chat.canReply { button("Reply", "arrowshape.turn.up.left") { reply(shown); dismiss() } }
+                        }
                     }
                     .padding(.vertical, 4).background(.black.opacity(0.35))
                 }

@@ -53,6 +53,7 @@ extension Dictionary where Key == String, Value == Any {
 
 /// Every request stays in this object; no engine, session, or account is opened.
 @MainActor final class Model {
+    static let fallback = Model()
     struct Call {
         let operation, thread: String
         let fields: Row
@@ -61,6 +62,11 @@ extension Dictionary where Key == String, Value == Any {
     }
     var session: Int? = 1
     var phase = "live"
+    var sendingAllowed = true
+    func requireSending() -> Bool {
+        guard sendingAllowed else { Toast.say("Nothing was sent. Turn on Allow sending in Settings first."); return false }
+        return true
+    }
     private(set) var calls: [Call] = []
     var answer: ((Call) async throws -> Row)?
     var sends: [Call] { calls.filter { ["text", "file", "listed_sticker", "copy_sticker", "location"].contains($0.operation) } }
@@ -123,6 +129,7 @@ struct AttachmentReplyImage {
     init(title: String, text: String, button: String, yes: @escaping () async -> Void) { self.yes = yes }
 }
 @MainActor struct AttachmentReplyComposer {
+    var model: Model { outbox.model ?? Model.fallback }
     let outbox: Outbox, draft: Draft, keep: Keep, spot: Spot
     let finder = PlaceFinder()
     @AttachmentReplyState var asked: Question?

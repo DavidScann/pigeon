@@ -114,6 +114,7 @@ struct NoticeTestChat { let id: String, name: String; let unread: Bool, muted: B
 struct NoticeTestInfo { var timer = 0, held = false }
 @MainActor final class Model {
     static let shared = Model()
+    var sendingAllowed = true
     var account: String? = "A", accountGeneration = 0, demo = false, opening = false, hidden = false, online = true, sparing = false
     var keep = NoticeTestKeep(), chats: [NoticeTestChat] = []
     var media = NoticeTestMedia(), answers = 0, opens = 0
@@ -193,6 +194,13 @@ enum NoticeHostError: Error { case failed }
         let content = UNMutableNotificationContent()
         content.userInfo = ["account": "A", "thread": "chat", "message": "m", "notice": "message"]
         let request = UNNotificationRequest(identifier: "action", content: content, trigger: nil)
+        model.sendingAllowed = false; Notices.privacyChanged(); await drain()
+        center.delegate!.userNotificationCenter(center, didReceive: UNTextInputNotificationResponse(request, text: "must not send")) {}
+        center.delegate!.userNotificationCenter(center, didReceive: UNNotificationResponse(request, action: "read")) {}
+        await drain()
+        check(model.answers == 0 && !Notices.mayAnswer(model), "turning off sending revokes actions on existing alerts")
+        model.sendingAllowed = true; Notices.privacyChanged(); await drain()
+        check(Notices.mayAnswer(model), "enabling sending restores quick actions when privacy allows")
         Choice.values[Choice.lock] = true; Notices.privacyChanged(); await drain()
         var done = false
         center.delegate!.userNotificationCenter(center, didReceive: UNTextInputNotificationResponse(request, text: "must not send")) { done = true }

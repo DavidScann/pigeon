@@ -84,6 +84,12 @@ import Foundation
         let journal = try String(contentsOf: directory.appendingPathComponent("forwarding/receipts.json"), encoding: .utf8)
         try expect(journal.contains("unknown") && !journal.contains("sending") && !journal.contains("Generated"), "durable receipts contain state without message content")
         var current = true
+        let disabled = await delivery.send(in: "t", current: { current }) {
+            current = false
+            throw Engine.Refused(code: "sending_off")
+        }
+        try expect(disabled == .refused && !delivery.busy, "a pre-handover refusal is definite even after the switch changes")
+        current = true
         let stale = await delivery.send(in: "t", current: { current }) { current = false; return ["request": 10] }
         try expect(stale == .unknown && !delivery.busy, "account or privacy change during handover is uncertain")
     }
@@ -208,6 +214,9 @@ import Foundation
             }
         }
         flow.configure(model: model, outbox: outbox, message: message, files: [], text: nil)
+        model.sendingAllowed = false
+        try expect(flow.driver?.current() == false, "disabling sending invalidates a previously configured forward")
+        model.sendingAllowed = true
         flow.press("sealed", encrypted: true)
         try await until { flow.state("sealed") == .sent }
         try expect(uploaded == ogg() && attachment.flag("voice"), "Android voice is forwarded as voice using the original Opus bytes")

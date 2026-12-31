@@ -20,7 +20,7 @@ struct MessageActions: View {
     let act: (MessageAct, Message) -> Void
     @State private var here = false
 
-    private var sendable: Bool { chat.kind == 1 || chat.kind == 2 }
+    private var sendable: Bool { model.sendingAllowed && chat.canReply }
 
     private var rows: [(act: MessageAct, name: String, icon: String)] {
         var out: [(MessageAct, String, String)] = []
@@ -30,7 +30,7 @@ struct MessageActions: View {
         if text && !message.kind.once && message.kind != .viewOnce && message.kind != .document && message.kind != .audio {
             out.append((.selectText, "Select text", "selection.pin.in.out"))
         }
-        if text || message.kind.filed { out.append((.forward, "Forward", "arrowshape.turn.up.right")) }
+        if model.sendingAllowed && (text || message.kind.filed) { out.append((.forward, "Forward", "arrowshape.turn.up.right")) }
         if message.own && sendable && message.kind == .text && text { out.append((.edit, "Edit", "pencil")) }
         if message.own && sendable { out.append((.unsend, "Unsend", "arrow.uturn.backward")) }
         if [.image, .camera, .video, .gif].contains(message.kind) { out.append((.save, "Save", "square.and.arrow.down")) }
@@ -39,7 +39,7 @@ struct MessageActions: View {
         if sendable && (chat.info?.removal == 1 || message.id.allSatisfy(\.isNumber)) {
             out.append(message.pinned ? (.unpin, "Unpin", "pin.slash") : (.pin, "Pin", "pin"))
         }
-        if chat.kind == 2 && message.kind != .bumped && !message.kind.once { out.append((.bump, "Bump", "arrow.up.message")) }
+        if sendable && chat.kind == 2 && message.kind != .bumped && !message.kind.once { out.append((.bump, "Bump", "arrow.up.message")) }
         out.append((.remind, "Remind me", "bell"))
         if message.earlier > 0 { out.append((.earlier, "See edits", "clock.arrow.circlepath")) }
         if chat.info?.removal == 1 { out.append((.remove, "Remove for you", "trash")) }
@@ -618,7 +618,7 @@ struct SendFiles: View {
     }
 
     private func send() {
-        guard !busy, !files.isEmpty else { return }
+        guard !busy, !files.isEmpty, outbox.model?.requireSending() != false else { return }
         let reply = reply
         let box = outbox, context = outbox.fileContext, thread = spot.id
         let sources = files.map { edited[$0] ?? $0 }
@@ -639,12 +639,12 @@ struct SendFiles: View {
                 return
             }
             // Android gives the first queued file the quote; the remaining selection leaves it consumed.
-            box.sendFiles(selection.files.enumerated().map { index, file in
+            let prepared = selection.files.enumerated().map { index, file in
                 Outbox.Item(thread: thread, file: file).answering(index == 0 ? reply : nil)
-            })
-            if !selection.text.isEmpty {
-                box.send(Outbox.Item(thread: thread, text: selection.text).answering(selection.files.isEmpty ? reply : nil))
             }
+            if !prepared.isEmpty && !box.sendFiles(prepared) { selection.discard(); return }
+            if !selection.text.isEmpty,
+               !box.send(Outbox.Item(thread: thread, text: selection.text).answering(selection.files.isEmpty ? reply : nil)) { return }
             if !selection.files.isEmpty || !selection.text.isEmpty {
                 if !selection.text.isEmpty || selection.files.contains(where: { !$0.caption.isEmpty }) { consumed(initialCaption) }
                 sent(reply)
@@ -672,6 +672,7 @@ struct Forward: View {
     var body: some View {
         NavigationStack {
             List {
+                if !model.sendingAllowed { Text("Turn on Allow sending in Settings to forward messages.").font(.footnote) }
                 ChatPages(list: .chats, query: query, empty: "No matching chats") { chat in
                     HStack {
                         Face(chat: chat.id, name: chat.name, size: 42)
@@ -683,7 +684,7 @@ struct Forward: View {
                         }
                         Spacer()
                         Button(flow.button(chat.id)) { flow.press(chat.id, encrypted: chat.encrypted) }
-                            .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(Color.pigeon).disabled(!flow.canSend(chat.id))
+                            .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(Color.pigeon).disabled(!model.sendingAllowed || !flow.canSend(chat.id))
                             .accessibilityLabel(flow.button(chat.id) + " to " + chat.name)
                     }
                 }

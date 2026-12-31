@@ -43,7 +43,7 @@ struct ChatView: View {
     }
 
     private var title: String { chat.info?.title ?? spot.name }
-    private var writable: Bool { chat.kind == 1 || chat.kind == 2 }
+    private var writable: Bool { model.sendingAllowed && chat.canReply }
     private var readContext: ReadVisibility.Context {
         .init(presented: readPresented, foreground: scene == .active, unlocked: !model.hidden,
               shown: model.shows(spot.id), covered: held != nil || viewed != nil || sheet != nil || asked != nil
@@ -299,7 +299,15 @@ struct ChatView: View {
             }
             .frame(maxWidth: .infinity).padding().background(.bar)
         } else {
-            Composer(spot: spot, chat: chat, draft: draft, look: look, sheet: $sheet) { showLatest(proxy) }
+            VStack(spacing: 0) {
+                if !model.sendingAllowed {
+                    Button { model.way.append(.settings) } label: {
+                        Label("Sending is off. Open Settings", systemImage: "pause.circle")
+                            .font(.footnote).padding(8).frame(maxWidth: .infinity).background(.bar)
+                    }
+                }
+                Composer(spot: spot, chat: chat, draft: draft, look: look, sheet: $sheet) { showLatest(proxy) }
+            }
         }
     }
 

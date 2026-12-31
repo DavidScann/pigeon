@@ -7,7 +7,7 @@ extension ForwardFlow {
         if let message, message.unsent || message.event || message.kind.once || message.kind == .viewOnce { return }
         let generation = model.accountGeneration, context = outbox.forwarding.context
         let current = { model.account == account && model.session == session && model.isCurrentAccount(generation)
-            && !model.hidden && outbox.forwarding.context == context && !Task.isCancelled }
+            && model.sendingAllowed && !model.hidden && outbox.forwarding.context == context && !Task.isCancelled }
         let words = text ?? message.flatMap { $0.kind.filed ? nil : $0.body.isEmpty ? $0.card?.url : $0.body }
         guard words?.isEmpty == false || message?.kind.filed == true || !files.isEmpty else { return }
         driver = Driver(original: message != nil, text: words, current: current, route: { thread in

@@ -12,6 +12,7 @@ import SwiftUI
     @Published private(set) var savedAccounts: [AccountSummary] = []
     @Published private(set) var accountBusy = false
     @Published private(set) var accountStorageUnavailable = false
+    @Published private(set) var sendingAllowed = false
     @Published var accountError: String?
     let calls = Calls()
     /// Capture before an await; late work must not update a later account, even on a round trip.
@@ -151,6 +152,7 @@ import SwiftUI
     @discardableResult
     func ask(_ what: String, _ fields: [String: Any?] = [:], in thread: String = "", slow: Bool = false) async throws -> Row {
         guard let account, !accountBusy, !Task.isCancelled else { throw Engine.Refused(code: "no_account") }
+        guard sendingAllowed || !Sending.requiresPermission(what, fields) else { throw Engine.Refused(code: "sending_off") }
         let mine = life
         requestsInFlight += 1
         defer { requestsInFlight -= 1 }
@@ -158,6 +160,41 @@ import SwiftUI
                                            "ask": [what: fields.compactMapValues { $0 }]], slow: slow)
         guard mine == life, !accountBusy, !Task.isCancelled else { throw Engine.Refused(code: "no_account") }
         return answer
+    }
+
+    /// Use before consuming a draft or changing a reaction optimistically.
+    func requireSending() -> Bool {
+        guard sendingAllowed else { Toast.say(Sending.off); return false }
+        return true
+    }
+
+    /// Persist first, then close the live Rust gate synchronously before another UI action can run.
+    func setSending(_ allowed: Bool) {
+        guard let account, !accountBusy else { return }
+        Sending.set(allowed, account: account)
+        sendingAllowed = allowed
+        Notices.privacyChanged()
+        guard let session else { return }
+        guard Self.applySending(allowed, session: session, account: account, inbox: inbox) else {
+            // A stale or unreadable bridge answer must not leave an older, permissive session alive.
+            _ = Engine.now(["op": "stop", "session": session])
+            Toast.say("The setting was saved. Reconnecting to apply it.")
+            Task { await disconnect(); await connect() }
+            return
+        }
+        if allowed { Task { await outbox.pump() } }
+    }
+
+    private static func applySending(_ allowed: Bool, session: Int, account: String, inbox: String) -> Bool {
+        var question: Row = ["op": "chat", "session": session, "inbox": inbox, "account": account]
+        if allowed {
+            // The activity choice can change while sending is off. Stage the latest value before
+            // opening the send gate, so an old share_activity flag never revives on re-enable.
+            question["ask"] = ["activity": ["share": Choice.on(Choice.receipts, or: true)]]
+            guard Engine.now(question)["ok"] as? Bool == true else { return false }
+        }
+        question["ask"] = ["sending": ["allowed": allowed]]
+        return Engine.now(question)["allowed"] as? Bool == allowed
     }
 
     // MARK: Account
@@ -172,8 +209,16 @@ import SwiftUI
             // A failed Keychain read must never silently replace the key of encrypted chats.
             let key = try Vault.chatKey(for: entry.id)
             let answer = try await Engine.ask(["op": "start", "cookies": entry.cookies,
-                "inbox": Self.folder(entry.id).appendingPathComponent("inbox.sqlite").path, "send": true, "key": key])
+                "inbox": Self.folder(entry.id).appendingPathComponent("inbox.sqlite").path, "send": false, "key": key])
             guard let session = answer["session"] as? Int, session > 0 else { throw AccountLifecycle.Failure.start }
+            // The preference may have changed while the new session was starting. Nothing can
+            // leave until its current choice has been applied, including on background reconnect.
+            let allowed = Sending.allowed(entry.id)
+            guard Self.applySending(allowed, session: session, account: entry.id,
+                                    inbox: Self.folder(entry.id).appendingPathComponent("inbox.sqlite").path) else {
+                _ = Engine.now(["op": "stop", "session": session])
+                throw AccountLifecycle.Failure.start
+            }
             return session
         },
         stop: { session, removing in
@@ -253,6 +298,7 @@ import SwiftUI
         Notices.accountChanged()
         do {
             try await accounts.remove(id)
+            Sending.forget(id)
             // Remove the complete Keychain entry before deleting only this account's files.
             let folder = Self.folder(id)
             if FileManager.default.fileExists(atPath: folder.path) {
@@ -291,6 +337,7 @@ import SwiftUI
         outbox = Outbox(); keep = Keep(); faces = Faces(); media = Media(); looks = Looks(); player = VoicePlayer()
         outbox.model = self; faces.model = self; media.model = self; looks.model = self
         account = nil
+        sendingAllowed = false
         inbox = ""
         (chats, loaded, expired, phase, encryption, signature, failures) = ([], false, false, "starting", "off", "", 0)
         (name, username, requests, typing, active, path, menu, tab, registered) = ("", nil, 0, [:], [:], [], [], 0, false)
@@ -315,6 +362,7 @@ import SwiftUI
     private func use(_ id: String, prepared: Bool = false) -> Bool {
         if !prepared { do { try Self.prepareFolder(id) } catch { return false } }
         let folder = Self.folder(id)
+        sendingAllowed = Sending.allowed(id)
         inbox = folder.appendingPathComponent("inbox.sqlite").path
         keep.open(folder)
         faces.open(folder)
@@ -533,20 +581,24 @@ import SwiftUI
         let held = UIApplication.shared.beginBackgroundTask()
         defer { UIApplication.shared.endBackgroundTask(held) }
         for _ in 0..<25 where account == nil { try? await Task.sleep(nanoseconds: 200_000_000) }
-        guard let account, !accountBusy, expected == account, Notices.mayAnswer(self) else { return }
+        guard let account, !accountBusy, expected == account else { return }
+        let words = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard sendingAllowed else { if !words.isEmpty { await Notices.unsent(thread) }; return }
+        guard Notices.mayAnswer(self) else { return }
         let mine = life
         await connect()
-        guard isCurrentAccount(mine), !Task.isCancelled, Notices.mayAnswer(self) else { return }
-        let words = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard isCurrentAccount(mine), !Task.isCancelled else { return }
+        guard sendingAllowed else { if !words.isEmpty { await Notices.unsent(thread) }; return }
+        guard Notices.mayAnswer(self) else { return }
         let item = Outbox.Item(thread: thread, text: words)
-        if !words.isEmpty { outbox.send(item) }
-        for _ in 0..<40 where mine == life && !Task.isCancelled && !online { try? await Task.sleep(nanoseconds: 500_000_000) }
+        if !words.isEmpty, !outbox.send(item) { await Notices.unsent(thread); return }
+        for _ in 0..<40 where mine == life && !Task.isCancelled && sendingAllowed && !online { try? await Task.sleep(nanoseconds: 500_000_000) }
         guard mine == life, !accountBusy, !Task.isCancelled else { return }
-        if let newest = await messages(thread, count: 1)?.rows.first {
-            await viewed(thread, newest.id) { self.isCurrentAccount(mine) && Notices.mayAnswer(self) }
+        if sendingAllowed, let newest = await messages(thread, count: 1)?.rows.first {
+            await viewed(thread, newest.id) { self.sendingAllowed && self.isCurrentAccount(mine) && Notices.mayAnswer(self) }
         }
         func state() -> Outbox.State? { outbox.items.first { $0.id == item.id }?.state }
-        for _ in 0..<40 where mine == life && !Task.isCancelled && (state() == .waiting || state() == .sending) { try? await Task.sleep(nanoseconds: 250_000_000) }
+        for _ in 0..<40 where mine == life && !Task.isCancelled && sendingAllowed && (state() == .waiting || state() == .sending) { try? await Task.sleep(nanoseconds: 250_000_000) }
         guard mine == life, !accountBusy, !Task.isCancelled else { return }
         if let left = state(), left != .sent { await Notices.unsent(thread) }
         if mine == life, !inAudioCall, UIApplication.shared.applicationState == .background { await disconnect() }
@@ -694,6 +746,7 @@ import SwiftUI
     /// Asks for a change on the account and waits until Messenger settles it. Never repeated by itself.
     func change(_ what: String, _ fields: [String: Any?] = [:], in thread: String = "") async -> Outcome {
         guard account != nil, !accountBusy, !Task.isCancelled else { return .refused }
+        guard requireSending() else { return .refused }
         guard !changing else { Toast.say("Still waiting for the last change."); return .refused }
         guard online else { Toast.say("Nothing was sent. You are offline."); return .refused }
         changing = true

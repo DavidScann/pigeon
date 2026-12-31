@@ -17,6 +17,7 @@ enum DrawnFace { static func alone(_ value: String) -> Bool { false } }
     func place(_ ending: String) -> URL? { directory.appendingPathComponent(UUID().uuidString + "." + ending) }
 }
 @MainActor final class Model {
+    var sendingAllowed = true
     struct Call { let op, thread: String; let fields: Row }
     var account: String? = "100", session: Int? = 1
     var inbox = "/generated/inbox.sqlite"

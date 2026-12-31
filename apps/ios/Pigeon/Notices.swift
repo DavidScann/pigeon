@@ -20,7 +20,8 @@ import UserNotifications
     private static func policy(_ model: Model) -> NoticePrivacy {
         let lock = Choice.on(Choice.lock)
         return NoticePrivacy(enabled: Choice.on(Choice.notices), previews: Choice.on(Choice.previews, or: true),
-            lockEnabled: lock, locked: model.hidden || !UIApplication.shared.isProtectedDataAvailable || (lock && UIApplication.shared.applicationState != .active))
+            lockEnabled: lock, locked: model.hidden || !UIApplication.shared.isProtectedDataAvailable || (lock && UIApplication.shared.applicationState != .active),
+            sendingAllowed: model.sendingAllowed)
     }
 
     static func opened() {

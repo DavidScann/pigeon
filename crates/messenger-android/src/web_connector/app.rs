@@ -100,6 +100,8 @@ pub(crate) enum Ask {
     Keys { key: String, members: Vec<String> },
     Look {},
     // Sending
+    /// Apply this account's saved switch to an existing session, exactly as Android's JNI setter does.
+    Sending { allowed: bool },
     /// A local protocol ID, as decimal text so JSON cannot round its 64 bits. Opens no session.
     NewSendId {},
     /// `card` goes along in an encrypted chat. In an ordinary one the server makes it.
@@ -747,6 +749,11 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
             Ok(json!({ "own": own, "others": groups(others, 3).into_iter().map(|k| json!({ "person": k[0], "device": k[1], "key": k[2] })).collect::<Vec<_>>() }))
         }
 
+        Ask::Sending { allowed } => {
+            let shared = place.shared()?;
+            shared.set_sending_allowed(allowed);
+            Ok(json!({ "allowed": shared.sending_allowed() }))
+        }
         Ask::NewSendId {} => Ok(json!({ "id": new_send_id().ok_or("send_id")?.to_string() })),
         Ask::Text { text, reply, mentions, card, send_id } => named_text(send_id.as_deref(), || {
             if let Some(card) = card.filter(|_| mentions.is_empty() && place.kind() == SEND_ENCRYPTED) {
@@ -1124,6 +1131,49 @@ mod ios_forward_checks;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ios_sending_switch_updates_only_the_selected_live_handle_without_a_connection() {
+        let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+        let shared = Arc::new(Shared::new(true));
+        sessions().insert(handle, shared.clone());
+        let place = Place { session: handle, inbox: Path::new(""), account: "100", thread: "" };
+        let sending = |allowed| serde_json::from_value::<Ask>(json!({ "sending": { "allowed": allowed } })).unwrap();
+        assert!(shared.sending_allowed());
+        assert_eq!(run(&place, sending(false)), Ok(json!({ "allowed": false })));
+        assert!(!shared.sending_allowed());
+        assert_eq!(shared.queue_text(11, "Synthetic disabled text"), None);
+        assert!(lock(&shared.outgoing).is_empty(), "disabled text cannot quietly enter Rust's queue");
+        assert_eq!(run(&place, Ask::Activity { share: true }), Ok(json!({})));
+        assert!(!shared.activity_allowed(), "staging the saved activity choice cannot send while disabled");
+        assert_eq!(run(&place, sending(true)), Ok(json!({ "allowed": true })));
+        assert!(shared.activity_allowed(), "enabling restores the separately saved typing and receipt flag");
+        assert!(shared.queue_text(11, "Synthetic allowed text").is_some());
+        assert_eq!(lock(&shared.outgoing).len(), 1);
+        assert_eq!(run(&place, sending(false)), Ok(json!({ "allowed": false })));
+        assert!(!shared.sending_allowed(), "turning off a nonempty queue closes the existing dispatch gate");
+        assert_eq!(shared.queue_text(12, "Synthetic later text"), None);
+        assert_eq!(lock(&shared.outgoing).len(), 1, "a toggle neither creates nor repeats any send");
+        assert_eq!(run(&place, Ask::Activity { share: false }), Ok(json!({})));
+        assert_eq!(run(&place, sending(true)), Ok(json!({ "allowed": true })));
+        assert!(!shared.activity_allowed(), "a changed activity choice cannot revive an old flag on enable");
+        sessions().remove(&handle);
+        assert_eq!(run(&place, sending(true)), Err("no_session"));
+    }
+
+    #[test]
+    fn ios_sending_switch_requires_an_explicit_boolean_and_never_starts_a_missing_session() {
+        for fields in [json!({}), json!({ "allowed": null }), json!({ "allowed": 1 }),
+                       json!({ "allowed": "false" }), json!({ "allowed": false, "extra": true })] {
+            assert!(serde_json::from_value::<Ask>(json!({ "sending": fields })).is_err());
+        }
+        let place = Place { session: 0, inbox: Path::new(""), account: "100", thread: "" };
+        assert_eq!(run(&place, Ask::Sending { allowed: false }), Err("no_session"));
+        assert_eq!(run(&place, Ask::Sending { allowed: true }), Err("no_session"));
+        let start_off = Shared::new(false);
+        assert!(!start_off.sending_allowed());
+        assert_eq!(start_off.queue_text(11, "Synthetic disabled startup"), None);
+    }
 
     #[test]
     fn previews_can_request_only_an_embedded_thumbnail() {

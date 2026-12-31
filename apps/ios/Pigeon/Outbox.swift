@@ -192,8 +192,9 @@ struct OutFile: Codable, Equatable {
 
     // MARK: Sending
 
-    func send(_ item: Item) {
-        guard !items.contains(where: { $0.id == item.id }) else { return }
+    @discardableResult func send(_ item: Item) -> Bool {
+        guard model?.requireSending() != false else { return false }
+        guard !items.contains(where: { $0.id == item.id }) else { return false }
         var item = item
         if item.isText {
             // A new press must not inherit the protocol identity of a copied or edited item.
@@ -205,6 +206,7 @@ struct OutFile: Codable, Equatable {
             (item.request, item.saved, item.settled) = (nil, nil, nil)
         }
         queue(item)
+        return true
     }
 
     private func queue(_ item: Item) {
@@ -214,18 +216,21 @@ struct OutFile: Codable, Equatable {
     }
 
     /// Persist every prepared file before the first upload starts, so no incomplete selection can commit.
-    func sendFiles(_ selection: [Item]) {
-        guard !selection.isEmpty, selection.allSatisfy({ $0.file != nil }) else { return }
+    @discardableResult func sendFiles(_ selection: [Item]) -> Bool {
+        guard model?.requireSending() != false else { return false }
+        guard !selection.isEmpty, selection.allSatisfy({ $0.file != nil }) else { return false }
         let ids = Set(items.map(\.id))
-        guard selection.allSatisfy({ !ids.contains($0.id) }) else { return }
+        guard selection.allSatisfy({ !ids.contains($0.id) }) else { return false }
         items.append(contentsOf: selection)
         if !write() {
             for index in items.indices where selection.contains(where: { $0.id == items[index].id }) { items[index].state = .failed }
         }
         Task { await pump() }
+        return true
     }
 
     func again(_ item: Item) {
+        guard model?.requireSending() != false else { return }
         if againPhotoBatch(item) { return }
         guard let index = items.firstIndex(where: { $0.id == item.id }),
               items[index].state == .failed || items[index].state == .unsure else { return }
@@ -276,7 +281,7 @@ struct OutFile: Codable, Equatable {
     func pump() async {
         guard pumping == nil else { return }
         giveUp()
-        guard let model, model.session != nil, model.phase != "starting" else { return }
+        guard let model, model.sendingAllowed, model.session != nil, model.phase != "starting" else { return }
         let turn = UUID(), life = self.life
         pumping = turn
         defer { if pumping == turn { pumping = nil } }
@@ -284,7 +289,7 @@ struct OutFile: Codable, Equatable {
         var held = Set<String>()
         for item in items where item.state == .waiting && !held.contains(item.thread) {
             // Taken back while the ones before it were handed over, or the connection is gone.
-            guard self.life == life, self.model === model, model.session == session else { break }
+            guard self.life == life, self.model === model, model.session == session, model.sendingAllowed else { break }
             guard let before = items.firstIndex(where: { $0.id == item.id && $0 == item }) else { continue }
             if item.isText {
                 guard Self.mayWait(item) else { items[before].state = .failed; keep(); continue }
@@ -329,19 +334,19 @@ struct OutFile: Codable, Equatable {
                 if item.isText {
                     // Only these refusals establish that Rust never accepted a send. An unreadable
                     // answer or a cancelled account transition may already have sent the text.
-                    if ["refused", "no_session", "read"].contains(code) {
-                        waitText(index, counting: code != "no_session" && model.phase == "live")
+                    if ["refused", "no_session", "read", "sending_off"].contains(code) {
+                        waitText(index, counting: code != "no_session" && code != "sending_off" && model.sendingAllowed && model.phase == "live")
                     } else {
                         items[index].state = ["read_only", "send_id", "question"].contains(code) ? .failed : .unsure
                     }
                     if !keep() && items[index].state == .waiting { items[index].state = .failed }
                 } else if item.file != nil {
-                    if ["refused", "no_session", "read"].contains(code) { items[index].state = .waiting }
+                    if ["refused", "no_session", "read", "sending_off"].contains(code) { items[index].state = .waiting }
                     else {
                         let notSent = ["file", "too_large", "path", "thread", "read_only", "no_account", "not_sent", "unknown_message", "thread_changed"]
                         items[index].state = notSent.contains(code) ? .failed : .unsure
                     }
-                } else if !["refused", "no_session", "read_only", "read"].contains(code) { items[index].state = .failed }
+                } else if !["refused", "no_session", "read_only", "read", "sending_off"].contains(code) { items[index].state = .failed }
             }
         }
         if self.life == life { await settlePhotoBatches(); giveUp() }
@@ -357,6 +362,7 @@ struct OutFile: Codable, Equatable {
     }
 
     private func hand(_ item: Item, to model: Model) async throws -> Row {
+        guard model.sendingAllowed else { throw Engine.Refused(code: "sending_off") }
         if let file = item.file {
             // Match Android SendQueue: a held upload no longer occupies one of the three slots.
             if file.batch != nil && items.filter({ $0.id != item.id && $0.file != nil && $0.state == .sending && !photoHolds.contains($0.id) }).count >= 3 { throw Engine.Refused(code: "refused") }
@@ -394,6 +400,7 @@ struct OutFile: Codable, Equatable {
     /// Asks for a change of one message. Says `failed` when it did not happen.
     @discardableResult
     func act(_ what: String, _ fields: [String: Any?], message: String, in thread: String, failed: String) async -> Bool {
+        guard model?.requireSending() != false else { return false }
         let session = model?.session
         guard let model, let request = (try? await model.ask(what, fields, in: thread))?["request"] as? Int, model.session == session else { Toast.say(failed); return false }
         acts[request] = (message, failed)
@@ -402,6 +409,7 @@ struct OutFile: Codable, Equatable {
 
     /// Chooses a reaction, or takes the same one back.
     func react(_ emoji: String, to message: Message) {
+        guard model?.requireSending() != false else { return }
         let next = Emoji.same(emoji, mine(message)) ? "" : emoji
         reactions[message.id] = next
         Task {
@@ -459,7 +467,7 @@ struct OutFile: Codable, Equatable {
             case "failed", "rejected", "not_sent", "cancelled":
                 if let index {
                     if items[index].isText && Self.textNeverSent(state, row.text("reason")) {
-                        waitText(index, counting: model?.phase == "live")
+                        waitText(index, counting: model?.sendingAllowed == true && model?.phase == "live")
                     } else {
                         let uncertain = items[index].isText && state == "failed" && ["unconfirmed", "session_ended"].contains(row.text("reason"))
                         (items[index].state, items[index].part) = (uncertain ? .unsure : .failed, nil)
@@ -572,6 +580,8 @@ struct OutFile: Codable, Equatable {
             guard !members.contains(where: { $0.state == .waiting || $0.state == .sending && !photoHolds.contains($0.id) }) else { continue }
             guard photoAborted.contains(key) || members.contains(where: { $0.state == .sending || $0.state == .failed }) else { continue }
             let send = !photoAborted.contains(key) && !members.isEmpty && members.allSatisfy { $0.state == .sending && photoHolds.contains($0.id) }
+            // Held parts may be cleaned up while off, but a completed set cannot be committed.
+            guard !send || model.sendingAllowed else { continue }
             // Reserve before suspending so a concurrent status tick cannot issue a competing settlement.
             photoSettled.insert(key)
             do { _ = try await model.ask("settle_set", ["set": key.id, "send": send]) } catch {

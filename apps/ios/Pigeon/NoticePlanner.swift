@@ -7,10 +7,11 @@ struct NoticePrivacy: Equatable {
     let previews: Bool
     let lockEnabled: Bool
     let locked: Bool
+    var sendingAllowed = true
 
     var content: Bool { previews && !locked }
     // A device unlock required by iOS does not authenticate Pigeon's own app lock.
-    var actions: Bool { enabled && content && !lockEnabled }
+    var actions: Bool { enabled && content && !lockEnabled && sendingAllowed }
     // A scheduled request can fire while this process is suspended and cannot redact it.
     var reminderContent: Bool { content && !lockEnabled }
 

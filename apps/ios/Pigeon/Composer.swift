@@ -89,9 +89,10 @@ import UniformTypeIdentifiers
 
     /// Tells the others that something is being typed, where that is on.
     func composing(_ on: Bool, _ model: Model, _ thread: String) {
-        guard on || composed else { return }
-        composed = on
-        Task { _ = try? await model.ask("composing", ["active": on], in: thread) }
+        let active = on && model.sendingAllowed
+        guard active || composed else { return }
+        composed = active
+        Task { _ = try? await model.ask("composing", ["active": active], in: thread) }
     }
 }
 
@@ -168,7 +169,7 @@ struct Composer: View {
             GeometryReader { space in
                 if let at {
                     let rect = space[at]
-                    VoiceRecordButton(recorder: recorder, available: chat.kind != nil && !model.hidden, tint: UIColor(look.accent),
+                    VoiceRecordButton(recorder: recorder, available: chat.kind != nil && !model.hidden && !model.calls.active, tint: UIColor(look.accent),
                                       start: record, released: releaseRecording)
                         .frame(width: rect.width, height: rect.height).position(x: rect.midX, y: rect.midY)
                 }
@@ -192,6 +193,9 @@ struct Composer: View {
         .onChange(of: spot.id) { _ in recorder.discard() }
         .onChange(of: model.account) { _ in recorder.discard() }
         .onChange(of: model.hidden) { if $0 { recorder.discard() } }
+        .onChange(of: model.sendingAllowed) { on in
+            if !on { if recorder.pending { recorder.discard() } else { recorder.stop() } }
+        }
         .onChange(of: chat.kind) { if $0 == nil { recorder.discard() } }
         .onChange(of: draft.editing?.id) { if $0 != nil { recorder.discard() } }
         .onDisappear { recorder.discard() }
@@ -316,16 +320,19 @@ struct Composer: View {
 
     private var recording: some View {
         VoiceRecordBar(recorder: recorder, accent: look.accent, ink: look.ownInk, play: {
+            guard !model.calls.active else { return }
             model.player.stop()
             recorder.togglePlayback()
         }, send: {
             guard chat.kind != nil, !model.hidden else { recorder.discard(); return }
+            guard model.requireSending() else { return }
             if let file = recorder.finish() { postAttachment(file) }
         })
     }
 
     private func record(_ mode: VoiceRecordState.Mode) {
-        guard chat.kind != nil, draft.editing == nil, !model.hidden, !recorder.showing else { return }
+        guard chat.kind != nil, draft.editing == nil, !model.hidden, !model.calls.active, !recorder.showing else { return }
+        guard model.requireSending() else { return }
         guard let file = outbox.place("m4a") else { Toast.say("Couldn’t start recording."); return }
         model.player.stop()
         draft.focused = false
@@ -334,6 +341,7 @@ struct Composer: View {
 
     private func releaseRecording(_ cancelled: Bool) {
         guard chat.kind != nil, !model.hidden else { recorder.discard(); return }
+        if !cancelled && !model.sendingAllowed { recorder.stop(); _ = model.requireSending(); return }
         if let file = recorder.released(cancelled: cancelled) {
             postAttachment(file)
         }
@@ -341,19 +349,21 @@ struct Composer: View {
 
     private func postAttachment(_ file: OutFile) {
         let reply = draft.attachmentReply(in: spot.id)
-        post(Outbox.Item(thread: spot.id, file: file).answering(reply))
+        guard post(Outbox.Item(thread: spot.id, file: file).answering(reply)) else { return }
         draft.sentAttachment(reply)
         draft.save(keep, spot.id)
     }
 
-    private func post(_ item: Outbox.Item) {
-        outbox.send(item)
+    @discardableResult private func post(_ item: Outbox.Item) -> Bool {
+        guard outbox.send(item) else { return false }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         sent()
+        return true
     }
 
     /// The box is empty again at once; the outbox does the rest.
     private func send() {
+        guard model.requireSending() else { return }
         // The last emoticon has nothing typed after it.
         if draft.editing == nil, let (range, emoji) = Emoticons.found(draft.text, closed: false, draft.mentions) {
             draft.text = (draft.text as NSString).replacingCharacters(in: range, with: emoji)
@@ -362,25 +372,30 @@ struct Composer: View {
         guard !words.isEmpty else { return }
         if words.utf8.count > 20_000 { Toast.say("This message is too long."); return }
         if let message = draft.editing {
-            draft.stopEditing()
-            if words != message.body { Task { await outbox.act("edit", ["message": message.id, "text": words], message: message.id, in: spot.id, failed: "Couldn’t edit this message.") } }
+            if words == message.body { draft.stopEditing(); return }
+            Task {
+                if await outbox.act("edit", ["message": message.id, "text": words], message: message.id, in: spot.id, failed: "Couldn’t edit this message."),
+                   draft.editing?.id == message.id, draft.words == words { draft.stopEditing() }
+            }
             return
         }
         // Names count from the start of what is sent.
         let lead = (draft.text as NSString).range(of: words).location, length = (words as NSString).length
         let mentions = draft.mentions.map { Keep.Mention(person: $0.person, at: $0.at - lead, length: $0.length) }.filter { $0.at >= 0 && $0.at + $0.length <= length }
         let reply = draft.replying
-        post(Outbox.Item(thread: spot.id, text: words, mentions: mentions, link: linkDraft.sending(for: linkCandidate),
-                         reply: reply?.id, replyName: reply?.own == true ? "You" : reply?.senderName, replyText: reply?.short))
+        guard post(Outbox.Item(thread: spot.id, text: words, mentions: mentions, link: linkDraft.sending(for: linkCandidate),
+                         reply: reply?.id, replyName: reply?.own == true ? "You" : reply?.senderName, replyText: reply?.short)) else { return }
         linkDraft.clear()
         draft.clear()
     }
 
     private func place() {
+        guard model.requireSending() else { return }
         asked = Question(title: "Send your current location?", text: "Everyone in this chat can see it.", button: "Send") {
+            guard model.requireSending() else { return }
             let reply = draft.attachmentReply(in: spot.id)
             guard let found = await finder.find() else { Toast.say("Couldn’t find your location. Check that Pigeon may use it in Settings."); return }
-            post(Outbox.Item(thread: spot.id, place: [found.latitude, found.longitude]).answering(reply))
+            guard post(Outbox.Item(thread: spot.id, place: [found.latitude, found.longitude]).answering(reply)) else { return }
             draft.sentAttachment(reply)
             draft.save(keep, spot.id)
         }

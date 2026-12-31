@@ -75,8 +75,12 @@ import Foundation
             if let state = news[request] { finish(id, state) }
         } catch {
             guard generation == mine else { return .unknown }
-            guard current(), records[id]?.state == .submitting else { finish(id, .unknown); return .unknown }
             let code = (error as? Engine.Refused)?.code ?? ""
+            if code == "sending_off", records[id]?.state == .submitting {
+                finish(id, .refused)
+                return .refused
+            }
+            guard current(), records[id]?.state == .submitting else { finish(id, .unknown); return .unknown }
             let known = ["refused", "no_session", "read_only", "forward", "gone", "read", "file", "too_large", "thread", "path"]
             finish(id, known.contains(code) ? (code == "read_only" || code == "forward" || code == "gone" ? .refused : .failed) : .unknown)
         }

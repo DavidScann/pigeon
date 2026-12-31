@@ -33,6 +33,11 @@ extension Dictionary where Key == String, Value == Any {
 
     var session: Int? = 1
     var phase = "live"
+    var sendingAllowed = true
+    func requireSending() -> Bool {
+        guard sendingAllowed else { Toast.say("Nothing was sent. Turn on Allow sending in Settings first."); return false }
+        return true
+    }
     private(set) var calls: [Call] = []
     var answer: ((Call) async throws -> Row)?
 

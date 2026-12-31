@@ -38,6 +38,14 @@ struct SettingsView: View {
             } header: { Text("Preferences") } footer: {
                 Text("Pigeon tells you of new messages and reactions while it is open. When it is closed, iPhone decides when it may look for new ones, so notifications can come late or not at all. App lock hides background previews and disables notification actions.")
             }
+            Section {
+                note("Allow sending", "Send messages, attachments and reactions in supported chats",
+                     Binding { model.sendingAllowed } set: { model.setSending($0) })
+                    .accessibilityIdentifier("sending.allowed")
+                    .disabled(model.account == nil || model.accountBusy)
+            } header: { Text("Sending") } footer: {
+                Text("Turn this off to pause queued messages and stop sending read marks in unencrypted chats. Turn it back on to resume the queue. Messages already sent to Messenger may still arrive. This setting applies to this account.")
+            }
             Section("Privacy & safety") {
                 if let status {
                     Toggle(isOn: Binding { status } set: { on in if on { Task { await setStatus(true) } } else { asked = Question(title: "Turn off Active Status?",

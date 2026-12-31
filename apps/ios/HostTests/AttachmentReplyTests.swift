@@ -41,6 +41,7 @@ import Foundation
         try drafts()
         try await voiceAndLocation(root)
         try await files(root)
+        try await disabledDuringPreparation(root)
         try await stickersAndGIFs(root)
         try await bridgeAndRetry(root)
         try await photoBatchRetry(root)
@@ -124,6 +125,30 @@ import Foundation
         try expect(box.items.last?.place == [1.25, 2.5] && box.items.last?.reply == "location", "location captures the accepted reply before async lookup")
         try expect(draft.replying?.id == "later-location", "a delayed location does not consume a newer reply")
         box.close()
+    }
+
+    private static func disabledDuringPreparation(_ root: URL) async throws {
+        let box = outbox(root, "permission"), model = Model(), draft = Draft()
+        box.model = model
+        let original = target(draft), staged = root.appendingPathComponent("temporary.jpg")
+        draft.text = "Keep this draft"
+        let selection = AttachmentReplyFiles(box, files: [root.appendingPathComponent("source.jpg")], thread: "room", encrypted: false, reply: original)
+        selection.initialCaption = draft.text
+        selection.caption = draft.text
+        selection.consumed = draft.sentCaption
+        selection.sent = draft.sentAttachment
+        var dismissed = false
+        selection.dismiss = { dismissed = true }
+        Maker.prepare = { _ in
+            try Data([1]).write(to: staged)
+            model.sendingAllowed = false
+            return OutFile(path: staged.path, name: "photo.jpg", mime: "image/jpeg")
+        }
+        await finish(selection)
+        Maker.prepare = nil
+        try expect(!dismissed && box.items.isEmpty && model.sends.isEmpty, "late send disable leaves attachment review open and queues nothing")
+        try expect(draft.text == "Keep this draft" && draft.attachmentReply(in: "room") == original, "the caption and reply survive")
+        try expect(!FileManager.default.fileExists(atPath: staged.path), "rejected prepared copies are discarded")
     }
 
     private static func files(_ root: URL) async throws {

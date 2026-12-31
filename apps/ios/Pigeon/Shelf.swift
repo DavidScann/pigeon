@@ -159,7 +159,7 @@ struct Shelf: View {
     }
 
     private func send(_ item: Item) {
-        guard !busy else { return }
+        guard !busy, model.requireSending() else { return }
         let reply = reply
         if !gifs { post(Outbox.Item(thread: spot.id, sticker: item.id), replyingTo: reply); return }
         busy = true
@@ -183,7 +183,10 @@ struct Shelf: View {
     }
 
     private func post(_ item: Outbox.Item, replyingTo reply: AttachmentReply?) {
-        outbox.send(item.answering(reply))
+        guard outbox.send(item.answering(reply)) else {
+            if let file = item.file { PhotoBatch.Selection(files: [file], text: "").discard() }
+            return
+        }
         sent(reply)
         dismiss()
     }
