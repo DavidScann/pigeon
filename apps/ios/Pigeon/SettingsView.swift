@@ -28,7 +28,10 @@ struct SettingsView: View {
                         .onChange(of: previews) { _ in Notices.privacyChanged() }
                 }
                 note("Data saver", "On mobile data, photos and videos load when you tap them", $dataSaver)
-                note("Save photos", "Save photos you receive", $savePhotos)
+                note("Save photos", "Save new photos you receive from now on", Binding { savePhotos } set: { on in
+                    Choice.chooseSavePhotos(on)
+                    savePhotos = on
+                })
                 note("Convert emoticons", "Turn :) into 🙂 as you type", $emoticons)
             } header: { Text("Preferences") } footer: {
                 Text("Pigeon tells you of new messages and reactions while it is open. When it is closed, iPhone decides when it may look for new ones, so notifications can come late or not at all. App lock hides background previews and disables notification actions.")

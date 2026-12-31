@@ -84,7 +84,13 @@ enum Choice {
     static let notices = "host_notices", previews = "host_previews", lock = "host_lock", savePhotos = "host_save_photos"
     static var values: [String: Bool] = [:]
     static func on(_ key: String, or value: Bool = false) -> Bool { values[key] ?? value }
+    static var photoSaveStart: UInt64? { nil }
+    static func chooseSavePhotos(_ enabled: Bool) { values[savePhotos] = enabled }
 }
+// Automatic exports have their own production-code host suite in AutoSaveTests.sh.
+enum AutoSave { static func wanted(_ row: Row, account: String, since: UInt64) -> Bool { false } }
+@MainActor struct AutoSaveGuard { let current: @MainActor () -> Bool; let eligible: @MainActor () async -> Bool }
+@MainActor final class NoticeTestMedia { func autoSaveAllowed(_ message: Message, since: UInt64) async -> Bool { false } }
 typealias Row = [String: Any]
 extension Dictionary where Key == String, Value == Any {
     func text(_ key: String) -> String { self[key] as? String ?? "" }
@@ -108,7 +114,7 @@ struct NoticeTestInfo { var timer = 0, held = false }
     static let shared = Model()
     var account: String? = "A", accountGeneration = 0, demo = false, opening = false, hidden = false, online = true
     var keep = NoticeTestKeep(), chats: [NoticeTestChat] = []
-    var media = 0, answers = 0, opens = 0
+    var media = NoticeTestMedia(), answers = 0, opens = 0
     var query: (String, [String: Any?]) -> Row = { _, _ in [:] }
     func isCurrentAccount(_ generation: Int) -> Bool { generation == accountGeneration && account != nil }
     func shows(_ thread: String) -> Bool { false }
@@ -117,7 +123,7 @@ struct NoticeTestInfo { var timer = 0, held = false }
     func show(thread: String, jump: String?, account expected: String) async { if expected == account { opens += 1 } }
     func info(_ thread: String) async -> NoticeTestInfo? { NoticeTestInfo() }
 }
-@MainActor enum Saving { static func save(_ message: Message, _ media: Int, quiet: Bool) async {} }
+@MainActor enum Saving { static func save(_ message: Message, _ media: NoticeTestMedia, quiet: Bool, autoSave: AutoSaveGuard? = nil) async {} }
 @MainActor enum Toast { static var last = ""; static func say(_ words: String) { last = words } }
 
 @main struct NoticeDeliveryChecks {

@@ -97,9 +97,22 @@ import SwiftUI
 /// Choices for the whole app.
 enum Choice {
     static let receipts = "share_activity", seeActive = "see_active", dataSaver = "data_saver", savePhotos = "save_photos"
+    static let savePhotosSince = "save_photos_since"
     static let previews = "previews", notices = "notices", dark = "dark", lock = "lock", lockAfter = "lock_after", hd = "hd_photos", emoticons = "emoticons"
 
     static func on(_ key: String, or standard: Bool = false) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? standard }
+
+    /// Enabling starts from now, including when the switch was turned off and on during a save.
+    static var photoSaveStart: UInt64? { on(savePhotos) ? AutoSave.number(UserDefaults.standard.object(forKey: savePhotosSince)) : nil }
+
+    static func chooseSavePhotos(_ enabled: Bool, at now: UInt64 = AutoSave.milliseconds()) {
+        if enabled {
+            let previous = AutoSave.number(UserDefaults.standard.object(forKey: savePhotosSince)) ?? 0
+            UserDefaults.standard.set(NSNumber(value: max(now, previous + 1)), forKey: savePhotosSince)
+        }
+        // Keep the last start even while off, so another enable always invalidates pending saves.
+        UserDefaults.standard.set(enabled, forKey: savePhotos)
+    }
 }
 
 /// A short line over whatever is on screen.

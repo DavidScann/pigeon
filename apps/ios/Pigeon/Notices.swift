@@ -217,8 +217,7 @@ import UserNotifications
                 }
                 let fresh = NoticePlanner.messages(rows, account: owner, since: since, now: now)
                 if Choice.on(Choice.savePhotos) {
-                    let ids = Set(fresh.map(\.id))
-                    await savePhotos(found.rows("rows").filter { ids.contains($0.text("id")) }, owner, model, valid: current)
+                    await savePhotos(found.rows("rows"), owner, model, valid: current)
                     guard current() else { return }
                 }
                 for row in fresh.suffix(12) {
@@ -312,14 +311,27 @@ import UserNotifications
         return true
     }
 
-    private static func savePhotos(_ rows: [Row], _ me: String, _ model: Model, valid: @MainActor () -> Bool) async {
-        for row in rows where Kind(rawValue: row.text("kind")) == .image && row.text("sender") != me {
-            guard valid() else { return }
-            let info = await model.info(row.text("thread"))
-            guard valid() else { return }
-            guard let info, info.timer >> 1 <= 0, !info.held else { continue }
-            await Saving.save(Message(row, me: me), model.media, quiet: true)
-            guard valid() else { return }
+    private static func savePhotos(_ rows: [Row], _ me: String, _ model: Model, valid: @escaping @MainActor () -> Bool) async {
+        guard valid(), Choice.on(Choice.savePhotos) else { return }
+        guard let since = Choice.photoSaveStart else {
+            // An earlier installation had only a Boolean. Establish its boundary without backfilling.
+            Choice.chooseSavePhotos(true)
+            return
+        }
+        let generation = model.accountGeneration, media = model.media
+        @MainActor func current() -> Bool {
+            valid() && !Task.isCancelled && Choice.photoSaveStart == since && model.account == me
+                && model.isCurrentAccount(generation) && model.media === media && !model.demo && !model.hidden
+                && UIApplication.shared.isProtectedDataAvailable
+                && (!Choice.on(Choice.lock) || UIApplication.shared.applicationState == .active)
+        }
+        var seen = Set<String>()
+        for row in rows where AutoSave.wanted(row, account: me, since: since) && seen.insert(row.text("id")).inserted {
+            guard current() else { return }
+            let message = Message(row, me: me)
+            let permission = AutoSaveGuard(current: current) { await media.autoSaveAllowed(message, since: since) }
+            await Saving.save(message, media, quiet: true, autoSave: permission)
+            guard current() else { return }
         }
     }
 

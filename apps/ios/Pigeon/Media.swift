@@ -203,6 +203,22 @@ import UniformTypeIdentifiers
     }
 }
 
+extension Media {
+    /// Re-read Android's eligibility rule before each automatic export, never trusting cached chat info.
+    func autoSaveAllowed(_ message: Message, since: UInt64) async -> Bool {
+        guard let model, let owner = model.account else { return false }
+        let generation = model.accountGeneration
+        @MainActor func current() -> Bool {
+            !Task.isCancelled && model.account == owner && model.isCurrentAccount(generation) && model.media === self
+                && Choice.photoSaveStart == since && !model.demo && !model.hidden && UIApplication.shared.isProtectedDataAvailable
+                && (!Choice.on(Choice.lock) || UIApplication.shared.applicationState == .active)
+        }
+        guard current() else { return false }
+        let answer = try? await model.ask("photo_savable", ["message": message.id, "since_ms": since], in: message.thread)
+        return current() && answer?.flag("savable") == true
+    }
+}
+
 /// What a file is, by its first bytes, and a fitting name.
 enum FileType {
     static func ending(_ file: URL) -> String? {
