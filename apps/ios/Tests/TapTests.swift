@@ -141,6 +141,7 @@ final class TapTests: XCTestCase {
 
     func testPhotosOpenAndClose() {
         open("Maya Chen")
+        shows(app.staticTexts["0:09"], "the voice message duration")
         picture("photos-chat")
         let photo = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Photo from'")).firstMatch
         shows(photo, "a photo")

@@ -28,6 +28,7 @@ import Foundation
     @MainActor static func main() async {
         folder = URL(fileURLWithPath: CommandLine.arguments[1])
         timeline()
+        await metadata()
         await playback()
         await failures()
         await notifications()
@@ -35,6 +36,25 @@ import Foundation
         await contexts()
         await lifetime()
         print("Voice playback: \(assertions) assertions passed (production player, timeline and bubble actions + synthetic AV).")
+    }
+
+    @MainActor private static func metadata() async {
+        let model = Model(), row = bubble(model)
+        row.visible = false
+        model.calls.active = true
+        await row.loadFacts()
+        check(row.facts?.seconds == 9 && model.player.current == nil, "local duration loads before appearance without taking audio focus")
+        let changed = bubble(model)
+        model.media.beforeFacts = { model.accountGeneration += 1 }
+        await changed.loadFacts()
+        check(changed.facts == nil, "late metadata cannot cross an account switch")
+        model.media.beforeFacts = { model.hidden = true }
+        await changed.loadFacts()
+        check(changed.facts == nil, "lock suppresses late metadata")
+        model.media.beforeFacts = nil
+        model.hidden = false
+        await changed.loadFacts()
+        check(changed.facts?.seconds == 9, "unlocked rows can reload their duration")
     }
 
     @MainActor private static func timeline() {

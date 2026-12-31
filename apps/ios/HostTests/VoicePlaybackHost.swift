@@ -64,6 +64,12 @@ enum Page: Equatable { case chat(String), media(String) }
 }
 
 @MainActor final class Media {
+    struct Facts { let seconds: Double }
+    var beforeFacts: (() -> Void)?
+    func facts(_ message: Message) async -> Facts? {
+        beforeFacts?()
+        return Facts(seconds: 9)
+    }
     var cached: [String: URL] = [:]
     var requests: [String] = []
     private var pending: [String: [CheckedContinuation<URL?, Never>]] = [:]
@@ -88,6 +94,7 @@ enum Page: Equatable { case chat(String), media(String) }
     let player: VoicePlayer
     let message: Message
     let playback = VoicePlaybackRequest()
+    @VoiceState var facts: Media.Facts? = nil
     @VoiceState var visible = true
     @VoiceState var appearance = UUID()
 }

@@ -779,15 +779,10 @@ struct VoiceBubble: View {
             Text(clock).font(.caption.monospacedDigit())
         }
         .buttonStyle(.plain).foregroundStyle(ink)
-        .task(id: message.id + "/" + String(media.version)) {
-            if facts == nil || facts?.seconds == 0 {
-                let found = await media.facts(message)
-                if !Task.isCancelled, visible, allowed { facts = found }
-            }
-        }
+        .task(id: "\(message.id)/\(media.version)/\(model.hidden)/\(model.accountBusy)") { await loadFacts() }
         .onAppear { visible = true; appearance = UUID() }
         .onDisappear { visible = false; cancelRequest() }
-        .onChange(of: message) { _ in facts = nil; cancelRequest() }
+        .onChange(of: message) { _ in cancelRequest() }
         .onChange(of: model.accountGeneration) { _ in cancelRequest() }
         .onReceive(model.$accountBusy) { busy in if busy { cancelRequest() } }
         .onReceive(model.$hidden) { hidden in
@@ -812,6 +807,16 @@ struct VoiceBubble: View {
         }
         if let file = media.here(message) { player.toggle(message.id, file); return }
         playback.start(message.id, player: player, current: current, file: { await media.file(message, quiet: true) })
+    }
+
+    /// A local duration can arrive before onAppear or during a call. Only playback needs
+    /// audio focus and a visible row. A reaction on the same message keeps its waveform.
+    private func loadFacts() async {
+        let generation = model.accountGeneration
+        guard !model.hidden, model.isCurrentAccount(generation), model.media === media else { return }
+        let found = await media.facts(message)
+        guard !Task.isCancelled, !model.hidden, model.isCurrentAccount(generation), model.media === media else { return }
+        facts = found
     }
 
     private func cancelRequest() {
