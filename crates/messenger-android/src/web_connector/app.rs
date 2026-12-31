@@ -100,13 +100,15 @@ pub(crate) enum Ask {
     Keys { key: String, members: Vec<String> },
     Look {},
     // Sending
+    /// A local protocol ID, as decimal text so JSON cannot round its 64 bits. Opens no session.
+    NewSendId {},
     /// `card` goes along in an encrypted chat. In an ordinary one the server makes it.
-    Text { text: String, reply: Option<String>, #[serde(default)] mentions: Vec<Mention>, card: Option<Box<LinkCard>> },
+    Text { text: String, reply: Option<String>, #[serde(default)] mentions: Vec<Mention>, card: Option<Box<LinkCard>>, send_id: Option<String> },
     /// Opens the page of a link as any visitor would, with nothing of the account, and says what its card shows.
     LinkCard { link: String },
     /// Writes the picture that a page names, as the site has it.
     LinkPicture { url: String, to: PathBuf },
-    LargeEmoji { emoji: String, size: u8 },
+    LargeEmoji { emoji: String, size: u8, send_id: Option<String> },
     React { message: String, emoji: String },
     Edit { message: String, text: String },
     Unsend { message: String },
@@ -114,6 +116,11 @@ pub(crate) enum Ask {
     Location { latitude: f64, longitude: f64, reply: Option<String> },
     Timer { seconds: u32 },
     File { file: Outgoing },
+    /// Passing on a saved message. Copies use the existing marked encrypted send APIs.
+    ForwardSource { source: String, message: String },
+    Forward { source: String, message: String },
+    ForwardText { source: Option<String>, message: Option<String>, text: String, encrypted: bool },
+    ForwardFile { source: Option<String>, message: Option<String>, file: Outgoing, encrypted: bool },
     CopySticker { source: String, message: String, reply: Option<String> },
     ListedSticker { sticker: i64, reply: Option<String> },
     UploadProgress { request: u64 },
@@ -167,8 +174,12 @@ pub(crate) enum Ask {
     Joined { hash: String },
     // Files and pictures
     Parts { message: String },
+    /// The same received-photo eligibility check as Android's gallery saver.
+    PhotoSavable { message: String, since_ms: u64 },
     Preview { message: String, token: i64, to: PathBuf },
     Fetch { message: String, token: i64, transfer: u64, directory: PathBuf, room: u64, to: PathBuf },
+    /// Original attachment bytes for forwarding, before the iOS playback wrapping.
+    ForwardFetch { message: String, token: i64, transfer: u64, directory: PathBuf, room: u64, to: PathBuf },
     BeginTransfer {},
     TransferProgress { transfer: u64 },
     CancelTransfer { transfer: u64 },
@@ -312,7 +323,7 @@ pub(crate) fn message_page(inbox: &Path, account: &str, request: PageRequest<'_>
         let Some(d) = page.details.get(&message.id) else { return row };
         put("kind", json!(format!("{:?}", d.kind)));
         for (key, on) in [("event", d.event), ("edited", d.edited), ("unsent", d.unsent), ("delivered", d.delivered),
-            ("seen", d.seen), ("pinned", d.pinned)] {
+            ("seen", d.seen), ("pinned", d.pinned), ("forwarded", d.forwarded)] {
             if on { put(key, true.into()); }
         }
         if let Some(line) = &d.seen_by { put("seen_by", json!(line)); }
@@ -385,13 +396,17 @@ impl Place<'_> {
     fn manage(&self, action: Action) -> Answer { requested(self.shared()?.queue_manage(self.thread, action)) }
 
     fn fetch(&self, message: &str, token: i64, transfer: u64, directory: &Path, room: u64, to: &Path) -> Answer {
+        self.fetch_for(message, token, transfer, directory, room, to, true)
+    }
+
+    fn fetch_for(&self, message: &str, token: i64, transfer: u64, directory: &Path, room: u64, to: &Path, playback: bool) -> Answer {
         use messenger_e2ee::media::Received;
         if !directory.is_absolute() { return Err("path"); }
         let shared = self.shared()?;
         let progress = transfers::progress(transfer).ok_or("transfer")?;
         match shared.open_attachment(self.thread, message, token, directory, room, &progress).ok_or("fetch")? {
             // iOS plays no Ogg, which is what voice messages from Android are.
-            Received::Memory(bytes) if cfg!(target_os = "ios") && bytes.starts_with(b"OggS") => write(to, &caf::from_ogg(&bytes).unwrap_or_else(|| bytes.to_vec())),
+            Received::Memory(bytes) if playback && cfg!(target_os = "ios") && bytes.starts_with(b"OggS") => write(to, &caf::from_ogg(&bytes).unwrap_or_else(|| bytes.to_vec())),
             Received::Memory(bytes) => write(to, &bytes),
             Received::File(staged) => {
                 std::fs::rename(staged.path(), to).map_err(|_| "store")?;
@@ -495,10 +510,19 @@ impl Place<'_> {
     }
 
     fn send_file(&self, file: Outgoing) -> Answer {
+        self.send_file_marked(file, false, None)
+    }
+
+    fn send_file_marked(&self, file: Outgoing, forwarded: bool, encrypted: Option<bool>) -> Answer {
         use messenger_e2ee::media::{MAX_BYTES, Upload, kind_for, mp4_seconds};
         use messenger_protocol::e2ee_message::MediaKind;
         let shared = self.shared()?;
         let Outgoing { path, name, mime, caption, width, height, thumbnail, shape, voice, gif, sticker, once, reply, set } = file;
+        if encrypted.is_some() && (once || reply.is_some() || set.is_some()) { return Err("file"); }
+        let expected = encrypted.map(|encrypted| if encrypted { SEND_ENCRYPTED } else { SEND_PLAIN });
+        if expected.is_some_and(|expected| self.kind() != expected) { return Err("read_only"); }
+        // A forward keeps the selected route through disk I/O. Its worker checks the destination again.
+        let kind = || expected.unwrap_or_else(|| self.kind());
         let pictured = matches!(mime.as_str(), "image/jpeg" | "image/webp" | "image/png" | "image/gif" | "video/mp4");
         if !shared.sending_allowed() || name.is_empty() || name.len() > 512 || name.chars().any(char::is_control)
             || mime.len() > 128 || !mime.is_ascii() || width > 32_768 || height > 32_768 || shape.len() > 257
@@ -513,13 +537,13 @@ impl Place<'_> {
         let length = source.metadata().map_err(|_| "file")?.len();
         let small = length <= MAX_BYTES as u64;
         let bytes = if small { Zeroizing::new(std::fs::read(&path).map_err(|_| "file")?) } else { Zeroizing::default() };
-        if self.kind() == SEND_PLAIN {
+        if kind() == SEND_PLAIN {
             // Never sent as an ordinary attachment in its place.
             if once || gif || sticker && mime != "image/webp" || set.is_some() && !pictured { return Err("file"); }
             let large = (!small).then(|| plain::Large { source: Box::new(source), length, progress: Arc::default() });
             return requested(shared.queue_plain_part(self.thread, plain::File { name, mime, caption, voice_note: voice, bytes, large }, reply, set));
         }
-        if self.kind() != SEND_ENCRYPTED { return Err("read_only"); }
+        if kind() != SEND_ENCRYPTED { return Err("read_only"); }
         let kind = kind_for(&mime, sticker, gif, voice).ok_or("file")?;
         let seconds = if kind == MediaKind::Video {
             mp4_seconds(length, |at, buffer| super::transfers::read_exact_at(&source, buffer, at))
@@ -538,12 +562,37 @@ impl Place<'_> {
         if small {
             return requested(match reply {
                 Some(target) => shared.enqueue_reply(self.thread, &caption, meta, target),
-                None => shared.enqueue(self.thread, &caption, Some(meta), false),
+                None => shared.enqueue(self.thread, &caption, Some(meta), forwarded),
             });
         }
         if gif || sticker { return Err("too_large"); }
         let directory = path.parent().ok_or("path")?.to_owned();
-        requested(shared.queue_e2ee_large(self.thread, &caption, crate::e2ee_connector::LargeFile { meta, source: Box::new(source), length, directory, reply, forwarded: false }))
+        requested(shared.queue_e2ee_large(self.thread, &caption, crate::e2ee_connector::LargeFile { meta, source: Box::new(source), length, directory, reply, forwarded }))
+    }
+
+    /// Check the saved original again, including before a fallback or a raw fetch. Never export once-only media.
+    fn forward_source(&self, source: &str, message: &str) -> Answer {
+        let _writer = inbox_write_lock();
+        let mut reader = reader();
+        let page = reader.conversation_page(self.inbox, self.account, PageRequest::FromMessage { thread: source, id: message }, None, 1).map_err(|_| "read")?;
+        let original = page.page.received.messages.iter().find(|row| row.id == message && row.thread_id == source).ok_or("gone")?;
+        let details = reader.message_details(self.inbox, self.account, &[message.to_owned()]).map_err(|_| "read")?;
+        let detail = details.get(message);
+        let kind = detail.map_or(MessageKind::Text, |detail| detail.kind);
+        if detail.is_some_and(|detail| detail.unsent || detail.event) || matches!(kind,
+            MessageKind::ViewOnce | MessageKind::OncePhoto | MessageKind::OnceVideo | MessageKind::ReplayPhoto | MessageKind::ReplayVideo
+            | MessageKind::ViewedPhoto | MessageKind::ViewedVideo) { return Err("forward"); }
+        let info = reader.chat_info(self.inbox, self.account, source).map_err(|_| "read")?.ok_or("gone")?;
+        Ok(json!({ "encrypted": info.encrypted, "kind": format!("{kind:?}"), "body": original.body }))
+    }
+
+    /// Sharing from another app has no original and must not acquire forwarded attribution.
+    fn forward_original(&self, source: Option<&str>, message: Option<&str>) -> Result<bool, &'static str> {
+        match (source, message) {
+            (Some(source), Some(message)) => { self.forward_source(source, message)?; Ok(true) }
+            (None, None) => Ok(false),
+            _ => Err("forward"),
+        }
     }
 
     fn text(&self, text: &str, reply: Option<&str>, mentions: &[Mention]) -> Answer {
@@ -599,6 +648,19 @@ impl Place<'_> {
 }
 
 fn requested(request: Option<u64>) -> Answer { request.map(|request| json!({ "request": request })).ok_or("refused") }
+
+/// Naming is thread-local and lasts for exactly this text, including an early refusal or unwind.
+/// An unused ID must never be inherited by an edit, attachment, or another app question on this worker.
+fn named_text(id: Option<&str>, send: impl FnOnce() -> Answer) -> Answer {
+    struct Clear;
+    impl Drop for Clear { fn drop(&mut self) { name_next_send(None); } }
+    let _clear = Clear;
+    name_next_send(None);
+    let id = id.map(|text| text.parse::<i64>().ok()
+        .filter(|id| *id > 0 && id.to_string() == text).ok_or("send_id")).transpose()?;
+    name_next_send(id);
+    send()
+}
 
 fn done(outcome: i32) -> Answer { Ok(json!({ "done": outcome })) }
 
@@ -678,14 +740,19 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
             Ok(json!({ "own": own, "others": groups(others, 3).into_iter().map(|k| json!({ "person": k[0], "device": k[1], "key": k[2] })).collect::<Vec<_>>() }))
         }
 
-        Ask::Text { text, reply, mentions, card: Some(card) } if mentions.is_empty() && place.kind() == SEND_ENCRYPTED => place.linked(&text, reply, &card),
-        Ask::Text { text, reply, mentions, .. } => place.text(&text, reply.as_deref(), &mentions),
+        Ask::NewSendId {} => Ok(json!({ "id": new_send_id().ok_or("send_id")?.to_string() })),
+        Ask::Text { text, reply, mentions, card, send_id } => named_text(send_id.as_deref(), || {
+            if let Some(card) = card.filter(|_| mentions.is_empty() && place.kind() == SEND_ENCRYPTED) {
+                place.linked(&text, reply, &card)
+            } else { place.text(&text, reply.as_deref(), &mentions) }
+        }),
         Ask::LinkCard { link } => {
             let (card, picture) = link_preview::read(&link, messenger_e2ee::link_page::read).ok_or("none")?;
             Ok(json!({ "url": card.url, "host": card.host, "title": card.title, "description": card.subtitle, "picture": picture }))
         }
         Ask::LinkPicture { url, to } => write(&to, &messenger_e2ee::link_page::picture(&url).ok_or("none")?),
-        Ask::LargeEmoji { emoji, size } => place.route(|shared, key| shared.queue_large(key, &emoji, size), |shared| shared.queue_e2ee_text(thread, &emoji)),
+        Ask::LargeEmoji { emoji, size, send_id } => named_text(send_id.as_deref(), || place.route(
+            |shared, key| shared.queue_large(key, &emoji, size), |shared| shared.queue_e2ee_text(thread, &emoji))),
         Ask::React { message, emoji } => place.route(|shared, _| shared.queue_plain_reaction(thread, &message, &emoji),
             |shared| shared.queue_e2ee_reaction(thread, &message, &emoji)),
         Ask::Edit { message, text } => place.route(|shared, _| shared.queue_modify(thread, &message, Some(&text)),
@@ -696,6 +763,24 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
         Ask::Location { latitude, longitude, reply } => place.route(|_, _| None, |shared| shared.queue_e2ee_location(thread, latitude, longitude, reply)),
         Ask::Timer { seconds } => place.route(|_, _| None, |shared| shared.queue_e2ee_timer(thread, seconds)),
         Ask::File { file } => place.send_file(file),
+        Ask::ForwardSource { source, message } => place.forward_source(&source, &message),
+        Ask::Forward { source, message } => {
+            let shared = place.shared()?;
+            if place.kind() != SEND_PLAIN { return Err("read_only"); }
+            if place.forward_source(&source, &message)?["encrypted"] != false { return Err("forward"); }
+            requested(shared.queue_forward(thread, &message))
+        }
+        Ask::ForwardText { source, message, text, encrypted } => {
+            let shared = place.shared()?;
+            let forwarded = place.forward_original(source.as_deref(), message.as_deref())?;
+            if place.kind() != if encrypted { SEND_ENCRYPTED } else { SEND_PLAIN } { return Err("read_only"); }
+            requested(if encrypted { shared.enqueue(thread, &text, None, forwarded) } else { shared.queue_text(place.key()?, &text) })
+        }
+        Ask::ForwardFile { source, message, file, encrypted } => {
+            place.shared()?;
+            let forwarded = place.forward_original(source.as_deref(), message.as_deref())?;
+            place.send_file_marked(file, forwarded, Some(encrypted))
+        }
         Ask::CopySticker { source, message, reply } => {
             let shared = place.shared()?;
             let sticker = shared.sticker(&source, &message).ok_or("none")?;
@@ -772,8 +857,18 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
         Ask::Joined { hash } => Ok(json!({ "thread": join::saved_join(inbox, account, &hash) })),
 
         Ask::Parts { message } => place.parts(&message),
+        Ask::PhotoSavable { message, since_ms } => Ok(json!({
+            "savable": reader().photo_savable(inbox, account, thread, &message, since_ms).map_err(|_| "read")?,
+        })),
         Ask::Preview { message, token, to } => place.preview(&message, token, &to),
         Ask::Fetch { message, token, transfer, directory, room, to } => place.fetch(&message, token, transfer, &directory, room, &to),
+        Ask::ForwardFetch { message, token, transfer, directory, room, to } => {
+            place.shared()?;
+            place.forward_source(thread, &message)?;
+            let answer = place.fetch_for(&message, token, transfer, &directory, room, &to, false)?;
+            if let Err(error) = place.forward_source(thread, &message) { let _ = std::fs::remove_file(&to); return Err(error); }
+            Ok(answer)
+        }
         Ask::BeginTransfer {} => match transfers::begin() { 0 => Err("busy"), transfer => Ok(json!({ "transfer": transfer })) },
         Ask::TransferProgress { transfer } => {
             let (done, total) = transfers::progress(transfer).ok_or("transfer")?.read();
@@ -1004,8 +1099,42 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
 }
 
 #[cfg(test)]
+#[path = "app/ios_forward_checks.rs"]
+mod ios_forward_checks;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_text_id_is_scoped_to_one_handover_even_when_unused() {
+        let id = new_send_id().unwrap();
+        let exact = id.to_string();
+        let sent = named_text(Some(&exact), || {
+            assert_eq!(take_send_id(), Some(id));
+            assert_eq!(take_send_id(), None);
+            Ok(json!({}))
+        });
+        assert!(sent.is_ok());
+        assert_eq!(take_send_id(), None);
+        assert_eq!(named_text(Some(&exact), || Err("refused")), Err("refused"));
+        assert_eq!(take_send_id(), None, "an edit or attachment after a refusal inherits no ID");
+        name_next_send(Some(id));
+        assert!(named_text(None, || { assert_eq!(take_send_id(), None); Ok(json!({})) }).is_ok());
+        assert_eq!(take_send_id(), None);
+    }
+
+    #[test]
+    fn offline_text_id_is_cleared_on_invalid_input_and_unwind() {
+        for invalid in ["", "0", "-1", "+1", "01", " 1", "1 ", "1.0", "9223372036854775808"] {
+            name_next_send(Some(42));
+            assert_eq!(named_text(Some(invalid), || panic!("invalid ID reached handover")), Err("send_id"));
+            assert_eq!(take_send_id(), None);
+        }
+        let unwind = std::panic::catch_unwind(|| named_text(Some("9007199254740993"), || panic!("synthetic unwind")));
+        assert!(unwind.is_err());
+        assert_eq!(take_send_id(), None);
+    }
 
     #[test]
     fn bytes_of_any_length_become_base64() {
