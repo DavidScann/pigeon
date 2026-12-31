@@ -21,12 +21,13 @@ Download the **Pigeon-ipa** artifact from a successful iOS workflow run and extr
 
 ## Features and limits
 
+- Choose Pigeon or Outline under **Settings → App icon** on devices that support alternate icons.
 - Switch accounts or renew an expired login. Drafts, the outgoing queue and up to 24 favorite sticker references live with the account. Hold a recent sticker to add or remove a favorite.
 - Hold a chat for a preview. Open a search hit or a quoted message to read the surrounding history. Return to the latest messages to resume normal read receipts.
 - Review photo batches, reply with attachments, forward messages and retry queued texts. Tap the microphone for hands-free recording or hold and release to send. Slide up to lock or slide across to cancel.
 - Stories and Notes are optional. Automatic photo saving also requires an explicit opt-in and Photos access. View-once media closes when the app becomes inactive or detects recording or mirroring. Still screenshots remain possible.
 - Voice and video calls run in Pigeon for supported chats. Incoming calls depend on a running connection. This build has no PushKit or CallKit delivery to wake a suspended app.
 - Message and reaction alerts use local notifications. Background refresh timing is controlled by iOS. This build does not register for remote push.
-- Files can be opened in Pigeon through the system document menu. There is no dedicated share extension, floating chat bubble or alternate app icon picker.
+- Files can be opened in Pigeon through the system document menu. There is no dedicated share extension or floating chat bubble.
 
 The demo tests use synthetic data. Check real delivery, calls, camera and audio routes, streaming playback and Photos permissions on a signed device build before relying on them.

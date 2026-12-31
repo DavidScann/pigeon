@@ -1,6 +1,6 @@
 """Write every version of the Pigeon mark from one set of shapes. Run it after changing a shape.
 
-Android's launcher icons, PigeonView, the lettering in PigeonName, SVGs, and an Icon Composer folder for iOS. Needs shapely
+Android's launcher icons, PigeonView, the lettering in PigeonName, SVGs, and Icon Composer folders for iOS. Needs shapely
 (pip install shapely) to round the corners and cut the gaps; what it writes is checked in, so a build does not.
 
 Every edge is straight or at 45 degrees on a 48 unit grid, in the middle of Android's 108 unit icon. The bird is 43 units
@@ -363,10 +363,16 @@ final class PigeonName extends View {{
     rgb = ",".join(f"{int(GROUND[i:i + 2], 16) / 255:.5f}" for i in (1, 3, 5))
     group = lambda *names: {"layers": [{"image-name": f"{n}.svg", "name": n} for n in names],
                             "shadow": {"kind": "neutral", "opacity": 0.5}, "translucency": {"enabled": True, "value": 0.3}}
-    (icon / "icon.json").write_text(json.dumps({
-        "fill": {"solid": f"srgb:{rgb},1.00000"},
-        "groups": [group("wing"), group("head", "neck", "body", "beak")],
-        "supported-platforms": {"circles": ["watchOS"], "squares": "shared"}}, indent=2) + "\n")
+    alternate = brand / "Outline.icon"
+    (alternate / "Assets").mkdir(parents=True)
+    mark = outline("#FFFFFF", side)
+    (alternate / "Assets/outline.svg").write_text(svg(f'<g transform="translate({off} {off})">{mark}</g>', 1024))
+    for folder, groups in [(icon, [group("wing"), group("head", "neck", "body", "beak")]),
+                           (alternate, [group("outline")])]:
+        (folder / "icon.json").write_text(json.dumps({
+            "fill": {"solid": f"srgb:{rgb},1.00000"},
+            "groups": groups,
+            "supported-platforms": {"circles": ["watchOS"], "squares": "shared"}}, indent=2) + "\n")
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ struct SettingsView: View {
         Form {
             Section {
                 Picker("Dark mode", selection: $dark) { Text("System").tag(0); Text("On").tag(1); Text("Off").tag(2) }
+                AppIconPicker()
                 Toggle("Notifications", isOn: Binding { notices } set: { on in if on { Task { await allow() } } else { notices = false; Notices.privacyChanged() } })
                 if notices {
                     note("Notification previews", "Show names, message text and reaction alerts when Pigeon is unlocked", $previews)
