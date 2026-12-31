@@ -184,7 +184,7 @@ struct Message: Identifiable, Equatable {
     let kind: Kind
     let senderName, reactions, mine, seenBy: String?
     let readers: [String]
-    let own, event, edited, unsent, delivered, seen, pinned: Bool
+    let own, event, edited, unsent, delivered, seen, pinned, forwarded: Bool
     let reply: Quote?
     let mentions: [NSRange]
     /// Whom each of them names; empty for everyone.
@@ -216,6 +216,7 @@ struct Message: Identifiable, Equatable {
         delivered = row.flag("delivered")
         seen = row.flag("seen")
         pinned = row.flag("pinned")
+        forwarded = row.flag("forwarded")
         at = row.date("at")
         earlier = row.number("earlier")
         large = row.number("large")
@@ -247,7 +248,7 @@ struct Message: Identifiable, Equatable {
 
     /// One line that stands for the message in a list, a quote or a notice.
     var short: String { unsent ? "Unsent a message" : body.isEmpty ? card?.title ?? kind.words : body }
-    var spoken: String { (own ? "You" : senderName ?? "") + ": " + short + ", " + at.formatted(date: .omitted, time: .shortened) }
+    var spoken: String { (forwarded && !unsent ? "Forwarded, " : "") + (own ? "You" : senderName ?? "") + ": " + short + ", " + at.formatted(date: .omitted, time: .shortened) }
 
     /// One to three emoji and nothing else are shown large.
     var jumbo: Bool {

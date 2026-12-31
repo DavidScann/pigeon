@@ -10,11 +10,12 @@ ios = tests.parent
 compiler = os.environ.get("SWIFTC", "swiftc")
 source = (ios / "Pigeon/Voice.swift").read_text()
 recorder = source[source.index("@MainActor final class Recorder:"):source.index("/// The bars of a sound")]
-# Linux has no Objective-C runtime. Omit observer installation, and call each same lifecycle body directly.
-begin = recorder.index("    override init() {")
-end = recorder.index("    deinit {", begin)
-recorder = recorder[:begin] + "    override init() { super.init() }\n\n" + recorder[end:]
+# Linux has no Objective-C runtime. Keep the production observers, dropping annotations and exposing
+# lifecycle methods for direct event-order tests alongside the actual NotificationCenter deliveries.
 recorder = recorder.replace("@objc private func ", "func ")
+# Linux Foundation's OperationQueue.main can deadlock when a main-actor async test posts synchronously.
+# These synthetic events already run on MainActor; deliver them inline while retaining the real observers.
+recorder = recorder.replace("queue: .main", "queue: nil")
 
 with tempfile.TemporaryDirectory(prefix=".voice-tests-", dir=tests) as directory:
     output = Path(directory)
@@ -24,11 +25,11 @@ with tempfile.TemporaryDirectory(prefix=".voice-tests-", dir=tests) as directory
         compiler, "-swift-version", "5", "-warnings-as-errors", "-module-cache-path", str(output / "modules"),
         str(ios / "Pigeon/VoiceRecordState.swift"), str(tests / "VoiceRecordHost.swift"), str(extracted),
         str(tests / "VoiceRecordTests.swift"), "-o", str(output / "voice-record-tests"),
-    ], check=True)
-    subprocess.run([str(output / "voice-record-tests"), str(output)], check=True)
+    ], check=True, timeout=60)
+    subprocess.run([str(output / "voice-record-tests"), str(output)], check=True, timeout=15)
     subprocess.run([
         compiler, "-frontend", "-parse", "-swift-version", "5",
         *[str(ios / "Pigeon" / name) for name in [
             "Voice.swift", "VoiceRecordState.swift", "VoiceRecordButton.swift", "VoiceRecordBar.swift", "Composer.swift",
         ]],
-    ], check=True)
+    ], check=True, timeout=30)

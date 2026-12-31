@@ -16,7 +16,7 @@ export CLANG_MODULE_CACHE_PATH="$out/modules"
     -module-cache-path "$out/modules" "$ios/HostTests/LinkDraftSwiftUIHost.swift" -o "$out/libSwiftUI.so"
 "$compiler" -swift-version 5 -D LINK_DRAFT_OUTBOX_HOST -I "$out" -L "$out" -lSwiftUI \
     -Xlinker -rpath -Xlinker "$out" -module-cache-path "$out/modules" \
-    "$ios/Pigeon/LinkDraft.swift" "$ios/Pigeon/Outbox.swift" \
+    "$ios/Pigeon/LinkDraft.swift" "$ios/Pigeon/Outbox.swift" "$ios/Pigeon/ForwardDelivery.swift" \
     "$ios/HostTests/LinkDraftOutboxHost.swift" "$ios/HostTests/LinkDraftOutboxTests.swift" -o "$out/link-outbox"
 "$out/link-outbox"
 

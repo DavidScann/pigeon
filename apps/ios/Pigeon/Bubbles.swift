@@ -56,6 +56,10 @@ struct MessageRow: View, Equatable {
                     Text(name).font(.caption).foregroundStyle(look.groundInk).padding(.leading, 12)
                 }
                 if message.pinned, line.photos.isEmpty { Label("Pinned", systemImage: "pin.fill").font(.caption2).foregroundStyle(look.groundInk).padding(.horizontal, 12) }
+                if !message.unsent && (message.forwarded || line.photos.contains(where: \.forwarded)) {
+                    let mixed = line.photos.contains { !$0.forwarded }
+                    Label(mixed ? "Includes forwarded messages" : "Forwarded", systemImage: "arrowshape.turn.up.right").font(.caption2).foregroundStyle(look.groundInk).padding(.horizontal, 12)
+                }
                 if let reply = message.reply { QuoteView(reply: reply, message: message, look: look) }
                 MessageBody(line: line, look: look, tap: tap)
                     .overlay(alignment: message.own ? .bottomLeading : .bottomTrailing) { if line.photos.isEmpty { reactions } }

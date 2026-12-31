@@ -419,6 +419,7 @@ struct SendFiles: View {
     @State private var once = false
     @State private var asFiles = false
     @State private var busy = false
+    @State private var sending: Task<Void, Never>?
     @State private var stills: [URL: UIImage] = [:]
     /// Photos drawn on or cut before sending, by the picked ones.
     @State private var edited: [URL: URL] = [:]
@@ -469,11 +470,12 @@ struct SendFiles: View {
             .overlay { if busy { ProgressView("Preparing…").padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) } }
             .navigationTitle(files.count == 1 ? "Send" : "Send \(files.count)").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { done(); dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { sending?.cancel(); done(); dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Send", action: send).disabled(busy || files.isEmpty) }
             }
         }
         .interactiveDismissDisabled(busy)
+        .onDisappear { sending?.cancel() }
         .task {
             for file in files where pictured(file) {
                 stills[file] = FileType.mime(file).hasPrefix("video/") ? await Maker.frame(file) : await Pictures.load(file, edge: 700)
@@ -484,27 +486,33 @@ struct SendFiles: View {
     private func send() {
         guard !busy, !files.isEmpty else { return }
         let reply = reply
+        let box = outbox, context = outbox.fileContext, thread = spot.id
+        let sources = files.map { edited[$0] ?? $0 }
+        let caption = caption, encrypted = encrypted, asFiles = asFiles, once = once, hd = hd
         busy = true
-        Task {
-            var words = caption.trimmingCharacters(in: .whitespacesAndNewlines), missed: String?
-            var queued = false
-            for file in files {
-                do {
-                    var made = try await Maker.file(edited[file] ?? file, encrypted: encrypted, hd: hd, asFile: asFiles) { outbox.place($0) }
-                    // The words go under the first picture.
-                    if !words.isEmpty, made.kind.pictured { made.caption = words; words = "" }
-                    made.once = once && encrypted && files.count == 1 && made.kind.pictured && !made.gif
-                    outbox.send(Outbox.Item(thread: spot.id, file: made).answering(reply))
-                    queued = true
-                } catch { missed = (error as? Maker.Trouble)?.words ?? "This file can’t be sent." }
+        sending = Task {
+            defer { busy = false; sending = nil }
+            let selection: PhotoBatch.Selection
+            do {
+                selection = try await PhotoBatch.prepare(sources, caption: caption, encrypted: encrypted,
+                    replying: reply != nil, asFiles: asFiles, once: once,
+                    place: { box.fileContext == context ? box.place($0) : nil },
+                    make: { file, place in try await Maker.file(file, encrypted: encrypted, hd: hd, asFile: asFiles, room: place) },
+                    failure: { ($0 as? Maker.Trouble)?.words ?? "This file can’t be sent." })
+            } catch { return }
+            guard !Task.isCancelled, box.fileContext == context else {
+                selection.discard()
+                return
             }
-            if !words.isEmpty, missed == nil {
-                outbox.send(Outbox.Item(thread: spot.id, text: words).answering(reply))
-                queued = true
+            // Android gives the first queued file the quote; the remaining selection leaves it consumed.
+            box.sendFiles(selection.files.enumerated().map { index, file in
+                Outbox.Item(thread: thread, file: file).answering(index == 0 ? reply : nil)
+            })
+            if !selection.text.isEmpty {
+                box.send(Outbox.Item(thread: thread, text: selection.text).answering(selection.files.isEmpty ? reply : nil))
             }
-            if queued { sent(reply) }
-            if let missed { Toast.say(missed) }
-            busy = false
+            if !selection.files.isEmpty || !selection.text.isEmpty { sent(reply) }
+            if let problem = selection.problem { Toast.say(problem) }
             done()
             dismiss()
         }
@@ -523,8 +531,7 @@ struct Forward: View {
     var text: String?
     @State private var query = ""
     @State private var found: [Chat] = []
-    @State private var sent = Set<String>()
-    @State private var busy: String?
+    @StateObject private var flow = ForwardFlow()
 
     var body: some View {
         NavigationStack {
@@ -533,51 +540,30 @@ struct Forward: View {
                     Face(chat: chat.id, name: chat.name, size: 42)
                     VStack(alignment: .leading) {
                         Text(chat.name).lineLimit(1)
-                        if !chat.encrypted { Text("Not end-to-end encrypted").font(.caption).foregroundStyle(.secondary) }
+                        if !flow.line(chat.id).isEmpty {
+                            Text(flow.line(chat.id)).font(.caption).foregroundStyle(flow.state(chat.id) == .unknown || flow.state(chat.id) == .failed || flow.state(chat.id) == .refused ? Color.red : Color.secondary)
+                        } else if !chat.encrypted { Text("Not end-to-end encrypted").font(.caption).foregroundStyle(.secondary) }
                     }
                     Spacer()
-                    Button(sent.contains(chat.id) ? "Sent" : busy == chat.id ? "Sending…" : "Send") { send(chat) }
-                        .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(Color.pigeon).disabled(busy != nil || sent.contains(chat.id))
-                        .accessibilityLabel("Send to \(chat.name)")
+                    Button(flow.button(chat.id)) { flow.press(chat.id, encrypted: chat.encrypted) }
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(Color.pigeon).disabled(!flow.canSend(chat.id))
+                        .accessibilityLabel(flow.button(chat.id) + " to " + chat.name)
                 }
             }
             .listStyle(.plain)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
-            .task(id: query) { found = query.isEmpty ? [] : await model.rows(.chats, query: query)?.rows ?? [] }
+            .task(id: query) {
+                let wanted = query, generation = model.accountGeneration
+                let rows = wanted.isEmpty ? [] : await model.rows(.chats, query: wanted)?.rows ?? []
+                if !Task.isCancelled, query == wanted, model.isCurrentAccount(generation) { found = rows }
+            }
+            .onAppear { flow.configure(model: model, outbox: outbox, message: message, files: files, text: text) }
+            .onDisappear { flow.close() }
             .navigationTitle(message == nil ? "Send to" : "Forward").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }
 
-    private func send(_ chat: Chat) {
-        busy = chat.id
-        Task {
-            defer { busy = nil }
-            guard let info = await model.info(chat.id), info.sendKind == 1 || info.sendKind == 2 else { Toast.say("You can’t send to this chat."); return }
-            let encrypted = info.sendKind == 2
-            if let words = text ?? message.flatMap({ $0.kind.filed ? nil : $0.body.isEmpty ? $0.card?.url : $0.body }) {
-                outbox.send(Outbox.Item(thread: chat.id, text: words))
-                sent.insert(chat.id)
-                return
-            }
-            if let message, message.kind == .sticker { outbox.send(Outbox.Item(thread: chat.id, copied: [message.thread, message.id])); sent.insert(chat.id); return }
-            var urls = files
-            if let message { guard let file = await model.media.file(message) else { return }; urls = [file] }
-            for url in urls {
-                do {
-                    var made: OutFile
-                    if let message, message.kind == .voice, url.pathExtension == "m4a", let to = outbox.place("m4a") {
-                        try FileManager.default.copyItem(at: url, to: to)
-                        let facts = await model.media.facts(message)
-                        made = OutFile(path: to.path, name: "Voice message.m4a", mime: "audio/mp4", shape: facts.map { [Int($0.seconds)] + $0.bars } ?? [], voice: true)
-                    } else { made = try await Maker.file(url, encrypted: encrypted, asFile: message?.kind == .document) { outbox.place($0) } }
-                    if let message, message.kind.pictured { made.caption = message.body; if message.kind == .gif && encrypted { made.gif = true } }
-                    outbox.send(Outbox.Item(thread: chat.id, file: made))
-                    sent.insert(chat.id)
-                } catch { Toast.say((error as? Maker.Trouble)?.words ?? "This file can’t be sent.") }
-            }
-        }
-    }
 }
 
 // MARK: Saving and sharing
@@ -631,13 +617,19 @@ struct Forward: View {
         }
     }
 
-    static func save(_ message: Message, _ media: Media, quiet: Bool = false) async {
+    static func save(_ message: Message, _ media: Media, quiet: Bool = false, autoSave: AutoSaveGuard? = nil) async {
+        if let autoSave, !(await autoSave.allows()) { return }
         guard let file = await media.file(message, quiet: quiet) else { return }
+        if let autoSave, !(await autoSave.allows()) { return }
+        let mime = FileType.mime(file)
+        if autoSave != nil && !AutoSave.still(mime, ending: FileType.ending(file)) { return }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else { if !quiet { Toast.say("Let Pigeon add photos in Settings to save this.") }; return }
-        let video = FileType.mime(file).hasPrefix("video/")
+        if let autoSave, !(await autoSave.allows()) { return }
+        let video = mime.hasPrefix("video/")
         do {
             try await PHPhotoLibrary.shared().performChanges {
+                guard autoSave?.mayCommit() != false else { return }
                 let request = PHAssetCreationRequest.forAsset()
                 request.addResource(with: video ? .video : .photo, fileURL: file, options: nil)
             }

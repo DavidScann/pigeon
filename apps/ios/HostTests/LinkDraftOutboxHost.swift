@@ -3,7 +3,15 @@ import Foundation
 
 typealias Row = [String: Any]
 enum Kind { case voice, sticker, gif, image, video, document }
-enum Engine { struct Refused: Error { let code: String } }
+enum Engine {
+    struct Refused: Error { let code: String }
+    @MainActor private static var next = 1_000
+    @MainActor static func now(_ fields: Row) -> Row {
+        precondition((fields["ask"] as? Row)?["new_send_id"] != nil, "Host tests must not open the engine")
+        next += 1
+        return ["id": String(next)]
+    }
+}
 enum Keep { struct Mention: Codable, Equatable { var person: String; var at: Int; var length: Int } }
 struct Message { let id, thread: String; var mine: String? }
 enum Toast { static func say(_ text: String) {} }

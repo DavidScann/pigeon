@@ -368,8 +368,11 @@ struct Composer: View {
 
     private func place() {
         asked = Question(title: "Send your current location?", text: "Everyone in this chat can see it.", button: "Send") {
+            let reply = draft.attachmentReply(in: spot.id)
             guard let found = await finder.find() else { Toast.say("Couldn’t find your location. Check that Pigeon may use it in Settings."); return }
-            post(Outbox.Item(thread: spot.id, place: [found.latitude, found.longitude]))
+            post(Outbox.Item(thread: spot.id, place: [found.latitude, found.longitude]).answering(reply))
+            draft.sentAttachment(reply)
+            draft.save(keep, spot.id)
         }
     }
 

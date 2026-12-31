@@ -93,16 +93,17 @@ import Foundation
         saved.send(original)
         await drain(saved)
         try expect(offline.calls.isEmpty && saved.items[0].state == .waiting, "offline queuing does not perform any bridge or network request")
+        let sendID = saved.items[0].sendID
         saved.close()
         let restored = Outbox(), model = Model()
         restored.model = model
         restored.open(folder)
-        try expect(restored.items.count == 1 && restored.items[0].state == .failed && restored.items[0].link == original.link, "restart restores the complete snapshot and requires the existing explicit retry")
+        try expect(restored.items.count == 1 && restored.items[0].state == .waiting && restored.items[0].link == original.link, "restart restores the complete snapshot for automatic delivery")
         try expect(model.calls.isEmpty, "opening the outbox never sends or refetches a preview")
-        restored.again(restored.items[0])
+        try expect(sendID != nil && restored.items[0].sendID == sendID, "restart retains the original send identity")
         await drain(restored)
-        try expect(model.calls.count == 1 && model.calls[0].operation == "text" && model.calls[0].thumbnail == bytes, "explicit retry after restart reconstructs its own JPEG and sends once")
-        try expect(model.calls[0].fields["reply"] as? String == "saved-reply", "restart retry keeps the reply target")
+        try expect(model.calls.count == 1 && model.calls[0].operation == "text" && model.calls[0].thumbnail == bytes, "automatic delivery after restart reconstructs its own JPEG and sends once")
+        try expect(model.calls[0].fields["reply"] as? String == "saved-reply", "restart keeps the reply target")
         restored.close()
     }
 
@@ -121,13 +122,12 @@ import Foundation
         try expect(model.calls.allSatisfy { $0.thumbnail == nil && !$0.slow }, "plain fallback stages no image")
         outbox.close()
 
-        // Without an open outbox directory, a usable metadata card still goes without a picture.
+        // Sending without a durable journal could duplicate a message after restart.
         let noFolder = Outbox(), noFolderModel = Model()
         noFolder.model = noFolderModel
         noFolder.send(Outbox.Item(thread: "room", text: link, link: card()))
         await drain(noFolder)
-        let cardFields = noFolderModel.calls[0].fields["card"] as! Row
-        try expect(cardFields["title"] as? String == "Generated a" && cardFields["picture"] == nil, "thumbnail staging failure preserves a metadata-only card")
+        try expect(noFolderModel.calls.isEmpty && noFolder.items.first?.state == .failed, "an unwritable queue cannot hand off an unjournaled link")
         noFolder.close()
     }
 }

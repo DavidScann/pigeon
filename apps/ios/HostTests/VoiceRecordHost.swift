@@ -1,7 +1,7 @@
 import Foundation
 
 // Synthetic platform objects for the production Recorder. Audio bytes are deliberately not microphone data.
-// The runner removes only Objective-C observer registration/annotations; recorder method bodies run unchanged.
+// The runner adapts Objective-C annotations and the delivery queue on Linux; recorder bodies run unchanged.
 protocol ObservableObject: AnyObject {}
 @propertyWrapper struct Published<Value> { var wrappedValue: Value }
 
@@ -9,6 +9,9 @@ final class UIApplication {
     enum State { case active, inactive, background }
     static let shared = UIApplication()
     var applicationState = State.active
+    static let willResignActiveNotification = Notification.Name("HostWillResignActive")
+    static let didEnterBackgroundNotification = Notification.Name("HostDidEnterBackground")
+    static let didBecomeActiveNotification = Notification.Name("HostDidBecomeActive")
 }
 
 struct UISelectionFeedbackGenerator { func selectionChanged() {} }
@@ -37,6 +40,10 @@ let kAudioFormatMPEG4AAC = 1
 let AVAudioSessionInterruptionTypeKey = "interruption", AVAudioSessionRouteChangeReasonKey = "route"
 
 final class AVAudioSession {
+    static let interruptionNotification = Notification.Name("HostInterruption")
+    static let routeChangeNotification = Notification.Name("HostRouteChange")
+    static let mediaServicesWereLostNotification = Notification.Name("HostAudioLost")
+    static let mediaServicesWereResetNotification = Notification.Name("HostAudioReset")
     enum Permission { case granted, denied, undetermined }
     enum Category { case playAndRecord, playback }
     enum Mode { case `default`, spokenAudio }

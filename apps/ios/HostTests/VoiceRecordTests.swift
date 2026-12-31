@@ -322,10 +322,11 @@ import Foundation
         for held in [true, false] {
             let (recorder, hardware, file) = start(held ? .held : .handsFree)
             hardware.currentTime = 2
-            recorder.resigned()
+            NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
             check(recorder.reviewing && !hardware.isRecording && !session.active, "deactivation stops microphone for either mode")
             check(recorder.released(cancelled: false) == nil, "release after deactivation cannot send")
-            recorder.backgrounded(); recorder.activated()
+            NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+            NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
             check(!recorder.showing && !exists(file), "background deletes unsent review and foreground starts nothing")
         }
         let began = Notification(name: Notification.Name("interruption"), userInfo: [AVAudioSessionInterruptionTypeKey: NSNumber(value: 1)])
