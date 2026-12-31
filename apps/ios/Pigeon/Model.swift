@@ -392,7 +392,10 @@ import SwiftUI
     }
 
     private static func folder(_ account: String) -> URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("account-\(account)", isDirectory: true)
+        #if DEMO
+        if account == "100000000000001", ProcessInfo.processInfo.arguments.contains("-demo") { return demoFolder }
+        #endif
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("account-\(account)", isDirectory: true)
     }
 
     // MARK: Connection
@@ -837,16 +840,18 @@ import SwiftUI
     }
 
     #if DEMO
+    // Each UI test starts with its own inbox, drafts and outbox, even on a reused simulator.
+    private static let demoFolder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+
     /// A made-up inbox, for the pictures the build takes.
     private func startDemo() {
         // Launch argument defaults override later writes, so initialize the demo switches here.
         UserDefaults.standard.set(false, forKey: "stories")
         UserDefaults.standard.set(true, forKey: Choice.receipts)
+        Sending.set(true, account: "100000000000001")
         demo = true
         Task {
             guard use("100000000000001") else { return }
-            keep.change { $0.stickerFavorites = nil }
-            try? FileManager.default.removeItem(atPath: inbox)
             _ = try? await Engine.ask(["op": "demo", "inbox": inbox, "account": "100000000000001"])
             phase = "live"
             encryption = "online"

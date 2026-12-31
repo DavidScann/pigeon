@@ -74,10 +74,33 @@ final class TapTests: XCTestCase {
     func testTapOlderOutgoingMessageForDelivery() {
         open("Weekend plans")
         let earlier = text("Count me in")
+        for _ in 0..<2 where !earlier.isHittable { app.swipeDown() }
         shows(earlier, "earlier group message")
         earlier.tap()
         shows(text("Seen by"), "read receipt for the earlier message")
         picture("delivery")
+    }
+
+    func testTurningOffSendingKeepsTheDraft() {
+        app.tabBars.buttons["Menu"].tap()
+        app.buttons["Settings"].tap()
+        let toggle = app.switches["sending.allowed"]
+        for _ in 0..<3 where !toggle.isHittable { app.swipeUp() }
+        shows(toggle, "Allow sending")
+        XCTAssertEqual(toggle.value as? String, "1")
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        XCTAssertEqual(toggle.value as? String, "0")
+        app.tabBars.buttons["Chats"].tap()
+        open("Weekend plans")
+        shows(app.buttons["Sending is off. Open Settings"], "the paused sending notice")
+        let box = app.textViews.firstMatch
+        box.tap()
+        box.typeText("Save this draft")
+        app.buttons["Send"].tap()
+        XCTAssertEqual(box.value as? String, "Save this draft")
+        picture("sending-off")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        shows(text("Save this draft"), "the preserved draft")
     }
 
     func testSeveralMessagesWaitWhileTheBoxStaysFree() {
