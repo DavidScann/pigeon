@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 
 /// Owns only a new-contact editor. ContactsUI handles its explicit Done and Cancel actions.
-@MainActor final class ReceivedContactEditorController: NSObject, CNContactViewControllerDelegate {
+@MainActor final class ReceivedContactEditorController: NSObject, @preconcurrency CNContactViewControllerDelegate {
     let navigation = UINavigationController()
     private let presentation: ReceivedContact.Presentation
     private var allowed: () -> Bool

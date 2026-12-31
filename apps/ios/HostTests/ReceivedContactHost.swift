@@ -20,7 +20,7 @@ final class CNPhoneNumber {
     init(stringValue: String) { self.stringValue = stringValue }
 }
 
-@MainActor protocol CNContactViewControllerDelegate: AnyObject {
+protocol CNContactViewControllerDelegate: AnyObject {
     func contactViewController(_ viewController: CNContactViewController, didCompleteWith contact: CNContact?)
 }
 

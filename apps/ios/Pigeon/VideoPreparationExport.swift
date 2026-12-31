@@ -89,6 +89,7 @@ enum VideoPreparationExport {
         var selectedVideo: Track?, selectedAudio: Track?
         for track in videoTracks {
             let size = try await track.load(.naturalSize)
+            let characteristics = try await track.load(.mediaCharacteristics)
             let transform = try await track.load(.preferredTransform)
             let range = (try await track.load(.timeRange)).intersection(whole)
             let formats = try await track.load(.formatDescriptions)
@@ -99,7 +100,7 @@ enum VideoPreparationExport {
                 width: Double(size.width), height: Double(size.height), fps: Double(try await track.load(.nominalFrameRate)),
                 start: CMTimeGetSeconds(range.start), seconds: CMTimeGetSeconds(range.duration), transform: transformFacts,
                 ordinary: formats.count == 1 && formats.first.map { ordinary($0) } == true,
-                hdr: track.hasMediaCharacteristic(.containsHDRVideo) || formats.contains(where: { hdr($0) }))
+                hdr: characteristics.contains(.containsHDRVideo) || formats.contains(where: { hdr($0) }))
             facts.videos.append(video)
             if selectedVideo == nil { selectedVideo = Track(track: track, range: range, transform: transform) }
         }
