@@ -10,6 +10,8 @@ const TOGETHER: usize = 5;
 const MOST: usize = 40;
 /// Longest note, in UTF-16 units.
 pub const NOTE_LIMIT: usize = 60;
+/// How long a note is up, in seconds.
+const UP: i64 = 86_400;
 /// What a story can be reacted to with, in Facebook's order.
 pub const REACTIONS: [&str; 7] = ["👍", "❤️", "😆", "😮", "😢", "😡", "🤗"];
 
@@ -161,25 +163,26 @@ pub struct Place<'a> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Spot { Person(usize), Chat(usize) }
 
-/// The row, in the order Messenger's own formula gives: closeness, being active, a fresh note and a story not seen yet
-/// lift someone; a note answered already puts them last. The account itself is first.
+/// The row. The account itself is first, then everyone with a note that is up and not answered yet, as in Messenger's
+/// own row, then the others. Each part is in the order Messenger's own formula gives: closeness, being active, a fresh
+/// note and a story not seen yet lift someone. A note answered already puts them last.
 ///
 /// The people are as the server lists them, the closest first. The chats are those of two whose person is active, with
 /// since when. `now` is in Unix seconds.
 pub fn order(people: &[Place], chats: &[(&str, Option<i64>)], now: i64) -> Vec<Spot> {
     let mut named = HashSet::new();
     let own: Vec<Spot> = people.iter().enumerate().filter(|(_, person)| person.own && named.insert(person.id)).map(|(at, _)| Spot::Person(at)).collect();
-    let mut row: Vec<(f64, Spot)> = Vec::new();
+    let mut row: Vec<(bool, f64, Spot)> = Vec::new();
     for (place, (at, person)) in people.iter().enumerate().filter(|(_, person)| !person.own).enumerate() {
         if !person.shown && person.minutes.is_none() || !named.insert(person.id) { continue; }
         named.extend(person.thread);
-        row.push((score(person, place as f64, now), Spot::Person(at)));
+        row.push((matches!(person.note, Some((came, false)) if now - came < UP), score(person, place as f64, now), Spot::Person(at)));
     }
     for (at, (chat, minutes)) in chats.iter().enumerate() {
-        if named.insert(chat) { row.push((score(&Place { minutes: *minutes, ..Place::default() }, f64::INFINITY, now), Spot::Chat(at))); }
+        if named.insert(chat) { row.push((false, score(&Place { minutes: *minutes, ..Place::default() }, f64::INFINITY, now), Spot::Chat(at))); }
     }
-    row.sort_by(|one, other| other.0.partial_cmp(&one.0).unwrap_or(Ordering::Equal));
-    own.into_iter().chain(row.into_iter().map(|one| one.1)).take(MOST).collect()
+    row.sort_by(|one, other| other.0.cmp(&one.0).then(other.1.partial_cmp(&one.1).unwrap_or(Ordering::Equal)));
+    own.into_iter().chain(row.into_iter().map(|one| one.2)).take(MOST).collect()
 }
 
 /// Comes close to the order of Messenger's own row. The web list gives the order of closeness but no number, so that is
@@ -187,7 +190,7 @@ pub fn order(people: &[Place], chats: &[(&str, Option<i64>)], now: i64) -> Vec<S
 fn score(person: &Place, place: f64, now: i64) -> f64 {
     let mut score = 0.034 + 0.589 * (-place / 22.).exp();
     if let Some(minutes) = person.minutes { score += 0.416 * (1. - minutes as f64 / 60.); }
-    if let Some((at, answered)) = person.note { score += if answered { -500. } else { 0.4 * (1. - (now - at) as f64 / 86_400.).clamp(0., 1.) }; }
+    if let Some((at, answered)) = person.note { score += if answered { -500. } else { 0.4 * (1. - (now - at) as f64 / UP as f64).clamp(0., 1.) }; }
     if person.unseen { score += 0.2 * 0.7; }
     score
 }
@@ -239,6 +242,23 @@ mod tests {
         assert_eq!(names(&stories, &[("9".into(), "Here".into(), 50), ("4".into(), "Nothing".into(), 55)]), ["Me", "Near", "Far", "Nothing", "Here"], "a while ago counts for less");
         stories.answered("a");
         assert_eq!(names(&stories, &[]), ["Me", "Far", "Near"]);
+    }
+
+    #[test]
+    fn a_note_comes_before_those_without_one() {
+        let person = |id| Place { id, shown: true, ..Place::default() };
+        let people = [
+            Place { own: true, ..person("1") },
+            Place { minutes: Some(0), unseen: true, ..person("2") },
+            person("3"),
+            Place { note: Some((0, false)), ..person("4") },
+            Place { note: Some((86_000, false)), ..person("5") },
+            Place { note: Some((86_000, true)), minutes: Some(0), ..person("6") },
+        ];
+        let row = order(&people, &[("9", Some(30))], 86_000);
+        assert_eq!(row, [Spot::Person(0), Spot::Person(4), Spot::Person(3), Spot::Person(1), Spot::Person(2), Spot::Chat(0), Spot::Person(5)],
+            "a fresh note before an old one, an old one before who is active without one, and one answered still last");
+        assert_eq!(order(&people, &[("9", Some(30))], 86_400)[1..3], [Spot::Person(4), Spot::Person(1)], "one that has ended lifts nobody");
     }
 
     #[test]
