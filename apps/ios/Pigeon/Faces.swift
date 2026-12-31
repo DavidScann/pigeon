@@ -51,8 +51,9 @@ import SwiftUI
     }
 
     private func look() async {
-        guard let model, model.session != nil, !wanted.isEmpty,
+        guard let model, !model.sparing, model.session != nil, !wanted.isEmpty,
               let versions = (try? await model.ask("picture_versions", ["keys": Array(wanted)]))?.row("versions") else { return }
+        guard !Task.isCancelled, !model.sparing else { return }
         for (key, value) in versions {
             guard let version = value as? String, version != held[key] || images[key] == nil, !loading.contains(key),
                   (failed[key + version] ?? .distantPast) < Date().addingTimeInterval(-60) else { continue }
@@ -65,7 +66,7 @@ import SwiftUI
     }
 
     private func fetch(_ key: String, _ version: String) async {
-        guard let model, let to = file(key, version) else { return }
+        guard let model, !model.sparing, let to = file(key, version) else { return }
         if version != held[key] || !FileManager.default.fileExists(atPath: to.path) {
             guard (try? await model.ask("picture", ["key": key, "to": to.path], slow: true)) != nil else { failed[key + version] = Date(); return }
         }

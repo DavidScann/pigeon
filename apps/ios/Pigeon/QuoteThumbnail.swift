@@ -5,10 +5,10 @@ struct QuoteThumbnail: View {
     @EnvironmentObject private var model: Model
     let thread, id: String
     @State private var image: UIImage?
-    private struct Key: Hashable { let thread, id: String; let generation, revision: Int; let hidden: Bool }
+    private struct Key: Hashable { let thread, id: String; let generation, revision: Int; let hidden, sparing: Bool }
 
     var body: some View {
-        let key = Key(thread: thread, id: id, generation: model.accountGeneration, revision: model.revision, hidden: model.hidden)
+        let key = Key(thread: thread, id: id, generation: model.accountGeneration, revision: model.revision, hidden: model.hidden, sparing: model.sparing)
         ZStack {
             if !model.hidden, let image {
                 Image(uiImage: image).resizable().scaledToFill().frame(width: 38, height: 38)
@@ -24,7 +24,7 @@ struct QuoteThumbnail: View {
             guard original.id == id, original.thread == thread, !original.event, !original.unsent,
                   original.kind.pictured || original.kind == .sticker else { return }
             let media = model.media
-            let preview = model.sparing ? media.cached(original) : await media.still(original)
+            let preview = await media.still(original)
             guard !Task.isCancelled, model.isCurrentAccount(key.generation), !model.hidden else { return }
             image = preview
         }

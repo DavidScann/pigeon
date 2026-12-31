@@ -91,7 +91,8 @@ import SwiftUI
     /// Advances at every account boundary, including a failed switch that reopens the same account.
     private var life = 0
     private let network = NWPathMonitor()
-    private(set) var metered = false
+    // Wait for NWPathMonitor's first sample before starting optional downloads.
+    @Published private(set) var sparing = true
     private(set) var demo = false
 
     private init() {
@@ -100,12 +101,12 @@ import SwiftUI
         media.model = self
         looks.model = self
         #if DEMO
-        if ProcessInfo.processInfo.arguments.contains("-demo") { startDemo(); return }
+        if ProcessInfo.processInfo.arguments.contains("-demo") { sparing = false; startDemo(); return }
         if ProcessInfo.processInfo.arguments.contains("-stranger") { startStranger(); return }
         #endif
         network.pathUpdateHandler = { [weak self] path in
             Task { @MainActor in
-                self?.metered = path.isExpensive || path.isConstrained
+                self?.updateDataSaver(path)
                 self?.calls.moved()
                 if path.status == .satisfied { await self?.connect() }
             }
@@ -116,7 +117,16 @@ import SwiftUI
     }
 
     var online: Bool { phase == "live" }
-    var sparing: Bool { metered && Choice.on(Choice.dataSaver) }
+
+    func updateDataSaver(_ path: NWPath? = nil) {
+        guard !demo else { return }
+        let path = path ?? network.currentPath
+        let next = DataSaver.sparing(chosen: Choice.on(Choice.dataSaver), expensive: path.isExpensive, constrained: path.isConstrained)
+        guard sparing != next else { return }
+        sparing = next
+        faces.changed()
+        media.changed()
+    }
 
     /// Nil when connected and nothing needs saying.
     var notice: String? {

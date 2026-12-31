@@ -90,7 +90,7 @@ import UniformTypeIdentifiers
     }
 
     /// The small picture that stands for a photo, video or sticker. `token` is 0 for the first one.
-    func still(_ message: Message, _ token: Int = 0) async -> UIImage? {
+    func still(_ message: Message, _ token: Int = 0, automatic: Bool = true) async -> UIImage? {
         if let found = cached(message, token) { return found }
         #if DEMO
         if model?.demo == true { let image = Demo.picture(message); keep(image, Self.key(message, token)); return image }
@@ -100,8 +100,10 @@ import UniformTypeIdentifiers
         let file = home.appendingPathComponent("still")
         if !FileManager.default.fileExists(atPath: file.path) {
             try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-            guard let real = await real(message, token),
-                  (try? await model.ask("preview", ["message": message.id, "token": real, "to": file.path], in: message.thread, slow: true)) != nil else { return nil }
+            guard let real = await real(message, token), !Task.isCancelled, model.media === self else { return nil }
+            let local = automatic && model.sparing
+            guard (try? await model.ask("preview", ["message": message.id, "token": real, "to": file.path,
+                "local_only": local], in: message.thread, slow: !local)) != nil else { return nil }
         }
         guard let image = await Pictures.load(file, edge: 1000) else { try? FileManager.default.removeItem(at: file); return nil }
         keep(image, key)
@@ -109,12 +111,12 @@ import UniformTypeIdentifiers
     }
 
     /// The photo or sticker itself, no larger than a bubble needs. It may move.
-    func sharp(_ message: Message, _ token: Int = 0) async -> UIImage? {
+    func sharp(_ message: Message, _ token: Int = 0, automatic: Bool = true) async -> UIImage? {
         if let found = cached(message, token, sharp: true) { return found }
         #if DEMO
         if model?.demo == true { return nil }
         #endif
-        guard let file = await file(message, token, quiet: true) else { return nil }
+        guard let file = await file(message, token, quiet: true, automatic: automatic) else { return nil }
         var image: UIImage?
         if message.kind == .sticker || message.kind == .gif || file.pathExtension == "gif" { image = await Pictures.moving(file, edge: 480) }
         if image == nil { image = await Pictures.load(file, edge: 1200) }
@@ -140,15 +142,17 @@ import UniformTypeIdentifiers
     }
 
     /// Fetches the file once, however many ask. `quiet` says nothing when it fails.
-    func file(_ message: Message, _ token: Int = 0, quiet: Bool = false, reload: Bool = false) async -> URL? {
+    func file(_ message: Message, _ token: Int = 0, quiet: Bool = false, reload: Bool = false, automatic: Bool = false) async -> URL? {
         if !reload, let found = here(message, token) { return found }
+        guard !Task.isCancelled, !automatic || model?.sparing == false else { return nil }
         let key = Self.key(message, token)
         if let task = running[key] { return await task.value }
         if reload { known[message.id] = nil }
         let task = Task { () -> URL? in
             await enter()
             defer { leave() }
-            return Task.isCancelled ? nil : await fetch(message, token, key, quiet)
+            guard !Task.isCancelled, !automatic || model?.sparing == false else { return nil }
+            return await fetch(message, token, key, quiet, automatic)
         }
         running[key] = task
         let found = await task.value
@@ -169,12 +173,17 @@ import UniformTypeIdentifiers
 
     private func leave() { if line.isEmpty { busy -= 1 } else { line.removeFirst().resume() } }
 
-    private func fetch(_ message: Message, _ token: Int, _ key: String, _ quiet: Bool) async -> URL? {
+    private func fetch(_ message: Message, _ token: Int, _ key: String, _ quiet: Bool, _ automatic: Bool) async -> URL? {
         guard let model, let folder, let home = home(key), let real = await real(message, token) else {
             if !quiet { Toast.say("This file isn’t available right now.") }
             return nil
         }
-        guard let transfer = (try? await model.ask("begin_transfer"))?.number("transfer") else { return nil }
+        guard !Task.isCancelled, model.media === self, !automatic || !model.sparing,
+              let transfer = (try? await model.ask("begin_transfer"))?.number("transfer") else { return nil }
+        guard model.media === self, !automatic || !model.sparing else {
+            _ = try? await model.ask("end_transfer", ["transfer": transfer])
+            return nil
+        }
         transfers[key] = transfer
         let watch = Task {
             while !Task.isCancelled {

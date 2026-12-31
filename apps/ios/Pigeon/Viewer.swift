@@ -113,7 +113,7 @@ struct Viewer: View {
                 loading = true
                 failed = false
                 defer { if !Task.isCancelled { loading = false } }
-                if image == nil, let preview = await media.still(message), !Task.isCancelled { image = preview }
+                if image == nil, let preview = await media.still(message, automatic: false), !Task.isCancelled { image = preview }
                 guard !Task.isCancelled, !model.hidden else { return }
                 #if DEMO
                 if model.demo && message.kind != .video { return }
@@ -132,7 +132,7 @@ struct Viewer: View {
                 let local = await media.file(message, quiet: true, reload: reload)
                 guard !Task.isCancelled, !model.hidden else { return }
                 guard let file = local else { failed = true; return }
-                if message.kind == .video || (message.kind == .gif && file.pathExtension != "gif") {
+                if message.kind == .video || (message.kind == .gif && !["gif", "webp"].contains(file.pathExtension)) {
                     try? AVAudioSession.sharedInstance().setCategory(.playback)
                     let item = AVPlayerItem(url: file)
                     observation = item.observe(\.status, options: [.new]) { item, _ in
@@ -147,7 +147,7 @@ struct Viewer: View {
                     player?.play()
                 } else {
                     var decoded: UIImage?
-                    if file.pathExtension == "gif" { decoded = await Pictures.moving(file, edge: 1000) }
+                    if ["gif", "webp"].contains(file.pathExtension) { decoded = await Pictures.moving(file, edge: 1000) }
                     if decoded == nil { decoded = await Pictures.load(file, edge: 4000) }
                     guard !Task.isCancelled, !model.hidden else { return }
                     if let decoded { image = decoded } else { failed = true }

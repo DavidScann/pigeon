@@ -176,7 +176,7 @@ pub(crate) enum Ask {
     Parts { message: String },
     /// The same received-photo eligibility check as Android's gallery saver.
     PhotoSavable { message: String, since_ms: u64 },
-    Preview { message: String, token: i64, to: PathBuf },
+    Preview { message: String, token: i64, to: PathBuf, #[serde(default)] local_only: bool },
     Fetch { message: String, token: i64, transfer: u64, directory: PathBuf, room: u64, to: PathBuf },
     /// Original attachment bytes for forwarding, before the iOS playback wrapping.
     ForwardFetch { message: String, token: i64, transfer: u64, directory: PathBuf, room: u64, to: PathBuf },
@@ -418,10 +418,16 @@ impl Place<'_> {
     }
 
     /// The still of a photo, video or sticker: what came with it, else what its message points at.
-    fn preview(&self, message: &str, token: i64, to: &Path) -> Answer {
+    fn preview(&self, message: &str, token: i64, to: &Path, local_only: bool) -> Answer {
         let shared = self.shared()?;
         let (kind, encrypted) = shared.attachment_kind(self.thread, message).ok_or("gone")?;
-        let bytes = if encrypted {
+        // A poster or a plain preview may fetch from the network. Only the descriptor thumbnail is local.
+        let bytes = if local_only {
+            if !encrypted || !matches!(kind, MessageKind::Image | MessageKind::Video | MessageKind::Gif | MessageKind::Sticker | MessageKind::Camera) {
+                return Err("none");
+            }
+            shared.thumbnail(message)
+        } else if encrypted {
             let video = matches!(kind, MessageKind::Video | MessageKind::Gif);
             video.then(|| shared.poster(self.thread.to_owned(), message.to_owned())).flatten().or_else(|| shared.thumbnail(message))
         } else {
@@ -861,7 +867,7 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
         Ask::PhotoSavable { message, since_ms } => Ok(json!({
             "savable": reader().photo_savable(inbox, account, thread, &message, since_ms).map_err(|_| "read")?,
         })),
-        Ask::Preview { message, token, to } => place.preview(&message, token, &to),
+        Ask::Preview { message, token, to, local_only } => place.preview(&message, token, &to, local_only),
         Ask::Fetch { message, token, transfer, directory, room, to } => place.fetch(&message, token, transfer, &directory, room, &to),
         Ask::ForwardFetch { message, token, transfer, directory, room, to } => {
             place.shared()?;
@@ -1118,6 +1124,16 @@ mod ios_forward_checks;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previews_can_request_only_an_embedded_thumbnail() {
+        let mut request = json!({"preview":{"message":"m","token":0,"to":"/tmp/preview"}});
+        assert!(matches!(serde_json::from_value::<Ask>(request.clone()), Ok(Ask::Preview { local_only: false, .. })));
+        request["preview"]["local_only"] = json!(true);
+        assert!(matches!(serde_json::from_value::<Ask>(request.clone()), Ok(Ask::Preview { local_only: true, .. })));
+        request["preview"]["local_only"] = json!("yes");
+        assert!(serde_json::from_value::<Ask>(request).is_err());
+    }
 
     #[test]
     fn offline_text_id_is_scoped_to_one_handover_even_when_unused() {

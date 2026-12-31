@@ -28,7 +28,8 @@ struct SettingsView: View {
                     note("Notification previews", "Show names, message text and reaction alerts when Pigeon is unlocked", $previews)
                         .onChange(of: previews) { _ in Notices.privacyChanged() }
                 }
-                note("Data saver", "On mobile data, photos and videos load when you tap them", $dataSaver)
+                note("Data saver", "Tap to download media on mobile data. Low Data Mode also works on Wi-Fi.", $dataSaver)
+                    .onChange(of: dataSaver) { _ in model.updateDataSaver() }
                 note("Save photos", "Save new photos you receive from now on", Binding { savePhotos } set: { on in
                     Choice.chooseSavePhotos(on)
                     savePhotos = on

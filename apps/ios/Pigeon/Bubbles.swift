@@ -193,7 +193,7 @@ struct MessageBody: View {
                     Tile(message: message).onTapGesture { tap(message) }
                     if !message.body.isEmpty { words }
                 }
-            case .sticker: StickerView(message: message).onTapGesture { tap(message) }
+            case .sticker: StickerView(message: message, tapped: { tap(message) })
             case .voice, .audio: filled { VoiceBubble(message: message, ink: ink).padding(.horizontal, 10).padding(.vertical, 8) }
             case .document: filled { FileCard(message: message, ink: ink) }
             case .location, .liveLocation: PlaceCard(message: message)
@@ -293,6 +293,7 @@ struct Tile: View {
     @State private var image: UIImage?
     @State private var failed = false
     @State private var facts: Media.Facts?
+    @State private var clip: URL?
 
     private var shown: UIImage? { image ?? media.cached(message, sharp: true) ?? media.cached(message) }
     private var moves: Bool { message.kind == .gif || facts?.gif == true }
@@ -312,11 +313,12 @@ struct Tile: View {
     var body: some View {
         ZStack {
             Color.incoming
-            if moves, let file = media.here(message), !model.sparing { Clip(file: file) }
+            if let clip, !model.sparing { Clip(file: clip) }
             else if let shown { if shown.images != nil { Moving(image: shown, fit: .scaleAspectFill) } else { Image(uiImage: shown).resizable().scaledToFill() } }
+            else if model.sparing { Label("Load " + message.kind.words.lowercased(), systemImage: "arrow.down.circle").font(.caption).foregroundStyle(.secondary) }
             else if failed { Image(systemName: message.kind == .video ? "video.slash" : "photo").font(.title2).foregroundStyle(.secondary) }
             else { ProgressView() }
-            if message.kind == .video && !moves {
+            if message.kind == .video && !moves && (shown != nil || !model.sparing) {
                 Image(systemName: "play.fill").font(square == nil ? .title2 : .body).foregroundStyle(.white).padding(square == nil ? 14 : 10).background(.black.opacity(0.45), in: Circle())
             }
             if let part = media.progress[Media.key(message)] { ProgressView(value: part).progressViewStyle(.circular).tint(.white).padding(8).background(.black.opacity(0.4), in: Circle()) }
@@ -333,13 +335,17 @@ struct Tile: View {
         .task(id: "\(message.id) \(media.version)") { await load() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(message.kind.words + (message.senderName.map { " from " + $0 } ?? "")).accessibilityAddTraits(.isButton)
+        .accessibilityHint(model.sparing ? "Tap to load" : "Open in viewer")
     }
 
     private func load() async {
         if image == nil, let small = await media.still(message) { image = small }
         if facts == nil { facts = await media.facts(message) }
-        if model.sparing { failed = shown == nil; return }
-        if moves { _ = await media.file(message, quiet: true); image = shown }
+        guard !Task.isCancelled else { return }
+        if moves, let file = await media.file(message, quiet: true, automatic: true) {
+            if ["gif", "webp"].contains(file.pathExtension) { image = await media.sharp(message) ?? shown }
+            else { clip = file }
+        }
         else if message.kind == .image || message.kind == .camera, let sharp = await media.sharp(message) { image = sharp }
         failed = shown == nil
     }
@@ -426,19 +432,56 @@ struct PhotoGrid: View {
 
 struct StickerView: View {
     @EnvironmentObject private var media: Media
+    @EnvironmentObject private var model: Model
     let message: Message
+    /// In the sticker picker the parent button sends a sticker, so it needs a visible preview.
+    var tapped: (() -> Void)?
     @State private var image: UIImage?
+    @State private var requested = false
+    @State private var failed = false
+    @State private var loading = false
+
+    private var shown: UIImage? { image ?? media.cached(message, sharp: true) ?? media.cached(message) }
+    private var held: Bool { tapped != nil && model.sparing && !requested && media.cached(message, sharp: true) == nil }
 
     var body: some View {
         Group {
-            if let image = image ?? media.cached(message, sharp: true) ?? media.cached(message) { Moving(image: image) } else { Color.clear }
+            if let tapped {
+                Button {
+                    if held || failed {
+                        guard !loading else { return }
+                        Task { await load(automatic: false) }
+                    } else { tapped() }
+                } label: { picture }
+                .buttonStyle(.plain).accessibilityLabel(held || failed ? "Load sticker" : "Sticker")
+            } else { picture }
+        }
+        .task(id: media.version) { await load(automatic: tapped != nil) }
+    }
+
+    private var picture: some View {
+        ZStack {
+            if let shown { Moving(image: shown) }
+            if loading && shown == nil { ProgressView() }
+            else if held || failed {
+                Label(held ? "Load sticker" : "Retry", systemImage: "arrow.down.circle").font(.caption)
+                    .padding(8).background(.regularMaterial, in: Capsule())
+            }
         }
         .frame(width: 130, height: 130).contentShape(Rectangle())
-        .task(id: media.version) {
-            if image == nil { image = await media.still(message) }
-            if let sharp = await media.sharp(message) { image = sharp }
-        }
         .accessibilityElement(children: .ignore).accessibilityLabel("Sticker")
+    }
+
+    private func load(automatic: Bool) async {
+        loading = true
+        defer { loading = false }
+        if image == nil { image = await media.still(message, automatic: automatic) }
+        guard !Task.isCancelled else { return }
+        if let sharp = await media.sharp(message, automatic: automatic) {
+            image = sharp
+            requested = true
+        }
+        failed = shown == nil
     }
 }
 
