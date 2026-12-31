@@ -315,23 +315,16 @@ enum Maker {
     }
 
     static func video(_ source: URL, to file: URL, most: Int) async throws -> OutFile {
-        let asset = AVURLAsset(url: source)
-        for preset in [AVAssetExportPreset1280x720, AVAssetExportPreset960x540, AVAssetExportPreset640x480] {
-            guard let export = AVAssetExportSession(asset: asset, presetName: preset) else { continue }
-            try? FileManager.default.removeItem(at: file)
-            export.outputURL = file
-            export.outputFileType = .mp4
-            export.shouldOptimizeForNetworkUse = true
-            // No place or camera name goes along.
-            export.metadataItemFilter = .forSharing()
-            await export.export()
-            guard export.status == .completed, let size = try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int else { continue }
-            guard size <= most else { continue }
-            let still = await frame(file)
-            return OutFile(path: file.path, name: "Video.mp4", mime: "video/mp4", width: still?.cgImage?.width ?? 0, height: still?.cgImage?.height ?? 0,
-                           thumbnail: still.flatMap { thumbnail($0, beside: file) })
+        do {
+            try await VideoPreparationExport.prepare(source, to: file, most: most)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw Trouble(words: "This video couldn’t be made small enough, so it wasn’t sent.")
         }
-        throw Trouble(words: "This video couldn’t be made small enough, so it wasn’t sent.")
+        let still = await frame(file)
+        return OutFile(path: file.path, name: "Video.mp4", mime: "video/mp4", width: still?.cgImage?.width ?? 0, height: still?.cgImage?.height ?? 0,
+                       thumbnail: still.flatMap { thumbnail($0, beside: file) })
     }
 
     static func frame(_ file: URL) async -> UIImage? {
