@@ -4,6 +4,7 @@ import SwiftUI
 struct Shelf: View {
     @EnvironmentObject private var model: Model
     @EnvironmentObject private var outbox: Outbox
+    @EnvironmentObject private var keep: Keep
     @Environment(\.dismiss) private var dismiss
     let spot: Spot, encrypted: Bool
     let reply: AttachmentReply?
@@ -13,6 +14,23 @@ struct Shelf: View {
     @State private var items: [Item] = []
     @State private var packs: [Item] = []
     @State private var pack: Item?
+    @State private var favoritesOnly = false
+    @State private var morePacks = false
+    @State private var loadingPacks = false
+    @State private var loadedTray = false
+    @State private var turn = UUID()
+    private var favorites: [[String]] { keep.saved.stickerFavorites ?? [] }
+    private var displayed: [(thread: String, id: String)] {
+        if !favoritesOnly { return Array(recents.prefix(24)) }
+        return favorites.compactMap { pair in recents.first { [$0.thread, $0.id] == pair } }
+    }
+
+    private func toggle(_ pair: [String]) {
+        keep.change { saved in
+            let entries = saved.stickerFavorites ?? []
+            saved.stickerFavorites = entries.contains(pair) ? entries.filter { $0 != pair } : Array(([pair] + entries).prefix(24))
+        }
+    }
     @State private var more = false
     @State private var busy = true
     @State private var failed = false
@@ -30,9 +48,9 @@ struct Shelf: View {
                     if !query.isEmpty { Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.accessibilityLabel("Clear") }
                 }
                 .padding(9).background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10)).padding(.horizontal)
-                if !gifs && query.isEmpty && !packs.isEmpty { packRow }
+                if !gifs && query.isEmpty { packRow }
                 ScrollView {
-                    if !gifs && query.isEmpty && pack == nil && !recents.isEmpty { recentGrid }
+                    if !gifs && query.isEmpty && pack == nil && !displayed.isEmpty { recentGrid }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: gifs ? 110 : 72), spacing: 8)], spacing: 8) {
                         ForEach(items) { item in
                             Button { send(item) } label: { Preview(item: item, gif: gifs) }.buttonStyle(.plain).accessibilityLabel(item.name.isEmpty ? (gifs ? "GIF" : "Sticker") : item.name)
@@ -43,7 +61,7 @@ struct Shelf: View {
                 }
                 .overlay {
                     if busy { ProgressView() } else if failed { Button("Couldn’t load. Try again.") { Task { await load(next: false) } } }
-                    else if items.isEmpty && (gifs || !query.isEmpty || pack != nil || recents.isEmpty) { Text(gifs ? "No GIFs found" : "No stickers found").foregroundStyle(.secondary) }
+                    else if items.isEmpty && (gifs || !query.isEmpty || pack != nil || displayed.isEmpty) { Text(gifs ? "No GIFs found" : favoritesOnly && pack == nil && query.isEmpty ? "Hold a recent sticker to add it to Favorites." : "No stickers found").foregroundStyle(.secondary) }
                 }
             }
             .navigationTitle(gifs ? "GIFs" : pack?.name ?? "Stickers").navigationBarTitleDisplayMode(.inline)
@@ -58,8 +76,10 @@ struct Shelf: View {
     private var packRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack {
-                Button("Recent") { pack = nil }.tint(pack == nil ? Color.pigeon : .secondary)
+                Button("Recent") { favoritesOnly = false; pack = nil }.tint(pack == nil && !favoritesOnly ? Color.pigeon : .secondary)
+                Button("Favorites") { favoritesOnly = true; pack = nil }.tint(pack == nil && favoritesOnly ? Color.pigeon : .secondary)
                 ForEach(packs) { one in Button(one.name.isEmpty ? "Sticker pack" : one.name) { pack = one }.tint(pack == one ? Color.pigeon : .secondary) }
+                if morePacks { Button("More packs") { Task { await loadPacks(next: true) } }.disabled(loadingPacks) }
             }
             .buttonStyle(.bordered).buttonBorderShape(.capsule).font(.footnote).padding(.horizontal)
         }
@@ -67,36 +87,62 @@ struct Shelf: View {
 
     private var recentGrid: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], spacing: 8) {
-            ForEach(recents, id: \.id) { one in
+            ForEach(displayed, id: \.id) { one in
+                let pair = [one.thread, one.id]
                 Button { post(Outbox.Item(thread: spot.id, copied: [one.thread, one.id]), replyingTo: reply) } label: {
                     StickerView(message: Message(["id": one.id, "thread": one.thread, "kind": "Sticker"], me: "")).scaleEffect(0.55).frame(width: 72, height: 72)
                 }
-                .buttonStyle(.plain).accessibilityLabel("Sticker")
+                .buttonStyle(.plain).accessibilityLabel(favorites.contains(pair) ? "Favorite sticker" : "Sticker")
+                .contextMenu {
+                    Button(favorites.contains(pair) ? "Remove from Favorites" : "Add to Favorites") { toggle(pair) }
+                }
             }
         }
         .padding(.horizontal)
     }
 
+    private func loadPacks(next: Bool) async {
+        guard !loadingPacks else { return }
+        loadingPacks = true
+        defer { loadingPacks = false }
+        guard let found = await lines("sticker_tray", ["more": next]), !Task.isCancelled else {
+            if !Task.isCancelled { morePacks = true; Toast.say("Couldn’t load sticker packs.") }
+            return
+        }
+        var seen = Set(next ? packs.map(\.id) : [])
+        let fresh = found.dropFirst().compactMap(Self.item).filter { seen.insert($0.id).inserted }
+        packs = next ? packs + fresh : fresh
+        morePacks = found.first == "1"
+        loadedTray = true
+    }
+
     private func load(next: Bool) async {
+        let mine = UUID()
+        turn = mine
         busy = true
         failed = false
         if !next { items = []; more = false }
-        defer { busy = false }
+        defer { if turn == mine { busy = false } }
         if gifs {
             guard let found = await lines("gif_search", ["query": query]) else { failed = true; return }
+            guard turn == mine, !Task.isCancelled else { return }
             items = found.compactMap(Self.item)
             return
         }
-        if query.isEmpty && packs.isEmpty {
-            recents = ((try? await model.ask("sticker_recents", ["catalog_only": false]))?.rows("rows") ?? []).prefix(24).map { (thread: $0.text("thread"), id: $0.text("id")) }
-            let found = await lines("sticker_tray", ["more": false]) ?? []
-            packs = found.dropFirst().compactMap(Self.item)
+        if query.isEmpty && !loadedTray {
+            let saved = (try? await model.ask("sticker_recents", ["catalog_only": false, "favorites": favorites]))?.rows("rows") ?? []
+            guard turn == mine, !Task.isCancelled else { return }
+            recents = saved.map { (thread: $0.text("thread"), id: $0.text("id")) }
+            await loadPacks(next: false)
+            guard turn == mine, !Task.isCancelled else { return }
         }
         if !query.isEmpty {
             guard let found = await lines("sticker_search", ["query": query]) else { failed = true; return }
+            guard turn == mine, !Task.isCancelled else { return }
             items = found.compactMap(Self.item)
         } else if let pack {
             guard let found = await lines("sticker_pack", ["pack": pack.id, "more": next]) else { failed = true; return }
+            guard turn == mine, !Task.isCancelled else { return }
             more = found.first == "1"
             let fresh = found.dropFirst().compactMap(Self.item)
             items = next ? items + fresh.filter { !items.contains($0) } : fresh
@@ -146,19 +192,27 @@ struct Shelf: View {
     private struct Preview: View {
         @EnvironmentObject private var model: Model
         let item: Item, gif: Bool
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @State private var image: UIImage?
 
         var body: some View {
             ZStack { if let image { Moving(image: image) } else { RoundedRectangle(cornerRadius: 8).fill(Color(.tertiarySystemFill)) } }
                 .frame(height: gif ? 90 : 72).frame(maxWidth: .infinity).clipShape(RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
-                .task(id: item) {
-                    guard image == nil else { return }
-                    let to = FileManager.default.temporaryDirectory.appendingPathComponent((gif ? "gif-" : "sticker-") + "\(item.id)")
-                    if gif || !FileManager.default.fileExists(atPath: to.path) {
-                        guard (try? await model.ask(gif ? "gif_preview" : "sticker_picture", [gif ? "gif" : "sticker": item.id, "to": to.path], slow: true)) != nil else { return }
+                .task(id: "\(gif)-\(item.id)-\(reduceMotion)-\(model.sparing)") {
+                    image = nil
+                    let generation = model.accountGeneration
+                    let to = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    defer { try? FileManager.default.removeItem(at: to) }
+                    let animate = !reduceMotion && !model.sparing
+                    for moving in (!gif && animate ? [true, false] : [false]) {
+                        guard !Task.isCancelled, model.isCurrentAccount(generation) else { return }
+                        let fields: Row = gif ? ["gif": item.id, "to": to.path] : ["sticker": item.id, "moving": moving, "to": to.path]
+                        guard (try? await model.ask(gif ? "gif_preview" : "sticker_picture", fields, slow: true)) != nil else { continue }
+                        var preview = animate ? await Pictures.moving(to, edge: gif ? 180 : 112) : nil
+                        if preview == nil { preview = await Pictures.load(to, edge: 240) }
+                        guard !Task.isCancelled, model.isCurrentAccount(generation) else { return }
+                        if let preview { image = preview; return }
                     }
-                    image = await Pictures.moving(to, edge: 240)
-                    if image == nil { image = await Pictures.load(to, edge: 240) }
                 }
         }
     }

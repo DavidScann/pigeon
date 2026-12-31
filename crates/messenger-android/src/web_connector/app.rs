@@ -184,6 +184,7 @@ pub(crate) enum Ask {
     TransferProgress { transfer: u64 },
     CancelTransfer { transfer: u64 },
     EndTransfer { transfer: u64 },
+    VideoPiece { message: String, token: i64, index: u32 },
     ViewOnce { message: String },
     OpenViewOnce { message: String },
     Picture { key: String, to: PathBuf },
@@ -217,7 +218,7 @@ pub(crate) enum Ask {
     StickerSearch { query: String },
     /// Its still, or the picture that `moving` ones have besides.
     StickerPicture { sticker: i64, #[serde(default)] moving: bool, to: PathBuf },
-    StickerRecents { catalog_only: bool },
+    StickerRecents { catalog_only: bool, #[serde(default)] favorites: Vec<(String, String)> },
     GifSearch { query: String },
     GifPreview { gif: i64, to: PathBuf },
     GifFile { gif: i64, video: bool, to: PathBuf },
@@ -876,6 +877,18 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
         }
         Ask::CancelTransfer { transfer } => { if let Some(progress) = transfers::progress(transfer) { progress.cancel(); } Ok(json!({})) }
         Ask::EndTransfer { transfer } => Ok(json!({ "why": transfers::end(transfer) })),
+        Ask::VideoPiece { message, token, index } => {
+            let size = messenger_e2ee::media::VIDEO_PIECE;
+            if u64::from(index) * size as u64 >= messenger_e2ee::media::MAX_LARGE_BYTES as u64 { return Err("piece"); }
+            let shared = place.shared()?;
+            if !matches!(shared.attachment_kind(thread, &message), Some((MessageKind::Video, _))) { return Err("piece"); }
+            let bytes = shared.video_piece(thread, &message, token, index).ok_or("piece")?;
+            place.shared()?;
+            let (length, content) = bytes.split_at_checked(4).ok_or("piece")?;
+            let total = u32::from_be_bytes(length.try_into().map_err(|_| "piece")?);
+            if content.is_empty() || content.len() > size { return Err("piece"); }
+            Ok(json!({ "total": total, "size": size, "bytes": base64(content).as_str() }))
+        }
         Ask::ViewOnce { message } => {
             let bytes = place.shared()?.fetch_view_once(thread.to_owned(), message, |host, kind, payload| {
                 host.download_up_to(kind, payload, messenger_e2ee::media::MAX_ONCE_BYTES).map(Zeroizing::new)
@@ -981,8 +994,8 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
             let address = if moving { shared.moving_sticker_address(sticker) } else { shared.sticker_address(sticker) }.ok_or("none")?;
             write(&to, &messenger_e2ee::media::avatar(&address).ok_or("fetch")?)
         }
-        Ask::StickerRecents { catalog_only } => {
-            let found = reader().sticker_refs(inbox, account, catalog_only, &[]).map_err(|_| "read")?;
+        Ask::StickerRecents { catalog_only, favorites } => {
+            let found = reader().sticker_refs(inbox, account, catalog_only, &favorites).map_err(|_| "read")?;
             Ok(json!({ "rows": found.iter().map(|s| json!({ "thread": s.thread, "id": s.id, "encrypted": s.encrypted, "at": s.time })).collect::<Vec<_>>() }))
         }
         Ask::GifSearch { query } => lines(place.shared()?.search_gifs(&query)),

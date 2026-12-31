@@ -75,6 +75,14 @@ struct Viewer: View {
         @State private var image: UIImage?
         @State private var player: AVPlayer?
         @State private var failed = false
+        @State private var stream: VideoStream?
+        @State private var whole = false
+        @EnvironmentObject private var model: Model
+
+        private func stop() {
+            player?.pause()
+            if stream != nil { player = nil; stream?.close(); stream = nil }
+        }
 
         var body: some View {
             ZStack {
@@ -84,9 +92,21 @@ struct Viewer: View {
                     if message.kind == .video || message.kind == .gif { wait }
                 } else { wait }
             }
-            .task(id: active) {
-                guard active else { player?.pause(); return }
+            .task(id: "\(active)-\(whole)-\(model.hidden)-\(model.accountGeneration)") {
+                stop()
+                guard active, !model.hidden else { return }
+                failed = false
                 if image == nil { image = await media.still(message) }
+                guard !Task.isCancelled else { return }
+                if !whole, let source = await VideoStream.open(message, media: media) {
+                    guard !Task.isCancelled else { source.close(); return }
+                    try? AVAudioSession.sharedInstance().setCategory(.playback)
+                    stream = source
+                    player = source.player { whole = true }
+                    player?.play()
+                    return
+                }
+                guard !Task.isCancelled else { return }
                 guard let file = await media.file(message) else { failed = true; return }
                 guard !Task.isCancelled else { return }
                 if message.kind == .video || message.kind == .gif {
@@ -98,7 +118,7 @@ struct Viewer: View {
                     if let large = await Pictures.load(file, edge: 4000), image?.images == nil { image = large }
                 }
             }
-            .onDisappear { player?.pause() }
+            .onDisappear { stop() }
         }
 
         @ViewBuilder private var wait: some View {

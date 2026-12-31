@@ -21,6 +21,7 @@ import SwiftUI
         var colors: [String: Int]? = [:]
         var photos: [String: String]? = [:]
         var searches: [String]? = []
+        var stickerFavorites: [[String]]?
         /// Messages up to here were told of, or were there before there was anything to tell.
         var toldUntil: Double?
         var toldId: String?
