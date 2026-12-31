@@ -1,0 +1,82 @@
+import XCTest
+
+/// Simulator regressions use the existing, entirely generated -demo inbox.
+final class ChatPreviewTests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        XCTAssertTrue(app.buttons["chat-link-101"].waitForExistence(timeout: 15))
+    }
+
+    private func preview(_ thread: String) {
+        let row = app.buttons["chat-link-" + thread]
+        XCTAssertTrue(row.waitForExistence(timeout: 6))
+        row.press(forDuration: 0.8)
+        XCTAssertTrue(app.staticTexts["chat-preview-title"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["Open chat"].exists)
+        XCTAssertFalse(app.textViews.firstMatch.exists, "A preview must not mount a conversation or composer")
+    }
+
+    private func dismissPreview() {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: app.staticTexts["chat-preview-title"])
+        waitForExpectations(timeout: 6)
+    }
+
+    func testPreviewUsesSavedMessagesAndKeepsUnreadAfterDismissal() {
+        let row = app.buttons["chat-link-101"]
+        XCTAssertTrue(row.label.contains("Unread"))
+        let before = row.label
+        preview("101")
+        let latest = app.staticTexts["chat-preview-message-m9"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 6))
+        XCTAssertEqual(latest.label, "Perfect. See you at 10 ☕")
+        XCTAssertEqual(app.staticTexts["chat-preview-message-m7"].label, "Voice message")
+        XCTAssertTrue(app.buttons["Mark as read"].exists)
+        XCTAssertTrue(app.buttons["Chat info"].exists)
+        dismissPreview()
+        XCTAssertEqual(row.label, before, "Previewing and dismissing must not mark the chat read")
+        XCTAssertFalse(app.textViews.firstMatch.exists)
+    }
+
+    func testGroupAuthorsAndExistingContextActions() {
+        preview("102")
+        let author = app.staticTexts["chat-preview-author-g5"]
+        XCTAssertTrue(author.waitForExistence(timeout: 6))
+        XCTAssertEqual(author.label, "Alex Rivera")
+        XCTAssertEqual(app.staticTexts["chat-preview-author-g6"].label, "You")
+        XCTAssertTrue(app.buttons["Pin"].exists || app.buttons["Unpin"].exists)
+        XCTAssertTrue(app.buttons["Mute"].exists || app.buttons["Unmute"].exists)
+        XCTAssertTrue(app.buttons["Archive"].exists)
+        XCTAssertTrue(app.buttons["Delete"].exists)
+        app.buttons["Open chat"].tap()
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 6), "The explicit menu action still opens the conversation")
+    }
+
+    func testRequestsAndArchiveAlsoHavePreviews() {
+        app.tabBars.buttons["Menu"].tap()
+        app.staticTexts["Message requests"].tap()
+        preview("107")
+        XCTAssertTrue(app.staticTexts["chat-preview-message-r1"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["Mark as read"].exists)
+        dismissPreview()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.staticTexts["Archive"].tap()
+        preview("108")
+        XCTAssertTrue(app.staticTexts["chat-preview-message-p1"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["Unarchive"].exists)
+    }
+
+    func testSwipeActionsStillWorkAfterDismissingPreview() {
+        preview("101")
+        dismissPreview()
+        app.buttons["chat-link-101"].swipeLeft()
+        XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["Archive"].exists)
+    }
+}

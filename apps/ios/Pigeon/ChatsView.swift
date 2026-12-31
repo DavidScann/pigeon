@@ -130,6 +130,7 @@ struct ChatLink: View {
 
     var body: some View {
         Button { model.way.append(.chat(chat.spot)) } label: { ChatRow(chat: chat) }
+            .accessibilityIdentifier("chat-link-" + chat.id)
             .asking($asked)
             .swipeActions(edge: .leading) {
                 if list != .requests && list != .spam { read.tint(Color.pigeon) }
@@ -141,6 +142,7 @@ struct ChatLink: View {
                 if list == .chats { Button { Task { await model.mute(chat.id, minutes: muted ? 0 : nil) } } label: { Label(muted ? "Unmute" : "Mute", systemImage: muted ? "bell" : "bell.slash") }.tint(.gray) }
             }
             .contextMenu {
+                Button { model.way.append(.chat(chat.spot)) } label: { Label("Open chat", systemImage: "bubble.left") }
                 if list != .requests && list != .spam { read }
                 if list == .chats { pin }
                 if muted { Button { Task { await model.mute(chat.id, minutes: 0) } } label: { Label("Unmute", systemImage: "bell") } }
@@ -153,6 +155,9 @@ struct ChatLink: View {
                 if list == .chats || list == .archived { archive }
                 Button { model.way += [.chat(chat.spot), .details(chat.spot)] } label: { Label("Chat info", systemImage: "info.circle") }
                 Button(role: .destructive, action: delete) { Label("Delete", systemImage: "trash") }
+            } preview: {
+                ChatPreviewView(spot: chat.spot, account: model.account, inbox: model.inbox)
+                    .environmentObject(model)
             }
     }
 
