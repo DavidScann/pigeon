@@ -84,6 +84,8 @@ extension Model {
     /// Called only once media is actually visible or a video has started.
     func viewed(_ card: StoryCard, own: Bool, model: Model) async {
         guard model.storyEnvironment.readable, scope == (model.account ?? "") + ":" + String(model.session ?? 0) else { return }
+        guard card.kind != .note, let owner = people.first(where: { $0.id == card.person }), owner.own == own,
+              owner.stories.contains(where: { $0.id == card.id }) else { return }
         let sharing = Choice.on(Choice.receipts, or: true)
         let tell = reads.view(card.id, own: own, sharing: sharing, online: model.online)
         for person in people.indices {
