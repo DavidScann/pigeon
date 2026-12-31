@@ -277,11 +277,17 @@ enum Maker {
 
     static func photo(_ source: CGImageSource?, to file: URL, hd: Bool) async throws -> OutFile {
         let made = await Task.detached(priority: .userInitiated) { () -> OutFile? in
-            guard let image = Pictures.small(source, hd ? 4096 : 2048), let cg = image.cgImage else { return nil }
-            var quality = hd ? 0.92 : 0.85
+            if hd {
+                guard let made = HDPhotoImageIO.prepare(source), (try? made.data.write(to: file, options: .atomic)) != nil else { return nil }
+                let image = UIImage(cgImage: made.picture.image)
+                return OutFile(path: file.path, name: "Photo.jpg", mime: "image/jpeg", width: made.picture.width, height: made.picture.height,
+                               thumbnail: thumbnail(image, beside: file))
+            }
+            guard let image = Pictures.small(source, 2048), let cg = image.cgImage else { return nil }
+            var quality = 0.85
             var data = flat(image).jpegData(compressionQuality: quality)
             while let size = data?.count, size > 8_000_000, quality > 0.4 { quality -= 0.15; data = flat(image).jpegData(compressionQuality: quality) }
-            guard let data, (try? data.write(to: file)) != nil else { return nil }
+            guard let data, !data.isEmpty, data.count <= HDPhotoPreparation.mostBytes, (try? data.write(to: file, options: .atomic)) != nil else { return nil }
             return OutFile(path: file.path, name: "Photo.jpg", mime: "image/jpeg", width: cg.width, height: cg.height, thumbnail: thumbnail(image, beside: file))
         }.value
         guard let made else { throw Trouble(words: "This photo can’t be read.") }

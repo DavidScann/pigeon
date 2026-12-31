@@ -29,3 +29,5 @@ jobs:
           sort -u phone demo | grep -E '^[^ ].*(error|warning):' || true
           echo "== phone: $(cat phone.end), $(wc -l < phone) lines; demo: $(cat demo.end), $(wc -l < demo) lines"
           [ "$(cat phone.end demo.end | sort -u)" = passed ] || { head -c 3000 phone; exit 1; }
+      - name: Check HD photo orientation and privacy with ImageIO
+        run: bash apps/ios/HostTests/HDPhotoTests.sh

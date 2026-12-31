@@ -41,6 +41,8 @@ jobs:
           rustup default stable
           xcodebuild -version
           command -v xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+      - name: Check HD photo orientation and privacy with ImageIO
+        run: bash apps/ios/HostTests/HDPhotoTests.sh
       - name: App for iPhone
         if: ${{ !contains(github.event.head_commit.message, '[test]') }}
         run: apps/ios/build.sh device
