@@ -45,7 +45,8 @@ struct ChatPages<Content: View>: View {
                 if !current.query.isEmpty { request["query"] = current.query }
                 return try await Engine.ask(request)
             }, close: { _, _, _ in })
-            await pages.start(current, bridge, debounce: !current.query.isEmpty).value
+            guard !Task.isCancelled else { return }
+            await pages.refresh(current, bridge)
         }
     }
 }

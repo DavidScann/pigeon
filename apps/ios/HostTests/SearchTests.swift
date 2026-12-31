@@ -76,6 +76,7 @@ import Foundation
     static func main() async throws {
         try textAndMediaPolicy()
         try await savedPagination()
+        try await chatRefresh()
         try await savedFailures()
         try await savedCancellation()
         try await serverPages()
@@ -143,6 +144,50 @@ import Foundation
         }
         await saved.start(thread, local.bridge(thread), debounce: false).value
         try expect(saved.rows.count == 1 && saved.cursor == nil, "a new scoped search replaces previous global results")
+    }
+
+    private static func chatRefresh() async throws {
+        let scope = key(query: "", thread: "unread"), f = Fixture(scope), pages = SearchPages()
+        let gate = Gate(), refreshGate = Gate()
+        var pass = 0
+        f.answer = { _, fields, _ in
+            switch fields["cursor"] as? String {
+            case nil:
+                pass += 1
+                if pass == 5 { return ["rows": rows(3..<5)] }
+                return ["rows": rows(pass..<(pass + 40)), "cursor": "page-" + String(pass)]
+            case "page-1": await gate.wait()
+            case "page-2": await refreshGate.wait()
+            case "page-3": throw Failure(description: "temporary error")
+            case "page-4": break
+            default: throw Failure(description: "reused an old continuation")
+            }
+            return ["rows": rows((pass + 40)..<(pass + 80)), "cursor": "tail-" + String(pass)]
+        }
+        await pages.refresh(scope, f.bridge(scope))
+        let more = pages.next()
+        try await until { gate.waiting }
+        let sync = Task { await pages.refresh(scope, f.bridge(scope)) }
+        await Task.yield()
+        gate.release()
+        await more?.value
+        try await until { refreshGate.waiting }
+        try expect(ids(pages.rows) == ids(rows(1..<81)), "refresh keeps both pages visible while waiting")
+        refreshGate.release()
+        await sync.value
+        try expect(f.peak == 1 && ids(pages.rows) == ids(rows(2..<82)) && pages.cursor == "tail-2", "refresh uses a fresh chain after pending More")
+        await pages.refresh(scope, f.bridge(scope))
+        try expect(pages.failed && pages.cursor == "tail-2" && ids(pages.rows) == ids(rows(2..<82)), "partial failure keeps the complete previous list")
+        pages.retry()
+        try await until { !pages.busy }
+        try expect(!pages.failed && pages.cursor == "tail-4" && ids(pages.rows) == ids(rows(4..<84)), "retry rebuilds the requested depth")
+        await pages.refresh(scope, f.bridge(scope))
+        try expect(pages.cursor == nil && ids(pages.rows) == ids(rows(3..<5)), "a shorter refreshed list drops vanished rows")
+        let other = key(query: "", thread: "spam", generation: 2)
+        f.active = other
+        f.answer = { _, _, _ in ["rows": rows(100..<140), "cursor": "new"] }
+        await pages.refresh(other, f.bridge(other))
+        try expect(pages.shows(other) && pages.rows.count == 40 && pages.cursor == "new" && !pages.failed, "a different folder or owner starts at one page")
     }
 
     private static func savedFailures() async throws {

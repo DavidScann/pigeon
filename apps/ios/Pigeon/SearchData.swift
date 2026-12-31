@@ -56,8 +56,8 @@ private func searchIdentity(_ row: [String: Any]) -> String? {
     return ((row["thread"] as? String) ?? "") + "\u{0}" + id
 }
 
-private func searchUnique(_ rows: [[String: Any]], excluding previous: [[String: Any]] = []) -> [[String: Any]] {
-    var seen = Set(previous.compactMap(searchIdentity))
+private func searchUnique(_ rows: [[String: Any]]) -> [[String: Any]] {
+    var seen = Set<String>()
     return rows.filter { row in searchIdentity(row).map { seen.insert($0).inserted } ?? false }
 }
 
@@ -73,6 +73,7 @@ private func searchUnique(_ rows: [[String: Any]], excluding previous: [[String:
     private var ticket = UUID()
     private var work: Task<Void, Never>?
     private var consumed = Set<String>()
+    private var retryRefresh = false
 
     func shows(_ key: SearchKey?) -> Bool { key != nil && key == self.key && bridge?.current() == true }
 
@@ -84,6 +85,7 @@ private func searchUnique(_ rows: [[String: Any]], excluding previous: [[String:
         rows = []
         cursor = nil
         consumed = []
+        retryRefresh = false
         (busy, loaded, failed) = (false, false, false)
     }
 
@@ -104,6 +106,26 @@ private func searchUnique(_ rows: [[String: Any]], excluding previous: [[String:
         return work!
     }
 
+    /// Keep the current list on screen until all previously visited pages have refreshed.
+    /// Let a pending More tap finish first so a sync cannot undo the user's request.
+    func refresh(_ key: SearchKey, _ bridge: SearchBridge) async {
+        guard shows(key) else { await start(key, bridge, debounce: !key.query.isEmpty).value; return }
+        let mine = ticket
+        if busy { await work?.value }
+        guard wants(mine, bridge), !busy else { return }
+        await refreshLoaded(key, bridge).value
+    }
+
+    private func refreshLoaded(_ key: SearchKey, _ bridge: SearchBridge) -> Task<Void, Never> {
+        let mine = ticket, depth = consumed.count + 1
+        (busy, failed, retryRefresh) = (true, false, true)
+        work = Task {
+            do { try await self.read(nil, key, bridge, mine, depth: depth) }
+            catch { self.finishFailure(mine, bridge) }
+        }
+        return work!
+    }
+
     @discardableResult func next() -> Task<Void, Never>? {
         guard !busy, let key, let bridge, bridge.current(), let cursor else { return nil }
         let mine = ticket
@@ -117,28 +139,35 @@ private func searchUnique(_ rows: [[String: Any]], excluding previous: [[String:
 
     func retry() {
         guard !busy, let key, let bridge else { return }
-        if cursor != nil { next() } else { start(key, bridge, debounce: false) }
+        if retryRefresh { _ = refreshLoaded(key, bridge) }
+        else if cursor != nil { next() } else { start(key, bridge, debounce: false) }
     }
 
     private func wants(_ mine: UUID, _ bridge: SearchBridge) -> Bool {
         mine == ticket && !Task.isCancelled && bridge.current()
     }
 
-    private func read(_ after: String?, _ key: SearchKey, _ bridge: SearchBridge, _ mine: UUID) async throws {
-        guard wants(mine, bridge) else { return }
+    private func read(_ after: String?, _ key: SearchKey, _ bridge: SearchBridge, _ mine: UUID, depth: Int = 1) async throws {
+        var visited = after == nil ? Set<String>() : consumed
+        var result = after == nil ? [] : rows
+        var next = after
         var fields: [String: Any] = ["limit": key.tab == nil ? 40 : 60]
         if let tab = key.tab { fields["tab"] = tab } else { fields["query"] = key.query }
-        if let after { fields["cursor"] = after }
-        let answer = try await bridge.ask(key.tab == nil ? "search" : "gallery", fields, key.thread)
-        guard wants(mine, bridge) else { return }
-        guard let found = answer["rows"] as? [[String: Any]] else { throw SearchFailure.answer }
-        let next = (answer["cursor"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        // A malformed/replayed cursor must not produce an automatic loading loop. Keep the retry place.
-        guard next == nil || next != after && !consumed.contains(next!) else { throw SearchFailure.answer }
-        if let after { consumed.insert(after) }
-        rows = after == nil ? searchUnique(found) : rows + searchUnique(found, excluding: rows)
+        for _ in 0..<depth {
+            guard wants(mine, bridge) else { return }
+            if let next { visited.insert(next); fields["cursor"] = next }
+            let answer = try await bridge.ask(key.tab == nil ? "search" : "gallery", fields, key.thread)
+            guard wants(mine, bridge) else { return }
+            guard let found = answer["rows"] as? [[String: Any]] else { throw SearchFailure.answer }
+            next = (answer["cursor"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            if let next, visited.contains(next) { throw SearchFailure.answer }
+            result += found
+            if next == nil { break }
+        }
+        consumed = visited
+        rows = searchUnique(result)
         cursor = next
-        (busy, loaded, failed) = (false, true, false)
+        (busy, loaded, failed, retryRefresh) = (false, true, false, false)
     }
 
     private func finishFailure(_ mine: UUID, _ bridge: SearchBridge) {
