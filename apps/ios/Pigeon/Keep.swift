@@ -29,6 +29,8 @@ import SwiftUI
         /// Optional so device settings written by an earlier version still decode.
         var noticeRow: UInt64?
         var noticeSince: UInt64?
+        /// Retry identifiers are persisted before consuming their notice rows, scoped to this account.
+        var photoSaves: AutoSave.Queue?
     }
 
     @Published private(set) var saved = Saved()

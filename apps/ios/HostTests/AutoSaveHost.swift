@@ -17,6 +17,12 @@ struct Message {
     let id: String, thread: String
     init(_ row: Row, me: String) { id = row.text("id"); thread = row.text("thread") }
 }
+@MainActor final class Keep {
+    var saved = Saved()
+    var writes: [Data] = []
+    func change(_ edit: (inout Saved) -> Void) { edit(&saved) }
+    func write() { writes.append(try! JSONEncoder().encode(saved)) }
+}
 
 @MainActor final class UIApplication {
     enum State { case active, inactive, background }
@@ -25,7 +31,8 @@ struct Message {
 }
 
 @MainActor final class Model {
-    var account: String? = "100", accountGeneration = 0, accountBusy = false, hidden = false, demo = false
+    var account: String? = "100", accountGeneration = 0, accountBusy = false, hidden = false, demo = false, sparing = false
+    var keep = Keep()
     var media = Media()
     var eligible = true, readFails = false
     var queries: [(thread: String, fields: [String: Any?])] = []
@@ -44,11 +51,14 @@ struct Message {
 @MainActor final class Media {
     weak var model: Model?
     var loads = 0, beforeLoad: (() async -> Void)?
+    var automaticLoads: [Bool] = []
     var loaded: URL? = URL(fileURLWithPath: "/synthetic/received-photo.jpg")
-    func file(_ message: Message, quiet: Bool = false) async -> URL? {
+    func file(_ message: Message, quiet: Bool = false, automatic: Bool = false) async -> URL? {
+        if automatic && model?.sparing == true { return nil }
         loads += 1
+        automaticLoads.append(automatic)
         await beforeLoad?()
-        return loaded
+        return automatic && model?.sparing == true ? nil : loaded
     }
 }
 
@@ -70,7 +80,7 @@ final class AutoSaveLibrary: @unchecked Sendable {
     static let library = PHPhotoLibrary()
     static var status = PHAuthorizationStatus.authorized
     static var authorizations = 0, changes = 0, fail = false
-    static var beforeAuthorization: (() async -> Void)?, beforeChanges: (() async -> Void)?
+    static var beforeAuthorization: (() async -> Void)?, beforeChanges: (() async -> Void)?, afterChanges: (() async -> Void)?
     static func shared() -> PHPhotoLibrary { library }
     static func requestAuthorization(for level: PHAccessLevel) async -> PHAuthorizationStatus {
         authorizations += 1
@@ -83,6 +93,7 @@ final class AutoSaveLibrary: @unchecked Sendable {
         if Self.fail { throw AutoSaveHostError.failed }
         // Like PhotoKit, execute the change block off the main queue. Production rechecks main before writing.
         await Task.detached { change() }.value
+        await Self.afterChanges?()
     }
 }
 final class PHAssetCreationRequest {

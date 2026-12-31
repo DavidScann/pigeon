@@ -126,6 +126,13 @@ import SwiftUI
         sparing = next
         faces.changed()
         media.changed()
+        if !next {
+            let generation = life
+            Task {
+                guard isCurrentAccount(generation), !sparing else { return }
+                await Notices.resumePhotoSaves(self)
+            }
+        }
     }
 
     /// Nil when connected and nothing needs saying.

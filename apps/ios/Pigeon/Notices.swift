@@ -25,6 +25,7 @@ import UserNotifications
 
     static func opened() {
         openedAt = Date()
+        photoInactive = false
         center.removeAllDeliveredNotifications()
         privacyChanged()
     }
@@ -32,11 +33,17 @@ import UserNotifications
     static func ready() {
         center.delegate = post
         guard observers.isEmpty else { return }
-        for name in [UserDefaults.didChangeNotification, UIApplication.willResignActiveNotification,
+        for name in [UserDefaults.didChangeNotification, UIApplication.willResignActiveNotification, UIApplication.didBecomeActiveNotification,
                      UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataWillBecomeUnavailableNotification,
                      UIApplication.protectedDataDidBecomeAvailableNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
-                Task { @MainActor in privacyChanged() }
+                MainActor.assumeIsolated {
+                    if name == UIApplication.protectedDataWillBecomeUnavailableNotification { photoProtected = true }
+                    if name == UIApplication.protectedDataDidBecomeAvailableNotification { photoProtected = false }
+                    if name == UIApplication.willResignActiveNotification || name == UIApplication.didEnterBackgroundNotification { photoInactive = true }
+                    if name == UIApplication.didBecomeActiveNotification { photoInactive = false }
+                    privacyChanged()
+                }
             })
         }
         privacyChanged()
@@ -44,6 +51,7 @@ import UserNotifications
 
     /// Call before the first await of an account switch or sign-out. No old work may post afterwards.
     static func accountChanged() {
+        photosAccountChanged(Model.shared)
         lifetime &+= 1
         accountLifetime &+= 1
         checking = nil
@@ -58,6 +66,7 @@ import UserNotifications
     /// Call when the app lock changes. Defaults and background transitions also arrive here.
     static func privacyChanged() {
         let model = Model.shared, next = policy(Model.shared)
+        photoPrivacyChanged(model)
         if next != privacy {
             privacy = next
             lifetime &+= 1
@@ -210,16 +219,14 @@ import UserNotifications
                 }.map(\.id))
                 let gone = messages.filter { !still.contains($0.request.content.userInfo["message"] as? String ?? "") }.map { $0.request.identifier }
                 center.removeDeliveredNotifications(withIdentifiers: gone)
+                // Persist export candidates before advancing the independent notification cursor.
+                queuePhotos(found.rows("rows"), owner, model, valid: current)
                 if saved.noticeRow != head || saved.noticeSince != began {
                     model.keep.change { $0.noticeRow = head; $0.noticeSince = began }
                     // Persist before the first add, so a terminated refresh does not replay its alerts.
                     model.keep.write()
                 }
                 let fresh = NoticePlanner.messages(rows, account: owner, since: since, now: now)
-                if Choice.on(Choice.savePhotos) {
-                    await savePhotos(found.rows("rows"), owner, model, valid: current)
-                    guard current() else { return }
-                }
                 for row in fresh.suffix(12) {
                     guard current() else { return }
                     let settings = policy(model)
@@ -245,6 +252,9 @@ import UserNotifications
                 }
             }
         }
+        guard current() else { return }
+        // Even an empty or failed incoming snapshot may follow a transient export failure.
+        await savePhotos([], owner, model, valid: current)
         guard current() else { return }
         await checkReactions(model, owner, delivered, valid: current)
         guard current() else { return }
@@ -311,26 +321,108 @@ import UserNotifications
         return true
     }
 
-    private static func savePhotos(_ rows: [Row], _ me: String, _ model: Model, valid: @escaping @MainActor () -> Bool) async {
-        guard valid(), Choice.on(Choice.savePhotos) else { return }
+    // MARK: Automatic photo saving
+
+    private static var photoLifetime = 0
+    private static var photoSaving: UUID?
+    private static var photoContext: (account: String, generation: Int, keep: ObjectIdentifier)?
+    private static var photoChangesAccount = false
+    private static var photoBlocked: Bool?
+    private static var photoProtected = false, photoInactive = false
+
+    private static func photoAccessible(_ model: Model) -> Bool {
+        !model.demo && !model.hidden && !photoProtected && UIApplication.shared.isProtectedDataAvailable
+            && (!Choice.on(Choice.lock) || (!photoInactive && UIApplication.shared.applicationState == .active))
+    }
+
+    private static func storePhotos(_ queue: AutoSave.Queue, _ model: Model) {
+        guard model.keep.saved.photoSaves != queue else { return }
+        model.keep.change { $0.photoSaves = queue }
+        model.keep.write()
+    }
+
+    private static func discardPhotoSaves(_ model: Model) {
+        guard let owner = model.account, let since = Choice.photoSaveStart ?? model.keep.saved.photoSaves?.since else { return }
+        var queue = model.keep.saved.photoSaves?.scoped(account: owner, since: since) ?? AutoSave.Queue(account: owner, since: since)
+        queue.discard(before: AutoSave.milliseconds())
+        storePhotos(queue, model)
+    }
+
+    private static func photosAccountChanged(_ model: Model) {
+        photoLifetime &+= 1; photoSaving = nil
+        discardPhotoSaves(model)
+        photoContext = nil; photoChangesAccount = true
+    }
+
+    private static func photoPrivacyChanged(_ model: Model) {
+        let blocked = !Choice.on(Choice.savePhotos) || !photoAccessible(model)
+        if blocked || photoBlocked == true {
+            photoLifetime &+= 1; photoSaving = nil
+            // Exclude arrivals while locked, as well as work discovered before the lock.
+            discardPhotoSaves(model)
+        }
+        photoBlocked = blocked
+    }
+
+    @discardableResult
+    private static func queuePhotos(_ rows: [Row], _ me: String, _ model: Model, valid: @MainActor () -> Bool) -> AutoSave.Queue? {
+        guard valid(), model.account == me, model.isCurrentAccount(model.accountGeneration) else { return nil }
+        photoPrivacyChanged(model)
+        guard Choice.on(Choice.savePhotos), photoAccessible(model) else { return nil }
         guard let since = Choice.photoSaveStart else {
             // An earlier installation had only a Boolean. Establish its boundary without backfilling.
             Choice.chooseSavePhotos(true)
-            return
+            return nil
         }
-        let generation = model.accountGeneration, media = model.media
+        let generation = model.accountGeneration, keep = ObjectIdentifier(model.keep)
+        var queue = model.keep.saved.photoSaves?.scoped(account: me, since: since) ?? AutoSave.Queue(account: me, since: since)
+        if photoChangesAccount || photoContext.map({ $0.account != me || $0.generation != generation || $0.keep != keep }) == true {
+            photoLifetime &+= 1; photoSaving = nil
+            queue.discard(before: AutoSave.milliseconds())
+        }
+        photoContext = (me, generation, keep); photoChangesAccount = false
+        queue.append(rows)
+        storePhotos(queue, model)
+        return queue
+    }
+
+    /// Wake existing candidates when data saver becomes false; this never queries older photos.
+    static func resumePhotoSaves(_ model: Model) async {
+        guard let owner = model.account else { return }
+        let generation = model.accountGeneration
+        await savePhotos([], owner, model) { model.account == owner && model.isCurrentAccount(generation) }
+    }
+
+    private static func savePhotos(_ rows: [Row], _ me: String, _ model: Model, valid: @escaping @MainActor () -> Bool) async {
+        guard let queue = queuePhotos(rows, me, model, valid: valid), !model.sparing, photoSaving == nil else { return }
+        let generation = model.accountGeneration, media = model.media, keep = model.keep, since = queue.since
+        let ticket = UUID(), stamp = photoLifetime
+        photoSaving = ticket
+        defer { if photoSaving == ticket { photoSaving = nil } }
+        @MainActor func sameAccount() -> Bool {
+            model.account == me && model.isCurrentAccount(generation) && model.keep === keep
+        }
         @MainActor func current() -> Bool {
-            valid() && !Task.isCancelled && Choice.photoSaveStart == since && model.account == me
-                && model.isCurrentAccount(generation) && model.media === media && !model.demo && !model.hidden
-                && UIApplication.shared.isProtectedDataAvailable
-                && (!Choice.on(Choice.lock) || UIApplication.shared.applicationState == .active)
+            valid() && !Task.isCancelled && stamp == photoLifetime && Choice.photoSaveStart == since
+                && sameAccount() && model.media === media && photoAccessible(model) && !model.sparing
         }
-        var seen = Set<String>()
-        for row in rows where AutoSave.wanted(row, account: me, since: since) && seen.insert(row.text("id")).inserted {
+        for photo in queue.pending {
             guard current() else { return }
-            let message = Message(row, me: me)
+            guard keep.saved.photoSaves?.pending.contains(where: { $0.matches(photo) }) == true,
+                  keep.saved.photoSaves?.recent.contains(where: { $0.matches(photo) }) != true else { continue }
+            let message = Message(photo.row, me: me)
             let permission = AutoSaveGuard(current: current) { await media.autoSaveAllowed(message, since: since) }
-            await Saving.save(message, media, quiet: true, autoSave: permission)
+            var result = await Saving.save(message, media, quiet: true, autoSave: permission)
+            if result == .retry, current() {
+                // A definite policy refusal is final. An unavailable read, file or Photos library can retry.
+                let allowed = try? await model.ask("photo_savable", ["message": photo.id, "since_ms": since], in: photo.thread)
+                if current(), allowed?["savable"] as? Bool == false { result = .skipped }
+            }
+            guard sameAccount() else { return }
+            if var next = keep.saved.photoSaves, next.account == me, result == .saved || current() {
+                next.finish(photo, result)
+                storePhotos(next, model)
+            }
             guard current() else { return }
         }
     }

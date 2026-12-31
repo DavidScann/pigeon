@@ -18,11 +18,18 @@ def section(file, start, end):
 # Only persistence is replaced with an in-memory store. Production choice and guards are compiled verbatim.
 choice = section('Pigeon/Keep.swift', 'enum Choice {', '/// A short line over whatever is on screen.')
 choice = choice.replace('UserDefaults.standard', 'AutoSaveDefaults.shared')
+saved = section('Pigeon/Keep.swift', '    struct Draft:', '    @Published private(set) var saved')
 media = section('Pigeon/Media.swift', 'extension Media {', '/// What a file is, by its first bytes, and a fitting name.')
-saving = section('Pigeon/Sheets.swift', '    static func save(_ message: Message, _ media: Media,', '    /// A copy of a file another place owns.')
-notices = section('Pigeon/Notices.swift', '    private static func savePhotos(', '    private static func openWhenUnlocked(')
-notices = notices.replace('private static func savePhotos(', 'static func savePhotos(', 1)
-(out / 'AutoSaveProduction.swift').write_text('import Foundation\n' + choice + media + '\n@MainActor enum Saving {\n' + saving + '}\n@MainActor enum AutoSaveNotices {\n' + notices + '}\n')
+saving = section('Pigeon/Sheets.swift', '    @discardableResult\n    static func save(_ message: Message, _ media: Media,', '    /// A copy of a file another place owns.')
+notices = section('Pigeon/Notices.swift', '    // MARK: Automatic photo saving', '    private static func openWhenUnlocked(')
+notices = notices.replace('private static func ', 'static func ')
+reset = '''
+    static func resetForHost() {
+        photoLifetime = 0; photoSaving = nil; photoContext = nil; photoChangesAccount = false
+        photoBlocked = nil; photoProtected = false; photoInactive = false
+    }
+'''
+(out / 'AutoSaveProduction.swift').write_text('import Foundation\n' + choice + media + '\nextension Keep {\n' + saved + '}\n@MainActor enum Saving {\n' + saving + '}\n@MainActor enum AutoSaveNotices {\n' + notices + reset + '}\n')
 PY
 
 "$autosave_swift" -swift-version 5 -module-cache-path "$autosave_tmp/modules" \

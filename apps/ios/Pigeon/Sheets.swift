@@ -750,24 +750,29 @@ struct Forward: View {
         }
     }
 
-    static func save(_ message: Message, _ media: Media, quiet: Bool = false, autoSave: AutoSaveGuard? = nil) async {
-        if let autoSave, !(await autoSave.allows()) { return }
-        guard let file = await media.file(message, quiet: quiet) else { return }
-        if let autoSave, !(await autoSave.allows()) { return }
+    @discardableResult
+    static func save(_ message: Message, _ media: Media, quiet: Bool = false, autoSave: AutoSaveGuard? = nil) async -> AutoSave.Result {
+        if let autoSave, !(await autoSave.allows()) { return .retry }
+        guard let file = await media.file(message, quiet: quiet, automatic: autoSave != nil) else { return .retry }
+        if let autoSave, !(await autoSave.allows()) { return .retry }
         let mime = FileType.mime(file)
-        if autoSave != nil && !AutoSave.still(mime, ending: FileType.ending(file)) { return }
+        if autoSave != nil && !AutoSave.still(mime, ending: FileType.ending(file)) { return .skipped }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        guard status == .authorized || status == .limited else { if !quiet { Toast.say("Let Pigeon add photos in Settings to save this.") }; return }
-        if let autoSave, !(await autoSave.allows()) { return }
+        guard status == .authorized || status == .limited else { if !quiet { Toast.say("Let Pigeon add photos in Settings to save this.") }; return .retry }
+        if let autoSave, !(await autoSave.allows()) { return .retry }
         let video = mime.hasPrefix("video/")
+        let committed = AutoSaveCommit()
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 guard autoSave?.mayCommit() != false else { return }
                 let request = PHAssetCreationRequest.forAsset()
                 request.addResource(with: video ? .video : .photo, fileURL: file, options: nil)
+                committed.mark()
             }
+            guard committed.made else { return .retry }
             if !quiet { Toast.say("Saved") }
-        } catch { if !quiet { Toast.say("Couldn’t save this.") } }
+            return .saved
+        } catch { if !quiet { Toast.say("Couldn’t save this.") }; return .retry }
     }
 
     /// A copy of a file another place owns.

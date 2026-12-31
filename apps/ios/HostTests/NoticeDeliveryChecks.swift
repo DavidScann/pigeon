@@ -1,7 +1,8 @@
 import Foundation
 
 // In-memory stand-ins for local notification APIs. The runner compiles production Notices.swift
-// with only its Apple-framework imports removed. This is not an Apple SDK check.
+// with Apple imports removed and lifecycle observers delivered directly on the calling MainActor.
+// This is not an Apple SDK check.
 struct UNNotificationPresentationOptions: OptionSet { let rawValue: Int; static let banner = Self(rawValue: 1), sound = Self(rawValue: 2) }
 struct UNAuthorizationOptions: OptionSet { let rawValue: Int; static let alert = Self(rawValue: 1), sound = Self(rawValue: 2), badge = Self(rawValue: 4) }
 struct UNNotificationActionOptions: OptionSet { let rawValue: Int; static let authenticationRequired = Self(rawValue: 1) }
@@ -76,6 +77,7 @@ protocol UNUserNotificationCenterDelegate: AnyObject {
     static let shared = UIApplication()
     var applicationState = State.active, isProtectedDataAvailable = true
     static let willResignActiveNotification = Notification.Name("notice-will-resign"), didEnterBackgroundNotification = Notification.Name("notice-background")
+    static let didBecomeActiveNotification = Notification.Name("notice-active")
     static let protectedDataWillBecomeUnavailableNotification = Notification.Name("notice-protected"), protectedDataDidBecomeAvailableNotification = Notification.Name("notice-unprotected")
 }
 final class BGAppRefreshTaskRequest { var earliestBeginDate: Date?; init(identifier: String) {} }
@@ -84,12 +86,11 @@ enum Choice {
     static let notices = "host_notices", previews = "host_previews", lock = "host_lock", savePhotos = "host_save_photos"
     static var values: [String: Bool] = [:]
     static func on(_ key: String, or value: Bool = false) -> Bool { values[key] ?? value }
-    static var photoSaveStart: UInt64? { nil }
-    static func chooseSavePhotos(_ enabled: Bool) { values[savePhotos] = enabled }
+    static var start: UInt64?
+    static var photoSaveStart: UInt64? { on(savePhotos) ? start : nil }
+    static func chooseSavePhotos(_ enabled: Bool) { if enabled { start = AutoSave.milliseconds() }; values[savePhotos] = enabled }
 }
 // Automatic exports have their own production-code host suite in AutoSaveTests.sh.
-enum AutoSave { static func wanted(_ row: Row, account: String, since: UInt64) -> Bool { false } }
-@MainActor struct AutoSaveGuard { let current: @MainActor () -> Bool; let eligible: @MainActor () async -> Bool }
 @MainActor final class NoticeTestMedia { func autoSaveAllowed(_ message: Message, since: UInt64) async -> Bool { false } }
 typealias Row = [String: Any]
 extension Dictionary where Key == String, Value == Any {
@@ -102,28 +103,39 @@ struct Message {
     init(_ row: Row, me: String) { id = row.text("id"); thread = row.text("thread"); short = row.text("body") }
 }
 @MainActor final class NoticeTestKeep {
-    struct Saved { var toldUntil: Double?; var noticeSince: UInt64?; var noticeRow: UInt64? }
+    struct Saved { var toldUntil: Double?; var noticeSince: UInt64?; var noticeRow: UInt64?; var photoSaves: AutoSave.Queue? }
     var saved = Saved(), mutedThreads = Set<String>()
+    var writes: [Saved] = []
     func change(_ edit: (inout Saved) -> Void) { edit(&saved) }
-    func write() {}
+    func write() { writes.append(saved) }
     func muted(_ thread: String) -> Bool { mutedThreads.contains(thread) }
 }
 struct NoticeTestChat { let id: String, name: String; let unread: Bool, muted: Bool, group: Bool }
 struct NoticeTestInfo { var timer = 0, held = false }
 @MainActor final class Model {
     static let shared = Model()
-    var account: String? = "A", accountGeneration = 0, demo = false, opening = false, hidden = false, online = true
+    var account: String? = "A", accountGeneration = 0, demo = false, opening = false, hidden = false, online = true, sparing = false
     var keep = NoticeTestKeep(), chats: [NoticeTestChat] = []
     var media = NoticeTestMedia(), answers = 0, opens = 0
+    var incomingFails = false
     var query: (String, [String: Any?]) -> Row = { _, _ in [:] }
     func isCurrentAccount(_ generation: Int) -> Bool { generation == accountGeneration && account != nil }
     func shows(_ thread: String) -> Bool { false }
-    func ask(_ what: String, _ fields: [String: Any?] = [:]) async throws -> Row { query(what, fields) }
+    func ask(_ what: String, _ fields: [String: Any?] = [:], in thread: String = "") async throws -> Row {
+        if what == "incoming" && incomingFails { throw NoticeHostError.failed }
+        return query(what, fields)
+    }
     func answer(_ thread: String, _ text: String?, account: String?) async { answers += 1 }
     func show(thread: String, jump: String?, account expected: String) async { if expected == account { opens += 1 } }
     func info(_ thread: String) async -> NoticeTestInfo? { NoticeTestInfo() }
 }
-@MainActor enum Saving { static func save(_ message: Message, _ media: NoticeTestMedia, quiet: Bool, autoSave: AutoSaveGuard? = nil) async {} }
+enum NoticeHostError: Error { case failed }
+@MainActor enum Saving {
+    static var attempts = 0, result = AutoSave.Result.retry
+    static func save(_ message: Message, _ media: NoticeTestMedia, quiet: Bool, autoSave: AutoSaveGuard? = nil) async -> AutoSave.Result {
+        attempts += 1; return result
+    }
+}
 @MainActor enum Toast { static var last = ""; static func say(_ words: String) { last = words } }
 
 @main struct NoticeDeliveryChecks {
@@ -140,6 +152,7 @@ struct NoticeTestInfo { var timer = 0, held = false }
         UIApplication.shared.applicationState = .active
         UIApplication.shared.isProtectedDataAvailable = true
         Choice.values = [Choice.notices: true, Choice.previews: true, Choice.lock: false]
+        Choice.start = nil; model.sparing = false; model.incomingFails = false; Saving.attempts = 0; Saving.result = .retry
         center.beforeAdd = nil; center.beforeAuthorization = nil
         Notices.accountChanged(); Notices.privacyChanged()
         await drain()
@@ -262,6 +275,66 @@ struct NoticeTestInfo { var timer = 0, held = false }
         check(center.delivered.count == 1, "the same reaction does not repeat")
         stage = 2; await Notices.check(model)
         check(center.delivered.isEmpty, "withdrawn reaction removes its delivered alert")
+
+        await reset()
+        let photoAt = AutoSave.milliseconds() + 1_000
+        Choice.start = photoAt - 2_000; Choice.values[Choice.savePhotos] = true; Choice.values[Choice.notices] = false
+        model.keep.saved.noticeRow = 40
+        var photoStage = 0
+        model.query = { op, _ in
+            guard op == "incoming" else { return ["rows": [Row](), "head": 0, "standing": [Int]()] }
+            let rows: [Row] = photoStage == 1 ? [] : [["id": "retry-photo", "thread": "photo-chat", "sender": "peer", "kind": "Image", "at": photoAt]]
+            return ["rows": rows, "active": [Row](), "head": 41]
+        }
+        await Notices.check(model)
+        check(model.keep.saved.noticeRow == 41 && model.keep.saved.photoSaves?.pending.map(\.id) == ["retry-photo"], "a failed automatic export survives consuming its notification row")
+        check(model.keep.writes.first(where: { $0.photoSaves?.pending.isEmpty == false })?.noticeRow == 40, "the candidate write precedes the notice cursor write")
+        check(Saving.attempts == 1 && center.delivered.isEmpty, "automatic exports remain independent of notification permission")
+        photoStage = 1; Saving.result = .saved
+        await Notices.check(model)
+        check(Saving.attempts == 2 && model.keep.saved.photoSaves?.pending.isEmpty == true, "an empty later incoming snapshot retries an earlier candidate")
+        check(model.keep.saved.photoSaves?.recent.map(\.id) == ["retry-photo"], "a successful retry is persisted for duplicate prevention")
+        photoStage = 2; await Notices.check(model)
+        check(Saving.attempts == 2, "a repeated snapshot of the successful ID never exports it twice")
+
+        await reset()
+        Choice.start = photoAt - 2_000; Choice.values[Choice.savePhotos] = true
+        model.sparing = true
+        model.query = { op, _ in
+            if op != "incoming" { return ["rows": [Row](), "head": 0, "standing": [Int]()] }
+            return ["rows": [["id": "deferred-photo", "thread": "chat", "sender": "peer", "kind": "Image", "at": photoAt]], "active": [Row](), "head": 42]
+        }
+        await Notices.check(model)
+        check(Saving.attempts == 0 && model.keep.saved.noticeRow == 42 && model.keep.saved.photoSaves?.pending.count == 1, "data saver can consume a notice cursor while retaining deferred IDs")
+        model.incomingFails = true; model.sparing = false; Saving.result = .saved
+        await Notices.check(model)
+        check(Saving.attempts == 1 && model.keep.saved.photoSaves?.recent.map(\.id) == ["deferred-photo"], "an unrelated incoming read failure does not strand a queued export")
+
+        model.sparing = true; model.incomingFails = false; Saving.result = .retry
+        model.query = { op, _ in
+            if op != "incoming" { return ["rows": [Row](), "head": 0, "standing": [Int]()] }
+            return ["rows": [["id": "locked-photo", "thread": "chat", "sender": "peer", "kind": "Image", "at": photoAt]], "active": [Row](), "head": 43]
+        }
+        await Notices.check(model)
+        check(model.keep.saved.photoSaves?.pending.count == 1, "lifecycle test has a queued export")
+        NotificationCenter.default.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        check(model.keep.saved.photoSaves?.pending.isEmpty == true, "device-lock notification immediately discards pending exports even before the UIKit flag changes")
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        model.sparing = false; await Notices.resumePhotoSaves(model)
+        check(Saving.attempts == 1, "unlocking and restoring unrestricted data cannot revive discarded IDs")
+        Choice.values[Choice.lock] = true; Notices.privacyChanged()
+        var queued = AutoSave.Queue(account: "A", since: Choice.photoSaveStart!)
+        queued.pending = [AutoSave.Photo(id: "lifecycle-photo", thread: "chat", at: photoAt)]
+        model.keep.saved.photoSaves = queued
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        check(model.keep.saved.photoSaves?.pending.isEmpty == true && UIApplication.shared.applicationState == .active, "app-lock lifecycle invalidates a queue before UIApplication changes its state")
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        model.keep.saved.photoSaves = queued
+        Notices.accountChanged()
+        check(model.keep.saved.photoSaves?.pending.isEmpty == true, "account-change hook discards the departing account's pending identifiers synchronously")
+        model.keep.saved.photoSaves = queued
+        Choice.values[Choice.savePhotos] = false; Notices.privacyChanged()
+        check(model.keep.saved.photoSaves?.pending.isEmpty == true, "opting out clears persisted pending identifiers before another refresh")
         print("NoticeDeliveryChecks: \(checks) checks passed")
     }
 }
