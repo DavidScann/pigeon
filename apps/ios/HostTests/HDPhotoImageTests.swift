@@ -61,8 +61,9 @@ import UniformTypeIdentifiers
               let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
                 space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw Failure() }
         context.interpolationQuality = .none
-        context.draw(image, in: CGRect(x: -floor(Double(image.width) * x), y: -floor(Double(image.height) * y),
-                                     width: image.width, height: image.height))
+        let offsetX = Int(Double(image.width) * x)
+        let offsetY = Int(Double(image.height) * y)
+        context.draw(image, in: CGRect(x: -offsetX, y: -offsetY, width: image.width, height: image.height))
         guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { throw Failure() }
         return (0..<3).map { Int(bytes[$0]) }
     }

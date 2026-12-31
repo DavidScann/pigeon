@@ -11,7 +11,9 @@ trap 'rm -rf -- "$hd_photo_work"' EXIT
     -module-cache-path "$hd_photo_work/modules" "$hd_photo_source/HDPhotoPreparation.swift" \
     "$hd_photo_dir/HDPhotoTests.swift" -o "$hd_photo_work/tests"
 "$hd_photo_work/tests"
-"$hd_photo_swiftc" -frontend -parse -target arm64-apple-ios16.0 -swift-version 5 \
+sdk=()
+if [[ $(uname -s) == Darwin ]]; then sdk=(-sdk "$(xcrun --sdk iphoneos --show-sdk-path)"); fi
+"$hd_photo_swiftc" -frontend -parse ${sdk[@]+"${sdk[@]}"} -target arm64-apple-ios16.0 -swift-version 5 \
     "$hd_photo_source"/HDPhoto*.swift "$hd_photo_source/Media.swift" "$hd_photo_dir/HDPhotoImageTests.swift"
 printf 'HD photo: iOS 16 Swift syntax passed (no Apple SDK typecheck).\n'
 if [[ $(uname -s) == Darwin ]]; then
