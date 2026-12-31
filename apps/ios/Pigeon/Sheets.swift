@@ -115,14 +115,17 @@ enum ChatSheet: Identifiable {
 
 struct ChatSheets: View {
     @EnvironmentObject private var outbox: Outbox
+    @EnvironmentObject private var keep: Keep
     let sheet: ChatSheet, spot: Spot
     @ObservedObject var chat: Conversation
     @ObservedObject var draft: Draft
 
     var body: some View {
         switch sheet {
-        case .files: SendFiles(files: draft.picked, spot: spot, encrypted: chat.kind == 2) { draft.picked = [] }
-        case .stickers(let gifs): Shelf(spot: spot, encrypted: chat.kind == 2, gifs: gifs).presentationDetents([.medium, .large])
+        case .files: SendFiles(files: draft.picked, spot: spot, encrypted: chat.kind == 2,
+                              reply: draft.attachmentReply(in: spot.id), sent: sentAttachment) { draft.picked = [] }
+        case .stickers(let gifs): Shelf(spot: spot, encrypted: chat.kind == 2, reply: draft.attachmentReply(in: spot.id),
+                                        sent: sentAttachment, gifs: gifs).presentationDetents([.medium, .large])
         case .poll: NewPoll(spot: spot)
         case .contact: ShareContact(spot: spot)
         case .theme: ThemePicker(spot: spot, everyone: chat.info?.theme == true, current: chat.theme)
@@ -133,6 +136,11 @@ struct ChatSheets: View {
         case .once(let message): OnceView(message: message)
         case .remind(let message): RemindView(message: message, name: chat.info?.title ?? spot.name).presentationDetents([.medium, .large])
         }
+    }
+
+    private func sentAttachment(_ reply: AttachmentReply?) {
+        draft.sentAttachment(reply)
+        draft.save(keep, spot.id)
     }
 }
 
@@ -404,6 +412,8 @@ struct SendFiles: View {
     @EnvironmentObject private var outbox: Outbox
     @Environment(\.dismiss) private var dismiss
     let files: [URL], spot: Spot, encrypted: Bool
+    let reply: AttachmentReply?
+    let sent: (AttachmentReply?) -> Void
     let done: () -> Void
     @State private var caption = ""
     @State private var once = false
@@ -472,19 +482,27 @@ struct SendFiles: View {
     }
 
     private func send() {
+        guard !busy, !files.isEmpty else { return }
+        let reply = reply
         busy = true
         Task {
             var words = caption.trimmingCharacters(in: .whitespacesAndNewlines), missed: String?
+            var queued = false
             for file in files {
                 do {
                     var made = try await Maker.file(edited[file] ?? file, encrypted: encrypted, hd: hd, asFile: asFiles) { outbox.place($0) }
                     // The words go under the first picture.
                     if !words.isEmpty, made.kind.pictured { made.caption = words; words = "" }
                     made.once = once && encrypted && files.count == 1 && made.kind.pictured && !made.gif
-                    outbox.send(Outbox.Item(thread: spot.id, file: made))
+                    outbox.send(Outbox.Item(thread: spot.id, file: made).answering(reply))
+                    queued = true
                 } catch { missed = (error as? Maker.Trouble)?.words ?? "This file can’t be sent." }
             }
-            if !words.isEmpty, missed == nil { outbox.send(Outbox.Item(thread: spot.id, text: words)) }
+            if !words.isEmpty, missed == nil {
+                outbox.send(Outbox.Item(thread: spot.id, text: words).answering(reply))
+                queued = true
+            }
+            if queued { sent(reply) }
             if let missed { Toast.say(missed) }
             busy = false
             done()

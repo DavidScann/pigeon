@@ -22,6 +22,8 @@ struct OutFile: Codable, Equatable {
         let thread: String
         var text = ""
         var mentions: [Keep.Mention] = []
+        /// The exact approved preview, kept with this send through queuing, restarts and retries.
+        var link: LinkDraft.Card?
         var reply: String?, replyName: String?, replyText: String?
         var file: OutFile?
         /// A large emoji's step, or 0.
@@ -170,16 +172,25 @@ struct OutFile: Codable, Equatable {
             if let thumbnail = file.thumbnail { fields["thumbnail"] = thumbnail }
             fields["shape"] = file.shape
             for (key, on) in [("voice", file.voice), ("gif", file.gif), ("sticker", file.sticker), ("once", file.once)] { fields[key] = on }
+            fields["reply"] = item.reply
             return try await model.ask("file", ["file": fields], in: item.thread, slow: true)
         }
-        if let sticker = item.sticker { return try await model.ask("listed_sticker", ["sticker": sticker], in: item.thread, slow: true) }
+        if let sticker = item.sticker { return try await model.ask("listed_sticker", ["sticker": sticker, "reply": item.reply], in: item.thread, slow: true) }
         if let copied = item.copied, copied.count == 2 {
-            return try await model.ask("copy_sticker", ["source": copied[0], "message": copied[1]], in: item.thread, slow: true)
+            return try await model.ask("copy_sticker", ["source": copied[0], "message": copied[1], "reply": item.reply], in: item.thread, slow: true)
         }
         if let place = item.place, place.count == 2 { return try await model.ask("location", ["latitude": place[0], "longitude": place[1]], in: item.thread) }
         if item.size > 0 { return try await model.ask("large_emoji", ["emoji": item.text, "size": item.size], in: item.thread) }
-        return try await model.ask("text", ["text": item.text, "reply": item.reply,
-            "mentions": item.mentions.map { ["person": $0.person, "at": $0.at, "length": $0.length] as Row }], in: item.thread)
+        let card = item.link.flatMap { $0.fits(item.text, mentions: !item.mentions.isEmpty) ? $0 : nil }
+        var picture: URL?
+        if let thumbnail = card?.thumbnail, thumbnail.valid, let file = place("jpg"),
+           (try? thumbnail.jpeg.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil { picture = file }
+        // Rust reads this JPEG before accepting the request. The durable copy stays in the item.
+        defer { if let picture { try? FileManager.default.removeItem(at: picture) } }
+        let fields = LinkDraft.textFields(item.text, reply: item.reply,
+            mentions: item.mentions.map { ["person": $0.person, "at": $0.at, "length": $0.length] as Row },
+            card: card, picture: picture?.path)
+        return try await model.ask("text", fields, in: item.thread, slow: card != nil)
     }
 
     // MARK: Changing a message

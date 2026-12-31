@@ -15,6 +15,7 @@ import UniformTypeIdentifiers
     @Published var picked: [URL] = []
     let hand = MessageBox.Hand()
     private var waitingReply: String?
+    private var replySelection = UUID()
     private var before: Keep.Draft?
     /// The message that was being answered before an edit began.
     private var answered: Message?
@@ -22,8 +23,25 @@ import UniformTypeIdentifiers
 
     var words: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    func reply(to message: Message) { stopEditing(); replying = message; focused = true }
-    func stopReplying() { replying = nil }
+    func reply(to message: Message) {
+        stopEditing()
+        (replying, waitingReply, replySelection, focused) = (message, nil, UUID(), true)
+    }
+    func stopReplying() { (replying, waitingReply, replySelection) = (nil, nil, UUID()) }
+
+    /// A restored target can be sent even before its message has been read.
+    func attachmentReply(in thread: String) -> AttachmentReply? {
+        guard editing == nil, let id = replying?.id ?? waitingReply,
+              replying == nil || replying?.thread == thread else { return nil }
+        return AttachmentReply(thread: thread, id: id, name: replying?.own == true ? "You" : replying?.senderName,
+                               text: replying?.short, selection: replySelection)
+    }
+
+    /// A preparation that finished later must not take back a newly chosen reply.
+    func sentAttachment(_ reply: AttachmentReply?) {
+        guard let reply, reply.selection == replySelection, reply.id == (replying?.id ?? waitingReply) else { return }
+        stopReplying()
+    }
 
     func edit(_ message: Message) {
         // From one edit to the next, what was written before the first one stays.
@@ -32,16 +50,19 @@ import UniformTypeIdentifiers
             answered = replying
         }
         (replying, editing, text, mentions, focused) = (nil, message, message.body, [], true)
+        replySelection = UUID()
     }
 
     func stopEditing() {
         guard editing != nil else { return }
         (editing, text, mentions, replying, before, answered) = (nil, before?.text ?? "", before?.mentions ?? [], answered, nil, nil)
+        replySelection = UUID()
     }
 
     func load(_ keep: Keep, _ thread: String) {
         guard text.isEmpty, let saved = keep.draft(thread) else { return }
         (text, mentions, waitingReply) = (saved.text, saved.mentions, saved.reply)
+        replySelection = UUID()
     }
 
     /// The message a kept draft answers, once the chat was read.
@@ -55,7 +76,7 @@ import UniformTypeIdentifiers
         keep.setDraft(kept, thread)
     }
 
-    func clear() { (text, mentions, replying, query, waitingReply) = ("", [], nil, nil, nil) }
+    func clear() { (text, mentions, replying, query, waitingReply, replySelection) = ("", [], nil, nil, nil, UUID()) }
 
     /// Tells the others that something is being typed, where that is on.
     func composing(_ on: Bool, _ model: Model, _ thread: String) {
@@ -108,17 +129,42 @@ struct Composer: View {
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var growing: Task<Void, Never>?
     @State private var asked: Question?
+    @State private var linkDraft = LinkDraft.State()
+    @Environment(\.scenePhase) private var linkScene
 
     private var sealed: Bool { chat.kind == 2 }
+
+    private var linkCandidate: LinkDraft.Candidate? {
+        LinkDraft.Candidate(text: draft.text,
+                            scope: LinkDraft.Scope(account: model.account, inbox: model.inbox, thread: spot.id),
+                            encrypted: sealed, editing: draft.editing != nil, mentions: !draft.mentions.isEmpty,
+                            carrying: !draft.picked.isEmpty || recorder.showing,
+                            active: !model.demo && !model.hidden && linkScene == .active && model.shows(spot.id) && sheet == nil)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             if let info = chat.info, info.restricted { Text("You restricted \(info.who)").font(.caption).foregroundStyle(.secondary).padding(.top, 8) }
             if let query = draft.query, spot.group { People(query: query, members: chat.info?.members ?? [], me: model.account ?? "") { draft.hand.name($0, $1) } }
             above
-            if recorder.recording { recording } else { bar }
+            LinkDraftView(candidate: linkCandidate, current: { linkCandidate }, state: $linkDraft, accent: look.accent)
+            ZStack {
+                // The recording bar covers the row; its live microphone is mounted in the overlay below.
+                bar.opacity(recorder.showing ? 0 : 1).accessibilityHidden(recorder.showing)
+                if recorder.showing { recording.background(.bar).contentShape(Rectangle()) }
+            }
         }
         .frame(maxWidth: 820).frame(maxWidth: .infinity)
+        .overlayPreferenceValue(VoiceRecordButton.Place.self) { at in
+            GeometryReader { space in
+                if let at {
+                    let rect = space[at]
+                    VoiceRecordButton(recorder: recorder, available: chat.kind != nil && !model.hidden, tint: UIColor(look.accent),
+                                      start: record, released: releaseRecording)
+                        .frame(width: rect.width, height: rect.height).position(x: rect.midX, y: rect.midY)
+                }
+            }
+        }
         .background { ZStack { if look.plain { Rectangle().fill(.bar) } else { Rectangle().fill(.regularMaterial) } }.ignoresSafeArea() }
         .onChange(of: draft.text) { text in
             if !text.isEmpty { withAnimation(.easeOut(duration: 0.15)) { open = false } } else { withAnimation(.easeOut(duration: 0.15)) { open = true } }
@@ -134,6 +180,11 @@ struct Composer: View {
         }
         .fullScreenCover(isPresented: $camera) { Camera { pick([$0]) }.ignoresSafeArea() }
         .asking($asked)
+        .onChange(of: spot.id) { _ in recorder.discard() }
+        .onChange(of: model.account) { _ in recorder.discard() }
+        .onChange(of: model.hidden) { if $0 { recorder.discard() } }
+        .onChange(of: chat.kind) { if $0 == nil { recorder.discard() } }
+        .onChange(of: draft.editing?.id) { if $0 != nil { recorder.discard() } }
         .onDisappear { recorder.discard() }
     }
 
@@ -182,7 +233,8 @@ struct Composer: View {
                     .accessibilityLabel("More")
                     Button { if UIImagePickerController.isSourceTypeAvailable(.camera) { camera = true } } label: { icon("camera.fill") }.accessibilityLabel("Camera")
                     Button { choosing = true } label: { icon("photo.fill") }.accessibilityLabel("Photos and videos")
-                    Button { Task { if let file = outbox.place("m4a") { model.player.stop(); await recorder.start(at: file) } } } label: { icon("mic.fill") }.accessibilityLabel("Record a voice message")
+                    Color.clear.frame(width: 36, height: 38).accessibilityHidden(true)
+                        .anchorPreference(key: VoiceRecordButton.Place.self, value: .bounds) { $0 }
                 } else {
                     Button { withAnimation(.easeOut(duration: 0.15)) { open = true } } label: { icon("chevron.right") }.accessibilityLabel("Show attachments")
                 }
@@ -253,18 +305,35 @@ struct Composer: View {
     }
 
     private var recording: some View {
-        HStack(spacing: 12) {
-            Button { recorder.discard() } label: { icon("trash.fill") }.accessibilityLabel("Delete recording")
-            HStack {
-                Bars(bars: Array(recorder.levels.suffix(60)), part: 1, color: look.ownInk)
-                Text(Words.clock(recorder.seconds)).font(.footnote.monospacedDigit()).foregroundStyle(look.ownInk)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 4).background(look.accent, in: Capsule())
-            Button {
-                if let file = recorder.finish() { post(Outbox.Item(thread: spot.id, file: file)) } else { Toast.say("That was too short.") }
-            } label: { icon("paperplane.fill") }.accessibilityLabel("Send voice message")
+        VoiceRecordBar(recorder: recorder, accent: look.accent, ink: look.ownInk, play: {
+            model.player.stop()
+            recorder.togglePlayback()
+        }, send: {
+            guard chat.kind != nil, !model.hidden else { recorder.discard(); return }
+            if let file = recorder.finish() { postAttachment(file) }
+        })
+    }
+
+    private func record(_ mode: VoiceRecordState.Mode) {
+        guard chat.kind != nil, draft.editing == nil, !model.hidden, !recorder.showing else { return }
+        guard let file = outbox.place("m4a") else { Toast.say("Couldn’t start recording."); return }
+        model.player.stop()
+        draft.focused = false
+        recorder.start(at: file, mode: mode)
+    }
+
+    private func releaseRecording(_ cancelled: Bool) {
+        guard chat.kind != nil, !model.hidden else { recorder.discard(); return }
+        if let file = recorder.released(cancelled: cancelled) {
+            postAttachment(file)
         }
-        .tint(look.accent).padding(.horizontal, 10).padding(.vertical, 6)
+    }
+
+    private func postAttachment(_ file: OutFile) {
+        let reply = draft.attachmentReply(in: spot.id)
+        post(Outbox.Item(thread: spot.id, file: file).answering(reply))
+        draft.sentAttachment(reply)
+        draft.save(keep, spot.id)
     }
 
     private func post(_ item: Outbox.Item) {
@@ -291,7 +360,9 @@ struct Composer: View {
         let lead = (draft.text as NSString).range(of: words).location, length = (words as NSString).length
         let mentions = draft.mentions.map { Keep.Mention(person: $0.person, at: $0.at - lead, length: $0.length) }.filter { $0.at >= 0 && $0.at + $0.length <= length }
         let reply = draft.replying
-        post(Outbox.Item(thread: spot.id, text: words, mentions: mentions, reply: reply?.id, replyName: reply?.own == true ? "You" : reply?.senderName, replyText: reply?.short))
+        post(Outbox.Item(thread: spot.id, text: words, mentions: mentions, link: linkDraft.sending(for: linkCandidate),
+                         reply: reply?.id, replyName: reply?.own == true ? "You" : reply?.senderName, replyText: reply?.short))
+        linkDraft.clear()
         draft.clear()
     }
 

@@ -6,6 +6,8 @@ struct Shelf: View {
     @EnvironmentObject private var outbox: Outbox
     @Environment(\.dismiss) private var dismiss
     let spot: Spot, encrypted: Bool
+    let reply: AttachmentReply?
+    let sent: (AttachmentReply?) -> Void
     @State var gifs: Bool
     @State private var query = ""
     @State private var items: [Item] = []
@@ -66,7 +68,7 @@ struct Shelf: View {
     private var recentGrid: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], spacing: 8) {
             ForEach(recents, id: \.id) { one in
-                Button { outbox.send(Outbox.Item(thread: spot.id, copied: [one.thread, one.id])); dismiss() } label: {
+                Button { post(Outbox.Item(thread: spot.id, copied: [one.thread, one.id]), replyingTo: reply) } label: {
                     StickerView(message: Message(["id": one.id, "thread": one.thread, "kind": "Sticker"], me: "")).scaleEffect(0.55).frame(width: 72, height: 72)
                 }
                 .buttonStyle(.plain).accessibilityLabel("Sticker")
@@ -112,7 +114,9 @@ struct Shelf: View {
     }
 
     private func send(_ item: Item) {
-        if !gifs { outbox.send(Outbox.Item(thread: spot.id, sticker: item.id)); dismiss(); return }
+        guard !busy else { return }
+        let reply = reply
+        if !gifs { post(Outbox.Item(thread: spot.id, sticker: item.id), replyingTo: reply); return }
         busy = true
         Task {
             defer { busy = false }
@@ -129,9 +133,14 @@ struct Shelf: View {
                 file = made
             case (false, let ending): file = OutFile(path: to.path, name: "Animation." + (ending ?? "gif"), mime: ending == "webp" ? "image/webp" : ending == "mp4" ? "video/mp4" : "image/gif")
             }
-            outbox.send(Outbox.Item(thread: spot.id, file: file))
-            dismiss()
+            post(Outbox.Item(thread: spot.id, file: file), replyingTo: reply)
         }
+    }
+
+    private func post(_ item: Outbox.Item, replyingTo reply: AttachmentReply?) {
+        outbox.send(item.answering(reply))
+        sent(reply)
+        dismiss()
     }
 
     private struct Preview: View {
