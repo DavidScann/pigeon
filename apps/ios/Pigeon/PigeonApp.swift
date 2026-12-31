@@ -13,6 +13,7 @@ import SwiftUI
         WindowGroup {
             Group { if model.opening { Color(.systemBackground).ignoresSafeArea() } else if model.account != nil { Home() } else { WelcomeView() } }
                 .id(model.accountGeneration)
+                .callPresentation(model.calls)
                 .environmentObject(model)
                 .environmentObject(model.outbox)
                 .environmentObject(model.faces)

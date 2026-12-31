@@ -72,9 +72,9 @@ struct DetailsView: View {
             Text(title).font(.title2.bold()).multilineTextAlignment(.center)
             if spot.encrypted { Label("End-to-end encrypted", systemImage: "lock.fill").font(.footnote).foregroundStyle(.secondary) }
             HStack(spacing: 22) {
-                if let info, info.single, !info.held, !info.blocked {
-                    round("Audio", "phone.fill") { asked = .call(video: false, name: title) }
-                    round("Video", "video.fill") { asked = .call(video: true, name: title) }
+                if let info, info.single || info.plainGroup || info.sealedGroup, !info.held, !info.blocked, !info.restricted {
+                    round("Audio", "phone.fill") { asked = .call(model: model, spot: spot, info: info, video: false, name: title) }
+                    round("Video", "video.fill") { asked = .call(model: model, spot: spot, info: info, video: true, name: title) }
                 }
                 round(muted ? "Unmute" : "Mute", muted ? "bell.slash.fill" : "bell.fill") { if muted { mute(0) } else { muting = true } }
                 round("Search", "magnifyingglass") { model.way.append(.search(spot)) }

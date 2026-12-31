@@ -4,6 +4,8 @@
 use std::ffi::{CString, c_char};
 use zeroize::Zeroize;
 
+mod call;
+
 /// Longer than any question the app asks: a text message and its addresses.
 const MAX_QUESTION: usize = 256 * 1024;
 

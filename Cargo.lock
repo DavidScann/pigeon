@@ -1388,6 +1388,10 @@ name = "messenger-ios"
 version = "0.2.3"
 dependencies = [
  "messenger-android",
+ "messenger-call",
+ "messenger-protocol",
+ "serde",
+ "serde_json",
  "zeroize",
 ]
 

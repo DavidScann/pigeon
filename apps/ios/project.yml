@@ -24,12 +24,12 @@ targets:
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         ITSAppUsesNonExemptEncryption: false
-        NSCameraUsageDescription: Take photos and videos to send.
-        NSMicrophoneUsageDescription: Record voice messages and videos.
+        NSCameraUsageDescription: Take photos and videos to send, or share your camera in a video call.
+        NSMicrophoneUsageDescription: Speak on calls and record voice messages and videos.
         NSPhotoLibraryAddUsageDescription: Save photos and videos from your chats.
         NSLocationWhenInUseUsageDescription: Send where you are when you choose to.
         NSFaceIDUsageDescription: Unlock Pigeon.
-        UIBackgroundModes: [fetch]
+        UIBackgroundModes: [fetch, audio]
         BGTaskSchedulerPermittedIdentifiers: [moe.saltcute.pigeon.refresh]
         LSApplicationQueriesSchemes: [fb-messenger]
         LSSupportsOpeningDocumentsInPlace: false

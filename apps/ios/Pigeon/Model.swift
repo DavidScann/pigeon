@@ -13,8 +13,7 @@ import SwiftUI
     @Published private(set) var accountBusy = false
     @Published private(set) var accountStorageUnavailable = false
     @Published var accountError: String?
-    /// Other native features, such as a call, can prevent a transition until their work ends.
-    var accountTransitionBlocked: (() -> Bool)?
+    let calls = Calls()
     /// Capture before an await; late work must not update a later account, even on a round trip.
     var accountGeneration: Int { life }
     func isCurrentAccount(_ generation: Int) -> Bool { generation == life && account != nil && !accountBusy }
@@ -106,6 +105,7 @@ import SwiftUI
         network.pathUpdateHandler = { [weak self] path in
             Task { @MainActor in
                 self?.metered = path.isExpensive || path.isConstrained
+                self?.calls.moved()
                 if path.status == .satisfied { await self?.connect() }
             }
         }
@@ -172,7 +172,7 @@ import SwiftUI
         accessible: { [weak self] in self?.hidden == false && UIApplication.shared.applicationState != .background },
         pending: { [weak self] in
             guard let self else { return true }
-            return self.changing || self.outbox.busy || self.requestsInFlight > 0 || self.accountTransitionBlocked?() == true
+            return self.changing || self.outbox.busy || self.requestsInFlight > 0 || self.calls.active
         },
         invalidate: { [weak self] in self?.invalidateAccount() },
         close: { [weak self] in self?.closeAccount() },
@@ -255,6 +255,7 @@ import SwiftUI
     }
 
     private func invalidateAccount() {
+        calls.stop()
         life += 1
         watching?.cancel(); watching = nil
         retrying?.cancel(); retrying = nil
@@ -348,6 +349,7 @@ import SwiftUI
     }
 
     private func disconnect() async {
+        calls.stop()
         guard !accountBusy, !accounts.connecting else { return }
         watching?.cancel(); watching = nil
         do { try await accounts.disconnect() } catch { return }
@@ -369,6 +371,7 @@ import SwiftUI
         let mine = life
         guard !accountBusy, let session, let status = (try? await Engine.ask(["op": "status", "session": session]))?.row("status"),
               mine == life, !accountBusy, session == self.session, !Task.isCancelled else { return }
+        calls.receive(status: status, model: self)
         let sealed = status.row("e2ee") ?? [:]
         let nowPhase = status.words("phase") ?? "failed", nowSealed = sealed.words("phase") ?? "off"
         if phase != nowPhase {
@@ -451,15 +454,16 @@ import SwiftUI
             Notices.opened()
             Task { await connect() }
         } else if scene == .background {
+            calls.backgrounded()
             keep.write()
             outbox.write()
             Notices.schedule()
-            guard session != nil, background == .invalid else { return }
+            guard session != nil, background == .invalid, !inAudioCall else { return }
             let mine = life
             background = UIApplication.shared.beginBackgroundTask { [weak self] in
                 Task { @MainActor in
                     guard let self, mine == self.life else { return }
-                    await self.disconnect()
+                    if !self.inAudioCall { await self.disconnect() }
                     if mine == self.life { self.endBackground() }
                 }
             }
@@ -470,10 +474,18 @@ import SwiftUI
                     try? await Task.sleep(nanoseconds: 500_000_000)
                 }
                 guard !Task.isCancelled, mine == life, UIApplication.shared.applicationState == .background else { return }
-                await disconnect()
+                if !inAudioCall { await disconnect() }
                 if mine == life { endBackground() }
             }
         }
+    }
+
+    private var inAudioCall: Bool { calls.current?.canControl == true }
+
+    /// A connected call can keep the audio session running after the UI backgrounds.
+    /// Once it ends, resume the normal background shutdown.
+    func callEnded() {
+        if UIApplication.shared.applicationState == .background { moved(to: .background) }
     }
 
     private func endBackground() {
@@ -494,7 +506,7 @@ import SwiftUI
         for _ in 0..<8 where !Task.isCancelled && mine == life { try? await Task.sleep(nanoseconds: 500_000_000) }
         guard !Task.isCancelled, mine == life, !accountBusy else { return }
         await Notices.check(self)
-        if mine == life, UIApplication.shared.applicationState != .active { await disconnect() }
+        if mine == life, !inAudioCall, UIApplication.shared.applicationState != .active { await disconnect() }
     }
 
     /// From a notice, without opening the app: sends an answer, or with nil only marks the chat read.
@@ -518,7 +530,7 @@ import SwiftUI
         for _ in 0..<40 where mine == life && !Task.isCancelled && (state() == .waiting || state() == .sending) { try? await Task.sleep(nanoseconds: 250_000_000) }
         guard mine == life, !accountBusy, !Task.isCancelled else { return }
         if let left = state(), left != .sent { await Notices.unsent(thread) }
-        if mine == life, UIApplication.shared.applicationState == .background { await disconnect() }
+        if mine == life, !inAudioCall, UIApplication.shared.applicationState == .background { await disconnect() }
     }
 
     /// Adds this device to the account for encrypted chats.

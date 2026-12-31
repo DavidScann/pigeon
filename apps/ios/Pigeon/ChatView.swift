@@ -192,9 +192,9 @@ struct ChatView: View {
             .buttonStyle(.plain).accessibilityHint("Chat info")
         }
         ToolbarItemGroup(placement: .navigationBarTrailing) {
-            if let info = chat.info, info.single, !info.held, !info.blocked {
-                Button { asked = .call(video: false, name: title) } label: { Image(systemName: "phone.fill") }.accessibilityLabel("Audio call")
-                Button { asked = .call(video: true, name: title) } label: { Image(systemName: "video.fill") }.accessibilityLabel("Video call")
+            if let info = chat.info, info.single || info.plainGroup || info.sealedGroup, !info.held, !info.blocked, !info.restricted {
+                Button { asked = .call(model: model, spot: spot, info: info, video: false, name: title) } label: { Image(systemName: "phone.fill") }.accessibilityLabel("Audio call")
+                Button { asked = .call(model: model, spot: spot, info: info, video: true, name: title) } label: { Image(systemName: "video.fill") }.accessibilityLabel("Video call")
             }
         }
     }
@@ -284,9 +284,9 @@ struct Question: Identifiable {
         (self.title, self.text, self.button, self.danger, self.yes) = (title, text, button, danger, yes)
     }
 
-    /// Calls are Meta's app's. There is no way to name the chat to it.
+    /// Unsupported paths keep the external handoff, with its own explicit consent.
     @MainActor static func call(video: Bool, name: String) -> Question {
-        Question(title: video ? "Video call" : "Audio call", text: "Pigeon can’t call. Open Meta’s Messenger and call \(name) there?", button: "Open Messenger") {
+        Question(title: video ? "Video call" : "Audio call", text: "This call is unavailable in Pigeon. Open Meta’s Messenger and call \(name) there?", button: "Open Messenger") {
             guard let app = URL(string: "fb-messenger://threads") else { return }
             if await !UIApplication.shared.open(app) { Toast.say("Messenger isn’t installed.") }
         }
