@@ -6,24 +6,26 @@ import WebKit
 struct LoginSheet: View {
     @EnvironmentObject private var model: Model
     @Environment(\.dismiss) private var dismiss
+    var expectedAccount: String? = nil
     @State private var busy = true
-    @State private var failed = false
+    @State private var submitting = false
 
     var body: some View {
         NavigationStack {
             LoginPage(busy: $busy) { cookies in
+                guard !submitting else { return }
                 busy = true
+                submitting = true
                 Task {
-                    if await model.signIn(cookies) { dismiss() } else { busy = false; failed = true }
+                    _ = await model.signIn(cookies, expectedAccount: expectedAccount)
+                    submitting = false
+                    dismiss()
                 }
             }
             .ignoresSafeArea(edges: .bottom)
             .overlay(alignment: .top) { if busy { ProgressView().padding() } }
             .navigationTitle("Log in with Facebook").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-            .alert("Couldn’t save your login", isPresented: $failed) { Button("OK") { dismiss() } } message: {
-                Text("This device didn’t let Pigeon keep the login. Try again.")
-            }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(submitting) } }
         }
         .interactiveDismissDisabled()
     }

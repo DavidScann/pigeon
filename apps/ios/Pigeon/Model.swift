@@ -9,6 +9,15 @@ import SwiftUI
     enum Outcome { case done, partial, failed, unknown, gone, refused }
 
     @Published private(set) var account: String?
+    @Published private(set) var savedAccounts: [AccountSummary] = []
+    @Published private(set) var accountBusy = false
+    @Published private(set) var accountStorageUnavailable = false
+    @Published var accountError: String?
+    /// Other native features, such as a call, can prevent a transition until their work ends.
+    var accountTransitionBlocked: (() -> Bool)?
+    /// Capture before an await; late work must not update a later account, even on a round trip.
+    var accountGeneration: Int { life }
+    func isCurrentAccount(_ generation: Int) -> Bool { generation == life && account != nil && !accountBusy }
     /// The saved account is being opened, so there is nothing to show yet.
     @Published private(set) var opening = false
     @Published private(set) var name = ""
@@ -33,10 +42,15 @@ import SwiftUI
     /// Files another app gave this one, to be sent on.
     @Published var given: [URL] = []
 
-    let outbox = Outbox(), faces = Faces(), media = Media(), keep = Keep(), looks = Looks(), player = VoicePlayer()
+    @Published private(set) var outbox = Outbox()
+    @Published private(set) var faces = Faces()
+    @Published private(set) var media = Media()
+    @Published private(set) var keep = Keep()
+    @Published private(set) var looks = Looks()
+    @Published private(set) var player = VoicePlayer()
 
     private(set) var inbox = ""
-    private(set) var session: Int?
+    var session: Int? { accounts.session }
     /// The chat on screen.
     var open: String? {
         for case .chat(let spot) in way.reversed() { return spot.id }
@@ -44,11 +58,11 @@ import SwiftUI
     }
 
     /// The app lock lies over everything.
-    @Published var hidden = false
+    @Published var hidden = false { didSet { if oldValue != hidden { Notices.privacyChanged() } } }
 
     /// Whether this chat is on screen, and not under its details, on the other tab or behind the lock.
     func shows(_ thread: String) -> Bool {
-        guard !hidden, UIApplication.shared.applicationState == .active, case .chat(let spot)? = way.last else { return false }
+        guard !hidden, !accountBusy, UIApplication.shared.applicationState == .active, case .chat(let spot)? = way.last else { return false }
         return spot.id == thread
     }
 
@@ -64,13 +78,17 @@ import SwiftUI
     }
 
     private var watching: Task<Void, Never>?
+    private var retrying: Task<Void, Never>?
+    private var backgroundWork: Task<Void, Never>?
+    private var requestsInFlight = 0
+    private var observedSession: Int?
     private var signature = "", appearance = -1
     private var failures = 0, looksTaken = 0
     private var cursor: String?
     private var background = UIBackgroundTaskIdentifier.invalid
     private var registered = false
     private var changing = false
-    /// Counts the sign-outs. What was asked before one is not for the account after it.
+    /// Advances at every account boundary, including a failed switch that reopens the same account.
     private var life = 0
     private let network = NWPathMonitor()
     private(set) var metered = false
@@ -92,9 +110,8 @@ import SwiftUI
             }
         }
         network.start(queue: .main)
-        guard let cookies = Vault.read(.session) else { return }
         opening = true
-        Task { await start(cookies); opening = false }
+        Task { await openSavedAccounts() }
     }
 
     var online: Bool { phase == "live" }
@@ -102,7 +119,7 @@ import SwiftUI
 
     /// Nil when connected and nothing needs saying.
     var notice: String? {
-        if expired { return "Facebook signed you out. Log out in Settings, then log in again." }
+        if expired { return "Facebook signed you out. Open Switch account in Menu, then choose Log in again for this account." }
         switch phase {
         case "live": return nil
         case "disconnected", "failed", "stopped": return "Waiting to connect…"
@@ -115,60 +132,169 @@ import SwiftUI
     /// One question about a chat, the people, the files or the settings.
     @discardableResult
     func ask(_ what: String, _ fields: [String: Any?] = [:], in thread: String = "", slow: Bool = false) async throws -> Row {
-        guard let account else { throw Engine.Refused(code: "no_account") }
+        guard let account, !accountBusy, !Task.isCancelled else { throw Engine.Refused(code: "no_account") }
         let mine = life
+        requestsInFlight += 1
+        defer { requestsInFlight -= 1 }
         let answer = try await Engine.ask(["op": "chat", "session": session ?? 0, "inbox": inbox, "account": account, "thread": thread,
                                            "ask": [what: fields.compactMapValues { $0 }]], slow: slow)
-        guard mine == life else { throw Engine.Refused(code: "no_account") }
+        guard mine == life, !accountBusy, !Task.isCancelled else { throw Engine.Refused(code: "no_account") }
         return answer
     }
 
     // MARK: Account
 
-    /// True when the cookies are a finished sign-in and are saved.
-    func signIn(_ cookies: String) async -> Bool {
-        guard (try? await Engine.ask(["op": "account", "cookies": cookies])) != nil, Vault.save(.session, cookies) else { return false }
-        await start(cookies)
-        return account != nil
+    private lazy var accounts = AccountLifecycle(store: Vault.accounts, hooks: .init(
+        identify: { cookies in
+            let answer = try await Engine.ask(["op": "account", "cookies": cookies])
+            guard let id = answer["account"] as? String, AccountStore.validID(id) else { throw AccountLifecycle.Failure.identity }
+            return id
+        },
+        start: { entry in
+            // A failed Keychain read must never silently replace the key of encrypted chats.
+            let key = try Vault.chatKey(for: entry.id)
+            let answer = try await Engine.ask(["op": "start", "cookies": entry.cookies,
+                "inbox": Self.folder(entry.id).appendingPathComponent("inbox.sqlite").path, "send": true, "key": key])
+            guard let session = answer["session"] as? Int, session > 0 else { throw AccountLifecycle.Failure.start }
+            return session
+        },
+        stop: { session, removing in
+            _ = try await Engine.ask(["op": removing ? "sign_out" : "stop", "session": session], slow: removing)
+        },
+        prepare: { try Self.prepareFolder($0) },
+        authorize: { [weak self] in
+            guard let self, !self.hidden, UIApplication.shared.applicationState != .background else { return false }
+            if Choice.on(Choice.lock), !(self.savedAccounts.isEmpty && self.account == nil) {
+                guard await Lock.passed("Change accounts in Pigeon") else { return false }
+            }
+            return !self.hidden && UIApplication.shared.applicationState != .background
+        },
+        accessible: { [weak self] in self?.hidden == false && UIApplication.shared.applicationState != .background },
+        pending: { [weak self] in
+            guard let self else { return true }
+            return self.changing || self.outbox.busy || self.requestsInFlight > 0 || self.accountTransitionBlocked?() == true
+        },
+        invalidate: { [weak self] in self?.invalidateAccount() },
+        close: { [weak self] in self?.closeAccount() },
+        open: { [weak self] entry in self?.openAccount(entry) },
+        changed: { [weak self] in self?.accountsChanged() }
+    ))
+
+    private func accountsChanged() {
+        accountBusy = accounts.busy
+        savedAccounts = ((try? Vault.accounts.all) ?? []).map { AccountSummary(id: $0.id, name: $0.name) }
+        if observedSession != session {
+            observedSession = session
+            phase = session == nil ? "stopped" : "starting"
+            registered = false
+            appearance = -1
+        }
     }
 
-    func signOut() async {
+    func openSavedAccounts() async {
+        guard !accountBusy else { return }
+        opening = true
+        defer { opening = false }
+        do {
+            if try Vault.needsMigration, let cookies = try Vault.legacy(.session) {
+                let answer = try await Engine.ask(["op": "account", "cookies": cookies])
+                guard let id = answer["account"] as? String else { throw AccountLifecycle.Failure.identity }
+                try Vault.accounts.migrate(id, cookies: cookies, key: Vault.legacy(.chatKey))
+                Vault.clearLegacy()
+            }
+            try accounts.restore()
+            accountStorageUnavailable = false
+            accountsChanged()
+            if account != nil { await reload(); await connect() }
+        } catch { accountStorageUnavailable = true; reportAccountError(error) }
+    }
+
+    /// Both the first login and Add account; an existing account retains its encryption key.
+    func signIn(_ cookies: String, expectedAccount: String? = nil) async -> Bool {
+        guard !accountStorageUnavailable else { return false }
+        Notices.accountChanged()
+        do {
+            try await accounts.signIn(cookies, expected: expectedAccount)
+            await accountOpened()
+            return true
+        } catch { reportAccountError(error); await resumeWatching(); return false }
+    }
+
+    @discardableResult func switchAccount(_ id: String) async -> Bool {
+        guard !accountStorageUnavailable else { return false }
+        Notices.accountChanged()
+        do {
+            try await accounts.select(id)
+            await accountOpened()
+            return true
+        } catch { reportAccountError(error); await resumeWatching(); return false }
+    }
+
+    @discardableResult func removeAccount(_ id: String) async -> Bool {
+        guard !accountStorageUnavailable else { return false }
+        Notices.accountChanged()
+        do {
+            try await accounts.remove(id)
+            // Remove the complete Keychain entry before deleting only this account's files.
+            let folder = Self.folder(id)
+            if FileManager.default.fileExists(atPath: folder.path) {
+                do { try FileManager.default.removeItem(at: folder) } catch {
+                    accountError = "The account was removed, but iOS couldn’t remove all of its local files."
+                }
+            }
+            accountsChanged()
+            return true
+        } catch { reportAccountError(error); await resumeWatching(); return false }
+    }
+
+    /// Settings' existing Log out action removes only the current account.
+    func signOut() async { if let account { _ = await removeAccount(account) } }
+
+    private func reportAccountError(_ error: Error) {
+        accountError = (error as? LocalizedError)?.errorDescription ?? "Couldn’t save this account change. Your other accounts and chats are still on this device."
+    }
+
+    private func invalidateAccount() {
         life += 1
-        watching?.cancel()
-        if let session { _ = try? await Engine.ask(["op": "sign_out", "session": session], slow: true) }
-        life += 1
-        session = nil
-        Vault.remove(.session)
-        Vault.remove(.chatKey)
+        watching?.cancel(); watching = nil
+        retrying?.cancel(); retrying = nil
+        backgroundWork?.cancel(); backgroundWork = nil
+        endBackground()
+    }
+
+    private func closeAccount() {
+        keep.write()
+        outbox.write()
         player.stop()
-        outbox.close()
-        keep.close()
-        faces.close()
-        media.close()
-        looks.close()
-        Notices.clear()
-        if let account { try? FileManager.default.removeItem(at: Self.folder(account)) }
+        outbox.close(); keep.close(); faces.close(); media.close(); looks.close()
+        // A retired view or image task can only fill its retired cache object.
+        outbox.model = nil; faces.model = nil; media.model = nil; looks.model = nil
+        outbox = Outbox(); keep = Keep(); faces = Faces(); media = Media(); looks = Looks(); player = VoicePlayer()
+        outbox.model = self; faces.model = self; media.model = self; looks.model = self
         account = nil
+        inbox = ""
         (chats, loaded, expired, phase, encryption, signature, failures) = ([], false, false, "starting", "off", "", 0)
         (name, username, requests, typing, active, path, menu, tab, registered) = ("", nil, 0, [:], [:], [], [], 0, false)
+        (invited, given, cursor, appearance, looksTaken, lastChange) = (nil, [], nil, -1, 0, 0)
+        revision += 1
     }
 
-    private func start(_ cookies: String) async {
-        guard let answer = try? await Engine.ask(["op": "account", "cookies": cookies]), let id = answer["account"] as? String else { return }
-        guard use(id) else { return }
+    private func openAccount(_ entry: AccountStore.Entry) {
+        _ = use(entry.id, prepared: true)
+        name = entry.name
+    }
+
+    private func accountOpened() async {
+        accountsChanged()
+        let mine = life
         await reload()
-        await connect()
+        guard mine == life else { return }
+        await resumeWatching()
     }
 
-    private func use(_ id: String) -> Bool {
-        var folder = Self.folder(id)
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-                attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try folder.setResourceValues(values)
-        } catch { return false }
+    private func use(_ id: String, prepared: Bool = false) -> Bool {
+        if !prepared { do { try Self.prepareFolder(id) } catch { return false } }
+        let folder = Self.folder(id)
         inbox = folder.appendingPathComponent("inbox.sqlite").path
         keep.open(folder)
         faces.open(folder)
@@ -179,6 +305,16 @@ import SwiftUI
         return true
     }
 
+    private static func prepareFolder(_ id: String) throws {
+        guard AccountStore.validID(id) else { throw AccountLifecycle.Failure.identity }
+        var folder = Self.folder(id)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try folder.setResourceValues(values)
+    }
+
     private static func folder(_ account: String) -> URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("account-\(account)", isDirectory: true)
     }
@@ -186,46 +322,53 @@ import SwiftUI
     // MARK: Connection
 
     func connect() async {
-        guard !demo, session == nil, !expired, account != nil, let cookies = Vault.read(.session) else { return }
-        var question: Row = ["op": "start", "cookies": cookies, "inbox": inbox, "send": true]
-        if let key = Vault.chatKey() { question["key"] = key }
+        guard !demo, !accountBusy, session == nil, !expired, account != nil else { return }
         let mine = life
-        guard let answer = try? await Engine.ask(question), let started = answer["session"] as? Int else { return }
-        // Signed out meanwhile, or another one was quicker.
-        guard session == nil, mine == life else { _ = try? await Engine.ask(["op": "stop", "session": started]); return }
-        session = started
-        phase = "starting"
-        registered = false
-        appearance = -1
+        do { try await accounts.connect() } catch {
+            if mine == life { phase = "failed" }
+            return
+        }
+        guard mine == life else { return }
+        await resumeWatching()
+    }
+
+    private func resumeWatching() async {
+        guard !accountBusy, let session, watching == nil || watching?.isCancelled == true else { return }
+        let mine = life
         _ = try? await ask("activity", ["share": Choice.on(Choice.receipts, or: true)])
+        guard mine == life, session == self.session, !accountBusy else { return }
         watching?.cancel()
         watching = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.look()
-                try? await Task.sleep(nanoseconds: self?.outbox.busy == true ? 250_000_000 : 700_000_000)
+                guard let self, mine == self.life, session == self.session else { return }
+                await self.look()
+                try? await Task.sleep(nanoseconds: self.outbox.busy ? 250_000_000 : 700_000_000)
             }
         }
     }
 
-    private func disconnect() {
-        watching?.cancel()
-        guard let session else { return }
-        self.session = nil
+    private func disconnect() async {
+        guard !accountBusy, !accounts.connecting else { return }
+        watching?.cancel(); watching = nil
+        do { try await accounts.disconnect() } catch { return }
+        guard session == nil else { return }
         phase = "stopped"
         (typing, active) = ([:], [:])
         outbox.lost()
-        Task { _ = try? await Engine.ask(["op": "stop", "session": session]) }
     }
 
     /// Tries now instead of after the wait.
     func hurry() async {
+        guard !accountBusy, !Task.isCancelled else { return }
         failures = 0
         if session == nil { await connect() }
         await reload()
     }
 
     private func look() async {
-        guard let session, let status = (try? await Engine.ask(["op": "status", "session": session]))?.row("status"), session == self.session else { return }
+        let mine = life
+        guard !accountBusy, let session, let status = (try? await Engine.ask(["op": "status", "session": session]))?.row("status"),
+              mine == life, !accountBusy, session == self.session, !Task.isCancelled else { return }
         let sealed = status.row("e2ee") ?? [:]
         let nowPhase = status.words("phase") ?? "failed", nowSealed = sealed.words("phase") ?? "off"
         if phase != nowPhase {
@@ -238,7 +381,9 @@ import SwiftUI
             // Encrypted chats are on without asking, as in Messenger: this device joins the account once.
             if nowSealed == "not_registered", !registered { registered = true; _ = await turnOnEncryption() }
         }
+        guard mine == life, !accountBusy, session == self.session else { return }
         await outbox.settle(status.rows("sends") + sealed.rows("sends"))
+        guard mine == life, !accountBusy, session == self.session else { return }
         let counters = ["changes", "directory", "messages", "threads", "history"].map { "\(status[$0] ?? 0)" }
             + ["saved", "edited", "unsent", "reacted", "sent"].map { "\(sealed[$0] ?? 0)" }
         let now = counters.joined(separator: ",")
@@ -246,31 +391,39 @@ import SwiftUI
             signature = now
             await reload()
         }
+        guard mine == life, !accountBusy, session == self.session else { return }
         if status.number("appearance") != appearance {
             appearance = status.number("appearance")
             faces.changed()
             media.changed()
         }
         await outbox.pump()
+        guard mine == life, !accountBusy, session == self.session else { return }
         await around(session)
+        guard mine == life, !accountBusy, session == self.session else { return }
         if ["failed", "disconnected", "stopped"].contains(nowPhase) {
-            disconnect()
+            await disconnect()
+            guard mine == life else { return }
             if status.flag("permanent") { expired = true; return }
             failures += 1
             let wait = min(60, 2 << min(failures, 5))
-            Task { [weak self] in
+            retrying?.cancel()
+            retrying = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000_000)
-                if UIApplication.shared.applicationState == .active { await self?.connect() }
+                if !Task.isCancelled, self?.life == mine, UIApplication.shared.applicationState == .active { await self?.connect() }
             }
         }
     }
 
     /// Who types and who is active, and now and then what has run out.
     private func around(_ session: Int) async {
+        let mine = life
         if looksTaken % 28 == 0 {
             await tellPresence()
+            guard mine == life, !accountBusy, session == self.session else { return }
             if let swept = try? await ask("sweep"), swept.number("removed") > 0 { await reload() }
         }
+        guard mine == life, !accountBusy, session == self.session else { return }
         looksTaken += 1
         guard online, let now = try? await ask("now"), session == self.session else { return }
         let typing = Dictionary(now.rows("typing").map { ($0.text("thread"), $0["names"] as? [String] ?? []) }) { $1 }
@@ -293,6 +446,7 @@ import SwiftUI
     /// iOS stops an app soon after it leaves the screen. Finish what is under way, then close properly.
     func moved(to scene: ScenePhase) {
         if scene == .active {
+            backgroundWork?.cancel(); backgroundWork = nil
             endBackground()
             Notices.opened()
             Task { await connect() }
@@ -301,17 +455,23 @@ import SwiftUI
             outbox.write()
             Notices.schedule()
             guard session != nil, background == .invalid else { return }
+            let mine = life
             background = UIApplication.shared.beginBackgroundTask { [weak self] in
-                Task { @MainActor in self?.disconnect(); self?.endBackground() }
+                Task { @MainActor in
+                    guard let self, mine == self.life else { return }
+                    await self.disconnect()
+                    if mine == self.life { self.endBackground() }
+                }
             }
-            Task {
+            backgroundWork?.cancel()
+            backgroundWork = Task {
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
-                while outbox.busy, UIApplication.shared.applicationState == .background, UIApplication.shared.backgroundTimeRemaining > 6 {
+                while !Task.isCancelled, mine == life, outbox.busy, UIApplication.shared.applicationState == .background, UIApplication.shared.backgroundTimeRemaining > 6 {
                     try? await Task.sleep(nanoseconds: 500_000_000)
                 }
-                guard UIApplication.shared.applicationState == .background else { return }
-                disconnect()
-                endBackground()
+                guard !Task.isCancelled, mine == life, UIApplication.shared.applicationState == .background else { return }
+                await disconnect()
+                if mine == life { endBackground() }
             }
         }
     }
@@ -327,45 +487,66 @@ import SwiftUI
         Notices.schedule()
         guard UIApplication.shared.applicationState != .active, Vault.read(.session) != nil else { return }
         for _ in 0..<10 where account == nil { try? await Task.sleep(nanoseconds: 200_000_000) }
+        guard account != nil, !accountBusy else { return }
+        let mine = life
         await connect()
-        for _ in 0..<40 where !Task.isCancelled && !online { try? await Task.sleep(nanoseconds: 500_000_000) }
-        for _ in 0..<8 where !Task.isCancelled { try? await Task.sleep(nanoseconds: 500_000_000) }
+        for _ in 0..<40 where !Task.isCancelled && mine == life && !online { try? await Task.sleep(nanoseconds: 500_000_000) }
+        for _ in 0..<8 where !Task.isCancelled && mine == life { try? await Task.sleep(nanoseconds: 500_000_000) }
+        guard !Task.isCancelled, mine == life, !accountBusy else { return }
         await Notices.check(self)
-        if UIApplication.shared.applicationState != .active { disconnect() }
+        if mine == life, UIApplication.shared.applicationState != .active { await disconnect() }
     }
 
     /// From a notice, without opening the app: sends an answer, or with nil only marks the chat read.
-    func answer(_ thread: String, _ text: String?) async {
+    func answer(_ thread: String, _ text: String?, account expected: String) async {
         let held = UIApplication.shared.beginBackgroundTask()
         defer { UIApplication.shared.endBackgroundTask(held) }
         for _ in 0..<25 where account == nil { try? await Task.sleep(nanoseconds: 200_000_000) }
+        guard let account, !accountBusy, expected == account, Notices.mayAnswer(self) else { return }
+        let mine = life
         await connect()
+        guard isCurrentAccount(mine), !Task.isCancelled, Notices.mayAnswer(self) else { return }
         let words = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let item = Outbox.Item(thread: thread, text: words)
         if !words.isEmpty { outbox.send(item) }
-        for _ in 0..<40 where !online { try? await Task.sleep(nanoseconds: 500_000_000) }
-        if let newest = await messages(thread, count: 1)?.rows.first { await viewed(thread, newest.id) }
+        for _ in 0..<40 where mine == life && !Task.isCancelled && !online { try? await Task.sleep(nanoseconds: 500_000_000) }
+        guard mine == life, !accountBusy, !Task.isCancelled else { return }
+        if let newest = await messages(thread, count: 1)?.rows.first {
+            await viewed(thread, newest.id) { self.isCurrentAccount(mine) && Notices.mayAnswer(self) }
+        }
         func state() -> Outbox.State? { outbox.items.first { $0.id == item.id }?.state }
-        for _ in 0..<40 where state() == .waiting || state() == .sending { try? await Task.sleep(nanoseconds: 250_000_000) }
+        for _ in 0..<40 where mine == life && !Task.isCancelled && (state() == .waiting || state() == .sending) { try? await Task.sleep(nanoseconds: 250_000_000) }
+        guard mine == life, !accountBusy, !Task.isCancelled else { return }
         if let left = state(), left != .sent { await Notices.unsent(thread) }
-        if UIApplication.shared.applicationState == .background { disconnect() }
+        if mine == life, UIApplication.shared.applicationState == .background { await disconnect() }
     }
 
     /// Adds this device to the account for encrypted chats.
     func turnOnEncryption() async -> Bool {
-        guard let session, let answer = try? await Engine.ask(["op": "register", "session": session]) else { return false }
+        let mine = life
+        requestsInFlight += 1
+        defer { requestsInFlight -= 1 }
+        guard !accountBusy, let session, let answer = try? await Engine.ask(["op": "register", "session": session]),
+              mine == life, !accountBusy, session == self.session else { return false }
         return answer.flag("started")
     }
 
     // MARK: Reading
 
     func reload() async {
+        guard let account, !accountBusy, !Task.isCancelled else { return }
+        let mine = life
         await readChats(keeping: max(chats.count, 40))
+        guard mine == life, !accountBusy, !Task.isCancelled else { return }
         if let me = try? await ask("me") {
+            guard mine == life else { return }
             if let found = me.words("name"), found != name { name = found }
             username = me.words("username")
+            try? Vault.accounts.name(account, name)
+            accountsChanged()
         }
         let waiting = await rows(.requests)?.rows.filter(\.unread).count ?? 0
+        guard mine == life, !accountBusy, !Task.isCancelled else { return }
         if requests != waiting { requests = waiting }
         revision += 1
         await Notices.check(self)
@@ -373,7 +554,8 @@ import SwiftUI
 
     private func readChats(keeping count: Int) async {
         // There is no inbox before the first sync.
-        guard let page = await rows(.chats, count: count), account != nil else { return }
+        let mine = life
+        guard let page = await rows(.chats, count: count), mine == life, account != nil, !accountBusy, !Task.isCancelled else { return }
         cursor = page.more
         loaded = true
         if page.rows != chats { chats = page.rows }
@@ -387,14 +569,14 @@ import SwiftUI
     }
 
     func rows(_ list: Lists, count: Int = 40, query: String? = nil) async -> (rows: [Chat], more: String?)? {
-        guard let account else { return nil }
+        guard let account, !accountBusy, !Task.isCancelled else { return nil }
         let mine = life
         var rows: [Chat] = [], next: String?
         repeat {
             var question: Row = ["op": "threads", "inbox": inbox, "account": account, "list": list.rawValue, "limit": 40]
             if let next { question["cursor"] = next }
             if let query { question["query"] = query }
-            guard let page = try? await Engine.ask(question), mine == life else { return nil }
+            guard let page = try? await Engine.ask(question), mine == life, !accountBusy, !Task.isCancelled else { return nil }
             rows += page.rows("rows").map { Chat($0, me: account) }
             next = page["cursor"] as? String
         } while next != nil && rows.count < count
@@ -404,13 +586,13 @@ import SwiftUI
 
     /// Newest first.
     func messages(_ thread: String, count: Int) async -> (rows: [Message], more: Bool)? {
-        guard let account else { return nil }
+        guard let account, !accountBusy, !Task.isCancelled else { return nil }
         let mine = life
         var rows: [Message] = [], next: String?
         repeat {
             var question: Row = ["op": "messages", "inbox": inbox, "account": account, "thread": thread, "limit": min(100, max(20, count - rows.count))]
             if let next { question["cursor"] = next }
-            guard let page = try? await Engine.ask(question), mine == life else { return nil }
+            guard let page = try? await Engine.ask(question), mine == life, !accountBusy, !Task.isCancelled else { return nil }
             rows += page.rows("rows").map { Message($0, me: account) }
             next = page["cursor"] as? String
         } while next != nil && rows.count < count
@@ -418,10 +600,15 @@ import SwiftUI
         return (rows.filter { seen.insert($0.id).inserted }, next != nil)
     }
 
-    func viewed(_ thread: String, _ message: String) async {
-        guard let account else { return }
+    func viewed(_ thread: String, _ message: String, allowed: () -> Bool = { true }) async {
+        guard let account, !accountBusy, !Task.isCancelled, allowed() else { return }
+        let mine = life
+        requestsInFlight += 1
+        defer { requestsInFlight -= 1 }
         let answer = try? await Engine.ask(["op": "viewed", "session": session ?? 0, "inbox": inbox, "account": account, "thread": thread, "message": message])
+        guard mine == life, !accountBusy, !Task.isCancelled, allowed() else { return }
         let marked = (try? await ask("opened", in: thread))?.flag("changed") ?? false
+        guard mine == life, !accountBusy, !Task.isCancelled else { return }
         if answer?.flag("changed") == true || marked { await readChats(keeping: max(chats.count, 40)) }
     }
 
@@ -436,27 +623,36 @@ import SwiftUI
 
     /// Shows a chat from wherever one is.
     func show(_ spot: Spot) {
+        guard account != nil, !accountBusy, !Task.isCancelled else { return }
         tab = 0
         if open == spot.id && spot.jump == nil { return }
         path = [.chat(spot)]
     }
 
-    func show(thread: String, jump: String? = nil) async {
-        if let spot = await spot(thread, jump: jump) { show(spot) } else { Toast.say("This chat isn’t on this device yet.") }
+    func show(thread: String, jump: String? = nil, account expected: String? = nil) async {
+        guard let account, !accountBusy, expected == nil || expected == account else { return }
+        let mine = life
+        let found = await spot(thread, jump: jump)
+        guard mine == life, !accountBusy, !Task.isCancelled else { return }
+        if let found { show(found) } else { Toast.say("This chat isn’t on this device yet.") }
     }
 
     /// A link to Messenger, from a message or typed in. False when it is not for this app.
     func follow(_ url: URL) -> Bool {
+        guard account != nil, !accountBusy, !Task.isCancelled else { return false }
         guard let host = url.host?.lowercased(), url.scheme == "https" || url.scheme == "http" else { return false }
         let parts = url.path.split(separator: "/").map(String.init)
         let messenger = ["messenger.com", "www.messenger.com"].contains(host)
         guard host == "m.me" || messenger else { return false }
         if parts.count == 2, parts[0] == "j" { invited = Invite(id: parts[1]); return true }
         guard let name = host == "m.me" && parts.count == 1 ? parts[0] : messenger && parts.count >= 2 && parts[0] == "t" ? parts[1] : nil else { return false }
+        let mine = life
         Task {
+            guard mine == life, !accountBusy else { return }
             let digits = name.allSatisfy { $0.isASCII && $0.isNumber }
             if digits, chats.contains(where: { $0.id == name }) { await show(thread: name); return }
             let found = try? await (digits ? ask("chat_with", ["person": name]) : ask("username_chat", ["username": name]))
+            guard mine == life, !accountBusy, !Task.isCancelled else { return }
             if let thread = found?.words("thread") { await show(thread: thread) } else { await UIApplication.shared.open(url) }
         }
         return true
@@ -466,17 +662,22 @@ import SwiftUI
 
     /// Asks for a change on the account and waits until Messenger settles it. Never repeated by itself.
     func change(_ what: String, _ fields: [String: Any?] = [:], in thread: String = "") async -> Outcome {
+        guard account != nil, !accountBusy, !Task.isCancelled else { return .refused }
         guard !changing else { Toast.say("Still waiting for the last change."); return .refused }
         guard online else { Toast.say("Nothing was sent. You are offline."); return .refused }
         changing = true
+        let mine = life
         defer { changing = false }
         guard let request = (try? await ask(what, fields, in: thread, slow: true))?["request"] as? Int else {
+            guard mine == life, !Task.isCancelled else { return .refused }
             Toast.say("Nothing was sent. This change cannot be made right now.")
             return .refused
         }
         for _ in 0..<80 {
             try? await Task.sleep(nanoseconds: 400_000_000)
+            guard mine == life, !accountBusy, !Task.isCancelled else { return .unknown }
             guard let state = (try? await ask("manage_state", ["request": request]))?.text("state") else { break }
+            guard mine == life, !accountBusy, !Task.isCancelled else { return .unknown }
             switch state {
             case "queued", "sent": continue
             case "done": lastChange = request; await reload(); return .done
@@ -495,31 +696,41 @@ import SwiftUI
     /// One change, with what to say when it worked.
     @discardableResult
     func change(_ what: String, _ fields: [String: Any?] = [:], in thread: String, done: String) async -> Bool {
-        guard await change(what, fields, in: thread) == .done else { return false }
+        let mine = life
+        guard await change(what, fields, in: thread) == .done, mine == life, !Task.isCancelled else { return false }
         Toast.say(done)
         return true
     }
 
     func markUnread(_ chat: Chat) async {
+        let mine = life
         _ = try? await ask("unread", ["unread": true], in: chat.id)
+        guard mine == life, !Task.isCancelled else { return }
         await reload()
-        if online { _ = try? await ask("mark_unread", in: chat.id) }
+        if mine == life, online { _ = try? await ask("mark_unread", in: chat.id) }
     }
 
     func markRead(_ chat: Chat) async {
-        if let newest = await messages(chat.id, count: 1)?.rows.first { await viewed(chat.id, newest.id) }
+        let mine = life
+        if let newest = await messages(chat.id, count: 1)?.rows.first, mine == life { await viewed(chat.id, newest.id) }
+        guard mine == life, !Task.isCancelled else { return }
         await reload()
     }
 
     func pin(_ thread: String, _ on: Bool) async {
+        let mine = life
         if (try? await ask("pin_chat", ["pin": on], in: thread)) == nil { Toast.say("Couldn’t pin this chat.") }
+        guard mine == life, !Task.isCancelled else { return }
         await reload()
     }
 
     /// On the account where it can, else on this device. `minutes` is nil until turned off, 0 for not at all.
     func mute(_ thread: String, minutes: Int?) async {
+        guard account != nil, !accountBusy, !Task.isCancelled else { return }
+        let mine = life
         let now = Date().timeIntervalSince1970
         let info = await info(thread)
+        guard mine == life, !accountBusy, !Task.isCancelled else { return }
         if info?.mute == true, online {
             let until = minutes.map { $0 == 0 ? 0 : Int(now * 1000) + $0 * 60_000 } ?? -1
             if minutes == 0 { keep.mute(thread, until: nil) }
@@ -534,12 +745,16 @@ import SwiftUI
 
     /// Deletes a chat after the person agreed.
     func delete(_ thread: String, encrypted: Bool) async {
+        guard account != nil, !accountBusy, !Task.isCancelled else { return }
+        let mine = life
         if encrypted {
             guard let told = try? await ask("delete_sealed", in: thread) else { Toast.say("Couldn’t delete this chat."); return }
+            guard mine == life, !Task.isCancelled else { return }
             Toast.say(told.flag("told") ? "Chat deleted" : "Deleted from this device. Your other devices weren’t told.")
         } else {
             guard await change("delete_chat", in: thread, done: "Chat deleted") else { return }
         }
+        guard mine == life, !Task.isCancelled else { return }
         if open == thread { leaveChat() }
         await reload()
     }

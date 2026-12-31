@@ -253,6 +253,7 @@ struct FolderView: View {
 struct MenuView: View {
     @EnvironmentObject private var model: Model
     @State private var code = false
+    @State private var accounts = false
 
     /// The account's own address. Only a name with a letter in it is one.
     private var link: String { "https://m.me/" + (model.username.flatMap { $0.contains(where: \.isLetter) ? $0 : nil } ?? model.account ?? "") }
@@ -273,9 +274,13 @@ struct MenuView: View {
                 NavigationLink(value: Page.list(.archived)) { Label("Archive", systemImage: "archivebox") }
                 NavigationLink(value: Page.list(.spam)) { Label("Spam", systemImage: "xmark.bin") }
             }
-            Section { NavigationLink(value: Page.settings) { Label("Settings", systemImage: "gearshape") } }
+            Section {
+                Button { accounts = true } label: { Label("Switch account", systemImage: "person.2") }
+                NavigationLink(value: Page.settings) { Label("Settings", systemImage: "gearshape") }
+            }
         }
         .navigationTitle("Menu")
         .sheet(isPresented: $code) { CodeView(title: model.name, link: link) }
+        .sheet(isPresented: $accounts) { AccountView() }
     }
 }

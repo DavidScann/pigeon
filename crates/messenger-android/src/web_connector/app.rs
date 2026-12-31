@@ -241,7 +241,10 @@ pub(crate) enum Ask {
     Now {},
     Sweep {},
     Seen { message: String },
-    Incoming { after_ms: u64, after_id: String, limit: usize },
+    Incoming { after_ms: u64, #[serde(default)] after_id: String, limit: usize,
+        after_row: Option<u64>, #[serde(default)] active: Vec<String>, previews: Option<bool> },
+    /// Reactions to this account's own messages, and which posted sequence numbers still stand.
+    IncomingReactions { after: Option<u64>, since_ms: u64, #[serde(default)] posted: Vec<u64>, previews: Option<bool> },
     // Older messages of encrypted chats
     RestoreState {},
     /// Looks the secure storage up. Changes nothing.
@@ -942,13 +945,52 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
             Ok(json!({ "removed": sweep.removed, "next_ms": sweep.next_ms }))
         }
         Ask::Seen { message } => Ok(json!({ "started": expiry::seen(inbox, account, thread, &message) })),
-        Ask::Incoming { after_ms, after_id, limit } => {
-            use messenger_core::sqlite::inbox::AfterMessage;
-            let found = reader().incoming_after(inbox, account, AfterMessage { timestamp_ms: after_ms, id: &after_id }, account, limit).map_err(|_| "read")?;
-            Ok(json!({ "rows": found.iter().map(|n| json!({
-                "id": n.id, "thread": n.thread_id, "sender": n.sender_id, "body": n.body, "at": n.timestamp_ms, "title": n.title,
-                "sender_name": n.sender_name, "kind": format!("{:?}", n.kind), "for_viewer": n.for_viewer,
-            })).collect::<Vec<_>>() }))
+        Ask::Incoming { after_ms, after_id, limit, after_row, active, previews } => {
+            use messenger_core::sqlite::inbox::{AfterMessage, AfterRow, IncomingNotice};
+            let mut reader = reader();
+            let previews = previews.unwrap_or(true);
+            // The row cursor also sees a message delivered late. Existing timestamp callers keep their contract.
+            let (found, active, head) = if let Some(row) = after_row {
+                let snapshot = reader.notice_snapshot(inbox, account, &active, AfterRow { row, since_ms: after_ms },
+                    limit, previews).map_err(|_| "read")?;
+                (snapshot.incoming, snapshot.active, Some(snapshot.head))
+            } else {
+                (reader.incoming_after(inbox, account, AfterMessage { timestamp_ms: after_ms, id: &after_id },
+                    account, limit).map_err(|_| "read")?, Vec::new(), None)
+            };
+            let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())).unwrap_or(i64::MAX);
+            let mut mutes = std::collections::HashMap::new();
+            for row in found.iter().chain(&active) {
+                if !mutes.contains_key(&row.thread_id) {
+                    mutes.insert(row.thread_id.clone(), reader.account_muted(inbox, account, &row.thread_id, now).map_err(|_| "read")?);
+                }
+            }
+            let encode = |n: &IncomingNotice| json!({
+                "id": n.id, "thread": n.thread_id, "sender": n.sender_id, "body": if previews { n.body.as_str() } else { "" },
+                "at": n.timestamp_ms, "title": if previews { n.title.as_deref() } else { None },
+                "sender_name": if previews { n.sender_name.as_deref() } else { None },
+                "kind": if previews { format!("{:?}", n.kind) } else { "Text".into() }, "for_viewer": n.for_viewer,
+                "expires_ms": n.expires_ms, "muted": mutes.get(&n.thread_id).copied().unwrap_or(true),
+            });
+            Ok(json!({ "rows": found.iter().map(&encode).collect::<Vec<_>>(),
+                "active": active.iter().map(&encode).collect::<Vec<_>>(), "head": head }))
+        }
+        Ask::IncomingReactions { after, since_ms, posted, previews } => {
+            let mut reader = reader();
+            // Hidden previews still advance the baseline and withdraw invalid alerts, without returning names or emoji.
+            let previews = previews.unwrap_or(true);
+            let snapshot = reader.reaction_snapshot(inbox, account, if previews { after } else { None }, since_ms, &posted).map_err(|_| "read")?;
+            let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())).unwrap_or(i64::MAX);
+            let mut rows = Vec::with_capacity(snapshot.fresh.len());
+            for n in snapshot.fresh {
+                let muted = reader.account_muted(inbox, account, &n.thread_id, now).map_err(|_| "read")?;
+                rows.push(json!({ "seq": n.seq, "message": n.message_id, "thread": n.thread_id, "sender": n.sender_id,
+                    "at": n.timestamp_ms, "emoji": n.emoji, "kind": format!("{:?}", n.kind), "title": n.title,
+                    "sender_name": n.sender_name, "muted": muted,
+                    "body": messenger_app::words::reacted(&n.emoji, messenger_app::data::Kind::coded(n.kind.code())),
+                }));
+            }
+            Ok(json!({ "head": snapshot.head, "standing": snapshot.standing, "rows": rows }))
         }
 
         Ask::RestoreState {} => {

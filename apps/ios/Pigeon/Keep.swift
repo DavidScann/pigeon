@@ -24,6 +24,10 @@ import SwiftUI
         /// Messages up to here were told of, or were there before there was anything to tell.
         var toldUntil: Double?
         var toldId: String?
+        /// Notification rows are ordered by arrival, with a separate bound against imported history.
+        /// Optional so device settings written by an earlier version still decode.
+        var noticeRow: UInt64?
+        var noticeSince: UInt64?
     }
 
     @Published private(set) var saved = Saved()

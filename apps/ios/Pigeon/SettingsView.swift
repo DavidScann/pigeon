@@ -22,13 +22,16 @@ struct SettingsView: View {
         Form {
             Section {
                 Picker("Dark mode", selection: $dark) { Text("System").tag(0); Text("On").tag(1); Text("Off").tag(2) }
-                Toggle("Notifications", isOn: Binding { notices } set: { on in if on { Task { await allow() } } else { notices = false } })
-                if notices { note("Notification previews", "Show names and text in message notifications", $previews) }
+                Toggle("Notifications", isOn: Binding { notices } set: { on in if on { Task { await allow() } } else { notices = false; Notices.privacyChanged() } })
+                if notices {
+                    note("Notification previews", "Show names, message text and reaction alerts when Pigeon is unlocked", $previews)
+                        .onChange(of: previews) { _ in Notices.privacyChanged() }
+                }
                 note("Data saver", "On mobile data, photos and videos load when you tap them", $dataSaver)
                 note("Save photos", "Save photos you receive", $savePhotos)
                 note("Convert emoticons", "Turn :) into 🙂 as you type", $emoticons)
             } header: { Text("Preferences") } footer: {
-                Text("Pigeon tells you of new messages while it is open. When it is closed, iPhone decides when it may look for new ones, so notifications can come late or not at all.")
+                Text("Pigeon tells you of new messages and reactions while it is open. When it is closed, iPhone decides when it may look for new ones, so notifications can come late or not at all. App lock hides background previews and disables notification actions.")
             }
             Section("Privacy & safety") {
                 if let status {
@@ -46,6 +49,7 @@ struct SettingsView: View {
                     words("App lock", Lock.possible ? "Ask for Face ID, Touch ID or your passcode when you come back" : "Set a passcode on this device to use app lock.")
                 }
                 .disabled(!lock && !Lock.possible)
+                .onChange(of: lock) { _ in Notices.privacyChanged() }
                 if lock { Picker("Lock after", selection: $lockAfter) { Text("Immediately").tag(0); Text("After 1 minute").tag(1); Text("After 5 minutes").tag(5); Text("After 30 minutes").tag(30) } }
                 NavigationLink("Blocked", value: Page.people(.blocked))
                 NavigationLink("Restricted profiles", value: Page.people(.restricted))
@@ -78,7 +82,7 @@ struct SettingsView: View {
     private func note(_ title: String, _ about: String, _ on: Binding<Bool>) -> some View { Toggle(isOn: on) { words(title, about) } }
 
     private func allow() async {
-        if await Notices.allow() { notices = true; return }
+        if await Notices.allow() { notices = true; Notices.privacyChanged(); Notices.schedule(); return }
         asked = Question(title: "Notifications are off", text: "Turn on notifications for Pigeon in your device’s settings.", button: "Settings") {
             if let url = URL(string: UIApplication.openSettingsURLString) { await UIApplication.shared.open(url) }
         }

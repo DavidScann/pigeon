@@ -1,9 +1,11 @@
 import SwiftUI
 
 struct WelcomeView: View {
+    @EnvironmentObject private var model: Model
     /// The public repository. Empty until it is public.
     private static let source = ""
     @State private var signingIn = false
+    @State private var accounts = false
     @ScaledMetric private var bird = 104.0
 
     var body: some View {
@@ -16,10 +18,23 @@ struct WelcomeView: View {
                     Text("As light as an avian messenger. Get it?").foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.top, 6)
                     Spacer(minLength: 60)
                     Spacer()
+                    if model.accountStorageUnavailable {
+                        Text("Your saved accounts couldn’t be opened.").foregroundStyle(.secondary).padding(.bottom, 8)
+                        Button("Try again") { Task { await model.openSavedAccounts() } }.padding(.bottom, 16)
+                    }
+                    if !model.savedAccounts.isEmpty {
+                        ForEach(model.savedAccounts) { entry in
+                            Button { Task { _ = await model.switchAccount(entry.id) } } label: {
+                                Label(entry.title, systemImage: "person.crop.circle").frame(maxWidth: .infinity).padding(.vertical, 6)
+                            }.buttonStyle(.bordered).padding(.bottom, 8)
+                        }
+                        Button("Manage accounts") { accounts = true }.padding(.bottom, 20)
+                    }
                     Button { signingIn = true } label: {
-                        Text("Log in with Facebook").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
+                        Text(model.savedAccounts.isEmpty ? "Log in with Facebook" : "Add another account").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8)
                     }
                     .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(Color.pigeon)
+                    .disabled(model.accountBusy || model.accountStorageUnavailable || model.hidden)
                     note.font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.top, 16)
                 }
                 .padding(24)
@@ -28,6 +43,7 @@ struct WelcomeView: View {
             }
         }
         .sheet(isPresented: $signingIn) { LoginSheet() }
+        .sheet(isPresented: $accounts) { AccountView() }
     }
 
     @ViewBuilder private var note: some View {

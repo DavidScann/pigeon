@@ -3,6 +3,7 @@ import SwiftUI
 @main struct PigeonApp: App {
     @StateObject private var model = Model.shared
     @StateObject private var lock = Lock()
+    @State private var chooserLocked = Choice.on(Choice.lock) && Vault.read(.session) == nil
     @Environment(\.scenePhase) private var scene
     @AppStorage(Choice.dark) private var dark = 0
 
@@ -10,7 +11,8 @@ import SwiftUI
 
     var body: some Scene {
         WindowGroup {
-            Group { if model.account != nil { Home() } else if model.opening { Color(.systemBackground).ignoresSafeArea() } else { WelcomeView() } }
+            Group { if model.opening { Color(.systemBackground).ignoresSafeArea() } else if model.account != nil { Home() } else { WelcomeView() } }
+                .id(model.accountGeneration)
                 .environmentObject(model)
                 .environmentObject(model.outbox)
                 .environmentObject(model.faces)
@@ -19,15 +21,29 @@ import SwiftUI
                 .environmentObject(model.looks)
                 .environmentObject(model.player)
                 .preferredColorScheme(dark == 1 ? .dark : dark == 2 ? .light : nil)
-                .opacity(lock.locked ? 0 : 1)
-                .onAppear { model.hidden = lock.locked; lock.moved(to: scene, signedIn: model.account != nil) }
-                .onChange(of: lock.locked) { model.hidden = $0 }
+                .disabled(model.accountBusy)
+                .overlay { if model.accountBusy { ProgressView("Changing account…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) } }
+                .opacity(lock.locked || chooserLocked ? 0 : 1)
+                .overlay {
+                    if chooserLocked {
+                        AccountUnlockView {
+                            if await Lock.passed("Unlock Pigeon") { chooserLocked = false; model.hidden = lock.locked }
+                        }
+                    }
+                }
+                .alert("Account change", isPresented: Binding { model.accountError != nil } set: { if !$0 { model.accountError = nil } }) {
+                    Button("OK") { model.accountError = nil }
+                } message: { Text(model.accountError ?? "") }
+                .onAppear { model.hidden = lock.locked || chooserLocked; lock.moved(to: scene, signedIn: model.account != nil || !model.savedAccounts.isEmpty) }
+                .onChange(of: lock.locked) { model.hidden = $0 || chooserLocked }
+                .onChange(of: model.account) { _ in lock.moved(to: scene, signedIn: model.account != nil || !model.savedAccounts.isEmpty) }
                 .onChange(of: scene) { phase in
-                    lock.moved(to: phase, signedIn: model.account != nil)
-                    model.hidden = lock.locked
+                    lock.moved(to: phase, signedIn: model.account != nil || !model.savedAccounts.isEmpty)
+                    model.hidden = lock.locked || chooserLocked
                     model.moved(to: phase)
                 }
                 .onOpenURL { url in
+                    guard !model.hidden, !model.accountBusy else { return }
                     if !url.isFileURL { _ = model.follow(url) } else if let copy = Saving.copy(url) { model.given.append(copy) }
                 }
         }

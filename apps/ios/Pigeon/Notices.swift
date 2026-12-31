@@ -2,63 +2,175 @@ import BackgroundTasks
 import SwiftUI
 import UserNotifications
 
-/// Tells of new messages while the app runs, and when iOS lets it look for some. There is no push:
-/// a sideloaded app cannot have it.
+/// Local alerts over the shared inbox snapshots. iOS decides when background refresh may run.
 @MainActor enum Notices {
     static let task = "moe.saltcute.pigeon.refresh"
     private static let post = Post()
-
-    /// Everything saved before this moment is on screen anyway once the app is opened.
     private static var openedAt = Date()
+    private static var lifetime = 0
+    private static var accountLifetime = 0
+    private static var checking: UUID?
+    private static var reactions: NoticeReactions?
+    private static var privacy: NoticePrivacy?
+    private static var observers: [NSObjectProtocol] = []
+    private static var pendingOpen: (owner: String, thread: String, message: String?)?
+
+    private static var center: UNUserNotificationCenter { .current() }
+
+    private static func policy(_ model: Model) -> NoticePrivacy {
+        let lock = Choice.on(Choice.lock)
+        return NoticePrivacy(enabled: Choice.on(Choice.notices), previews: Choice.on(Choice.previews, or: true),
+            lockEnabled: lock, locked: model.hidden || !UIApplication.shared.isProtectedDataAvailable || (lock && UIApplication.shared.applicationState != .active))
+    }
 
     static func opened() {
         openedAt = Date()
-        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        center.removeAllDeliveredNotifications()
+        privacyChanged()
     }
 
     static func ready() {
-        UNUserNotificationCenter.current().delegate = post
-        let reply = UNTextInputNotificationAction(identifier: "reply", title: "Reply", options: .authenticationRequired, textInputButtonTitle: "Send", textInputPlaceholder: "Message")
-        let read = UNNotificationAction(identifier: "read", title: "Mark as read", options: .authenticationRequired)
-        UNUserNotificationCenter.current().setNotificationCategories([UNNotificationCategory(identifier: "message", actions: [reply, read], intentIdentifiers: [])])
+        center.delegate = post
+        guard observers.isEmpty else { return }
+        for name in [UserDefaults.didChangeNotification, UIApplication.willResignActiveNotification,
+                     UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataWillBecomeUnavailableNotification,
+                     UIApplication.protectedDataDidBecomeAvailableNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                Task { @MainActor in privacyChanged() }
+            })
+        }
+        privacyChanged()
     }
 
-    /// Says that an answer given in a notice did not go out.
+    /// Call before the first await of an account switch or sign-out. No old work may post afterwards.
+    static func accountChanged() {
+        lifetime &+= 1
+        accountLifetime &+= 1
+        checking = nil
+        reactions = nil
+        pendingOpen = nil
+        privacy = nil
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+        center.setBadgeCount(0) { _ in }
+    }
+
+    /// Call when the app lock changes. Defaults and background transitions also arrive here.
+    static func privacyChanged() {
+        let model = Model.shared, next = policy(Model.shared)
+        if next != privacy {
+            privacy = next
+            lifetime &+= 1
+            checking = nil
+            if !next.content || !next.enabled { reactions = nil }
+            let reply = UNTextInputNotificationAction(identifier: "reply", title: "Reply", options: .authenticationRequired, textInputButtonTitle: "Send", textInputPlaceholder: "Message")
+            let read = UNNotificationAction(identifier: "read", title: "Mark as read", options: .authenticationRequired)
+            center.setNotificationCategories([
+                UNNotificationCategory(identifier: "message", actions: next.actions ? [reply, read] : [], intentIdentifiers: []),
+                UNNotificationCategory(identifier: "private-message", actions: [], intentIdentifiers: []),
+                UNNotificationCategory(identifier: "reaction", actions: [], intentIdentifiers: []),
+                UNNotificationCategory(identifier: "reminder", actions: [], intentIdentifiers: []),
+            ])
+            let stamp = lifetime, accountStamp = accountLifetime, generation = model.accountGeneration, owner = model.account
+            Task {
+                @MainActor func sameAccount() -> Bool { accountStamp == accountLifetime && (owner == nil || (model.account == owner && model.isCurrentAccount(generation))) }
+                @MainActor func current() -> Bool { stamp == lifetime && sameAccount() }
+                let delivered = await center.deliveredNotifications()
+                guard current() else { return }
+                let remove = delivered.compactMap { notice -> String? in
+                    let info = notice.request.content.userInfo, kind = info["notice"] as? String
+                    let unscoped = info["account"] == nil || (owner != nil && info["account"] as? String != owner)
+                    let unsafe = !next.content || (!next.actions && notice.request.content.categoryIdentifier == "message")
+                    let disabled = !next.enabled && kind != "reminder"
+                    return unscoped || unsafe || disabled ? notice.request.identifier : nil
+                }
+                center.removeDeliveredNotifications(withIdentifiers: remove)
+                let requests = await center.pendingNotificationRequests()
+                guard current() else { return }
+                for request in requests {
+                    guard current() else { return }
+                    let info = request.content.userInfo
+                    let reminder = info["notice"] as? String == "reminder" || request.identifier.hasPrefix("remind-")
+                    let unscoped = info["account"] == nil
+                    if !unscoped && owner != nil && info["account"] as? String != owner {
+                        center.removePendingNotificationRequests(withIdentifiers: [request.identifier])
+                    } else if reminder {
+                        // Keep the due date. Reusing a time-interval trigger would start its whole delay again.
+                        if (!next.reminderContent || unscoped), request.content.body != "Message reminder",
+                           let due = request.trigger?.nextTriggerDate(), due > Date(),
+                           let content = request.content.mutableCopy() as? UNMutableNotificationContent {
+                            content.title = "Pigeon"; content.subtitle = ""; content.body = "Message reminder"
+                            content.categoryIdentifier = "reminder"; content.attachments = []; content.summaryArgument = ""
+                            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, due.timeIntervalSinceNow), repeats: false)
+                            // Generic content stays safe through another privacy transition.
+                            _ = await add(UNNotificationRequest(identifier: request.identifier, content: content, trigger: trigger), valid: sameAccount)
+                            guard current() else { return }
+                        }
+                    } else if unscoped || !next.enabled || !next.content || (!next.actions && request.content.categoryIdentifier == "message") {
+                        center.removePendingNotificationRequests(withIdentifiers: [request.identifier])
+                    }
+                }
+                if !next.enabled { try? await center.setBadgeCount(0) }
+            }
+        }
+        openWhenUnlocked(model)
+    }
+
+    /// Also used by the reply path after its own connection awaits.
+    static func mayAnswer(_ model: Model) -> Bool { policy(model).actions && !model.demo }
+
     static func unsent(_ thread: String) async {
+        let model = Model.shared
+        guard let owner = model.account else { return }
+        let generation = model.accountGeneration, stamp = lifetime
         let content = UNMutableNotificationContent()
         content.title = "Your reply wasn’t sent"
         content.body = "Open Pigeon to try again."
-        content.userInfo = ["thread": thread]
-        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "unsent-" + thread, content: content, trigger: nil))
+        content.userInfo = ["account": owner, "thread": thread, "notice": "unsent"]
+        let id = NoticeIdentity.make(account: owner, kind: "unsent", id: thread)
+        _ = await add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) {
+            stamp == lifetime && model.account == owner && model.isCurrentAccount(generation)
+        }
     }
 
     static func ask() {
         guard UserDefaults.standard.object(forKey: Choice.notices) == nil, !Model.shared.demo else { return }
-        Task { UserDefaults.standard.set(await allow(), forKey: Choice.notices) }
+        Task { UserDefaults.standard.set(await allow(), forKey: Choice.notices); privacyChanged() }
     }
 
-    /// Whether iOS lets the app show notices; asks the first time.
-    static func allow() async -> Bool { (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false }
+    static func allow() async -> Bool { (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false }
 
-    /// A message to be reminded of later. It works without a connection.
+    /// Reminders are independent of message alerts, and work without a connection.
     static func remind(_ message: Message, in chat: String, at: Date) async {
-        guard await allow() else { Toast.say("Turn on notifications for reminders on this device."); return }
+        let model = Model.shared
+        guard let owner = model.account else { return }
+        let generation = model.accountGeneration, accountStamp = accountLifetime
+        @MainActor func current() -> Bool { accountStamp == accountLifetime && model.account == owner && model.isCurrentAccount(generation) }
+        let allowed = await allow()
+        guard current() else { return }
+        guard allowed else { Toast.say("Turn on notifications for reminders on this device."); return }
         let content = UNMutableNotificationContent()
-        content.title = "Reminder from you"
-        content.body = Choice.on(Choice.previews, or: true) ? chat + ": " + message.short : "Open message"
+        let stamp = lifetime
+        let shows = policy(model).reminderContent
+        content.title = shows ? "Reminder from you" : "Pigeon"
+        content.body = shows ? chat + ": " + message.short : "Message reminder"
         content.sound = .default
-        content.userInfo = ["thread": message.thread, "message": message.id]
+        content.categoryIdentifier = "reminder"
+        content.userInfo = ["account": owner, "thread": message.thread, "message": message.id, "notice": "reminder"]
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, at.timeIntervalSinceNow), repeats: false)
-        let added = (try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "remind-" + message.id, content: content, trigger: trigger))) != nil
+        let id = NoticeIdentity.make(account: owner, kind: "reminder", id: message.id)
+        var added = await add(UNNotificationRequest(identifier: id, content: content, trigger: trigger)) { current() && stamp == lifetime }
+        // A lock or preview change during the add must not lose the scheduled reminder.
+        if !added, current(), stamp != lifetime {
+            content.title = "Pigeon"; content.subtitle = ""; content.body = "Message reminder"
+            let remaining = UNTimeIntervalNotificationTrigger(timeInterval: max(1, at.timeIntervalSinceNow), repeats: false)
+            added = await add(UNNotificationRequest(identifier: id, content: content, trigger: remaining), valid: current)
+        }
+        guard current() else { return }
         Toast.say(added ? "Reminder set" : "Couldn’t save this change")
     }
 
-    /// At sign-out. Reminders name a chat of the account, so they go too.
-    static func clear() {
-        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
-        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-        UNUserNotificationCenter.current().setBadgeCount(0) { _ in }
-    }
+    static func clear() { accountChanged() }
 
     static func schedule() {
         guard Choice.on(Choice.notices) else { return }
@@ -67,67 +179,191 @@ import UserNotifications
         try? BGTaskScheduler.shared.submit(request)
     }
 
-    /// Tells of what came since the last look.
+    /// One check at a time per account; reentrant refreshes must not announce the same snapshot twice.
     static func check(_ model: Model) async {
-        guard let me = model.account, !model.demo else { return }
-        let front = UIApplication.shared.applicationState == .active && !model.hidden
-        guard let after = model.keep.saved.toldUntil else {
-            // Nothing was told of yet, so everything saved up to now is old.
-            if model.online { model.keep.change { $0.toldUntil = Date().timeIntervalSince1970 * 1000 } }
-            return
-        }
-        guard let found = try? await model.ask("incoming", ["after_ms": Int(after), "after_id": model.keep.saved.toldId ?? "", "limit": 50]) else { return }
-        let rows = found.rows("rows")
-        guard let last = rows.max(by: { ($0.number("at"), $0.text("id")) < ($1.number("at"), $1.text("id")) }) else { return }
-        model.keep.change { $0.toldUntil = last["at"] as? Double; $0.toldId = last.text("id") }
-        if Choice.on(Choice.savePhotos) { await savePhotos(rows, me, model) }
-        guard Choice.on(Choice.notices) else { return }
-        for row in rows.suffix(12) where row.text("sender") != me {
-            let thread = row.text("thread")
-            let chat = model.chats.first { $0.id == thread }
-            if front && (model.shows(thread) || row.date("at") < openedAt) { continue }
-            guard let chat, !(chat.muted || model.keep.muted(thread)) || row.flag("for_viewer") else { continue }
-            let content = UNMutableNotificationContent()
-            let sender = row.words("sender_name") ?? "New message"
-            if Choice.on(Choice.previews, or: true) {
-                content.title = sender
-                if chat.group { content.subtitle = chat.name }
-                content.body = row.words("body") ?? (Kind(rawValue: row.text("kind")) ?? .other).words
-            } else {
-                content.title = "Pigeon"
-                content.body = "New message"
+        guard let owner = model.account, !model.demo, checking == nil else { return }
+        let ticket = UUID(), generation = model.accountGeneration, stamp = lifetime
+        checking = ticket
+        defer { if checking == ticket { checking = nil } }
+        @MainActor func current() -> Bool { !Task.isCancelled && stamp == lifetime && model.account == owner && model.isCurrentAccount(generation) }
+        let now = milliseconds()
+        let saved = model.keep.saved
+        // First sync's history stays quiet; an earlier installation migrates from its last timestamp.
+        guard saved.noticeSince != nil || saved.toldUntil != nil || model.online else { return }
+        let began = saved.noticeSince ?? saved.toldUntil.flatMap { NoticePlanner.number(NSNumber(value: $0)) } ?? now
+        let since = NoticePlanner.since(began: began, now: now)
+        let delivered = await center.deliveredNotifications()
+        guard current() else { return }
+        let messages = delivered.filter { $0.request.content.userInfo["account"] as? String == owner && $0.request.content.userInfo["notice"] as? String == "message" }
+        let active = Array(Set(messages.compactMap { $0.request.content.userInfo["message"] as? String }).prefix(NoticePlanner.maxPosted))
+        // Photo saving needs the original kind, which the hidden-content snapshot deliberately masks.
+        let readContent = policy(model).content || Choice.on(Choice.savePhotos)
+        if let found = try? await model.ask("incoming", ["after_ms": since, "after_row": saved.noticeRow ?? 0,
+                                                       "active": active, "previews": readContent, "limit": 50]) {
+            guard current() else { return }
+            if let head = NoticePlanner.number(found["head"]) {
+                let rows = found.rows("rows").compactMap(NoticeMessage.init)
+                let still = Set(found.rows("active").compactMap(NoticeMessage.init).filter { row in
+                    (row.expires == nil || row.expires! > now) && NoticePlanner.audible(muted: row.muted, localMute: model.keep.muted(row.thread), forViewer: row.forViewer)
+                }.map(\.id))
+                let gone = messages.filter { !still.contains($0.request.content.userInfo["message"] as? String ?? "") }.map { $0.request.identifier }
+                center.removeDeliveredNotifications(withIdentifiers: gone)
+                if saved.noticeRow != head || saved.noticeSince != began {
+                    model.keep.change { $0.noticeRow = head; $0.noticeSince = began }
+                    // Persist before the first add, so a terminated refresh does not replay its alerts.
+                    model.keep.write()
+                }
+                let fresh = NoticePlanner.messages(rows, account: owner, since: since, now: now)
+                if Choice.on(Choice.savePhotos) {
+                    let ids = Set(fresh.map(\.id))
+                    await savePhotos(found.rows("rows").filter { ids.contains($0.text("id")) }, owner, model, valid: current)
+                    guard current() else { return }
+                }
+                for row in fresh.suffix(12) {
+                    guard current() else { return }
+                    let settings = policy(model)
+                    guard settings.enabled else { break }
+                    if visible(row.thread, at: row.at, model) { continue }
+                    let chat = model.chats.first { $0.id == row.thread }
+                    guard NoticePlanner.audible(muted: row.muted || chat?.muted == true, localMute: model.keep.muted(row.thread), forViewer: row.forViewer) else { continue }
+                    let content = UNMutableNotificationContent()
+                    content.title = settings.content ? row.name ?? row.title ?? "New message" : "Pigeon"
+                    if settings.content {
+                        if chat?.group == true { content.subtitle = chat?.name ?? "" }
+                        else if let title = row.title, title != row.name { content.subtitle = title }
+                        content.body = row.body.isEmpty ? (Kind(rawValue: row.kind) ?? .other).words : row.body
+                        if content.body.isEmpty { content.body = "New message" }
+                    } else { content.body = "New message" }
+                    content.threadIdentifier = NoticeIdentity.make(account: owner, kind: "chat", id: row.thread)
+                    content.categoryIdentifier = settings.actions ? "message" : "private-message"
+                    content.userInfo = ["account": owner, "thread": row.thread, "message": row.id, "notice": "message"]
+                    content.sound = .default
+                    let id = NoticeIdentity.make(account: owner, kind: "message", id: row.id)
+                    _ = await add(UNNotificationRequest(identifier: id, content: content, trigger: nil), valid: current)
+                    guard current() else { return }
+                }
             }
-            content.threadIdentifier = thread
-            content.categoryIdentifier = "message"
-            content.userInfo = ["thread": thread]
-            content.sound = .default
-            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: row.text("id"), content: content, trigger: nil))
         }
-        try? await UNUserNotificationCenter.current().setBadgeCount(front ? 0 : model.chats.filter { $0.unread && !$0.muted }.count)
+        guard current() else { return }
+        await checkReactions(model, owner, delivered, valid: current)
+        guard current() else { return }
+        let front = UIApplication.shared.applicationState == .active && !model.hidden
+        let count = model.chats.filter { $0.unread && !$0.muted && !model.keep.muted($0.id) }.count
+        try? await center.setBadgeCount(front || !policy(model).enabled ? 0 : count)
     }
 
-    /// Never one that is meant to disappear.
-    private static func savePhotos(_ rows: [Row], _ me: String, _ model: Model) async {
+    private static func checkReactions(_ model: Model, _ owner: String, _ delivered: [UNNotification], valid: @MainActor () -> Bool) async {
+        let posted = delivered.filter { $0.request.content.userInfo["account"] as? String == owner && $0.request.content.userInfo["notice"] as? String == "reaction" }
+        guard policy(model).enabled && policy(model).content else {
+            reactions = nil
+            center.removeDeliveredNotifications(withIdentifiers: posted.map { $0.request.identifier })
+            return
+        }
+        let now = milliseconds()
+        var news = reactions ?? NoticeReactions(startedAt: now)
+        let numbers = Array(Set(posted.compactMap { NoticePlanner.number($0.request.content.userInfo["seq"]) }).prefix(NoticePlanner.maxPosted))
+        guard let found = try? await model.ask("incoming_reactions", ["after": news.after, "since_ms": news.since(now), "posted": numbers, "previews": true]) else { return }
+        guard valid(), policy(model).enabled && policy(model).content, let head = NoticePlanner.number(found["head"]),
+              let standing = found["standing"] as? [NSNumber] else { return }
+        let still = Set(standing.compactMap { NoticePlanner.number($0) })
+        let gone = posted.filter {
+            let info = $0.request.content.userInfo, thread = info["thread"] as? String ?? ""
+            return !still.contains(NoticePlanner.number(info["seq"]) ?? 0) || model.keep.muted(thread) || model.chats.first(where: { $0.id == thread })?.muted == true
+        }.map { $0.request.identifier }
+        center.removeDeliveredNotifications(withIdentifiers: gone)
+        let fresh = news.consume(head: head, rows: found.rows("rows").compactMap(NoticeReaction.init), account: owner, now: now)
+        reactions = news
+        for row in fresh.suffix(12) {
+            guard valid() else { return }
+            guard policy(model).enabled && policy(model).content else { reactions = nil; return }
+            if visible(row.thread, at: row.at, model) { continue }
+            guard NoticePlanner.audible(muted: row.muted || model.chats.first(where: { $0.id == row.thread })?.muted == true, localMute: model.keep.muted(row.thread)) else { continue }
+            let content = UNMutableNotificationContent()
+            content.title = row.name ?? "New reaction"
+            if let title = row.title, title != row.name { content.subtitle = title }
+            content.body = row.body
+            content.threadIdentifier = NoticeIdentity.make(account: owner, kind: "chat", id: row.thread)
+            content.categoryIdentifier = "reaction"
+            content.userInfo = ["account": owner, "thread": row.thread, "message": row.message, "seq": row.seq, "notice": "reaction"]
+            content.sound = .default
+            let id = NoticeIdentity.make(account: owner, kind: "reaction", id: row.message, sender: row.sender)
+            _ = await add(UNNotificationRequest(identifier: id, content: content, trigger: nil), valid: valid)
+            guard valid() else { return }
+        }
+    }
+
+    private static func visible(_ thread: String, at: UInt64, _ model: Model) -> Bool {
+        UIApplication.shared.applicationState == .active && !model.hidden && (model.shows(thread) || Double(at) < openedAt.timeIntervalSince1970 * 1_000)
+    }
+
+    private static func milliseconds() -> UInt64 { UInt64(max(0, Date().timeIntervalSince1970 * 1_000)) }
+
+    /// An add can finish after a switch or privacy change: withdraw its result in that case.
+    private static func add(_ request: UNNotificationRequest, valid: @MainActor () -> Bool) async -> Bool {
+        guard valid() else { return false }
+        do { try await center.add(request) } catch { return false }
+        guard valid() else {
+            center.removePendingNotificationRequests(withIdentifiers: [request.identifier])
+            center.removeDeliveredNotifications(withIdentifiers: [request.identifier])
+            return false
+        }
+        return true
+    }
+
+    private static func savePhotos(_ rows: [Row], _ me: String, _ model: Model, valid: @MainActor () -> Bool) async {
         for row in rows where Kind(rawValue: row.text("kind")) == .image && row.text("sender") != me {
-            guard let info = await model.info(row.text("thread")), info.timer >> 1 <= 0, !info.held else { continue }
-            let photo = Message(row, me: me)
-            Task { await Saving.save(photo, model.media, quiet: true) }
+            guard valid() else { return }
+            let info = await model.info(row.text("thread"))
+            guard valid() else { return }
+            guard let info, info.timer >> 1 <= 0, !info.held else { continue }
+            await Saving.save(Message(row, me: me), model.media, quiet: true)
+            guard valid() else { return }
+        }
+    }
+
+    private static func openWhenUnlocked(_ model: Model) {
+        guard let open = pendingOpen, open.owner == model.account, !policy(model).locked, UIApplication.shared.applicationState == .active else { return }
+        pendingOpen = nil
+        let generation = model.accountGeneration, stamp = lifetime
+        Task {
+            guard stamp == lifetime, model.account == open.owner, model.isCurrentAccount(generation), !policy(model).locked else { return }
+            await model.show(thread: open.thread, jump: open.message, account: open.owner)
         }
     }
 
     private final class Post: NSObject, UNUserNotificationCenterDelegate {
         func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
-                                    withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) { done([.banner, .sound]) }
+                                    withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+            Task { @MainActor in
+                let model = Model.shared, content = notification.request.content, info = notification.request.content.userInfo
+                let settings = policy(model), reminder = info["notice"] as? String == "reminder"
+                let generic = content.title == "Pigeon" && content.subtitle.isEmpty && (content.body == "New message" || content.body == "Message reminder")
+                guard settings.accepts(info["account"] as? String, current: model.account, action: false),
+                      settings.enabled || reminder, settings.content || generic else { done([]); return }
+                done([.banner, .sound])
+            }
+        }
 
         func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
-            let about = response.notification.request.content.userInfo, thread = about["thread"] as? String, message = about["message"] as? String
-            let action = response.actionIdentifier, words = (response as? UNTextInputNotificationResponse)?.userText ?? ""
+            let info = response.notification.request.content.userInfo, action = response.actionIdentifier
+            let words = (response as? UNTextInputNotificationResponse)?.userText ?? ""
             Task { @MainActor in
-                if let thread {
-                    if action == "reply" { await Model.shared.answer(thread, words) } else if action == "read" { await Model.shared.answer(thread, nil) }
-                    else { await Model.shared.show(thread: thread, jump: message) }
+                defer { done() }
+                let model = Model.shared, stamp = lifetime
+                for _ in 0..<25 where model.account == nil && model.opening {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    guard stamp == lifetime else { return }
                 }
-                done()
+                let quick = action == "reply" || action == "read"
+                guard policy(model).accepts(info["account"] as? String, current: model.account, action: quick),
+                      let owner = info["account"] as? String, let thread = info["thread"] as? String, !thread.isEmpty else { return }
+                if quick {
+                    guard info["notice"] as? String == "message", mayAnswer(model) else { return }
+                    await model.answer(thread, action == "reply" ? words : nil, account: owner)
+                } else if action == UNNotificationDefaultActionIdentifier {
+                    pendingOpen = (owner, thread, info["message"] as? String)
+                    openWhenUnlocked(model)
+                }
             }
         }
     }
