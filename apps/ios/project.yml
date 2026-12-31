@@ -30,6 +30,7 @@ targets:
         NSCameraUsageDescription: Take photos and videos to send, or share your camera in a video call.
         NSMicrophoneUsageDescription: Speak on calls and record voice messages and videos.
         NSPhotoLibraryAddUsageDescription: Save photos and videos from your chats.
+        NSContactsUsageDescription: Save a contact shared in your chats when you finish editing and choose Done.
         NSLocationWhenInUseUsageDescription: Send where you are when you choose to.
         NSFaceIDUsageDescription: Unlock Pigeon.
         UIBackgroundModes: [fetch, audio]

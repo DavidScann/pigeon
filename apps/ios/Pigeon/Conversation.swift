@@ -14,6 +14,7 @@ import SwiftUI
     /// Whose reactions are looked at.
     @Published var people: Message?
     @Published var sender: Person?
+    @Published var editingContact = false
     @Published private(set) var theme: Int?
     @Published private(set) var color: Int?
     @Published private(set) var emoji: String?

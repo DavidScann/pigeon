@@ -627,7 +627,18 @@ struct PlaceCard: View {
 }
 
 struct ContactCard: View {
+    @EnvironmentObject private var model: Model
+    @EnvironmentObject private var chat: Conversation
+    @Environment(\.scenePhase) private var scene
     let contact: Message.Contact, ink: Color
+    @State private var receivedContact = ReceivedContact.State()
+    @State private var ownsContactEditor = false
+
+    private var scope: ReceivedContact.Scope? { ReceivedContact.Scope.current(model, foreground: scene == .active) }
+    private var draft: ReceivedContact { ReceivedContact(name: contact.name, phones: contact.phones, emails: contact.mails) }
+    private var editor: Binding<ReceivedContact.Presentation?> {
+        Binding { receivedContact.presentation } set: { if $0 == nil { receivedContact.cancel() } }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -636,8 +647,33 @@ struct ContactCard: View {
                 if let url = URL(string: "tel:" + phone.filter { $0.isNumber || $0 == "+" }) { Link(phone, destination: url).font(.footnote).underline() }
             }
             ForEach(contact.mails, id: \.self) { mail in if let url = URL(string: "mailto:" + mail) { Link(mail, destination: url).font(.footnote).underline() } }
+            Button {
+                guard !chat.editingContact, receivedContact.begin(draft, in: scope) else { return }
+                ownsContactEditor = true
+                chat.editingContact = true
+            } label: { Label("Add to Contacts", systemImage: "person.badge.plus").font(.footnote.weight(.semibold)) }
+                .buttonStyle(.plain).padding(.top, 3)
+                .disabled(scope == nil || draft.isEmpty || chat.editingContact)
+                .accessibilityIdentifier("received-contact-add")
         }
         .foregroundStyle(ink).tint(ink).padding(.horizontal, 13).padding(.vertical, 9)
+        .sheet(item: editor, onDismiss: { endContactEditor() }) { presentation in
+            ReceivedContactEditor(presentation: presentation, allowed: { presentation.scope == scope }, finished: { receivedContact.finish($0) })
+                .tint(Color.pigeon)
+                .interactiveDismissDisabled()
+                .privacySensitive()
+                .onAppear { receivedContact.reconcile(scope) }
+        }
+        .onChange(of: scope) { receivedContact.reconcile($0) }
+        .onChange(of: contact) { _ in receivedContact.cancel() }
+        .onDisappear { receivedContact.cancel(); endContactEditor() }
+    }
+
+    private func endContactEditor() {
+        // Another contact card leaving the lazy list must not clear this sheet's receipt guard.
+        guard ownsContactEditor else { return }
+        ownsContactEditor = false
+        chat.editingContact = false
     }
 }
 
