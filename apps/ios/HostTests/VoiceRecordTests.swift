@@ -27,6 +27,7 @@ import Foundation
         recordingAndOwnership()
         await permissionRaces()
         await playbackAndErrors()
+        await reviewSeekingAndResume()
         await automaticStops()
         await lifecycle()
         check(AVAudioSession.sharedInstance().requests.isEmpty, "no permission continuations left")
@@ -284,6 +285,65 @@ import Foundation
         check(truncated.seconds == 4 && !truncated.levels.isEmpty, "meter samples use actual hardware clock and levels")
         truncatedHardware.currentTime = 0.2
         check(truncated.released(cancelled: false) == nil && !exists(truncatedFile), "short finalized file is refused even after a longer meter reading")
+    }
+
+    @MainActor private static func reviewSeekingAndResume() async {
+        let session = AVAudioSession.sharedInstance()
+        session.reset()
+        let (recorder, hardware, file) = start()
+        hardware.currentTime = 40
+        recorder.stop()
+        let before = AVAudioPlayer.instances.count
+        recorder.seek(0.25)
+        check(recorder.position == 10 && !recorder.playing && !session.active, "unsent review seeks before its first playback")
+        check(AVAudioPlayer.instances.count == before, "pre-play seeking needs no audio session or decoder")
+        recorder.togglePlayback()
+        let first = AVAudioPlayer.instances.last!
+        check(first.currentTime == 10 && recorder.playing, "first review playback honors chosen position")
+        first.currentTime = 13
+        recorder.togglePlayback()
+        check(recorder.position == 13 && !recorder.playing && !session.active, "review pause reads actual hardware position")
+        recorder.seek(.infinity)
+        recorder.seek(.nan)
+        check(recorder.position == 13, "nonfinite review seeking is ignored")
+        recorder.seek(-1)
+        check(recorder.position == 0, "review seeking clamps at start")
+        recorder.seek(2)
+        check(recorder.position == 40, "review seeking clamps at full length")
+        recorder.togglePlayback()
+        check(first.currentTime == 0 && recorder.playing, "explicit play from review end restarts")
+        first.currentTime = 17
+        recorder.interrupted(Notification(name: AVAudioSession.interruptionNotification,
+            userInfo: [AVAudioSessionInterruptionTypeKey: NSNumber(value: 1)]))
+        check(!recorder.playing && recorder.position == 17 && recorder.reviewing, "review interruption retains playback position")
+        recorder.togglePlayback()
+        check(first.currentTime == 17 && recorder.playing, "review resumes only on user play at saved position")
+        first.currentTime = 21
+        first.fail()
+        await turns()
+        check(!recorder.playing && recorder.position == 21 && recorder.reviewing && !session.active, "review decode error keeps file and position")
+        AVAudioPlayer.failsToPlay = true
+        recorder.togglePlayback()
+        check(!recorder.playing && recorder.position == 21 && exists(file) && !session.active, "failed review retry preserves file and seek")
+        AVAudioPlayer.failsToPlay = false
+        recorder.togglePlayback()
+        let fresh = AVAudioPlayer.instances.last!
+        check(fresh !== first && fresh.currentTime == 21 && recorder.playing, "review retry replaces invalid player at saved position")
+        recorder.audioPlayerDidFinishPlaying(first, successfully: true)
+        recorder.audioPlayerDecodeErrorDidOccur(first, error: nil)
+        await turns()
+        check(recorder.playing && fresh.isPlaying && recorder.position == 21, "stale review delegates do not reset new playback")
+
+        fresh.currentTime = 0
+        fresh.isPlaying = false
+        let notices = Toast.messages.count
+        try! await Task.sleep(nanoseconds: 160_000_000)
+        check(!recorder.playing && recorder.position == 21, "review clock publishes a stopped player before its delegate arrives")
+        recorder.audioPlayerDidFinishPlaying(fresh, successfully: true)
+        await turns()
+        check(recorder.position == 0 && recorder.reviewing && Toast.messages.count == notices, "late natural completion resets review without a false playback error")
+        recorder.discard()
+        check(!exists(file), "review regression file is cleaned")
     }
 
     @MainActor private static func automaticStops() async {

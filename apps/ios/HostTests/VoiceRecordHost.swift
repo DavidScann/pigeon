@@ -9,9 +9,11 @@ final class UIApplication {
     enum State { case active, inactive, background }
     static let shared = UIApplication()
     var applicationState = State.active
+    var isProtectedDataAvailable = true
     static let willResignActiveNotification = Notification.Name("HostWillResignActive")
     static let didEnterBackgroundNotification = Notification.Name("HostDidEnterBackground")
     static let didBecomeActiveNotification = Notification.Name("HostDidBecomeActive")
+    static let protectedDataWillBecomeUnavailableNotification = Notification.Name("HostProtectedDataUnavailable")
 }
 
 struct UISelectionFeedbackGenerator { func selectionChanged() {} }
@@ -46,7 +48,7 @@ final class AVAudioSession {
     static let mediaServicesWereResetNotification = Notification.Name("HostAudioReset")
     enum Permission { case granted, denied, undetermined }
     enum Category { case playAndRecord, playback }
-    enum Mode { case `default`, spokenAudio }
+    enum Mode { case `default`, spokenAudio, voiceChat }
     struct Options: OptionSet {
         let rawValue: Int
         static let defaultToSpeaker = Options(rawValue: 1)
@@ -144,21 +146,27 @@ protocol AVAudioPlayerDelegate: AnyObject {
 final class AVAudioPlayer {
     static var instances: [AVAudioPlayer] = []
     static var failsToPlay = false
+    static var failsToInitialize = false
     let url: URL
     let duration: Double
     weak var delegate: AVAudioPlayerDelegate?
     var currentTime = 0.0
+    var enableRate = false
+    var rate: Float = 1
     var isPlaying = false
     var pauses = 0
     var stops = 0
+    var plays = 0
     init(contentsOf url: URL) throws {
+        if Self.failsToInitialize { throw Engine.Refused(code: "player") }
         guard FileManager.default.fileExists(atPath: url.path), let seconds = AVAudioRecorder.lengths[url] else { throw Engine.Refused(code: "file") }
         self.url = url
         duration = seconds
         Self.instances.append(self)
     }
-    func play() -> Bool { isPlaying = !Self.failsToPlay; return isPlaying }
+    func play() -> Bool { plays += 1; isPlaying = !Self.failsToPlay; return isPlaying }
     func pause() { isPlaying = false; pauses += 1 }
     func stop() { isPlaying = false; currentTime = 0; stops += 1 }
-    func complete() { isPlaying = false; delegate?.audioPlayerDidFinishPlaying(self, successfully: true) }
+    func complete(successfully: Bool = true) { isPlaying = false; delegate?.audioPlayerDidFinishPlaying(self, successfully: successfully) }
+    func fail() { isPlaying = false; delegate?.audioPlayerDecodeErrorDidOccur(self, error: Engine.Refused(code: "decode")) }
 }

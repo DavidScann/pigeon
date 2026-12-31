@@ -2,6 +2,38 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
+/// The same finite, bounded timeline for touch, VoiceOver and the audio hardware.
+enum VoiceTimeline {
+    static let step = 10.0
+
+    static func time(_ position: Double, duration: Double) -> Double {
+        guard duration.isFinite, duration > 0, position.isFinite else { return 0 }
+        return min(duration, max(0, position))
+    }
+
+    static func seek(_ part: Double, duration: Double) -> Double {
+        guard part.isFinite else { return 0 }
+        return time(min(1, max(0, part)) * duration, duration: duration)
+    }
+
+    static func adjusted(_ part: Double, duration: Double, forward: Bool) -> Double? {
+        guard part.isFinite, duration.isFinite, duration > 0 else { return nil }
+        return time(seek(part, duration: duration) + (forward ? step : -step), duration: duration) / duration
+    }
+
+    static func value(_ part: Double, duration: Double) -> String {
+        guard duration.isFinite, duration > 0 else { return "Duration unavailable" }
+        return "\(spoken(seek(part, duration: duration))) of \(spoken(duration))"
+    }
+
+    private static func spoken(_ time: Double) -> String {
+        let seconds = Int(min(86_400_000, max(0, time)).rounded(.down))
+        let minutes = seconds / 60, rest = seconds % 60
+        let ending = "\(rest) \(rest == 1 ? "second" : "seconds")"
+        return minutes == 0 ? ending : "\(minutes) \(minutes == 1 ? "minute" : "minutes"), " + ending
+    }
+}
+
 /// Plays one voice message at a time, wherever it is shown.
 @MainActor final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published private(set) var current: String?
@@ -10,31 +42,92 @@ import UIKit
     @Published private(set) var length = 0.0
     @Published private(set) var speed: Float = 1
     private var player: AVAudioPlayer?
+    private var file: URL?
     private var clock: Task<Void, Never>?
+    private var ownsSession = false
+    private var awaitingCompletion = false
+    private var interrupted = false
+    private var servicesAvailable = true
+    private var request: UUID?
+    private var observation = UUID()
+    private var notifications: [NSObjectProtocol] = []
+
+    private var available: Bool {
+        !interrupted && servicesAvailable && UIApplication.shared.applicationState == .active
+            && UIApplication.shared.isProtectedDataAvailable
+    }
+
+    override init() {
+        super.init()
+        observe()
+    }
+
+    deinit {
+        for observer in notifications { NotificationCenter.default.removeObserver(observer) }
+        clock?.cancel()
+        player?.delegate = nil
+        player?.stop()
+        let session = AVAudioSession.sharedInstance()
+        if ownsSession, session.category == .playback, session.mode == .spokenAudio {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
+    /// One intent across all bubbles. A late download cannot supersede a newer play, pause or call.
+    func requestPlayback() -> UUID? {
+        guard available else { return nil }
+        let ticket = UUID()
+        request = ticket
+        return ticket
+    }
+
+    func wants(_ ticket: UUID) -> Bool { request == ticket && available }
+
+    func cancel(_ ticket: UUID) { if request == ticket { request = nil } }
 
     func toggle(_ id: String, _ file: URL) {
-        if current == id, let player {
-            if playing { player.pause(); playing = false; clock?.cancel() } else { player.play(); playing = true; watch() }
-            return
+        request = nil
+        guard available else { return }
+        if current == id, self.file == file {
+            if playing { pause() } else { resume() }
+        } else {
+            stop()
+            (current, self.file) = (id, file)
+            resume()
         }
-        stop()
+    }
+
+    private func resume() {
+        guard available, let file else { return }
+        if awaitingCompletion { pause(rebuild: true) }
+        // A notification already queued for the preceding play must not pause this user action.
+        observe()
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-            try AVAudioSession.sharedInstance().setActive(true)
-            let player = try AVAudioPlayer(contentsOf: file)
+            let player = try self.player ?? AVAudioPlayer(contentsOf: file)
+            guard player.duration.isFinite, player.duration > 0 else { throw Engine.Refused(code: "sound") }
+            self.player = player
+            length = player.duration
+            at = at >= length ? 0 : VoiceTimeline.time(at, duration: length)
+            player.currentTime = at
             player.enableRate = true
             player.rate = speed
             player.delegate = self
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .spokenAudio)
+            try session.setActive(true)
+            ownsSession = true
             guard player.play() else { throw Engine.Refused(code: "sound") }
-            (self.player, current, playing, at, length) = (player, id, true, 0, player.duration)
-            watch()
-        } catch { Toast.say("This iPhone can’t play this voice message.") }
+            playing = true
+            watch(player)
+        } catch { failed() }
     }
 
     func seek(_ part: Double) {
-        guard let player else { return }
-        player.currentTime = min(max(0, part), 0.999) * player.duration
-        at = player.currentTime
+        guard current != nil, length > 0, part.isFinite else { return }
+        request = nil
+        if awaitingCompletion { pause(rebuild: true) }
+        at = VoiceTimeline.seek(part, duration: length)
+        player?.currentTime = at
     }
 
     func faster() {
@@ -43,25 +136,176 @@ import UIKit
     }
 
     func stop() {
-        clock?.cancel()
-        player?.stop()
-        guard current != nil else { return }
-        (player, current, playing, at, length) = (nil, nil, false, 0, 0)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        request = nil
+        clearPlayback()
     }
 
-    private func watch() {
+    /// Natural completion belongs to this clip, not to an intent still downloading another one.
+    private func clearPlayback() {
+        awaitingCompletion = false
+        clock?.cancel()
+        clock = nil
+        player?.delegate = nil
+        player?.stop()
+        (player, file, current, playing, at, length) = (nil, nil, nil, false, 0, 0)
+        releaseSession()
+        observe()
+    }
+
+    private func pause(rebuild: Bool = false, relinquish: Bool = false) {
+        awaitingCompletion = false
+        clock?.cancel()
+        clock = nil
+        if let player {
+            // Audio services may reset the hardware clock before delivering their failure.
+            if player.currentTime.isFinite, player.currentTime != 0 || player.isPlaying {
+                at = VoiceTimeline.time(player.currentTime, duration: length)
+            }
+            player.pause()
+            if rebuild {
+                player.delegate = nil
+                player.stop()
+                self.player = nil
+            }
+        }
+        playing = false
+        if relinquish { ownsSession = false } else { releaseSession() }
+    }
+
+    private func releaseSession() {
+        guard ownsSession else { return }
+        ownsSession = false
+        let session = AVAudioSession.sharedInstance()
+        // A call or the recorder can have changed categories before its notification is delivered.
+        guard session.category == .playback, session.mode == .spokenAudio else { return }
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func failed() {
+        pause(rebuild: true)
+        Toast.say("This iPhone can’t play this voice message. Try again.")
+    }
+
+    private func watch(_ observed: AVAudioPlayer) {
         clock?.cancel()
         clock = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 50_000_000)
-                guard let self, let player = self.player, self.playing else { return }
-                self.at = player.currentTime
+                do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return }
+                guard !Task.isCancelled, let self, self.player === observed, self.playing else { return }
+                if !observed.isPlaying {
+                    // The delegate can be queued just behind this tick. Publish the pause now,
+                    // retaining its identity so a genuine completion can still reset the timeline.
+                    self.pause()
+                    self.awaitingCompletion = true
+                    return
+                }
+                self.at = VoiceTimeline.time(observed.currentTime, duration: self.length)
             }
         }
     }
 
-    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) { Task { @MainActor in self.stop() } }
+    private func observe() {
+        for observer in notifications { NotificationCenter.default.removeObserver(observer) }
+        notifications = []
+        let stamp = UUID()
+        observation = stamp
+        for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+                     UIApplication.protectedDataWillBecomeUnavailableNotification,
+                     AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification,
+                     AVAudioSession.mediaServicesWereLostNotification, AVAudioSession.mediaServicesWereResetNotification] {
+            notifications.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] event in
+                MainActor.assumeIsolated {
+                    guard let self, self.observation == stamp else { return }
+                    self.receive(event)
+                }
+            })
+        }
+    }
+
+    private func receive(_ event: Notification) {
+        switch event.name {
+        case AVAudioSession.interruptionNotification:
+            guard let raw = (event.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue,
+                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            interrupted = type == .began
+            if interrupted { request = nil; pause(relinquish: true) }
+        case AVAudioSession.routeChangeNotification:
+            let reason = (event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
+            let session = AVAudioSession.sharedInstance()
+            if reason == AVAudioSession.RouteChangeReason.categoryChange.rawValue,
+               session.category != .playback || session.mode != .spokenAudio {
+                request = nil
+                pause(rebuild: true, relinquish: true)
+            } else if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+                        || reason == AVAudioSession.RouteChangeReason.noSuitableRouteForCategory.rawValue {
+                request = nil
+                pause()
+            }
+        case AVAudioSession.mediaServicesWereLostNotification, AVAudioSession.mediaServicesWereResetNotification:
+            request = nil
+            servicesAvailable = event.name == AVAudioSession.mediaServicesWereResetNotification
+            if servicesAvailable { interrupted = false }
+            pause(rebuild: true, relinquish: true)
+        default:
+            request = nil
+            pause()
+        }
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor [weak self] in
+            guard let self, self.player === player, self.playing || self.awaitingCompletion, !player.isPlaying else { return }
+            if flag { self.clearPlayback() } else { self.failed() }
+        }
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        Task { @MainActor [weak self] in
+            guard let self, self.player === player else { return }
+            self.failed()
+        }
+    }
+}
+
+/// A bubble owns its pending intent; the shared player decides which bubble still has the latest one.
+@MainActor final class VoicePlaybackRequest: ObservableObject {
+    @Published private(set) var loading = false
+    private var task: Task<Void, Never>?
+    private var ticket: UUID?
+    private weak var player: VoicePlayer?
+
+    deinit { task?.cancel() }
+
+    func start(_ id: String, player: VoicePlayer, current: @escaping () -> Bool, file: @escaping () async -> URL?) {
+        guard !loading, current(), let ticket = player.requestPlayback() else { return }
+        self.ticket = ticket
+        self.player = player
+        loading = true
+        task = Task { [weak self, weak player] in
+            guard !Task.isCancelled, current(), player?.wants(ticket) == true else {
+                self?.finish(ticket)
+                return
+            }
+            let found = await file()
+            guard let self, self.ticket == ticket else { return }
+            defer { self.finish(ticket) }
+            guard !Task.isCancelled, current(), let player, player.wants(ticket) else { return }
+            guard let found else { Toast.say("Couldn’t load this voice message. Try again."); return }
+            player.toggle(id, found)
+        }
+    }
+
+    func cancel() {
+        task?.cancel()
+        if let ticket { player?.cancel(ticket) }
+        (task, ticket, player, loading) = (nil, nil, nil, false)
+    }
+
+    private func finish(_ ticket: UUID) {
+        guard self.ticket == ticket else { return }
+        player?.cancel(ticket)
+        (task, self.ticket, player, loading) = (nil, nil, nil, false)
+    }
 }
 
 /// Owns the microphone, the unsent file and its review player. Only finish() hands the file to the outbox.
@@ -78,6 +322,7 @@ import UIKit
     private var clock: Task<Void, Never>?
     private var permission: Task<Void, Never>?
     private var ownsSession = false
+    private var awaitingCompletion = false
     private var notifications: [NSObjectProtocol] = []
 
     var seconds: Double { state.seconds }
@@ -117,7 +362,11 @@ import UIKit
         recorder?.stop()
         preview?.stop()
         if let file { try? FileManager.default.removeItem(at: file) }
-        if ownsSession { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        let session = AVAudioSession.sharedInstance()
+        if ownsSession, (session.category == .playback && session.mode == .spokenAudio)
+            || (session.category == .playAndRecord && session.mode == .default) {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     /// Reserves this attempt synchronously, before asking permission. Rapid taps cannot queue several starts.
@@ -263,14 +512,13 @@ import UIKit
     }
 
     func togglePlayback() {
-        guard reviewing, let file, UIApplication.shared.applicationState == .active else { return }
+        guard reviewing, let file, UIApplication.shared.applicationState == .active,
+              UIApplication.shared.isProtectedDataAvailable else { return }
         if playing {
-            preview?.pause()
-            playing = false
-            clock?.cancel()
-            releaseSession()
+            pausePlayback()
             return
         }
+        if awaitingCompletion { pausePlayback(rebuild: true) }
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .spokenAudio)
@@ -281,20 +529,43 @@ import UIKit
                 preview?.delegate = self
             }
             guard let preview else { throw Engine.Refused(code: "sound") }
-            if preview.currentTime >= preview.duration { preview.currentTime = 0 }
+            guard preview.duration.isFinite, preview.duration > 0 else { throw Engine.Refused(code: "sound") }
+            position = position >= preview.duration ? 0 : VoiceTimeline.time(position, duration: preview.duration)
+            preview.currentTime = position
             guard preview.play() else { throw Engine.Refused(code: "sound") }
             playing = true
             watch()
-        } catch { stopPlayback(); Toast.say("Couldn’t play the recording.") }
+        } catch { pausePlayback(rebuild: true); Toast.say("Couldn’t play the recording.") }
     }
 
     func seek(_ part: Double) {
-        guard reviewing, let preview, part.isFinite else { return }
-        preview.currentTime = min(max(0, part), 0.999) * preview.duration
-        position = preview.currentTime
+        guard reviewing, part.isFinite else { return }
+        if awaitingCompletion { pausePlayback(rebuild: true) }
+        position = VoiceTimeline.seek(part, duration: seconds)
+        preview?.currentTime = position
+    }
+
+    private func pausePlayback(rebuild: Bool = false, relinquish: Bool = false) {
+        awaitingCompletion = false
+        if let preview {
+            clock?.cancel()
+            clock = nil
+            if preview.currentTime.isFinite, preview.currentTime != 0 || preview.isPlaying {
+                position = VoiceTimeline.time(preview.currentTime, duration: seconds)
+            }
+            preview.pause()
+            if rebuild {
+                preview.delegate = nil
+                preview.stop()
+                self.preview = nil
+            }
+        }
+        playing = false
+        if relinquish { ownsSession = false } else { releaseSession() }
     }
 
     private func stopPlayback() {
+        awaitingCompletion = false
         if preview != nil {
             clock?.cancel()
             clock = nil
@@ -309,7 +580,10 @@ import UIKit
     private func releaseSession() {
         guard ownsSession else { return }
         ownsSession = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        let session = AVAudioSession.sharedInstance()
+        guard (session.category == .playback && session.mode == .spokenAudio)
+                || (session.category == .playAndRecord && session.mode == .default) else { return }
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     private func deleteFile() {
@@ -331,7 +605,12 @@ import UIKit
                         self.levels.append(Int(max(0, min(1, (Double(recorder.averagePower(forChannel: 0)) + 50) / 45)) * 100))
                     }
                 } else if let preview = self.preview, self.playing {
-                    self.position = preview.currentTime
+                    guard preview.isPlaying else {
+                        self.pausePlayback()
+                        self.awaitingCompletion = true
+                        return
+                    }
+                    self.position = VoiceTimeline.time(preview.currentTime, duration: self.seconds)
                 } else { return }
             }
         }
@@ -341,7 +620,7 @@ import UIKit
     @objc private func resigned() {
         if pending && holding { discard() }
         else if recording { stop() }
-        if preview != nil { stopPlayback() }
+        if preview != nil { pausePlayback() }
     }
 
     @objc private func activated() { startIfReady() }
@@ -350,7 +629,7 @@ import UIKit
     @objc private func interrupted(_ event: Notification) {
         guard (event.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue == AVAudioSession.InterruptionType.began.rawValue else { return }
         if recording { stop() } else if pending { discard() }
-        stopPlayback()
+        pausePlayback(relinquish: true)
     }
 
     @objc private func routeChanged(_ event: Notification) {
@@ -362,13 +641,13 @@ import UIKit
             // Another in-app sound/call took the session. Stopping ours must not deactivate its audio.
             ownsSession = false
             if recording { stop() }
-            stopPlayback()
+            pausePlayback(relinquish: true)
             return
         }
         guard reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
                 || reason == AVAudioSession.RouteChangeReason.noSuitableRouteForCategory.rawValue else { return }
         if recording { stop() }
-        stopPlayback()
+        pausePlayback()
     }
 
     @objc private func audioLost() {
@@ -394,15 +673,16 @@ import UIKit
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor [weak self] in
-            guard let self, self.preview === player else { return }
-            self.stopPlayback()
+            guard let self, self.preview === player, self.playing || self.awaitingCompletion, !player.isPlaying else { return }
+            if flag { self.stopPlayback() }
+            else { self.pausePlayback(rebuild: true); Toast.say("Couldn’t play the recording.") }
         }
     }
 
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
         Task { @MainActor [weak self] in
             guard let self, self.preview === player else { return }
-            self.stopPlayback()
+            self.pausePlayback(rebuild: true)
             Toast.say("Couldn’t play the recording.")
         }
     }
@@ -416,6 +696,8 @@ struct Bars: View {
     let part: Double
     let color: Color
     var seek: ((Double) -> Void)?
+    var duration = 0.0
+    var accessibilityName = "Playback position"
 
     var body: some View {
         GeometryReader { space in
@@ -433,53 +715,107 @@ struct Bars: View {
             .gesture(DragGesture(minimumDistance: 4).onChanged { seek?($0.location.x / space.size.width) }, including: seek == nil ? .none : .all)
         }
         .frame(height: 30)
-        .accessibilityHidden(true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityName)
+        .accessibilityValue(VoiceTimeline.value(part, duration: duration))
+        .accessibilityHint("Swipe up or down to seek 10 seconds.")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                if let next = VoiceTimeline.adjusted(part, duration: duration, forward: true) { seek?(next) }
+            case .decrement:
+                if let next = VoiceTimeline.adjusted(part, duration: duration, forward: false) { seek?(next) }
+            @unknown default: break
+            }
+        }
+        .accessibilityHidden(seek == nil)
     }
 }
 
 /// A voice message or other sound inside its bubble.
 struct VoiceBubble: View {
+    @EnvironmentObject private var model: Model
     @EnvironmentObject private var media: Media
     @EnvironmentObject private var player: VoicePlayer
     let message: Message
     let ink: Color
     @State private var facts: Media.Facts?
-    @State private var loading = false
+    @StateObject private var playback = VoicePlaybackRequest()
+    @State private var visible = false
+    @State private var appearance = UUID()
 
     private var mine: Bool { player.current == message.id }
     private var speed: String { player.speed == 1 ? "1×" : player.speed == 2 ? "2×" : "1.5×" }
     private var clock: String { Words.clock(mine ? max(0, player.length - player.at) : facts?.seconds ?? 0) }
     private var part: Double { mine && player.length > 0 ? player.at / player.length : 0 }
+    private var allowed: Bool {
+        !model.hidden && !model.accountBusy && !model.calls.active && model.media === media && model.player === player
+            && UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable
+    }
 
     var body: some View {
         HStack(spacing: 10) {
             Button(action: toggle) {
-                if loading { ProgressView().tint(ink).frame(width: 32, height: 32) } else {
+                if playback.loading { ProgressView().tint(ink).frame(width: 32, height: 32) } else {
                     Image(systemName: mine && player.playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 32))
                 }
             }
             .accessibilityLabel(mine && player.playing ? "Pause voice message" : "Play voice message")
-            Bars(bars: facts?.bars ?? [], part: part, color: ink, seek: mine ? { player.seek($0) } : nil)
+            .accessibilityValue(playback.loading ? "Loading" : "")
+            .disabled(playback.loading || !allowed)
+            Bars(bars: facts?.bars ?? [], part: part, color: ink,
+                 seek: mine ? { if allowed, mine { player.seek($0) } } : nil,
+                 duration: mine ? player.length : facts?.seconds ?? 0)
                 .frame(width: 130)
+                .accessibilityIdentifier("voice-message-position")
             if mine {
                 Button { player.faster() } label: {
                     Text(speed).font(.caption.bold()).frame(minWidth: 30, minHeight: 24)
                         .background(ink.opacity(0.18), in: Capsule())
                 }
-                .accessibilityLabel("Speed")
+                .accessibilityLabel("Playback speed")
+                .accessibilityValue(speed)
             }
             Text(clock).font(.caption.monospacedDigit())
         }
         .buttonStyle(.plain).foregroundStyle(ink)
-        .task(id: media.version) { if facts == nil || facts?.seconds == 0 { facts = await media.facts(message) } }
+        .task(id: message.id + "/" + String(media.version)) {
+            if facts == nil || facts?.seconds == 0 {
+                let found = await media.facts(message)
+                if !Task.isCancelled, visible, allowed { facts = found }
+            }
+        }
+        .onAppear { visible = true; appearance = UUID() }
+        .onDisappear { visible = false; cancelRequest() }
+        .onChange(of: message) { _ in facts = nil; cancelRequest() }
+        .onChange(of: model.accountGeneration) { _ in cancelRequest() }
+        .onReceive(model.$accountBusy) { busy in if busy { cancelRequest() } }
+        .onReceive(model.$hidden) { hidden in
+            if hidden { cancelRequest(); if mine { player.stop() } }
+        }
+        .onChange(of: model.way) { _ in cancelRequest() }
+        .onChange(of: model.tab) { _ in cancelRequest() }
+        .onReceive(model.calls.$current) { call in
+            if let call, !call.phase.ended { cancelRequest(); if mine { player.stop() } }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in cancelRequest() }
     }
 
     private func toggle() {
-        if mine, let file = media.here(message) { player.toggle(message.id, file); return }
-        loading = true
-        Task {
-            if let file = await media.file(message) { player.toggle(message.id, file) }
-            loading = false
+        guard visible, allowed, !playback.loading, let account = model.account else { return }
+        let generation = model.accountGeneration, session = model.session, inbox = model.inbox
+        let way = model.way, tab = model.tab, appearance = appearance
+        let current = {
+            visible && self.appearance == appearance && allowed && model.account == account
+                && model.isCurrentAccount(generation) && model.session == session && model.inbox == inbox
+                && model.way == way && model.tab == tab
         }
+        if let file = media.here(message) { player.toggle(message.id, file); return }
+        playback.start(message.id, player: player, current: current, file: { await media.file(message, quiet: true) })
+    }
+
+    private func cancelRequest() {
+        appearance = UUID()
+        playback.cancel()
     }
 }

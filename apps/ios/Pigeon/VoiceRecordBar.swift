@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Android's held, locked and review controls, with named buttons for the tap recording path.
 struct VoiceRecordBar: View {
+    @EnvironmentObject private var model: Model
     @ObservedObject var recorder: Recorder
     let accent: Color
     let ink: Color
@@ -21,7 +22,10 @@ struct VoiceRecordBar: View {
                         ProgressView().tint(ink).frame(width: 32, height: 36)
                     } else if !recorder.holding {
                         Button {
-                            if recorder.reviewing { play() } else { recorder.stop() }
+                            if recorder.reviewing {
+                                guard !model.hidden, !model.accountBusy, !model.calls.active else { return }
+                                play()
+                            } else { recorder.stop() }
                         } label: {
                             symbol(recorder.reviewing ? (recorder.playing ? "pause.fill" : "play.fill") : "stop.fill")
                         }
@@ -34,8 +38,10 @@ struct VoiceRecordBar: View {
                     }
                     Bars(bars: recorder.reviewing ? Recorder.bars(recorder.levels) : Array(recorder.levels.suffix(60)),
                          part: recorder.reviewing ? (recorder.seconds > 0 ? recorder.position / recorder.seconds : 0) : 1,
-                         color: ink, seek: recorder.reviewing ? { recorder.seek($0) } : nil)
+                         color: ink, seek: recorder.reviewing ? { recorder.seek($0) } : nil,
+                         duration: recorder.seconds, accessibilityName: "Recording playback position")
                         .frame(minWidth: 20)
+                        .accessibilityIdentifier("voice-record-position")
                     Text(Words.clock(recorder.playing ? recorder.position : recorder.seconds))
                         .font(.footnote.monospacedDigit()).fixedSize().foregroundStyle(ink)
                         .accessibilityLabel("Recording duration")

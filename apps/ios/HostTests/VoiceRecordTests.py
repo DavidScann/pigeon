@@ -9,6 +9,7 @@ tests = Path(__file__).resolve().parent
 ios = tests.parent
 compiler = os.environ.get("SWIFTC", "swiftc")
 source = (ios / "Pigeon/Voice.swift").read_text()
+timeline = source[source.index("enum VoiceTimeline {"):source.index("/// Plays one voice message")]
 recorder = source[source.index("@MainActor final class Recorder:"):source.index("/// The bars of a sound")]
 # Linux has no Objective-C runtime. Keep the production observers, dropping annotations and exposing
 # lifecycle methods for direct event-order tests alongside the actual NotificationCenter deliveries.
@@ -20,7 +21,7 @@ recorder = recorder.replace("queue: .main", "queue: nil")
 with tempfile.TemporaryDirectory(prefix=".voice-tests-", dir=tests) as directory:
     output = Path(directory)
     extracted = output / "Recorder.swift"
-    extracted.write_text("import Foundation\n\n" + recorder)
+    extracted.write_text("import Foundation\n\n" + timeline + recorder)
     subprocess.run([
         compiler, "-swift-version", "5", "-warnings-as-errors", "-module-cache-path", str(output / "modules"),
         str(ios / "Pigeon/VoiceRecordState.swift"), str(tests / "VoiceRecordHost.swift"), str(extracted),
