@@ -79,6 +79,7 @@ struct NewMessage: View {
     @State private var asked: Question?
     @State private var grouping = false
     @State private var busy = false
+    @State private var openingLink: (link: IncomingLink, generation: Int)?
 
     let recipient: Person?
 
@@ -87,10 +88,8 @@ struct NewMessage: View {
         _query = State(initialValue: recipient?.name ?? "")
     }
 
-    private var link: URL? {
-        guard query.contains("/"), let url = URL(string: query.hasPrefix("http") ? query : "https://" + query), url.host != nil else { return nil }
-        return url
-    }
+    private var link: IncomingLink? { IncomingLink.typed(query) }
+    private var typingLink: Bool { link != nil || query.contains("/") }
 
     var body: some View {
         NavigationStack {
@@ -105,7 +104,14 @@ struct NewMessage: View {
                     }
                 } else {
                     if query.isEmpty { Button { grouping = true } label: { Label("New group", systemImage: "person.2.fill") }.tint(.primary) }
-                    if let link { Button("Open link") { if model.follow(link) { dismiss() } else { Toast.say("This isn’t a Messenger link.") } } }
+                    if typingLink {
+                        Button("Open link") {
+                            guard let link else { Toast.say("This isn’t a Messenger link."); return }
+                            guard !model.hidden, !model.accountBusy, model.account != nil else { return }
+                            if link.destination == .place(.compose) { query = "" }
+                            else { openingLink = (link, model.accountGeneration); dismiss() }
+                        }
+                    }
                     if !finder.near.isEmpty {
                         Section(query.isEmpty ? "Suggested" : "") { ForEach(finder.near) { person in Button { choose(person) } label: { PersonRow(person: person) } } }
                     }
@@ -128,7 +134,14 @@ struct NewMessage: View {
             }
         }
         .task { if recipient == nil { await finder.open(model, members: false) } }
-        .task(id: query) { await finder.look(query, model) }
+        .task(id: query) { await finder.look(typingLink ? "" : query, model) }
+        .onDisappear {
+            // Present an invite only after the typed-link sheet has closed.
+            guard let pending = openingLink else { return }
+            openingLink = nil
+            guard model.isCurrentAccount(pending.generation), !model.hidden else { return }
+            model.follow(pending.link)
+        }
     }
 
     private func choose(_ person: Person) {
@@ -256,6 +269,13 @@ struct JoinView: View {
     @State private var busy = false
     @State private var said = ""
     @State private var over = false
+    @State private var generation: Int?
+    @State private var joining: Task<Void, Never>?
+
+    private var current: Bool {
+        guard let generation else { return false }
+        return model.isCurrentAccount(generation) && !model.hidden && !Task.isCancelled
+    }
 
     var body: some View {
         VStack(spacing: 18) {
@@ -264,23 +284,60 @@ struct JoinView: View {
             Text("If you join, you and other members will be able to make group calls and may see info like Active Status and when messages have been seen.\n\nThe group’s members will see that you joined. Its name can’t be shown before you join.")
                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             if !said.isEmpty { Text(said).font(.subheadline).multilineTextAlignment(.center) }
-            if busy { ProgressView("Joining chat…") } else if !over { Button("Join group chat") { Task { await join() } }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(Color.pigeon) }
-            Button("Cancel") { dismiss() }
+            if busy { ProgressView("Joining chat…") } else if !over {
+                Button("Join group chat") {
+                    guard current, joining == nil else { return }
+                    joining = Task { await join() }
+                }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(Color.pigeon).disabled(!current)
+            }
+            Button("Cancel") { joining?.cancel(); dismiss() }
         }
         .padding(24).presentationDetents([.medium, .large])
-        .task { if let thread = (try? await model.ask("joined", ["hash": invite.id]))?.words("thread") { dismiss(); await model.show(thread: thread) } }
+        .task { await showJoined() }
+        .onChange(of: model.hidden) { if $0 { joining?.cancel(); dismiss() } }
+        .onChange(of: model.accountGeneration) { _ in joining?.cancel(); dismiss() }
+        .onDisappear { joining?.cancel(); joining = nil }
+    }
+
+    private func showJoined() async {
+        if generation == nil { generation = model.accountGeneration }
+        guard current else { return }
+        let thread = (try? await model.ask("joined", ["hash": invite.id]))?.words("thread")
+        guard current, !busy, !over, let thread else { return }
+        let spot = await model.spot(thread)
+        guard current, !busy, !over, let spot else { return }
+        dismiss()
+        model.show(spot)
     }
 
     private func join() async {
+        defer { joining = nil }
+        guard current, !busy, !over else { return }
         guard model.online else { said = "Nothing was sent. You are offline."; return }
-        guard let request = (try? await model.ask("join", ["hash": invite.id]))?["request"] as? Int else { said = "Nothing was sent. This change cannot be made right now."; return }
+        guard model.requireSending() else { return }
         (busy, over, said) = (true, true, "")
         defer { busy = false }
+        let request = (try? await model.ask("join", ["hash": invite.id]))?["request"] as? Int
+        guard current else { return }
+        guard let request else {
+            said = "Not confirmed. You may or may not have joined. It will not be sent again; check your chats before opening the link again."
+            return
+        }
         for _ in 0..<200 {
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }
+            guard current else { return }
             let state = (try? await model.ask("join_state", ["request": request]))?.text("state") ?? "absent"
+            guard current else { return }
             if state == "queued" || state == "sent" { continue }
-            if state.hasPrefix("done:") { dismiss(); await model.reload(); await model.show(thread: String(state.dropFirst(5))); return }
+            if state.hasPrefix("done:") {
+                await model.reload()
+                guard current else { return }
+                let spot = await model.spot(String(state.dropFirst(5)))
+                guard current else { return }
+                if let spot { dismiss(); model.show(spot) }
+                else { said = "Joined. The group will appear in Chats when it is saved on this phone." }
+                return
+            }
             said = state == "failed" ? "Couldn’t join group" : "Not confirmed. You may or may not have joined. It will not be sent again; check your chats before opening the link again."
             return
         }

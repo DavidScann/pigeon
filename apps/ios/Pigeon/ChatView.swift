@@ -47,7 +47,7 @@ struct ChatView: View {
     private var readContext: ReadVisibility.Context {
         .init(presented: readPresented, foreground: scene == .active, unlocked: !model.hidden,
               shown: model.shows(spot.id), covered: held != nil || viewed != nil || sheet != nil || asked != nil
-                || chat.people != nil || tagged != nil || chat.editingContact
+                || chat.people != nil || tagged != nil || chat.editingContact || model.incomingCompose
                 || model.invited != nil || model.recipient != nil || !model.given.isEmpty,
               jumping: readJumping)
     }

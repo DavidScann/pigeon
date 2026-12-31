@@ -66,6 +66,7 @@ private struct Home: View {
         // Links to chats and groups stay in the app.
         .environment(\.openURL, OpenURLAction { model.follow($0) ? .handled : .systemAction })
         .sheet(item: $model.recipient) { NewMessage(recipient: $0) }
+        .sheet(isPresented: $model.incomingCompose) { NewMessage() }
         .sheet(item: $model.invited) { JoinView(invite: $0) }
         .sheet(isPresented: Binding { !model.given.isEmpty } set: { if !$0 { model.given = [] } }) { Forward(message: nil, files: model.given) }
     }

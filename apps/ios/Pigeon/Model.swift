@@ -39,6 +39,8 @@ import SwiftUI
     /// A group someone was invited to by a link, asked about before joining.
     @Published var invited: Invite?
     @Published var recipient: Person?
+    @Published var incomingCompose = false
+    var incomingLinkTask: Task<Void, Never>?
     @Published var tab = 0
     /// Files another app gave this one, to be sent on.
     @Published var given: [URL] = []
@@ -59,7 +61,12 @@ import SwiftUI
     }
 
     /// The app lock lies over everything.
-    @Published var hidden = false { didSet { if oldValue != hidden { Notices.privacyChanged() } } }
+    @Published var hidden = false { didSet {
+        if oldValue != hidden {
+            if hidden { cancelIncomingLink() }
+            Notices.privacyChanged()
+        }
+    } }
 
     /// Whether this chat is on screen, and not under its details, on the other tab or behind the lock.
     func shows(_ thread: String) -> Bool {
@@ -319,6 +326,7 @@ import SwiftUI
     }
 
     private func invalidateAccount() {
+        cancelIncomingLink()
         calls.stop()
         life += 1
         watching?.cancel(); watching = nil
@@ -722,23 +730,8 @@ import SwiftUI
 
     /// A link to Messenger, from a message or typed in. False when it is not for this app.
     func follow(_ url: URL) -> Bool {
-        guard account != nil, !accountBusy, !Task.isCancelled else { return false }
-        guard let host = url.host?.lowercased(), url.scheme == "https" || url.scheme == "http" else { return false }
-        let parts = url.path.split(separator: "/").map(String.init)
-        let messenger = ["messenger.com", "www.messenger.com"].contains(host)
-        guard host == "m.me" || messenger else { return false }
-        if parts.count == 2, parts[0] == "j" { invited = Invite(id: parts[1]); return true }
-        guard let name = host == "m.me" && parts.count == 1 ? parts[0] : messenger && parts.count >= 2 && parts[0] == "t" ? parts[1] : nil else { return false }
-        let mine = life
-        Task {
-            guard mine == life, !accountBusy else { return }
-            let digits = name.allSatisfy { $0.isASCII && $0.isNumber }
-            if digits, chats.contains(where: { $0.id == name }) { await show(thread: name); return }
-            let found = try? await (digits ? ask("chat_with", ["person": name]) : ask("username_chat", ["username": name]))
-            guard mine == life, !accountBusy, !Task.isCancelled else { return }
-            if let thread = found?.words("thread") { await show(thread: thread) } else { await UIApplication.shared.open(url) }
-        }
-        return true
+        guard let link = IncomingLink.parse(url.absoluteString) else { return false }
+        return follow(link)
     }
 
     // MARK: Changing
