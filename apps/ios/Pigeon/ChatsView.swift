@@ -169,10 +169,7 @@ struct ChatLink: View {
             // Native menu previews are snapshots on some iOS versions. Offer the same
             // saved-only content in a scrollable sheet for VoiceOver and larger text.
             .sheet(isPresented: $previewing) {
-                VStack {
-                    ChatPreviewView(spot: chat.spot, account: model.account, inbox: model.inbox)
-                    Button("Done") { previewing = false }.padding()
-                }
+                ChatPreviewSheet(spot: chat.spot, account: model.account, inbox: model.inbox)
             }
     }
 

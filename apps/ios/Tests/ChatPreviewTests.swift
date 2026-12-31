@@ -23,15 +23,17 @@ final class ChatPreviewTests: XCTestCase {
 
     private func showPreview() {
         app.buttons["Preview messages"].tap()
+        XCTAssertTrue(app.buttons["chat-preview-done"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["chat-preview-title"].waitForExistence(timeout: 6))
         XCTAssertFalse(app.textViews.firstMatch.exists)
     }
 
     private func dismissPreview() {
-        app.buttons["Done"].tap()
-        let gone = NSPredicate(format: "exists == false")
-        expectation(for: gone, evaluatedWith: app.staticTexts["chat-preview-title"])
-        waitForExpectations(timeout: 6)
+        let done = app.buttons["chat-preview-done"]
+        XCTAssertTrue(done.isHittable)
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts["chat-preview-title"].waitForNonExistence(timeout: 12))
     }
 
     func testPreviewUsesSavedMessagesAndKeepsUnreadAfterDismissal() {

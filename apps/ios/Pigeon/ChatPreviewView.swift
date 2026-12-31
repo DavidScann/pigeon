@@ -1,5 +1,25 @@
 import SwiftUI
 
+/// Dismiss the presented sheet directly, even when its originating list row refreshes.
+struct ChatPreviewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let spot: Spot
+    let account: String?
+    let inbox: String
+
+    var body: some View {
+        NavigationStack {
+            ChatPreviewView(spot: spot, account: account, inbox: inbox, compact: false)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }.accessibilityIdentifier("chat-preview-done")
+                    }
+                }
+        }
+    }
+}
+
 /// The native context menu's preview, with no composer, media, profile loads or message actions.
 struct ChatPreviewView: View {
     @EnvironmentObject private var model: Model
@@ -14,7 +34,10 @@ struct ChatPreviewView: View {
         let inbox: String
     }
 
-    init(spot: Spot, account: String?, inbox: String) {
+    private let compact: Bool
+
+    init(spot: Spot, account: String?, inbox: String, compact: Bool = true) {
+        self.compact = compact
         _origin = State(initialValue: Origin(spot: spot, account: account, inbox: inbox))
     }
 
@@ -42,7 +65,7 @@ struct ChatPreviewView: View {
             Divider()
             content
         }
-        .frame(width: 300, height: 400)
+        .frame(width: compact ? 300 : nil, height: compact ? 400 : nil)
         .background(Color(.systemBackground))
         .privacySensitive()
         .accessibilityElement(children: .contain)
