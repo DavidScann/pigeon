@@ -28,8 +28,15 @@ import SwiftUI
         let anchor: String
         let rows: [Message]
         let older, newer: Bool
+        var gap: Gap? = nil
+    }
+    struct Gap: Hashable {
+        let anchor: String
+        let top, at, bottom: Int
     }
     @Published private var window: Window?
+    @Published private(set) var failedGap: Gap?
+    var gap: Gap? { window?.gap }
     private var navigation = UUID()
     var inHistory: Bool { window != nil }
     var olderAnchor: String? { window?.older == true ? rows.last?.id : nil }
@@ -201,10 +208,59 @@ import SwiftUI
         }
         var ids = Set<String>()
         guard saved.allSatisfy({ $0.text("thread") == spot.id && !$0.text("id").isEmpty && ids.insert($0.text("id")).inserted }) else { return nil }
-        return Window(anchor: id, rows: saved.map { Message($0, me: account) }, older: page.words("cursor") != nil, newer: newer)
+        var messages = saved.map { Message($0, me: account) }
+        var older = page.words("cursor") != nil
+        var gap: Gap?
+        if model.online, !spot.encrypted, let target = messages.first(where: { $0.id == id }), milliseconds(target) > 0 {
+            let at = milliseconds(target)
+            guard let edges = try? await model.ask("edges", ["at_ms": at], in: spot.id), current(model, revision) else { return nil }
+            let low = edges.number("from_ms"), high = edges.number("to_ms")
+            // Two separately saved stretches can be adjacent in SQLite despite missing messages.
+            guard low <= at, high == 0 || high >= at else { return nil }
+            // Ask through a missing edge even if the exact boundary row was removed.
+            let top = older ? messages.last.map(milliseconds) ?? at : 0
+            let bottom = newer ? messages.first.map(milliseconds) ?? at : Int.max
+            messages.removeAll { milliseconds($0) < low || (high > 0 && milliseconds($0) > high) }
+            let needOlder = low > 0 && top <= low, needNewer = high > 0 && bottom >= high
+            if needOlder { older = false }
+            if needNewer { newer = false }
+            if needOlder || needNewer { gap = Gap(anchor: id, top: needOlder ? low : top, at: at, bottom: needNewer ? high : bottom) }
+        }
+        return Window(anchor: id, rows: messages, older: older, newer: newer, gap: gap)
+    }
+
+    /// A bridge request fetches one range. Poll that request, then rebuild from the same anchor.
+    /// A changed gap starts the next page through the view's task. Never spin on an unchanged one.
+    func fill(_ gap: Gap, _ model: Model) async {
+        let revision = navigation
+        func active() -> Bool {
+            current(model, revision) && self.gap == gap && model.online && !model.hidden && model.shows(spot.id)
+        }
+        guard active() else { return }
+        failedGap = nil
+        var fields = ["top_ms": gap.top, "at_ms": gap.at, "bottom_ms": gap.bottom]
+        for _ in 0..<80 {
+            guard active() else { return }
+            let answer = try? await model.ask("around", fields, in: spot.id)
+            guard active() else { return }
+            switch answer?.number("state") {
+            case 1:
+                fields = ["top_ms": 0, "at_ms": 0, "bottom_ms": 0]
+                do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
+            case 2, 3, 5:
+                let fresh = await history(gap.anchor, model, revision)
+                guard active() else { return }
+                if let fresh { display(fresh) }
+                if self.gap == gap { failedGap = gap }
+                return
+            default: failedGap = gap; return
+            }
+        }
+        if active() { failedGap = gap }
     }
 
     private func display(_ page: Window) {
+        if page.gap != window?.gap { failedGap = nil }
         window = page
         if rows != page.rows {
             rows = page.rows
@@ -235,14 +291,6 @@ import SwiftUI
         }
         guard let page, current(model, revision), !model.hidden else { return false }
         display(page)
-        if model.online, !spot.encrypted, let target = message(id) {
-            // Ask for any missing neighbors. A later inbox revision refreshes this same window.
-            let at = milliseconds(target)
-            if at > 0 {
-                _ = try? await model.ask("around", ["top_ms": page.rows.last.map(milliseconds) ?? at,
-                    "at_ms": at, "bottom_ms": page.rows.first.map(milliseconds) ?? at], in: spot.id)
-            }
-        }
         return current(model, revision)
     }
 
@@ -259,6 +307,7 @@ import SwiftUI
         more = page.more && rows.count == page.rows.count
         lines = Self.lines(rows, firstUnread: firstUnread)
         window = nil
+        failedGap = nil
         model.outbox.read(rows)
         return true
     }

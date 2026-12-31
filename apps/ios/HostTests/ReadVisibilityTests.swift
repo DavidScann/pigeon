@@ -48,6 +48,7 @@ import Foundation
         await lateReceipt()
         await groupedPhotos()
         await historyWindow()
+        await onlineHistory()
         print("Read visibility: \(checks) regression checks passed")
     }
 
@@ -398,5 +399,57 @@ import Foundation
         model.answer = { _, _ in model.accountGeneration += 1; return ["rows": [row(8000)]] }
         let stale = await chat.find("8000", model)
         expect(!stale && chat.rows.first?.id == "arrival", "an account change invalidates the anchor response")
+    }
+
+    private static func onlineHistory() async {
+        let model = Model(), chat = Conversation(.init(id: room, name: "Generated room"))
+        model.online = true
+        chat.readPresentation(shown, generation: 1, model)
+        var low = 4000, high = 6000, requests = 0
+        func row(_ n: Int) -> Row { ["id": String(n), "thread": room, "at": Double(n * 1000), "sender": "peer"] }
+        model.answer = { op, fields in
+            switch op {
+            case "from": return ["rows": [row(5), row(4), row(1)], "cursor": "older", "newer": "next"]
+            case "newer": return ["rows": [row(10), row(6)], "newer": "newer"]
+            case "edges":
+                expect(fields["at_ms"] as? Int == 5000, "edges use the selected message's timestamp")
+                return ["from_ms": low, "to_ms": high]
+            case "around":
+                requests += 1
+                let at = fields["at_ms"] as? Int
+                if requests == 1 { return ["state": 4] }
+                if requests == 2 {
+                    expect(at == 5000 && fields["top_ms"] as? Int == 4000 && fields["bottom_ms"] as? Int == 6000, "request the contiguous range")
+                    return ["state": 1]
+                }
+                if requests == 3 {
+                    expect(at == 0 && fields["top_ms"] as? Int == 0 && fields["bottom_ms"] as? Int == 0, "poll without enqueuing another request")
+                    high = 0
+                }
+                if requests == 5 { low = 0 }
+                return ["state": 2]
+            default: return [:]
+            }
+        }
+        let opened = await chat.find("5", model)
+        expect(opened && chat.rows.map(\.id) == ["6", "5", "4"], "disconnected stretches remain hidden")
+        expect(chat.olderAnchor == nil && chat.newerAnchor == nil, "cannot page across a gap")
+        guard let gap = chat.gap else { preconditionFailure("missing history request") }
+        await chat.fill(gap, model)
+        expect(chat.failedGap == gap && chat.rows.count == 3, "a failed request allows retry with rows intact")
+        await chat.fill(gap, model)
+        expect(chat.failedGap == nil && chat.newerAnchor == "10" && chat.olderAnchor == nil, "the newly joined side becomes navigable")
+        guard let remaining = chat.gap else { preconditionFailure("missing older edge") }
+        await chat.fill(gap, model)
+        expect(requests == 3, "superseded range does not trigger an extra read")
+        await chat.fill(remaining, model)
+        expect(chat.failedGap == remaining && requests == 4, "unchanged bounds never auto-loop")
+        model.hidden = true
+        await chat.fill(remaining, model)
+        expect(requests == 4, "locking stops gap requests")
+        model.hidden = false
+        await chat.fill(remaining, model)
+        expect(chat.gap == nil && chat.olderAnchor == "1" && chat.newerAnchor == "10", "both sides of a joined range are reachable")
+        expect(chat.readHead == nil && model.receipts.isEmpty, "gap loading cannot send receipts")
     }
 }

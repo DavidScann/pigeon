@@ -52,6 +52,10 @@ struct ChatView: View {
               jumping: readJumping)
     }
 
+    private var historyGap: Conversation.Gap? {
+        readPresented && !readJumping && scene == .active && model.online && model.shows(spot.id) ? chat.gap : nil
+    }
+
     var body: some View {
         let look = look
         ScrollViewReader { proxy in
@@ -70,6 +74,17 @@ struct ChatView: View {
         .environmentObject(touches)
         .environmentObject(chat)
         .task(id: model.revision) { await chat.read(model) }
+        .task(id: historyGap) { if let gap = historyGap { await chat.fill(gap, model) } }
+        .safeAreaInset(edge: .top) {
+            if let gap = historyGap {
+                Group {
+                    if chat.failedGap == gap {
+                        Button("Couldn’t load surrounding messages. Retry") { Task { await chat.fill(gap, model) } }
+                    } else { ProgressView("Loading surrounding messages…") }
+                }
+                .font(.footnote).padding(8).frame(maxWidth: .infinity).background(.regularMaterial)
+            }
+        }
         .task(id: chat.theme) { await looks.load(needing: keep.saved.themes?[spot.id] ?? chat.theme) }
         .onChange(of: readContext) { context in
             trackReadPresentation()
