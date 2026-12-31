@@ -826,7 +826,7 @@ import SwiftUI
 
 /// The screens one can be on.
 enum Page: Hashable {
-    case chat(Spot), details(Spot), media(Spot), pins(Spot), members(Spot), search(Spot)
+    case chat(Spot), details(Spot), media(Spot), pins(Spot), members(Spot), search(Spot, query: String = "")
     case list(Lists), settings, restore, people(PeopleList), keys(Spot), person(String, String)
 }
 

@@ -15,52 +15,53 @@ struct Hit: Identifiable, Equatable {
     }
 }
 
-/// One search of the messages on Messenger's side.
-@MainActor final class ServerSearch: ObservableObject {
-    @Published private(set) var hits: [Hit] = []
-    @Published private(set) var busy = false
-    @Published private(set) var more = false
-    @Published private(set) var asked = false
-    @Published private(set) var failed = false
-    private var number: Int?
-    private var work: Task<Void, Never>?
-
-    func clear(_ model: Model) {
-        work?.cancel()
-        if let number { Task { _ = try? await model.ask("search_server_close", ["search": number]) } }
-        (hits, busy, more, asked, failed, number) = ([], false, false, false, false, nil)
+private extension SearchKey {
+    @MainActor init?(_ model: Model, thread: String = "", query: String = "", tab: Int? = nil, encrypted: Bool = false) {
+        guard let account = model.account, !model.accountBusy, !model.hidden, !model.inbox.isEmpty else { return nil }
+        self.init(account: account, inbox: model.inbox, thread: thread, query: Self.words(query),
+                  generation: model.accountGeneration, session: model.session, tab: tab, encrypted: encrypted)
     }
+}
 
-    func start(_ words: String, in thread: String, _ model: Model) {
-        clear(model)
-        (asked, busy) = (true, true)
-        work = Task {
-            number = (try? await model.ask("search_server", ["query": words], in: thread))?["search"] as? Int
-            await wait(thread, model)
+@MainActor private func searchBridge(_ key: SearchKey, _ model: Model, current: @escaping () -> Bool) -> SearchBridge {
+    SearchBridge(current: {
+        model.isCurrentAccount(key.generation) && model.account == key.account && model.inbox == key.inbox
+            && model.session == key.session && !model.hidden && current()
+    }, online: { model.online && !key.encrypted }, ask: { operation, fields, thread in
+        guard current(), model.isCurrentAccount(key.generation), model.account == key.account, model.inbox == key.inbox,
+              model.session == key.session, !model.hidden else { throw CancellationError() }
+        return try await model.ask(operation, fields.mapValues { Optional($0) }, in: thread)
+    }, close: { operation, number, _ in
+        _ = try? await Engine.ask(key.question(operation, [key.tab == nil ? "search" : "visit": number]))
+    })
+}
+
+/// A failed page keeps its rows and cursor, so an explicit retry resumes at the same place.
+private struct SearchSavedFooter: View {
+    @ObservedObject var pages: SearchPages
+    let key: SearchKey?
+
+    var body: some View {
+        if pages.shows(key) {
+            if pages.failed { Button("Couldn’t load saved results. Try again.") { pages.retry() } }
+            else if pages.busy { ProgressView().frame(maxWidth: .infinity) }
+            else if pages.cursor != nil {
+                ProgressView().frame(maxWidth: .infinity).task(id: pages.cursor) { pages.next() }
+            }
         }
     }
+}
 
-    func next(in thread: String, _ model: Model) {
-        guard let number, more, !busy else { return }
-        busy = true
-        work = Task {
-            if (try? await model.ask("search_server_more", ["search": number], in: thread))?.flag("started") == true { await wait(thread, model) } else { busy = false }
-        }
-    }
-
-    private func wait(_ thread: String, _ model: Model) async {
-        guard let number else { (busy, failed) = (false, true); return }
-        for _ in 0..<140 {
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            guard !Task.isCancelled else { return }
-            guard let row = try? await model.ask("search_server_result", ["search": number], in: thread) else { break }
-            if row.text("state") == "pending" { continue }
-            var seen = Set<String>()
-            hits = row.rows("rows").map(Hit.init).filter { seen.insert($0.id).inserted }
-            (more, failed, busy) = (row.flag("more"), row.text("state") == "failed", false)
-            return
-        }
-        (busy, failed) = (false, true)
+@MainActor private func openSearch(_ target: SearchTarget, key: SearchKey?, model: Model, opening: SearchOpening,
+                                  current: @escaping () -> Bool) {
+    guard let key else { return }
+    let bridge = searchBridge(key, model, current: current)
+    opening.start(target, bridge) { target, row in
+        guard let row else { Toast.say("Couldn’t load this message or chat."); return }
+        let info = Info(row)
+        let spot = Spot(id: target.thread, name: info.title, encrypted: info.encrypted, group: info.group, jump: target.message)
+        if target.message == nil { model.way.append(.search(spot, query: target.query)) }
+        else { model.leaveChat(); model.way.append(.chat(spot)) }
     }
 }
 
@@ -68,51 +69,70 @@ struct Hit: Identifiable, Equatable {
 struct SearchResults: View {
     @EnvironmentObject private var model: Model
     @EnvironmentObject private var keep: Keep
-    @StateObject private var server = ServerSearch()
+    @StateObject private var server = SearchRemote()
+    @StateObject private var saved = SearchPages()
+    @StateObject private var opening = SearchOpening()
     @Binding var query: String
     @State private var chats: [Chat] = []
-    @State private var messages: [Message] = []
-    @State private var done = false
+    @State private var chatKey: SearchKey?
+
+    private var key: SearchKey? { SearchKey(model, query: query) }
+    private var messages: [Message] { saved.shows(key) ? saved.rows.map { Message($0, me: key?.account ?? "") } : [] }
+    private var hits: [Hit] { server.shows(key) ? server.rows.map(Hit.init) : [] }
+    private var canSearch: Bool { key?.canSearchServer == true && model.online && !opening.busy && !server.busy }
 
     var body: some View {
+        let displayed = key
         Group {
-            if query.trimmingCharacters(in: .whitespaces).isEmpty { recents } else {
-                if !chats.isEmpty { Section("Chats") { ForEach(chats) { ChatLink(chat: $0, list: .chats) } } }
-                if !messages.isEmpty {
-                    Section("Messages") {
-                        ForEach(messages) { message in
-                            Button { open(message.thread, message.id) } label: {
-                                FoundRow(face: message.thread, name: model.chats.first { $0.id == message.thread }?.name ?? message.senderName ?? "Chat",
-                                         text: (message.own ? "You: " : "") + message.body, at: message.at, query: query)
-                            }
+            if SearchKey.words(query).isEmpty { recents } else {
+                if chatKey == key && !chats.isEmpty { Section("Chats") { ForEach(chats) { ChatLink(chat: $0, list: .chats) } } }
+                Section("Messages") {
+                    ForEach(messages) { message in
+                        Button { open(message.thread, message.id, saved: true, from: displayed) } label: {
+                            FoundRow(face: message.thread, name: model.chats.first { $0.id == message.thread }?.name ?? message.senderName ?? "Chat",
+                                     text: (message.own ? "You: " : "") + message.body, at: message.at, query: SearchKey.words(query))
                         }
+                        .disabled(opening.busy)
                     }
+                    SearchSavedFooter(pages: saved, key: key)
                 }
                 Section("On Messenger") {
-                    ForEach(server.hits) { hit in
-                        Button { open(hit.id, nil) } label: { FoundRow(face: hit.id, name: hit.name, text: hit.count > 1 ? "\(hit.count) matched messages" : hit.text, at: hit.at, query: query) }
+                    ForEach(hits) { hit in
+                        Button { open(hit.id, nil, saved: true, from: displayed) } label: {
+                            FoundRow(face: hit.id, name: hit.name, text: hit.count > 1 ? "\(hit.count) matched messages" : hit.text, at: hit.at, query: SearchKey.words(query))
+                        }.disabled(opening.busy)
                     }
-                    if server.busy { ProgressView().frame(maxWidth: .infinity) }
-                    else if !server.asked { Button("Search all messages") { search() }.disabled(!model.online) }
-                    else if server.failed { Button("Couldn’t search. Try again.") { search() } }
-                    else if server.hits.isEmpty { Text("Nothing more found").foregroundStyle(.secondary) }
-                    else if server.more { Button("More") { server.next(in: "", model) } }
+                    if server.shows(key) && server.busy { ProgressView().frame(maxWidth: .infinity) }
+                    else if !server.shows(key) || !server.asked { Button("Search all messages") { search() }.disabled(!canSearch) }
+                    else if server.phase == .failed { Button("Couldn’t search. Try again.") { server.retry() }.disabled(!canSearch) }
+                    else if server.phase == .unsupported { Text("Server search isn’t available for this chat.").foregroundStyle(.secondary) }
+                    else if hits.isEmpty && !server.more { Text("Nothing more found").foregroundStyle(.secondary) }
+                    if server.shows(key) && server.more && !server.busy && server.phase != .failed {
+                        Button("More") { server.next() }.disabled(!canSearch)
+                    }
                 }
-                if done && chats.isEmpty && messages.isEmpty && server.hits.isEmpty { Text("Nothing found on this device").foregroundStyle(.secondary).listRowSeparator(.hidden) }
+                if saved.shows(key) && saved.loaded && !saved.failed && messages.isEmpty && chats.isEmpty && hits.isEmpty {
+                    Text("Nothing found on this device").foregroundStyle(.secondary).listRowSeparator(.hidden)
+                }
             }
         }
-        .task(id: query) {
-            server.clear(model)
-            done = false
-            let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !words.isEmpty else { (chats, messages) = ([], []); return }
-            try? await Task.sleep(nanoseconds: 180_000_000)
-            guard !Task.isCancelled else { return }
-            let found = await model.rows(.chats, query: words)?.rows ?? []
-            let rows = (try? await model.ask("search", ["query": words, "limit": 40]))?.rows("rows").map { Message($0, me: model.account ?? "") } ?? []
-            if !Task.isCancelled { (chats, messages, done) = (found, rows, true) }
+        .disabled(model.accountBusy || model.hidden)
+        .overlay { if opening.busy { ProgressView("Loading message…") } }
+        .task(id: key) {
+            saved.clear(); server.clear(); opening.clear()
+            chats = []; chatKey = nil
+            guard let key, !key.query.isEmpty else { return }
+            let bridge = searchBridge(key, model) { self.key == key }
+            let page = saved.start(key, bridge)
+            do { try await bridge.debounce() } catch { return }
+            guard !Task.isCancelled, bridge.current() else { return }
+            let found = await model.rows(.chats, query: key.query)?.rows ?? []
+            guard !Task.isCancelled, bridge.current() else { return }
+            (chats, chatKey) = (found, key)
+            await page.value
         }
         .onSubmit(of: .search) { search() }
+        .onDisappear { saved.clear(); server.clear(); opening.clear() }
     }
 
     @ViewBuilder private var recents: some View {
@@ -125,18 +145,17 @@ struct SearchResults: View {
     }
 
     private func search() {
-        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty else { return }
-        keep.searched(words)
-        if model.online { server.start(words, in: "", model) }
+        guard canSearch, let key else { return }
+        keep.searched(key.query)
+        server.start(key, searchBridge(key, model) { self.key == key })
     }
 
-    private func open(_ thread: String, _ message: String?) {
-        keep.searched(query.trimmingCharacters(in: .whitespacesAndNewlines))
-        Task {
-            guard let spot = await model.spot(thread, jump: message) else { Toast.say("This chat isn’t on this device yet."); return }
-            model.way.append(message == nil && !query.isEmpty ? .search(spot) : .chat(spot))
-        }
+    private func open(_ thread: String, _ message: String?, saved: Bool, from displayed: SearchKey?) {
+        guard let key = displayed, key == self.key else { return }
+        if let message { guard messages.contains(where: { $0.thread == thread && $0.id == message }) else { return } }
+        else { guard hits.contains(where: { $0.id == thread }) else { return } }
+        keep.searched(key.query)
+        openSearch(SearchTarget(thread: thread, message: message, query: key.query, saved: saved), key: key, model: model, opening: opening) { self.key == key }
     }
 }
 
@@ -171,63 +190,89 @@ private struct FoundRow: View {
     }
 }
 
-/// Finds messages in one chat.
+/// Finds messages in one chat, including saved pages and exact server message hits.
 struct ChatSearch: View {
     @EnvironmentObject private var model: Model
-    @StateObject private var server = ServerSearch()
+    @StateObject private var server = SearchRemote()
+    @StateObject private var saved = SearchPages()
+    @StateObject private var opening = SearchOpening()
     let spot: Spot
-    @State private var query = ""
-    @State private var rows: [Message] = []
-    @State private var more: String?
+    private let initialQuery: String
+    @State private var query: String
+
+    init(spot: Spot, query: String = "") {
+        self.spot = spot
+        initialQuery = SearchKey.words(query)
+        _query = State(initialValue: query)
+    }
+
+    private var key: SearchKey? { SearchKey(model, thread: spot.id, query: query, encrypted: spot.encrypted) }
+    private var rows: [Message] { saved.shows(key) ? saved.rows.map { Message($0, me: key?.account ?? "") } : [] }
+    private var hits: [Hit] {
+        guard server.shows(key) else { return [] }
+        let listed = Set(rows.map(\.id))
+        return server.rows.map(Hit.init).filter { !listed.contains($0.id) }
+    }
+    private var canSearch: Bool { key?.canSearchServer == true && model.online && !opening.busy && !server.busy }
 
     var body: some View {
+        let displayed = key
         List {
             ForEach(rows) { message in
-                Button { open(message.id) } label: { FoundRow(name: message.own ? "You" : message.senderName ?? spot.name, text: message.body, at: message.at, query: query) }
+                Button { open(message.id, saved: true, from: displayed) } label: {
+                    FoundRow(name: message.own ? "You" : message.senderName ?? spot.name, text: message.body, at: message.at, query: SearchKey.words(query))
+                }.disabled(opening.busy)
             }
-            if more != nil { ProgressView().frame(maxWidth: .infinity).task { await read(next: true) } }
-            if !query.isEmpty && more == nil && !spot.encrypted {
+            SearchSavedFooter(pages: saved, key: key)
+            if key?.query.isEmpty == false && !spot.encrypted {
                 Section("On Messenger") {
-                    ForEach(server.hits.filter { hit in !rows.contains { $0.id == hit.id } }) { hit in
-                        Button { if hit.saved { open(hit.id) } else { Toast.say("This message isn’t on this device yet. Scroll up in the chat to load older ones.") } } label: {
-                            FoundRow(name: hit.name.isEmpty ? spot.name : hit.name, text: hit.text, at: hit.at, query: query)
-                        }
+                    ForEach(hits) { hit in
+                        Button { open(hit.id, saved: hit.saved, from: displayed) } label: {
+                            FoundRow(name: hit.name.isEmpty ? spot.name : hit.name, text: hit.text, at: hit.at, query: SearchKey.words(query))
+                        }.disabled(opening.busy || !hit.saved && !model.online)
                     }
-                    if server.busy { ProgressView().frame(maxWidth: .infinity) }
-                    else if !server.asked { Button("Search all messages") { server.start(query, in: spot.id, model) }.disabled(!model.online) }
-                    else if server.failed { Button("Couldn’t search. Try again.") { server.start(query, in: spot.id, model) } }
-                    else if server.hits.isEmpty { Text("Nothing more found").foregroundStyle(.secondary) }
-                    else if server.more { Button("More") { server.next(in: spot.id, model) } }
+                    if server.shows(key) && server.busy { ProgressView().frame(maxWidth: .infinity) }
+                    else if !server.shows(key) || !server.asked { Button("Search all messages") { search() }.disabled(!canSearch) }
+                    else if server.phase == .failed { Button("Couldn’t search. Try again.") { server.retry() }.disabled(!canSearch) }
+                    else if server.phase == .unsupported { Text("Server search isn’t available for this chat.").foregroundStyle(.secondary) }
+                    else if hits.isEmpty && !server.more { Text("Nothing more found").foregroundStyle(.secondary) }
+                    if server.shows(key) && server.more && !server.busy && server.phase != .failed {
+                        Button("More") { server.next() }.disabled(!canSearch)
+                    }
                 }
             }
         }
         .listStyle(.plain)
-        .overlay { if rows.isEmpty && more == nil && server.hits.isEmpty && (query.isEmpty || spot.encrypted) { Text(query.isEmpty ? "Search in conversation" : "No messages found").foregroundStyle(.secondary) } }
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search in conversation")
-        .onSubmit(of: .search) { if !spot.encrypted, !query.isEmpty, model.online { server.start(query, in: spot.id, model) } }
-        .navigationTitle(spot.name).navigationBarTitleDisplayMode(.inline)
-        .task(id: query) {
-            server.clear(model)
-            if !query.isEmpty { try? await Task.sleep(nanoseconds: 180_000_000) }
-            if !Task.isCancelled { await read(next: false) }
+        .disabled(model.accountBusy || model.hidden)
+        .overlay {
+            if opening.busy { ProgressView("Loading message…") }
+            else if rows.isEmpty && !saved.busy && !saved.failed && hits.isEmpty && (SearchKey.words(query).isEmpty || spot.encrypted) {
+                Text(SearchKey.words(query).isEmpty ? "Search in conversation" : "No messages found").foregroundStyle(.secondary)
+            }
         }
-        .onDisappear { server.clear(model) }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search in conversation")
+        .onSubmit(of: .search) { search() }
+        .navigationTitle(spot.name).navigationBarTitleDisplayMode(.inline)
+        .task(id: key) {
+            saved.clear(); server.clear(); opening.clear()
+            guard let key, !key.query.isEmpty else { return }
+            let bridge = searchBridge(key, model) { self.key == key }
+            await saved.start(key, bridge).value
+            guard !Task.isCancelled, bridge.current(), key.query == initialQuery, canSearch,
+                  !server.shows(key) || !server.asked else { return }
+            server.start(key, bridge)
+        }
+        .onDisappear { saved.clear(); server.clear(); opening.clear() }
     }
 
-    private func read(next: Bool) async {
-        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { (rows, more) = ([], nil); return }
-        let page = try? await model.ask("search", ["query": query, "cursor": next ? more : nil, "limit": 40], in: spot.id)
-        guard !Task.isCancelled else { return }
-        let found = page?.rows("rows").map { Message($0, me: model.account ?? "") } ?? []
-        rows = next ? rows + found.filter { one in !rows.contains { $0.id == one.id } } : found
-        more = page?.words("cursor")
+    private func search() {
+        guard canSearch, let key else { return }
+        server.start(key, searchBridge(key, model) { self.key == key })
     }
 
-    private func open(_ id: String) {
-        var spot = spot
-        spot.jump = id
-        model.leaveChat()
-        model.way.append(.chat(spot))
+    private func open(_ id: String, saved: Bool, from displayed: SearchKey?) {
+        guard let key = displayed, key == self.key, rows.contains(where: { $0.id == id }) || hits.contains(where: { $0.id == id }) else { return }
+        openSearch(SearchTarget(thread: spot.id, message: id, query: key.query, saved: saved), key: key, model: model, opening: opening) { self.key == key }
     }
 }
 
@@ -279,14 +324,22 @@ struct SharedMedia: View {
     let spot: Spot
     @StateObject private var chat: Conversation
     @State private var tab = 0
-    @State private var rows: [Message] = []
-    @State private var more: String?
-    @State private var busy = true
+    @StateObject private var saved = SearchPages()
+    @StateObject private var server = SearchRemote()
+    @StateObject private var opening = SearchOpening()
     @State private var viewed: Message?
-    @State private var visit: Int?
-    @State private var far: [Row] = []
-    @State private var farMore = false
-    @State private var farBusy = false
+
+    private var key: SearchKey? { SearchKey(model, thread: spot.id, tab: tab, encrypted: spot.encrypted) }
+    private var rows: [Message] { saved.shows(key) ? saved.rows.map { Message($0, me: key?.account ?? "") } : [] }
+    private var far: [Row] {
+        guard server.shows(key) else { return [] }
+        let listed = Set(rows.map(\.id))
+        return server.rows.filter { !listed.contains($0.text("id")) }
+    }
+    private var canAsk: Bool {
+        saved.shows(key) && saved.loaded && !saved.failed && saved.cursor == nil && !spot.encrypted
+            && model.online && !saved.busy && !server.busy && !opening.busy
+    }
 
     init(spot: Spot) {
         self.spot = spot
@@ -294,43 +347,51 @@ struct SharedMedia: View {
     }
 
     var body: some View {
+        let displayed = key
         VStack(spacing: 0) {
             Picker("", selection: $tab) { Text("Media").tag(0); Text("Files").tag(1); Text("Links").tag(2) }.pickerStyle(.segmented).padding()
             ScrollView {
                 if tab == 0 {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 100, maximum: 180), spacing: 2)], spacing: 2) {
                         ForEach(rows) { message in
-                            Button { viewed = message } label: {
+                            Button {
+                                guard let displayed, displayed == key, rows.contains(where: { $0.id == message.id }) else { return }
+                                viewed = message
+                            } label: {
                                 Color.clear.aspectRatio(1, contentMode: .fit).overlay { GeometryReader { space in Tile(message: message, square: space.size.width) } }.clipped()
                             }
                             .buttonStyle(.plain).accessibilityLabel(message.kind.words + ", " + Words.when(message.at))
                         }
                     }
                 } else { LazyVStack(alignment: .leading, spacing: 0) { ForEach(rows) { message in entry(message); Divider() } } }
-                if more != nil { ProgressView().padding().task(id: more) { await read(next: true) } }
-                else if !spot.encrypted { onServer }
+                SearchSavedFooter(pages: saved, key: key).padding()
+                if saved.shows(key) && SearchMedia.offersOlder(loaded: saved.loaded, failed: saved.failed, cursor: saved.cursor, encrypted: spot.encrypted) { onServer }
             }
-            .overlay { if busy { ProgressView() } else if rows.isEmpty && far.isEmpty && !farBusy { Text(tab == 0 ? "No photos or videos" : tab == 1 ? "No files" : "No links").foregroundStyle(.secondary) } }
+            .overlay {
+                if opening.busy { ProgressView("Loading message…") }
+                else if saved.shows(key) && saved.loaded && !saved.busy && !saved.failed && rows.isEmpty && far.isEmpty && !server.busy {
+                    Text(tab == 0 ? "No photos or videos" : tab == 1 ? "No files" : "No links").foregroundStyle(.secondary).allowsHitTesting(false)
+                }
+            }
         }
+        .disabled(model.accountBusy || model.hidden)
         .navigationTitle("Media, files & links").navigationBarTitleDisplayMode(.inline)
         .environmentObject(chat)
         .fullScreenCover(item: $viewed) { Viewer(start: $0, chat: chat, among: rows, reply: { _ in }) }
         .task { await chat.read(model, seen: false) }
-        .task(id: tab) {
-            (rows, more, busy, far, farMore, farBusy) = ([], nil, true, [], false, false)
-            await read(next: false)
-            busy = false
-            if more == nil && !spot.encrypted && rows.count < 30 { await ask() }
+        .task(id: key) {
+            saved.clear(); server.clear(); opening.clear()
+            guard let key else { return }
+            let bridge = searchBridge(key, model) { self.key == key }
+            await saved.start(key, bridge, debounce: false).value
+            guard !Task.isCancelled, bridge.current(), model.online,
+                  SearchMedia.startsAutomatically(loaded: saved.loaded, failed: saved.failed, cursor: saved.cursor, encrypted: spot.encrypted, count: saved.rows.count) else { return }
+            server.start(key, bridge)
         }
-        .onDisappear { if let visit { Task { _ = try? await model.ask("media_server_close", ["visit": visit], in: spot.id) } }; visit = nil }
-    }
-
-    private func read(next: Bool) async {
-        let page = try? await model.ask("gallery", ["tab": tab, "cursor": next ? more : nil, "limit": 60], in: spot.id)
-        guard !Task.isCancelled else { return }
-        let found = page?.rows("rows").map { Message($0, me: model.account ?? "") } ?? []
-        rows = next ? rows + found.filter { one in !rows.contains { $0.id == one.id } } : found
-        more = page?.words("cursor")
+        .onDisappear {
+            server.clear(); opening.clear()
+            if viewed == nil { saved.clear() }
+        }
     }
 
     @ViewBuilder private func entry(_ message: Message) -> some View {
@@ -359,10 +420,11 @@ struct SharedMedia: View {
     // MARK: What Messenger has and this device doesn't
 
     private var onServer: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let displayed = key
+        return VStack(alignment: .leading, spacing: 0) {
             if !far.isEmpty { Text("On Messenger").font(.headline).padding() }
             ForEach(Array(far.enumerated()), id: \.offset) { _, row in
-                Button { if let url = URL(string: row.text("url")), url.scheme == "https" { UIApplication.shared.open(url) } else { Toast.say("Scroll up in the chat to load this.") } } label: {
+                Button { open(row, from: displayed) } label: {
                     HStack {
                         Image(systemName: tab == 0 ? "photo" : tab == 1 ? "doc" : "link").frame(width: 36, height: 36).background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 8))
                         VStack(alignment: .leading) {
@@ -373,25 +435,29 @@ struct SharedMedia: View {
                     .padding(.horizontal).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(opening.busy || !row.flag("saved") && !model.online && row.words("url") == nil)
             }
-            if farBusy { ProgressView().frame(maxWidth: .infinity).padding() } else if farMore && !busy { Button("Look for older ones") { Task { await ask() } }.frame(maxWidth: .infinity).padding() }
+            if server.shows(key) && server.busy { ProgressView().frame(maxWidth: .infinity).padding() }
+            else if server.shows(key) && server.phase == .failed {
+                Button("Couldn’t load older results. Try again.") { server.retry() }.disabled(!canAsk).frame(maxWidth: .infinity).padding()
+            } else if server.shows(key) && server.phase == .unsupported {
+                Text("Older media isn’t available for this chat.").foregroundStyle(.secondary).padding()
+            } else if !server.shows(key) || !server.asked || server.more {
+                Button("Look for older ones") { ask() }.disabled(!canAsk).frame(maxWidth: .infinity).padding()
+            }
         }
     }
 
-    private func ask() async {
-        guard model.online, !farBusy else { return }
-        let list = tab
-        farBusy = true
-        defer { if list == tab { farBusy = false } }
-        if visit == nil { visit = (try? await model.ask("media_server", in: spot.id))?["visit"] as? Int }
-        guard let visit, (try? await model.ask("media_server_more", ["visit": visit, "list": list], in: spot.id))?.flag("started") == true else { return }
-        for _ in 0..<130 {
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            guard !Task.isCancelled, let row = try? await model.ask("media_server_result", ["visit": visit, "list": list], in: spot.id) else { return }
-            if row.text("state") == "pending" { continue }
-            guard list == tab else { return }
-            (far, farMore) = (row.rows("rows"), row.flag("more"))
-            return
-        }
+    private func ask() {
+        guard canAsk, let key else { return }
+        if server.shows(key) && server.asked { server.next() }
+        else { server.start(key, searchBridge(key, model) { self.key == key }) }
+    }
+
+    private func open(_ row: Row, from displayed: SearchKey?) {
+        guard let key = displayed, key == self.key, let id = row.words("id"), far.contains(where: { $0.text("id") == id }) else { return }
+        if let url = URL(string: row.text("url")), ["https", "http"].contains(url.scheme ?? "") { UIApplication.shared.open(url); return }
+        openSearch(SearchTarget(thread: spot.id, message: id, query: "", saved: row.flag("saved")), key: key,
+                   model: model, opening: opening) { self.key == key }
     }
 }

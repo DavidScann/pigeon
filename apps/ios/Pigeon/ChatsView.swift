@@ -11,7 +11,7 @@ struct PageView: View {
         case .media(let spot): SharedMedia(spot: spot)
         case .pins(let spot): PinsView(spot: spot)
         case .members(let spot): MembersView(spot: spot)
-        case .search(let spot): ChatSearch(spot: spot)
+        case .search(let spot, let query): ChatSearch(spot: spot, query: query)
         case .list(let list): FolderView(list: list)
         case .settings: SettingsView()
         case .restore: RestoreView()
