@@ -107,6 +107,12 @@ struct Spot: Hashable {
     var jump: String?
     /// Keep the list's divider even when the chat is outside the loaded main inbox.
     var firstUnread: String?
+    var replyOnOpen = false
+
+    /// A new destination must not inherit an earlier unread jump or reply.
+    func showing(_ message: String, reply: Bool = false) -> Spot {
+        Spot(id: id, name: name, encrypted: encrypted, group: group, jump: message, replyOnOpen: reply)
+    }
 }
 
 struct Chat: Identifiable, Equatable {

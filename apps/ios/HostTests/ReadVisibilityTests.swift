@@ -49,6 +49,7 @@ import Foundation
         await accountChangesDuringLoad()
         await lateReceipt()
         await groupedPhotos()
+        await galleryReplies()
         await historyWindow()
         await onlineHistory()
         print("Read visibility: \(checks) regression checks passed")
@@ -410,6 +411,30 @@ import Foundation
         chat.readLayout(layout(chat.readHead), model)
         await settle()
         expect(model.receipts.map(\.message) == ["latest-photo", "latest-photo", "latest-photo"], "a grouped row marks its newest history message, independently of selection order")
+    }
+
+    private static func galleryReplies() async {
+        let original = Spot(id: room, name: "Generated room", encrypted: true, group: true, jump: "older", firstUnread: "older")
+        let target = original.showing("photo", reply: true)
+        expect(target.id == room && target.encrypted && target.group && target.jump == "photo", "gallery preserves chat identity")
+        expect(target.replyOnOpen && target.firstUnread == nil, "gallery reply overrides the unread destination")
+        expect(!target.showing("pin").replyOnOpen, "a later jump cannot reapply a reply")
+        let model = Model(), chat = Conversation(target)
+        model.saved = [message("photo", fields: ["kind": "Image"]), message("movie", fields: ["kind": "Video"]),
+                       message("once", fields: ["kind": "OncePhoto"]), message("gone", fields: ["kind": "Image", "unsent": true]),
+                       message("foreign", fields: ["kind": "Image", "thread": "another"])]
+        var info: Row = ["send_kind": 2]
+        model.answer = { op, _ in op == "info" ? info : [:] }
+        await chat.read(model)
+        expect(chat.mediaReply("photo")?.id == "photo" && chat.mediaReply("movie")?.id == "movie", "resolve individual gallery items from history")
+        for id in ["once", "gone", "foreign", "missing"] {
+            expect(chat.mediaReply(id) == nil, "drop unavailable or ineligible gallery target \(id)")
+        }
+        for fields in [["send_kind": 1, "folder": "requests"] as Row, ["send_kind": 2, "blocked": true], ["send_kind": 0]] {
+            info = fields
+            await chat.read(model)
+            expect(chat.mediaReply("photo") == nil, "closed or held chats have no gallery replies")
+        }
     }
 
     private static func historyWindow() async {

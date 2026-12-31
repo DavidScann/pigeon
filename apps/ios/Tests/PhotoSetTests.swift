@@ -49,5 +49,24 @@ final class PhotoSetTests: XCTestCase {
         XCTAssertTrue(current("m5").waitForExistence(timeout: 6))
         app.swipeRight()
         XCTAssertTrue(current("m4").waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["Show in chat"].exists)
+        app.buttons["Reply"].tap()
+        let reply = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Replying to Maya'")).firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.textViews.firstMatch.exists)
+    }
+
+    func testShowSharedPhotoInChatWithoutReply() {
+        app.navigationBars.staticTexts["Maya Chen"].firstMatch.tap()
+        let shared = app.staticTexts["View media, files & links"].firstMatch
+        for _ in 0..<3 where !shared.isHittable { app.swipeUp() }
+        shared.tap()
+        let photo = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 6))
+        photo.tap()
+        XCTAssertTrue(current("m6").waitForExistence(timeout: 6))
+        app.buttons["Show in chat"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["photo-set-tile-m6"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Replying to'")).firstMatch.exists)
     }
 }

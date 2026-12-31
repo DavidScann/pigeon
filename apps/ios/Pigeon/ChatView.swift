@@ -96,7 +96,9 @@ struct ChatView: View {
             draft.save(keep, spot.id)
             draft.composing(false, model, spot.id)
         }
-        .fullScreenCover(item: $viewed) { message in Viewer(start: message, chat: chat, reply: { if writable { draft.reply(to: $0) } }) }
+        .fullScreenCover(item: $viewed) { message in
+            Viewer(start: message, chat: chat, reply: { if let target = chat.mediaReply($0.id) { draft.reply(to: target) } })
+        }
         .sheet(item: $chat.people) { ReactionPeople(message: $0) }
         .sheet(item: $sheet) { ChatSheets(sheet: $0, spot: spot, chat: chat, draft: draft) }
         .asking($asked)
@@ -236,8 +238,12 @@ struct ChatView: View {
         if unread && !found { return } // An expired divider falls back to the current chat.
         guard found, let line = chat.line(of: id) else { Toast.say("Couldn’t load this message."); return }
         try? await Task.sleep(nanoseconds: 80_000_000)
-        guard jumpToken == token, readPresented else { return }
+        guard jumpToken == token, readPresented, model.shows(spot.id) else { return }
         if unread { proxy.scrollTo(line, anchor: .center); return }
+        if initial && spot.replyOnOpen {
+            guard let target = chat.mediaReply(id) else { Toast.say("Can’t reply to this message."); return }
+            draft.reply(to: target)
+        }
         withAnimation { proxy.scrollTo(line, anchor: .center) }
         chat.marked = line
         try? await Task.sleep(nanoseconds: 1_400_000_000)

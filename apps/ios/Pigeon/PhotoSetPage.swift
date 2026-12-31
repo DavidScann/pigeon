@@ -30,7 +30,7 @@ struct PhotoSetPage: View {
         }
         // A pile is its own album. Closing the viewer returns to all of its photos.
         .fullScreenCover(item: $viewed) {
-            Viewer(start: $0, chat: chat, among: Array(photos.reversed()), reply: { _ in })
+            Viewer(start: $0, chat: chat, among: Array(photos.reversed()))
         }
     }
 }

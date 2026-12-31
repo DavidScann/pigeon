@@ -277,10 +277,8 @@ struct PinsView: View {
         List {
             ForEach(pins ?? [], id: \.id) { pin in
                 Button {
-                    var spot = spot
-                    spot.jump = pin.id
                     model.leaveChat()
-                    model.way.append(.chat(spot))
+                    model.way.append(.chat(spot.showing(pin.id)))
                 } label: { row(pin.message) }
                 .swipeActions { Button("Unpin") { Task { await model.change("pin", ["message": pin.id, "pin": false], in: spot.id, done: "Unpinned") } }.tint(.orange) }
             }
@@ -319,6 +317,8 @@ struct SharedMedia: View {
     @StateObject private var server = SearchRemote()
     @StateObject private var opening = SearchOpening()
     @State private var viewed: Message?
+    @State private var destination: (SearchKey, Spot)?
+    private struct Load: Hashable { let key: SearchKey?; let revision: Int }
 
     private var key: SearchKey? { SearchKey(model, thread: spot.id, tab: tab, encrypted: spot.encrypted) }
     private var rows: [Message] { saved.shows(key) ? saved.rows.map { Message($0, me: key?.account ?? "") } : [] }
@@ -352,9 +352,17 @@ struct SharedMedia: View {
                                 Color.clear.aspectRatio(1, contentMode: .fit).overlay { GeometryReader { space in Tile(message: message, square: space.size.width) } }.clipped()
                             }
                             .buttonStyle(.plain).accessibilityLabel(message.kind.words + ", " + Words.when(message.at))
+                            .contextMenu { Button("Show in chat") { show(message, from: displayed) } }
                         }
                     }
-                } else { LazyVStack(alignment: .leading, spacing: 0) { ForEach(rows) { message in entry(message); Divider() } } }
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(rows) { message in
+                            entry(message).contextMenu { Button("Show in chat") { show(message, from: displayed) } }
+                            Divider()
+                        }
+                    }
+                }
                 SearchSavedFooter(pages: saved, key: key).padding()
                 if saved.shows(key) && SearchMedia.offersOlder(loaded: saved.loaded, failed: saved.failed, cursor: saved.cursor, encrypted: spot.encrypted) { onServer }
             }
@@ -368,14 +376,18 @@ struct SharedMedia: View {
         .disabled(model.accountBusy || model.hidden)
         .navigationTitle("Media, files & links").navigationBarTitleDisplayMode(.inline)
         .environmentObject(chat)
-        .fullScreenCover(item: $viewed) { Viewer(start: $0, chat: chat, among: rows, reply: { _ in }) }
+        .fullScreenCover(item: $viewed, onDismiss: returnToChat) { message in
+            Viewer(start: message, chat: chat, among: rows,
+                   reply: { select($0, from: displayed, reply: true) },
+                   showInChat: { select($0, from: displayed, reply: false) })
+        }
         .task { await chat.read(model, seen: false) }
-        .task(id: key) {
-            saved.clear(); server.clear(); opening.clear()
-            guard let key else { return }
+        .task(id: Load(key: displayed, revision: model.revision)) {
+            guard let key else { saved.clear(); server.clear(); opening.clear(); return }
+            if !saved.shows(key) { server.clear(); opening.clear() }
             let bridge = searchBridge(key, model) { self.key == key }
-            await saved.start(key, bridge, debounce: false).value
-            guard !Task.isCancelled, bridge.current(), model.online,
+            await saved.refresh(key, bridge)
+            guard !Task.isCancelled, bridge.current(), model.online, !server.shows(key),
                   SearchMedia.startsAutomatically(loaded: saved.loaded, failed: saved.failed, cursor: saved.cursor, encrypted: spot.encrypted, count: saved.rows.count) else { return }
             server.start(key, bridge)
         }
@@ -383,6 +395,25 @@ struct SharedMedia: View {
             server.clear(); opening.clear()
             if viewed == nil { saved.clear() }
         }
+    }
+
+    /// Wait for the full-screen viewer to dismiss before changing the navigation stack.
+    private func select(_ message: Message, from source: SearchKey?, reply: Bool) {
+        guard let source, source == key, message.thread == spot.id, rows.contains(where: { $0.id == message.id }),
+              !reply || chat.canReply else { return }
+        destination = (source, spot.showing(message.id, reply: reply))
+    }
+
+    private func show(_ message: Message, from source: SearchKey?) {
+        select(message, from: source, reply: false)
+        returnToChat()
+    }
+
+    private func returnToChat() {
+        defer { destination = nil }
+        guard let (source, target) = destination, source == key, model.way.last == .media(spot) else { return }
+        model.leaveChat()
+        model.way.append(.chat(target))
     }
 
     @ViewBuilder private func entry(_ message: Message) -> some View {

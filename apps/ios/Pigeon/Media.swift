@@ -140,10 +140,11 @@ import UniformTypeIdentifiers
     }
 
     /// Fetches the file once, however many ask. `quiet` says nothing when it fails.
-    func file(_ message: Message, _ token: Int = 0, quiet: Bool = false) async -> URL? {
-        if let found = here(message, token) { return found }
+    func file(_ message: Message, _ token: Int = 0, quiet: Bool = false, reload: Bool = false) async -> URL? {
+        if !reload, let found = here(message, token) { return found }
         let key = Self.key(message, token)
         if let task = running[key] { return await task.value }
+        if reload { known[message.id] = nil }
         let task = Task { () -> URL? in
             await enter()
             defer { leave() }

@@ -49,6 +49,14 @@ import SwiftUI
     init(_ spot: Spot) { self.spot = spot }
 
     var kind: Int? { info?.sendKind }
+    var canReply: Bool { (kind == 1 || kind == 2) && info?.held == false && info?.blocked == false }
+
+    /// Recheck the full message in the destination chat. A saved gallery entry can go stale.
+    func mediaReply(_ id: String) -> Message? {
+        guard canReply, let row = message(id), row.thread == spot.id, row.kind.pictured,
+              !row.unsent, !row.event else { return nil }
+        return row
+    }
     var readHead: ReadVisibility.Head? {
         guard !inHistory, rows.first(where: { !$0.event })?.thread == spot.id else { return nil }
         return ReadVisibility.head(rows)

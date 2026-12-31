@@ -9,7 +9,8 @@ struct Viewer: View {
     @ObservedObject var chat: Conversation
     /// A shared gallery, newest first; nil for those of the open chat.
     var among: [Message]?
-    let reply: (Message) -> Void
+    var reply: ((Message) -> Void)?
+    var showInChat: ((Message) -> Void)?
     @State private var now = ""
     @State private var bare = false
     @State private var forwarding: Message?
@@ -44,6 +45,11 @@ struct Viewer: View {
                             Text(Words.divider(shown.at)).font(.caption)
                         }
                         Spacer()
+                        if let showInChat {
+                            Button { showInChat(shown); dismiss() } label: {
+                                Image(systemName: "bubble.left").frame(width: 44, height: 44)
+                            }.accessibilityLabel("Show in chat")
+                        }
                     }
                     Spacer()
                     if !shown.body.isEmpty { Text(shown.body).font(.subheadline).padding(12).background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 12)).padding(.horizontal) }
@@ -52,7 +58,7 @@ struct Viewer: View {
                         button("Copy", "doc.on.doc") { Task { await Saving.clip(shown, media) } }
                         button("Share", "square.and.arrow.up") { Task { if let file = await media.file(shown) { Saving.share([file]) } } }
                         button("Forward", "arrowshape.turn.up.right") { forwarding = shown }
-                        if among == nil { button("Reply", "arrowshape.turn.up.left") { dismiss(); reply(shown) } }
+                        if let reply, chat.canReply { button("Reply", "arrowshape.turn.up.left") { reply(shown); dismiss() } }
                     }
                     .padding(.vertical, 4).background(.black.opacity(0.35))
                 }
@@ -77,52 +83,89 @@ struct Viewer: View {
         @State private var failed = false
         @State private var stream: VideoStream?
         @State private var whole = false
+        @State private var retry = 0
+        @State private var retryingFile = false
+        @State private var observation: NSKeyValueObservation?
+        @State private var loading = false
         @EnvironmentObject private var model: Model
 
         private func stop() {
+            observation = nil
             player?.pause()
-            if stream != nil { player = nil; stream?.close(); stream = nil }
+            player = nil
+            stream?.close()
+            stream = nil
         }
 
         var body: some View {
             ZStack {
                 if let player { VideoPlayer(player: player) }
-                else if let image = image ?? media.cached(message, sharp: true) ?? media.cached(message) {
-                    Zoom(image: image, tap: tap)
-                    if message.kind == .video || message.kind == .gif { wait }
-                } else { wait }
+                else {
+                    if let image = image ?? media.cached(message, sharp: true) ?? media.cached(message) {
+                        Zoom(image: image, tap: tap)
+                    }
+                    if failed || loading { wait }
+                }
             }
-            .task(id: "\(active)-\(whole)-\(model.hidden)-\(model.accountGeneration)") {
+            .task(id: "\(active)-\(whole)-\(model.hidden)-\(model.accountGeneration)-\(retry)") {
                 stop()
-                guard active, !model.hidden else { return }
+                guard active, !model.hidden, model.media === media else { return }
+                loading = true
                 failed = false
-                if image == nil { image = await media.still(message) }
-                guard !Task.isCancelled else { return }
+                defer { if !Task.isCancelled { loading = false } }
+                if image == nil, let preview = await media.still(message), !Task.isCancelled { image = preview }
+                guard !Task.isCancelled, !model.hidden else { return }
+                #if DEMO
+                if model.demo && message.kind != .video { return }
+                #endif
+                let reload = retryingFile
+                retryingFile = false
                 if !whole, let source = await VideoStream.open(message, media: media) {
-                    guard !Task.isCancelled else { source.close(); return }
+                    guard !Task.isCancelled, !model.hidden else { source.close(); return }
                     try? AVAudioSession.sharedInstance().setCategory(.playback)
                     stream = source
                     player = source.player { whole = true }
                     player?.play()
                     return
                 }
-                guard !Task.isCancelled else { return }
-                guard let file = await media.file(message) else { failed = true; return }
-                guard !Task.isCancelled else { return }
-                if message.kind == .video || message.kind == .gif {
+                guard !Task.isCancelled, !model.hidden else { return }
+                let local = await media.file(message, quiet: true, reload: reload)
+                guard !Task.isCancelled, !model.hidden else { return }
+                guard let file = local else { failed = true; return }
+                if message.kind == .video || (message.kind == .gif && file.pathExtension != "gif") {
                     try? AVAudioSession.sharedInstance().setCategory(.playback)
-                    if player == nil { player = AVPlayer(url: file) }
+                    let item = AVPlayerItem(url: file)
+                    observation = item.observe(\.status, options: [.new]) { item, _ in
+                        guard item.status == .failed else { return }
+                        Task { @MainActor in
+                            guard player?.currentItem === item else { return }
+                            stop()
+                            failed = true
+                        }
+                    }
+                    player = AVPlayer(playerItem: item)
                     player?.play()
                 } else {
-                    if file.pathExtension == "gif" { image = await Pictures.moving(file, edge: 1000) }
-                    if let large = await Pictures.load(file, edge: 4000), image?.images == nil { image = large }
+                    var decoded: UIImage?
+                    if file.pathExtension == "gif" { decoded = await Pictures.moving(file, edge: 1000) }
+                    if decoded == nil { decoded = await Pictures.load(file, edge: 4000) }
+                    guard !Task.isCancelled, !model.hidden else { return }
+                    if let decoded { image = decoded } else { failed = true }
                 }
             }
             .onDisappear { stop() }
         }
 
         @ViewBuilder private var wait: some View {
-            if failed { Text("Couldn’t load this.").foregroundStyle(.white).padding().background(.black.opacity(0.5), in: Capsule()) }
+            if failed {
+                Button {
+                    failed = false
+                    whole = false
+                    retryingFile = true
+                    retry += 1
+                } label: { Label("Retry", systemImage: "arrow.clockwise").padding().background(.black.opacity(0.7), in: Capsule()) }
+                .foregroundStyle(.white).accessibilityHint("Couldn’t load this media. Download it again.")
+            }
             else if let part = media.progress[Media.key(message)] { ProgressView(value: part).tint(.white).frame(width: 160) }
             else { ProgressView().tint(.white) }
         }
