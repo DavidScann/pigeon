@@ -20,21 +20,19 @@ struct Shelf: View {
     @State private var loadedTray = false
     @State private var turn = UUID()
     private var favorites: [[String]] { keep.saved.stickerFavorites ?? [] }
-    private var displayed: [(thread: String, id: String)] {
-        if !favoritesOnly { return Array(recents.prefix(24)) }
-        return favorites.compactMap { pair in recents.first { [$0.thread, $0.id] == pair } }
+    @State private var history = StickerHistory()
+    private var displayed: [StickerHistory.Entry] {
+        favoritesOnly ? history.favorites(favorites) : history.recent
     }
 
     private func toggle(_ pair: [String]) {
         keep.change { saved in
-            let entries = saved.stickerFavorites ?? []
-            saved.stickerFavorites = entries.contains(pair) ? entries.filter { $0 != pair } : Array(([pair] + entries).prefix(24))
+            saved.stickerFavorites = StickerHistory.toggling(pair, in: saved.stickerFavorites ?? [])
         }
     }
     @State private var more = false
     @State private var busy = true
     @State private var failed = false
-    @State private var recents: [(thread: String, id: String)] = []
 
     struct Item: Identifiable, Hashable { let id: Int; let name: String }
 
@@ -87,8 +85,8 @@ struct Shelf: View {
 
     private var recentGrid: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], spacing: 8) {
-            ForEach(displayed, id: \.id) { one in
-                let pair = [one.thread, one.id]
+            ForEach(displayed, id: \.pair) { one in
+                let pair = one.pair
                 Button { post(Outbox.Item(thread: spot.id, copied: [one.thread, one.id]), replyingTo: reply) } label: {
                     StickerView(message: Message(["id": one.id, "thread": one.thread, "kind": "Sticker"], me: "")).scaleEffect(0.55).frame(width: 72, height: 72)
                 }
@@ -132,7 +130,7 @@ struct Shelf: View {
         if query.isEmpty && !loadedTray {
             let saved = (try? await model.ask("sticker_recents", ["catalog_only": false, "favorites": favorites]))?.rows("rows") ?? []
             guard turn == mine, !Task.isCancelled else { return }
-            recents = saved.map { (thread: $0.text("thread"), id: $0.text("id")) }
+            history = StickerHistory(saved)
             await loadPacks(next: false)
             guard turn == mine, !Task.isCancelled else { return }
         }
