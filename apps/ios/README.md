@@ -1,35 +1,32 @@
 # Pigeon for iPhone and iPad
 
-SwiftUI screens over the same Rust client as the Android app. iOS 16 or later.
+Pigeon runs on iOS 16 or later. SwiftUI screens in `Pigeon/` use the same Rust client as the Android app. Most operations go through `Engine.swift` and the JSON bridge in `crates/messenger-android/src/app_bridge.rs` and `web_connector/app.rs`. Calls also use the native audio and video functions in `crates/messenger-ios/include/pigeon.h`.
 
-- `Pigeon/` holds the screens. `Engine.swift` is the only door to Rust: one JSON question, one JSON answer. The questions are listed in
-  `crates/messenger-android/src/app_bridge.rs` and `web_connector/app.rs`; `crates/messenger-ios` gives them the two C functions.
-- `Tests/` taps through the app in the simulator with a made-up inbox (`-demo`).
-- `build.sh device` makes an unsigned `Generated/Pigeon.ipa`, `build.sh simulator` the app with the made-up inbox. Both need a Mac.
+## Build and test
 
-## Builds on GitHub
+Run these commands from the repository root.
 
-Push a tag to build from the commit it points to.
+| Command | Requirements and result |
+| --- | --- |
+| `apps/ios/host-tests.sh` | Linux with Bash, Python 3, Swift (tested with 6.1.2 in Swift 5 mode), Rust and the locked Cargo dependencies cached locally. Runs synthetic Swift tests, Rust tests and the Swift/C/Rust call bridge. Set `SWIFTC` to choose a compiler. |
+| `apps/ios/build.sh device` | Mac with Xcode 26, XcodeGen and the Rust target `aarch64-apple-ios`. Creates the unsigned `apps/ios/Generated/Pigeon.ipa`. |
+| `apps/ios/build.sh simulator` | Same Mac tools with `aarch64-apple-ios-sim`. Builds the arm64 simulator app and UI tests with a synthetic inbox. |
+| `apps/ios/pictures.sh` | After the simulator build, runs XCTest and collects iPhone and iPad screenshots in `apps/ios/Generated/pictures/`. |
 
-| What | How | Mac time |
-| --- | --- | --- |
-| Look for mistakes in the Swift code | tag `ios-check-<n>` | half a minute |
-| IPA, tap tests and pictures | tag `ios-<n>`, or `[build]` in a commit message on `feat/ios` (this one finds what earlier builds kept); `[test]` leaves the IPA out | 5 to 10 minutes |
+On `feat/ios-parity`, ordinary pushes type-check the phone and demo builds. Include `[build]` in the tip commit message for the unsigned IPA and simulator suite, or `[test]` for the simulator alone. These two triggers also work on `feat/ios`. Numbered `ios-` tags request a full build and `ios-check-` tags request a type check.
 
-No login, message or database ever goes there. The builds know only the made-up inbox.
+## Install a test build
 
-## Installing
+Download the **Pigeon-ipa** artifact from a successful iOS workflow run and extract the ZIP. Sign and install the IPA with your usual sideloading tool. For an update, keep the same signing identity and app identifier. Keep credentials and signing material on your own machine.
 
-The IPA is unsigned; Sideloadly or AltStore signs it with the owner's Apple ID. With a free Apple ID that lasts 7 days, then the app
-must be signed again. Its data stays when the same Apple ID signs it.
+## Features and limits
 
-## What differs from Android
+- Switch accounts or renew an expired login. Drafts, the outgoing queue and up to 24 favorite sticker references live with the account. Hold a recent sticker to add or remove a favorite.
+- Hold a chat for a preview. Open a search hit or a quoted message to read the surrounding history. Return to the latest messages to resume normal read receipts.
+- Review photo batches, reply with attachments, forward messages and retry queued texts. Tap the microphone for hands-free recording or hold and release to send. Slide up to lock or slide across to cancel.
+- Stories and Notes are optional. Automatic photo saving also requires an explicit opt-in and Photos access. View-once media closes when the app becomes inactive or detects recording or mirroring. Still screenshots remain possible.
+- Voice and video calls run in Pigeon for supported chats. Incoming calls depend on a running connection. This build has no PushKit or CallKit delivery to wake a suspended app.
+- Message and reaction alerts use local notifications. Background refresh timing is controlled by iOS. This build does not register for remote push.
+- Files can be opened in Pigeon through the system document menu. There is no dedicated share extension, floating chat bubble or alternate app icon picker.
 
-- **Notifications.** A sideloaded app cannot have push. While Pigeon is open it tells of messages in other chats. In the background iOS
-  stops the connection after about half a minute and lets the app look for new messages when iOS sees fit, which can be hours or never.
-- **Calls** open Meta's Messenger. It cannot be told which chat.
-- **Sharing into Pigeon** goes through "Open in" for files. A share sheet entry of its own needs an app extension, which free signing
-  makes fragile, so there is none.
-- **Voice messages** are recorded with a tap, not by holding. Ogg Opus from Android is put into a CAF file, as iOS plays no Ogg.
-- **Photos** are drawn on and cut with the system's own markup screen.
-- **Not there:** bubbles, notices of reactions, and app icons to choose from.
+The demo tests use synthetic data. Check real delivery, calls, camera and audio routes, streaming playback and Photos permissions on a signed device build before relying on them.
