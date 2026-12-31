@@ -31,6 +31,46 @@ final class TapTests: XCTestCase {
         shows(app.textViews.firstMatch, "the box of " + chat)
     }
 
+    func testUnreadChatsCanBeMarkedReadWithoutOpening() {
+        let maya = app.buttons["chat-link-101"], jordan = app.buttons["chat-link-104"]
+        let group = app.buttons["chat-link-102"]
+        XCTAssertTrue(group.exists)
+        app.buttons["Unread"].tap()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: group)
+        waitForExpectations(timeout: 8)
+        shows(jordan, "unread chats")
+        XCTAssertTrue(maya.exists)
+        XCTAssertFalse(group.exists)
+        maya.press(forDuration: 0.8)
+        shows(app.buttons["Mark as read"], "mark unread chat as read")
+        app.buttons["Mark as read"].tap()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: maya)
+        waitForExpectations(timeout: 8)
+        XCTAssertTrue(jordan.exists)
+        XCTAssertFalse(app.textViews.firstMatch.exists)
+        app.buttons["All"].tap()
+        shows(group, "all chats after leaving unread")
+        XCTAssertFalse(maya.label.contains("Unread"))
+    }
+
+    func testFavoriteStickerCanBeAddedAndRemoved() {
+        open("Weekend plans")
+        app.buttons["Stickers and GIFs"].tap()
+        let recent = app.buttons["Sticker"].firstMatch, favorite = app.buttons["Favorite sticker"].firstMatch
+        shows(recent, "recent sticker")
+        recent.press(forDuration: 0.8)
+        shows(app.buttons["Add to Favorites"], "add sticker to favorites")
+        app.buttons["Add to Favorites"].tap()
+        app.buttons["Favorites"].tap()
+        shows(favorite, "saved favorite sticker")
+        favorite.press(forDuration: 0.8)
+        shows(app.buttons["Remove from Favorites"], "remove sticker from favorites")
+        app.buttons["Remove from Favorites"].tap()
+        shows(text("Hold a recent sticker"), "empty favorites")
+        app.buttons["Recent"].tap()
+        shows(recent, "recent sticker after removing favorite")
+    }
+
     func testSeveralMessagesWaitWhileTheBoxStaysFree() {
         open("Weekend plans")
         let box = app.textViews.firstMatch

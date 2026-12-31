@@ -100,6 +100,7 @@ struct Shelf: View {
     }
 
     private func loadPacks(next: Bool) async {
+        guard !model.demo else { loadedTray = true; return }
         guard !loadingPacks else { return }
         loadingPacks = true
         defer { loadingPacks = false }

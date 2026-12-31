@@ -782,6 +782,7 @@ import SwiftUI
         demo = true
         Task {
             guard use("100000000000001") else { return }
+            keep.change { $0.stickerFavorites = nil }
             try? FileManager.default.removeItem(atPath: inbox)
             _ = try? await Engine.ask(["op": "demo", "inbox": inbox, "account": "100000000000001"])
             phase = "live"
