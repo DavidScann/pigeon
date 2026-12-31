@@ -129,6 +129,8 @@ struct ChatLink: View {
     let chat: Chat, list: Lists
     @State private var asked: Question?
 
+    @State private var previewing = false
+
     private var muted: Bool { chat.muted || keep.muted(chat.id) }
 
     var body: some View {
@@ -146,6 +148,7 @@ struct ChatLink: View {
             }
             .contextMenu {
                 Button { model.way.append(.chat(chat.spot)) } label: { Label("Open chat", systemImage: "bubble.left") }
+                Button { previewing = true } label: { Label("Preview messages", systemImage: "eye") }
                 if list != .requests && list != .spam { read }
                 if list == .chats { pin }
                 if muted { Button { Task { await model.mute(chat.id, minutes: 0) } } label: { Label("Unmute", systemImage: "bell") } }
@@ -161,6 +164,14 @@ struct ChatLink: View {
             } preview: {
                 ChatPreviewView(spot: chat.spot, account: model.account, inbox: model.inbox)
                     .environmentObject(model)
+            }
+            // Native menu previews are snapshots on some iOS versions. Offer the same
+            // saved-only content in a scrollable sheet for VoiceOver and larger text.
+            .sheet(isPresented: $previewing) {
+                VStack {
+                    ChatPreviewView(spot: chat.spot, account: model.account, inbox: model.inbox)
+                    Button("Done") { previewing = false }.padding()
+                }
             }
     }
 

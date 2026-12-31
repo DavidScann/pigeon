@@ -7,7 +7,7 @@ final class StoryTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         app = XCUIApplication()
-        app.launchArguments = ["-demo", "-stories", "NO", "-share_activity", "YES"]
+        app.launchArguments = ["-demo"]
         app.launch()
         XCTAssertTrue(app.staticTexts["Weekend plans"].waitForExistence(timeout: 15))
     }
@@ -20,11 +20,12 @@ final class StoryTests: XCTestCase {
         for _ in 0..<5 where !toggle.isHittable { app.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         XCTAssertEqual(toggle.value as? String, "0")
-        toggle.tap()
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         let receipts = app.switches["story.receipts"]
+        if !receipts.isHittable { app.swipeUp() }
         XCTAssertTrue(receipts.waitForExistence(timeout: 5))
         XCTAssertEqual(receipts.value as? String, "1")
-        receipts.tap()
+        receipts.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         XCTAssertEqual(receipts.value as? String, "0")
         app.tabBars.buttons["Chats"].tap()
         XCTAssertTrue(app.buttons["Your notes and story"].waitForExistence(timeout: 5))

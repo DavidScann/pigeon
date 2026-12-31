@@ -774,6 +774,9 @@ import SwiftUI
     #if DEMO
     /// A made-up inbox, for the pictures the build takes.
     private func startDemo() {
+        // Launch argument defaults override later writes, so initialize the demo switches here.
+        UserDefaults.standard.set(false, forKey: "stories")
+        UserDefaults.standard.set(true, forKey: Choice.receipts)
         demo = true
         Task {
             guard use("100000000000001") else { return }

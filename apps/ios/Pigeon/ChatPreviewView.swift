@@ -45,7 +45,7 @@ struct ChatPreviewView: View {
         .frame(width: 300, height: 400)
         .background(Color(.systemBackground))
         .privacySensitive()
-        .accessibilityIdentifier("chat-preview")
+        .accessibilityElement(children: .contain)
         .task(id: reading) { await read() }
         .onDisappear { state.clear() }
     }
