@@ -2,7 +2,7 @@ import AVFoundation
 import UniformTypeIdentifiers
 
 /// Resource callbacks are installed on the main queue. The bridge does the fetch off that queue.
-@MainActor final class VideoStream: NSObject, AVAssetResourceLoaderDelegate {
+@MainActor final class VideoStream: NSObject, @preconcurrency AVAssetResourceLoaderDelegate {
     private let pieces: VideoPieces
     private var reads: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var observation: NSKeyValueObservation?

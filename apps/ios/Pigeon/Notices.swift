@@ -101,7 +101,7 @@ import UserNotifications
                            let due, due > Date(),
                            let content = request.content.mutableCopy() as? UNMutableNotificationContent {
                             content.title = "Pigeon"; content.subtitle = ""; content.body = "Message reminder"
-                            content.categoryIdentifier = "reminder"; content.attachments = []; content.summaryArgument = ""
+                            content.categoryIdentifier = "reminder"; content.attachments = []
                             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, due.timeIntervalSinceNow), repeats: false)
                             // Generic content stays safe through another privacy transition.
                             _ = await add(UNNotificationRequest(identifier: request.identifier, content: content, trigger: trigger), valid: sameAccount)

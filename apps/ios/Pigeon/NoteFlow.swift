@@ -137,9 +137,10 @@ struct NoteState {
 @MainActor final class NoteController: NoteObservable {
     typealias Bridge = (_ operation: String, _ fields: [String: Any], _ thread: String) async throws -> [String: Any]
     #if canImport(Combine)
-    let objectWillChange = ObservableObjectPublisher()
+    @Published private(set) var state: NoteState
+    #else
+    private(set) var state: NoteState
     #endif
-    private(set) var state: NoteState { willSet { changed() } }
     let target: NoteTarget?
     private var environment: () -> NoteEnvironment = { NoteEnvironment() }
     private var ask: Bridge = { _, _, _ in throw NoteUnavailable() }
@@ -159,12 +160,6 @@ struct NoteState {
         if !configured { initialAccount = environment().account; configured = true }
         self.environment = environment
         self.ask = ask
-    }
-
-    private func changed() {
-        #if canImport(Combine)
-        objectWillChange.send()
-        #endif
     }
 
     private var connected: Bool { environment().readable && environment().account == initialAccount }

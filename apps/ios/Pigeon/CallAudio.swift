@@ -105,9 +105,9 @@ import AVFoundation
 
     private func build(_ ticket: UInt64) throws {
         guard generation == ticket, let handle, !interrupted, !servicesLost else { throw CancellationError() }
-        // allowBluetooth is the HFP option available since before iOS 16. A2DP
+        // HFP supports the headset microphone. A2DP
         // would add substantial delay and cannot supply the headset microphone.
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth])
+        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
         // These are preferences. Bluetooth and USB routes may choose other rates;
         // the capture converter and the output mixer handle their actual formats.
         try? session.setPreferredSampleRate(CallAudioPCM.rate)
@@ -123,9 +123,9 @@ import AVFoundation
         }
         graph = next
         route = routeSignature()
-        engineObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: next.engine, queue: .main) { [weak self, weak next] _ in
-            Task { @MainActor [weak self, weak next] in
-                guard let self, let next, self.generation == ticket, self.graph === next else { return }
+        engineObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: next.engine, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == ticket, self.graphGeneration == graphTicket else { return }
                 self.rebuild(ticket)
             }
         }

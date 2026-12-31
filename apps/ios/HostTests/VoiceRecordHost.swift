@@ -50,7 +50,7 @@ final class AVAudioSession {
     struct Options: OptionSet {
         let rawValue: Int
         static let defaultToSpeaker = Options(rawValue: 1)
-        static let allowBluetooth = Options(rawValue: 2)
+        static let allowBluetoothHFP = Options(rawValue: 2)
         static let notifyOthersOnDeactivation = Options(rawValue: 4)
     }
     enum InterruptionType: UInt { case began = 1, ended = 0 }

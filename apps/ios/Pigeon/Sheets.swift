@@ -404,12 +404,17 @@ struct OnceView: View {
     @State private var loader: Remembered?
     @State private var failed = false
     @State private var closed = false
-    @State private var captured = UIScreen.screens.contains(where: \.isCaptured)
+    @State private var captured = false
+
+    private var recording: Bool {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.isEmpty || scenes.contains { $0.screen.isCaptured }
+    }
 
     private var visible: Bool { !closed && !captured && !model.hidden && scene == .active }
 
     private func allowed(_ generation: Int) -> Bool {
-        visible && !Task.isCancelled && model.isCurrentAccount(generation) && !UIScreen.screens.contains(where: \.isCaptured)
+        visible && !Task.isCancelled && model.isCurrentAccount(generation) && !recording
     }
 
     private func clear() {
@@ -438,11 +443,12 @@ struct OnceView: View {
         .onChange(of: model.hidden) { if $0 { close() } }
         .onChange(of: model.accountGeneration) { _ in close() }
         .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
-            if UIScreen.screens.contains(where: \.isCaptured) { captured = true; clear() }
+            if recording { captured = true; clear() }
         }
         .onDisappear { clear(); Task { await model.reload() } }
         .task {
             let generation = model.accountGeneration
+            if recording { captured = true; clear(); return }
             guard allowed(generation) else { return }
             guard let text = (try? await model.ask("view_once", ["message": message.id], in: message.thread, slow: true))?.words("bytes"), allowed(generation), let data = Data(base64Encoded: text) else { failed = true; return }
             if message.kind == .oncePhoto || message.kind == .replayPhoto {
@@ -731,7 +737,7 @@ struct Forward: View {
         top.present(look, animated: true)
     }
 
-    private final class Shown: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
+    private final class Shown: NSObject, QLPreviewControllerDataSource, @preconcurrency QLPreviewControllerDelegate {
         static var key = 0
         let file: URL, edited: ((URL) -> Void)?
         init(_ file: URL, _ edited: ((URL) -> Void)?) { (self.file, self.edited) = (file, edited) }

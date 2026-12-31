@@ -104,7 +104,7 @@ import SwiftUI
                         Text("What’s on your mind?").foregroundStyle(.secondary).padding(.horizontal, 5).padding(.top, 8)
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
-                    TextEditor(text: Binding(get: { state.text }, set: notes.text))
+                    TextEditor(text: Binding(get: { state.text }, set: { notes.text($0) }))
                         .frame(minHeight: 96, maxHeight: 150).scrollContentBackground(.hidden)
                         .focused($writing).disabled(!state.mutable)
                         .accessibilityLabel("Note text").accessibilityHint("Up to 60 characters. Emoji can use more than one character.")
@@ -213,7 +213,7 @@ import SwiftUI
         VStack(spacing: 14) {
             if target.answer && state.thread != nil {
                 HStack(alignment: .bottom, spacing: 12) {
-                    TextField("Send message", text: Binding(get: { state.reply }, set: notes.reply), axis: .vertical)
+                    TextField("Send message", text: Binding(get: { state.reply }, set: { notes.reply($0) }), axis: .vertical)
                         .lineLimit(1...4).padding(12)
                         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
                         .disabled(!state.mutable).accessibilityLabel("Reply to note").accessibilityIdentifier("note.reply")

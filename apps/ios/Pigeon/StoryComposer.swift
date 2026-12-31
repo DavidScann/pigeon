@@ -22,6 +22,7 @@ import SwiftUI
     private var mayShare: Bool { enabled && !model.hidden && model.online && audience != nil && photo != nil && !preparing && !sharing && model.account == account && model.session == session }
 
     var body: some View {
+        let pickerTitle = photo == nil ? "Choose photo" : "Change photo"
         NavigationStack {
             VStack(spacing: 16) {
                 ZStack {
@@ -41,7 +42,7 @@ import SwiftUI
                     else { Text("The audience must load before you can share.").font(.footnote).foregroundStyle(.secondary) }
                     if !problem.isEmpty { Text(problem).font(.footnote).foregroundStyle(.secondary) }
                     HStack(spacing: 16) {
-                        PhotosPicker(selection: $picked, matching: .images, photoLibrary: .shared()) { Label(photo == nil ? "Choose photo" : "Change photo", systemImage: "photo") }
+                        PhotosPicker(selection: $picked, matching: .images, photoLibrary: .shared()) { Label(pickerTitle, systemImage: "photo") }
                             .disabled(sharing || preparing)
                         Button("Reload audience") { Task { await readAudience() } }.disabled(sharing || audienceLoading || !model.online)
                     }
