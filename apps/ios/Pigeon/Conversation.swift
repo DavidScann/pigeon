@@ -18,7 +18,7 @@ import SwiftUI
     @Published private(set) var color: Int?
     @Published private(set) var emoji: String?
     private var more = false, complete = false
-    private var count = 60
+    private var count = Spot.pageSize
     private var reading = false, again = false
     private var askedAt: String?
     /// When the newest messages start that are here without a hole, in milliseconds, or 0.
@@ -63,7 +63,7 @@ import SwiftUI
             again = false
             let revision = navigation
             guard readVisibility.bind(readScope(model)) else { break }
-            if !loaded { firstUnread = model.chats.first { $0.id == spot.id }?.firstUnread }
+            if !loaded { firstUnread = spot.firstUnread ?? model.chats.first { $0.id == spot.id }?.firstUnread }
             if let row = try? await model.ask("info", in: spot.id) {
                 let fresh = Info(row)
                 if fresh != info { info = fresh }
@@ -85,6 +85,15 @@ import SwiftUI
             }
             // Its pinned messages that are not saved here are fetched.
             if !loaded { _ = try? await model.ask("pins", in: spot.id) }
+            // Do not briefly show the live head or acknowledge it before positioning a long unread chat.
+            if !loaded, let boundary = spot.firstUnread, spot.jump == boundary,
+               let page = await history(boundary, model, revision) {
+                guard current(model, revision) else { continue }
+                display(page)
+                loaded = true
+                continue
+            }
+            guard current(model, revision) else { continue }
             guard let page = await model.messages(spot.id, count: count) else { continue }
             guard current(model, revision) else { continue }
             let edge = (try? await model.ask("edges", in: spot.id))?.number("from_ms") ?? 0
@@ -298,11 +307,11 @@ import SwiftUI
         navigation = UUID()
         let revision = navigation
         guard inHistory else { return true }
-        guard current(model, revision), let page = await model.messages(spot.id, count: 60),
+        guard current(model, revision), let page = await model.messages(spot.id, count: Spot.pageSize),
               current(model, revision), !model.hidden else { return false }
         let edge = (try? await model.ask("edges", in: spot.id))?.number("from_ms") ?? 0
         guard current(model, revision), !model.hidden else { return false }
-        count = 60; floor = edge; askedAt = nil; complete = false
+        count = Spot.pageSize; floor = edge; askedAt = nil; complete = false
         rows = edge > 0 && model.online ? page.rows.filter { milliseconds($0) >= edge } : page.rows
         more = page.more && rows.count == page.rows.count
         lines = Self.lines(rows, firstUnread: firstUnread)

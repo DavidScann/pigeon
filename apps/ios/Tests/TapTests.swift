@@ -71,6 +71,15 @@ final class TapTests: XCTestCase {
         shows(recent, "recent sticker after removing favorite")
     }
 
+    func testTapOlderOutgoingMessageForDelivery() {
+        open("Weekend plans")
+        let earlier = text("Count me in")
+        shows(earlier, "earlier group message")
+        earlier.tap()
+        shows(text("Seen by"), "read receipt for the earlier message")
+        picture("delivery")
+    }
+
     func testSeveralMessagesWaitWhileTheBoxStaysFree() {
         open("Weekend plans")
         let box = app.textViews.firstMatch

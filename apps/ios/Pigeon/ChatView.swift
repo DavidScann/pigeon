@@ -21,7 +21,6 @@ struct ChatView: View {
     @State private var readLayoutGeneration = 0
     @State private var readSpace = UUID()
     @State private var readJumping: Bool
-    @State private var jumped = false
     @State private var jumpToken = UUID()
     /// Whose name in a message was tapped.
     private var tagged: Person? { chat.sender }
@@ -64,7 +63,7 @@ struct ChatView: View {
                 .overlay(alignment: .bottomTrailing) { latest(proxy) }
                 .safeAreaInset(edge: .bottom, spacing: 0) { bottom(look, proxy) }
                 .onAppear { touches.reply = { id in if writable, let message = chat.message(id), !message.unsent, !message.event { draft.reply(to: message) } } }
-                .onChange(of: chat.loaded) { _ in Task { await jump(spot.jump, proxy) } }
+                .onChange(of: chat.loaded) { _ in Task { await jump(spot.jump, proxy, initial: true) } }
                 .environment(\.jump) { id in Task { await jump(id, proxy) } }
         }
         .overlay { if let held { MessageActions(message: held, chat: chat, look: look, close: { self.held = nil }, act: act) } }
@@ -156,7 +155,7 @@ struct ChatView: View {
                 if !chat.inHistory, let names = model.typing[spot.id] { TypingRow(names: names, spot: spot).turned() }
                 ForEach((chat.inHistory ? [] : waiting).reversed()) { PendingRow(item: $0, look: look).turned() }
                 ForEach(Array(chat.lines.enumerated()), id: \.element.id) { at, line in
-                    MessageRow(line: line, look: look, group: spot.group, status: !chat.inHistory && at == 0 && waiting.isEmpty ? status(line.message) : nil,
+                    MessageRow(line: line, look: look, group: spot.group, latest: !chat.inHistory && at == 0 && waiting.isEmpty,
                                shown: tapped == line.id, tap: { tap(line, $0) })
                         .equatable()
                         .turned()
@@ -195,11 +194,6 @@ struct ChatView: View {
         .padding(32).frame(maxWidth: .infinity)
     }
 
-    private func status(_ message: Message) -> String? {
-        guard message.own, !message.event, !message.unsent, message.readers.isEmpty else { return nil }
-        return message.seenBy ?? (message.seen ? "Seen" : message.delivered ? "Delivered" : "Sent")
-    }
-
     @ViewBuilder private func latest(_ proxy: ScrollViewProxy) -> some View {
         if (!atEnd || chat.inHistory) && chat.loaded {
             Button { showLatest(proxy) } label: {
@@ -228,20 +222,22 @@ struct ChatView: View {
         Button(label) { Task { await jump(id, proxy, moveWindow: true) } }.padding().turned()
     }
 
-    private func jump(_ id: String?, _ proxy: ScrollViewProxy, moveWindow: Bool = false) async {
-        guard let id, chat.loaded, moveWindow || id != spot.jump || !jumped else { return }
+    private func jump(_ id: String?, _ proxy: ScrollViewProxy, moveWindow: Bool = false, initial: Bool = false) async {
+        guard let id, chat.loaded else { return }
         let token = UUID()
         jumpToken = token
         chat.marked = nil
         readJumping = true
         trackReadPresentation()
         defer { if jumpToken == token { readJumping = false; trackReadPresentation() } }
-        if id == spot.jump { jumped = true }
-        let found = await chat.find(id, model, moveWindow: moveWindow)
+        let unread = initial && id == spot.firstUnread
+        let found = unread ? chat.message(id) != nil : await chat.find(id, model, moveWindow: moveWindow)
         guard jumpToken == token else { return }
+        if unread && !found { return } // An expired divider falls back to the current chat.
         guard found, let line = chat.line(of: id) else { Toast.say("Couldn’t load this message."); return }
         try? await Task.sleep(nanoseconds: 80_000_000)
         guard jumpToken == token, readPresented else { return }
+        if unread { proxy.scrollTo(line, anchor: .center); return }
         withAnimation { proxy.scrollTo(line, anchor: .center) }
         chat.marked = line
         try? await Task.sleep(nanoseconds: 1_400_000_000)

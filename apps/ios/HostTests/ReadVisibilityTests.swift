@@ -37,6 +37,8 @@ import Foundation
         geometry()
         policy()
         heads()
+        deliveryDetails()
+        await unreadOpening()
         await initialOpen()
         await arrivalWhileUp()
         await refreshedNews()
@@ -117,6 +119,61 @@ import Foundation
         expect(ReadVisibility.head([message("another-event", event: true)] + Array(rows.dropFirst())) != head, "new events require fresh visibility")
         expect(ReadVisibility.head([rows[0], message("new", reactions: "new-reaction"), rows[2]]) != head, "a reaction invalidates the old visibility token")
         expect(ReadVisibility.head([rows[0], message("new", fields: ["seen": true]), rows[2]]) == head, "read status updates do not create receipt loops")
+    }
+
+    private static func deliveryDetails() {
+        func outgoing(_ details: Row) -> Message {
+            message("mine", fields: details.merging(["sender": "generated-owner"]) { _, owner in owner })
+        }
+        expect(message("peer").delivery == nil, "incoming messages have no outgoing status")
+        expect(outgoing([:]).delivery == "Sent", "own message without a receipt")
+        expect(outgoing(["delivered": true]).delivery == "Delivered", "delivery can be shown on an older row")
+        expect(outgoing(["delivered": true, "seen": true]).delivery == "Seen", "seen takes precedence")
+        expect(outgoing(["seen": true, "unsent": true]).delivery == nil, "no delivery for removed messages")
+        expect(outgoing(["event": true]).delivery == nil, "no delivery for events")
+        let group = outgoing(["seen": true, "seen_by": "Seen by everyone", "more_readers": 4,
+                              "readers": [["id": "1", "name": "Sam"], ["id": "2"], ["id": "3", "name": "Alex"]]])
+        expect(group.delivery == "Seen by everyone" && group.spoken.hasSuffix("Seen by everyone"), "per-message group status is spoken")
+        expect(group.readers.map(\.id) == ["1", "2", "3"] && group.moreReaders == 4, "retain the reader overflow")
+        expect(group.readerLabel { $0.name ?? "" } == "Seen by Sam, Alex and 5 more", "count unknown and overflow readers")
+        expect(group.readerLabel { $0.name ?? "Pat" } == "Seen by Sam, Pat, Alex and 4 more", "member fallback fills the missing name")
+    }
+
+    private static func unreadOpening() async {
+        func summary(_ count: Int, first: String = "boundary") -> Chat {
+            Chat(["id": room, "unread": count, "first_unread": first, "marked": true], me: "generated-owner")
+        }
+        expect(summary(0).unread && summary(0).listSpot.firstUnread == nil, "a manual unread flag has no message boundary")
+        expect(summary(Spot.pageSize).listSpot.jump == nil, "one page opens at the live end")
+        expect(summary(500, first: "").listSpot.jump == nil, "a server count alone does not trigger a jump")
+        let list = summary(Spot.pageSize + 1)
+        expect(list.spot.jump == nil && list.listSpot.jump == "boundary", "direct opens and list opens have different targets")
+        let model = Model(), chat = Conversation(list.listSpot)
+        model.saved = [message("head")]
+        var liveReads = 0
+        model.beforeMessages = { liveReads += 1 }
+        model.answer = { op, _ in
+            if op == "from" { return ["rows": [["id": "boundary", "thread": room, "sender": "peer"]], "newer": "more"] }
+            if op == "newer" { return ["rows": [["id": "next", "thread": room, "sender": "peer"]], "newer": "again"] }
+            return [:]
+        }
+        chat.readPresentation(shown, generation: 1, model)
+        await chat.read(model)
+        expect(chat.loaded && liveReads == 0 && chat.inHistory, "never present the live head before a long backlog")
+        expect(chat.lines.last?.unread == true && chat.newerAnchor == "next", "divider preserved outside the current main list")
+        chat.readLayout(layout(.init(id: "head")), model)
+        await chat.read(model)
+        await settle()
+        expect(model.receipts.isEmpty && chat.readHead == nil, "the unread window cannot read the latest message")
+        let latest = await chat.latest(model)
+        expect(latest && liveReads == 1 && chat.readHead?.id == "head", "jump to latest exits the backlog")
+        let missing = Conversation(list.listSpot)
+        model.answer = nil
+        await missing.read(model)
+        expect(missing.loaded && !missing.inHistory && missing.rows.first?.id == "head", "removed boundary falls back to current messages")
+        let short = Conversation(summary(1, first: "head").listSpot)
+        await short.read(model)
+        expect(!short.inHistory && short.lines.first?.unread == true, "short backlog retains the divider in a live chat")
     }
 
     private static func initialOpen() async {

@@ -135,7 +135,7 @@ struct ChatLink: View {
     private var muted: Bool { chat.muted || keep.muted(chat.id) }
 
     var body: some View {
-        Button { model.way.append(.chat(chat.spot)) } label: { ChatRow(chat: chat) }
+        Button { model.way.append(.chat(chat.listSpot)) } label: { ChatRow(chat: chat) }
             .accessibilityIdentifier("chat-link-" + chat.id)
             .asking($asked)
             .swipeActions(edge: .leading) {
@@ -148,7 +148,7 @@ struct ChatLink: View {
                 if list == .chats { Button { Task { await model.mute(chat.id, minutes: muted ? 0 : nil) } } label: { Label(muted ? "Unmute" : "Mute", systemImage: muted ? "bell" : "bell.slash") }.tint(.gray) }
             }
             .contextMenu {
-                Button { model.way.append(.chat(chat.spot)) } label: { Label("Open chat", systemImage: "bubble.left") }
+                Button { model.way.append(.chat(chat.listSpot)) } label: { Label("Open chat", systemImage: "bubble.left") }
                 Button { previewing = true } label: { Label("Preview messages", systemImage: "eye") }
                 if list != .requests && list != .spam { read }
                 if list == .chats { pin }

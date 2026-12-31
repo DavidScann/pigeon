@@ -7,13 +7,13 @@ struct MessageRow: View, Equatable {
     @EnvironmentObject private var chat: Conversation
     @EnvironmentObject private var outbox: Outbox
     @EnvironmentObject private var touches: Touches
-    let line: Line, look: Look, group: Bool, status: String?
+    let line: Line, look: Look, group: Bool, latest: Bool
     /// Its time shows, because it was tapped.
     let shown: Bool
     let tap: (Message) -> Void
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.line == b.line && a.look == b.look && a.group == b.group && a.status == b.status && a.shown == b.shown
+        a.line == b.line && a.look == b.look && a.group == b.group && a.latest == b.latest && a.shown == b.shown
     }
 
     private var message: Message { line.message }
@@ -93,16 +93,26 @@ struct MessageRow: View, Equatable {
     }
 
     @ViewBuilder private var foot: some View {
+        let status = shown || (latest && message.readers.isEmpty) ? message.delivery : nil
         let words = [shown ? message.at.formatted(date: Calendar.current.isDateInToday(message.at) ? .omitted : .abbreviated, time: .shortened) : nil,
                      message.edited && !message.unsent ? "Edited" : nil, status].compactMap { $0 }
         if !words.isEmpty { Text(words.joined(separator: " · ")).font(.caption2).foregroundStyle(look.groundInk).padding(.horizontal, 12) }
     }
 
-    /// Whoever read up to here, at the end of the row under anyone's message.
+    private func readerName(_ reader: Message.Reader) -> String {
+        reader.name ?? chat.info?.members.first { $0.id == reader.id }?.shown ?? ""
+    }
+
     @ViewBuilder private var readers: some View {
-        if !message.readers.isEmpty {
-            HStack(spacing: -4) { ForEach(message.readers.prefix(8), id: \.self) { reader in Face(person: reader, name: chat.info?.members.first { $0.id == reader }?.shown ?? "", size: 16) } }
-                .padding(.horizontal, 8).frame(maxWidth: .infinity, alignment: .trailing).accessibilityElement(children: .ignore).accessibilityLabel(message.seenBy ?? "Seen")
+        if !message.unsent && !message.readers.isEmpty {
+            HStack(spacing: 4) {
+                HStack(spacing: -4) {
+                    ForEach(message.readers) { reader in Face(person: reader.id, name: readerName(reader), size: 16) }
+                }
+                if message.moreReaders > 0 { Text("+\(message.moreReaders)").font(.caption2).foregroundStyle(look.groundInk) }
+            }
+            .padding(.horizontal, 8).frame(maxWidth: .infinity, alignment: .trailing)
+            .accessibilityElement(children: .ignore).accessibilityLabel(message.readerLabel(name: readerName))
         }
     }
 }

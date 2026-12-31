@@ -99,32 +99,45 @@ enum Lists: String, Hashable { case chats, requests, spam, archived, unread }
 
 /// Which chat a screen is about.
 struct Spot: Hashable {
+    static let pageSize = 60
     let id: String
     var name: String
     var encrypted = false, group = false
     /// The message to open at.
     var jump: String?
+    /// Keep the list's divider even when the chat is outside the loaded main inbox.
+    var firstUnread: String?
 }
 
 struct Chat: Identifiable, Equatable {
     let id, name, line: String
     let encrypted, group, unread, pinned, muted: Bool
     let firstUnread: String?
+    let unreadCount: Int
     let at: Date
     /// The account wrote the newest message, and what became of it.
     let own, delivered, seen: Bool
 
     var spot: Spot { Spot(id: id, name: name, encrypted: encrypted, group: group) }
 
+    /// Only list opens start a long backlog at the first unread message.
+    var listSpot: Spot {
+        var target = spot
+        target.firstUnread = firstUnread
+        if unreadCount > Spot.pageSize { target.jump = firstUnread }
+        return target
+    }
+
     init(_ row: Row, me: String) {
         id = row.text("id")
         name = row.words("name") ?? "Messenger user"
         encrypted = row.flag("encrypted")
         group = row.flag("group")
-        unread = row.number("unread") > 0 || row.flag("marked")
+        unreadCount = max(0, row.number("unread"))
+        unread = unreadCount > 0 || row.flag("marked")
         pinned = row.flag("pinned")
         muted = row.flag("muted")
-        firstUnread = row.words("first_unread")
+        firstUnread = unreadCount > 0 ? row.words("first_unread") : nil
         at = row.date("at")
         let reached = row.row("reached")
         delivered = reached?.flag("delivered") ?? false
@@ -174,6 +187,7 @@ struct Poll: Equatable {
 }
 
 struct Message: Identifiable, Equatable {
+    struct Reader: Identifiable, Equatable { let id: String; let name: String? }
     struct Quote: Equatable { let id, text: String; let name: String?; let own: Bool }
     struct Card: Equatable { let title, subtitle, url, host: String; let picture: Bool }
     struct Place: Equatable { let latitude, longitude: Double; let name, address: String }
@@ -183,7 +197,8 @@ struct Message: Identifiable, Equatable {
     let id, thread, sender, body: String
     let kind: Kind
     let senderName, reactions, mine, seenBy: String?
-    let readers: [String]
+    let readers: [Reader]
+    let moreReaders: Int
     let own, event, edited, unsent, delivered, seen, pinned, forwarded: Bool
     let reply: Quote?
     let mentions: [NSRange]
@@ -208,7 +223,10 @@ struct Message: Identifiable, Equatable {
         reactions = row.words("reactions")
         mine = row.words("mine")
         seenBy = row.words("seen_by")
-        readers = row.rows("readers").map { $0.text("id") }
+        readers = row.rows("readers").compactMap { reader in
+            reader.words("id").map { Reader(id: $0, name: reader.words("name")) }
+        }
+        moreReaders = max(0, row.number("more_readers"))
         own = sender == me
         event = row.flag("event")
         edited = row.flag("edited")
@@ -248,7 +266,22 @@ struct Message: Identifiable, Equatable {
 
     /// One line that stands for the message in a list, a quote or a notice.
     var short: String { unsent ? "Unsent a message" : body.isEmpty ? card?.title ?? kind.words : body }
-    var spoken: String { (forwarded && !unsent ? "Forwarded, " : "") + (own ? "You" : senderName ?? "") + ": " + short + ", " + at.formatted(date: .omitted, time: .shortened) }
+    var delivery: String? {
+        guard own, !event, !unsent else { return nil }
+        return seenBy ?? (seen ? "Seen" : delivered ? "Delivered" : "Sent")
+    }
+    var spoken: String {
+        let line = (forwarded && !unsent ? "Forwarded, " : "") + (own ? "You" : senderName ?? "") + ": " + short
+        return [line, at.formatted(date: .omitted, time: .shortened), delivery].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// The faces mark where each reader stopped. The delivery summary can include people who read further.
+    func readerLabel(name: (Reader) -> String) -> String {
+        let names = readers.map(name).filter { !$0.isEmpty }
+        let other = readers.count - names.count + moreReaders
+        if names.isEmpty { return other == 1 ? "Seen by 1 person" : "Seen by \(other) people" }
+        return "Seen by " + names.joined(separator: ", ") + (other > 0 ? " and \(other) more" : "")
+    }
 
     /// One to three emoji and nothing else are shown large.
     var jumbo: Bool {
