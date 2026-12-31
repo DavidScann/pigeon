@@ -59,6 +59,8 @@ import Foundation
         check(NoticePlanner.audible(muted: true, localMute: true, forViewer: true), "existing mention and reply exception remains")
         check(NoticePlanner.since(began: 0, now: NoticePlanner.messageAge + 2) == 2, "catch-up never replays messages older than a day")
         check(NoticePlanner.since(began: 1_000, now: 1_100) == 1_000, "first sync cannot announce imported history")
+        check(NoticePlanner.legacySince(999) == 1_000 && NoticePlanner.legacySince(999.5) == 1_000, "the old timestamp is consumed, including fractional first-sync baselines")
+        check(NoticePlanner.legacySince(nil) == nil && NoticePlanner.legacySince(-1) == nil, "a missing or damaged legacy cursor starts fresh")
 
         var news = NoticeReactions(startedAt: 1_000)
         check(news.consume(head: 4, rows: [reaction(4)], account: "me", now: 1_100).isEmpty, "first reaction snapshot only establishes a baseline")

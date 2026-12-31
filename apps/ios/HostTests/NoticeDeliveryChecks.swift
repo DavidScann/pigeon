@@ -27,11 +27,11 @@ class UNNotificationContent {
     }
 }
 final class UNMutableNotificationContent: UNNotificationContent {}
-class UNNotificationTrigger { func nextTriggerDate() -> Date? { nil } }
+class UNNotificationTrigger {}
 final class UNTimeIntervalNotificationTrigger: UNNotificationTrigger {
     let due: Date
     init(timeInterval: TimeInterval, repeats: Bool) { due = Date(timeIntervalSinceNow: timeInterval) }
-    override func nextTriggerDate() -> Date? { due }
+    func nextTriggerDate() -> Date? { due }
 }
 struct UNNotificationRequest { let identifier: String, content: UNNotificationContent, trigger: UNNotificationTrigger? }
 struct UNNotification { let request: UNNotificationRequest }
@@ -148,7 +148,7 @@ struct NoticeTestInfo { var timer = 0, held = false }
         check(center.pending.count == 1 && center.pending[0].content.body.contains("private synthetic"), "unlocked reminder created")
         Choice.values[Choice.lock] = true; Notices.privacyChanged(); await drain()
         check(center.pending.count == 1 && center.pending[0].content.body == "Message reminder", "enabling app lock redacts the reminder without canceling it")
-        check(abs(center.pending[0].trigger!.nextTriggerDate()!.timeIntervalSince(due)) < 1, "redaction preserves the original due date")
+        check(abs((center.pending[0].trigger as? UNTimeIntervalNotificationTrigger)!.nextTriggerDate()!.timeIntervalSince(due)) < 1, "redaction preserves the original due date")
         Choice.values[Choice.notices] = false; Notices.privacyChanged(); await drain()
         check(center.pending.count == 1, "turning message alerts off keeps reminders")
 
@@ -163,7 +163,7 @@ struct NoticeTestInfo { var timer = 0, held = false }
         await Notices.remind(message, in: "Private room", at: due)
         await drain()
         check(center.pending.count == 1 && center.pending[0].content.body == "Message reminder", "a privacy transition during add retries a safe reminder")
-        check(abs(center.pending[0].trigger!.nextTriggerDate()!.timeIntervalSince(due)) < 1, "safe retry preserves the due date")
+        check(abs((center.pending[0].trigger as? UNTimeIntervalNotificationTrigger)!.nextTriggerDate()!.timeIntervalSince(due)) < 1, "safe retry preserves the due date")
 
         await reset()
         center.beforeAdd = { _ in center.beforeAdd = nil; model.account = "B"; model.accountGeneration += 1; Notices.accountChanged() }

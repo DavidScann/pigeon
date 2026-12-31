@@ -96,8 +96,9 @@ import UserNotifications
                         center.removePendingNotificationRequests(withIdentifiers: [request.identifier])
                     } else if reminder {
                         // Keep the due date. Reusing a time-interval trigger would start its whole delay again.
+                        let due = (info["remind_at"] as? Double).map { Date(timeIntervalSince1970: $0) } ?? (request.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate()
                         if (!next.reminderContent || unscoped), request.content.body != "Message reminder",
-                           let due = request.trigger?.nextTriggerDate(), due > Date(),
+                           let due, due > Date(),
                            let content = request.content.mutableCopy() as? UNMutableNotificationContent {
                             content.title = "Pigeon"; content.subtitle = ""; content.body = "Message reminder"
                             content.categoryIdentifier = "reminder"; content.attachments = []; content.summaryArgument = ""
@@ -156,14 +157,15 @@ import UserNotifications
         content.body = shows ? chat + ": " + message.short : "Message reminder"
         content.sound = .default
         content.categoryIdentifier = "reminder"
-        content.userInfo = ["account": owner, "thread": message.thread, "message": message.id, "notice": "reminder"]
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, at.timeIntervalSinceNow), repeats: false)
+        let due = max(at, Date(timeIntervalSinceNow: 1))
+        content.userInfo = ["account": owner, "thread": message.thread, "message": message.id, "notice": "reminder", "remind_at": due.timeIntervalSince1970]
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, due.timeIntervalSinceNow), repeats: false)
         let id = NoticeIdentity.make(account: owner, kind: "reminder", id: message.id)
         var added = await add(UNNotificationRequest(identifier: id, content: content, trigger: trigger)) { current() && stamp == lifetime }
         // A lock or preview change during the add must not lose the scheduled reminder.
         if !added, current(), stamp != lifetime {
             content.title = "Pigeon"; content.subtitle = ""; content.body = "Message reminder"
-            let remaining = UNTimeIntervalNotificationTrigger(timeInterval: max(1, at.timeIntervalSinceNow), repeats: false)
+            let remaining = UNTimeIntervalNotificationTrigger(timeInterval: max(1, due.timeIntervalSinceNow), repeats: false)
             added = await add(UNNotificationRequest(identifier: id, content: content, trigger: remaining), valid: current)
         }
         guard current() else { return }
@@ -190,7 +192,7 @@ import UserNotifications
         let saved = model.keep.saved
         // First sync's history stays quiet; an earlier installation migrates from its last timestamp.
         guard saved.noticeSince != nil || saved.toldUntil != nil || model.online else { return }
-        let began = saved.noticeSince ?? saved.toldUntil.flatMap { NoticePlanner.number(NSNumber(value: $0)) } ?? now
+        let began = saved.noticeSince ?? NoticePlanner.legacySince(saved.toldUntil) ?? now
         let since = NoticePlanner.since(began: began, now: now)
         let delivered = await center.deliveredNotifications()
         guard current() else { return }

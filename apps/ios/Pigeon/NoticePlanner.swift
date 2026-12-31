@@ -91,6 +91,13 @@ enum NoticePlanner {
 
     static func since(began: UInt64, now: UInt64) -> UInt64 { max(began, now > messageAge ? now - messageAge : 0) }
 
+    /// The old cursor included a message ID tie-breaker. Starting strictly after its millisecond
+    /// avoids replaying that already announced timestamp when moving to an arrival-row cursor.
+    static func legacySince(_ timestamp: Double?) -> UInt64? {
+        guard let timestamp, timestamp.isFinite, timestamp >= 0, timestamp < Double(Int64.max) else { return nil }
+        return UInt64(timestamp) + 1
+    }
+
     static func audible(muted: Bool, localMute: Bool, forViewer: Bool = false) -> Bool { !(muted || localMute) || forViewer }
 
     static func messages(_ rows: [NoticeMessage], account: String, since: UInt64, now: UInt64) -> [NoticeMessage] {
