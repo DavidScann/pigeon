@@ -73,8 +73,6 @@ struct SearchResults: View {
     @StateObject private var saved = SearchPages()
     @StateObject private var opening = SearchOpening()
     @Binding var query: String
-    @State private var chats: [Chat] = []
-    @State private var chatKey: SearchKey?
 
     private var key: SearchKey? { SearchKey(model, query: query) }
     private var messages: [Message] { saved.shows(key) ? saved.rows.map { Message($0, me: key?.account ?? "") } : [] }
@@ -85,7 +83,7 @@ struct SearchResults: View {
         let displayed = key
         Group {
             if SearchKey.words(query).isEmpty { recents } else {
-                if chatKey == key && !chats.isEmpty { Section("Chats") { ForEach(chats) { ChatLink(chat: $0, list: .chats) } } }
+                ChatPages(list: .chats, query: query, title: "Chats", empty: "No matching chats") { ChatLink(chat: $0, list: .chats) }
                 Section("Messages") {
                     ForEach(messages) { message in
                         Button { open(message.thread, message.id, saved: true, from: displayed) } label: {
@@ -111,8 +109,8 @@ struct SearchResults: View {
                         Button("More") { server.next() }.disabled(!canSearch)
                     }
                 }
-                if saved.shows(key) && saved.loaded && !saved.failed && messages.isEmpty && chats.isEmpty && hits.isEmpty {
-                    Text("Nothing found on this device").foregroundStyle(.secondary).listRowSeparator(.hidden)
+                if saved.shows(key) && saved.loaded && !saved.failed && messages.isEmpty && hits.isEmpty {
+                    Text("No matching messages on this device").foregroundStyle(.secondary).listRowSeparator(.hidden)
                 }
             }
         }
@@ -120,16 +118,9 @@ struct SearchResults: View {
         .overlay { if opening.busy { ProgressView("Loading message…") } }
         .task(id: key) {
             saved.clear(); server.clear(); opening.clear()
-            chats = []; chatKey = nil
             guard let key, !key.query.isEmpty else { return }
             let bridge = searchBridge(key, model) { self.key == key }
-            let page = saved.start(key, bridge)
-            do { try await bridge.debounce() } catch { return }
-            guard !Task.isCancelled, bridge.current() else { return }
-            let found = await model.rows(.chats, query: key.query)?.rows ?? []
-            guard !Task.isCancelled, bridge.current() else { return }
-            (chats, chatKey) = (found, key)
-            await page.value
+            await saved.start(key, bridge).value
         }
         .onSubmit(of: .search) { search() }
         .onDisappear { saved.clear(); server.clear(); opening.clear() }

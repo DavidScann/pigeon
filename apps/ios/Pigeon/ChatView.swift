@@ -24,7 +24,7 @@ struct ChatView: View {
     @State private var jumped = false
     @State private var jumpToken = UUID()
     /// Whose name in a message was tapped.
-    @State private var tagged: Person?
+    private var tagged: Person? { chat.sender }
 
     init(spot: Spot) {
         self.spot = spot
@@ -48,7 +48,7 @@ struct ChatView: View {
     private var readContext: ReadVisibility.Context {
         .init(presented: readPresented, foreground: scene == .active, unlocked: !model.hidden,
               shown: model.shows(spot.id), covered: held != nil || viewed != nil || sheet != nil || asked != nil
-                || chat.people != nil || tagged != nil || model.invited != nil || !model.given.isEmpty,
+                || chat.people != nil || tagged != nil || model.invited != nil || model.recipient != nil || !model.given.isEmpty,
               jumping: readJumping)
     }
 
@@ -90,7 +90,7 @@ struct ChatView: View {
             if let id = TextStyle.person(in: url) { Task { await tag(id) }; return .handled }
             return model.follow(url) ? .handled : .systemAction
         })
-        .confirmationDialog(tagged?.name ?? "", isPresented: Binding { tagged != nil } set: { if !$0 { tagged = nil } }, titleVisibility: .visible, presenting: tagged) { person in
+        .confirmationDialog(tagged?.name ?? "", isPresented: Binding { tagged != nil } set: { if !$0 { chat.sender = nil } }, titleVisibility: .visible, presenting: tagged) { person in
             if person.id != model.account { Button("Send message") { Task { await Groups.message(model, person.id, person.name) } } }
             Button("View profile") { model.way.append(.person(person.id, person.name)) }
         }
@@ -100,7 +100,7 @@ struct ChatView: View {
     private func tag(_ id: String) async {
         let member = chat.info?.members.first { $0.id == id }
         let name = (try? await model.ask("person", ["person": id]))?.words("name")
-        tagged = Person(["id": id, "name": name ?? member?.shown as Any])
+        chat.sender = Person(["id": id, "name": name ?? member?.shown as Any])
     }
 
     private func open() {
@@ -291,6 +291,7 @@ struct ChatView: View {
         held = nil
         switch action {
         case .reply: draft.reply(to: message)
+        case .selectText: sheet = .selectText(message)
         case .copy:
             // The words of a document are only its name.
             if message.body.isEmpty || message.kind == .document || message.kind == .audio { Task { await Saving.clip(message, model.media) } } else { UIPasteboard.general.string = message.body }

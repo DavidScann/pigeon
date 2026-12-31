@@ -37,6 +37,15 @@ import UniformTypeIdentifiers
                                text: replying?.short, selection: replySelection)
     }
 
+    // A caption cannot carry mention ranges or replace a message being edited.
+    var attachmentCaption: String { editing == nil && mentions.isEmpty ? text : "" }
+
+    func sentCaption(_ original: String) {
+        guard !original.isEmpty, attachmentCaption == original else { return }
+        text = ""
+        query = nil
+    }
+
     /// A preparation that finished later must not take back a newly chosen reply.
     func sentAttachment(_ reply: AttachmentReply?) {
         guard let reply, reply.selection == replySelection, reply.id == (replying?.id ?? waitingReply) else { return }
@@ -208,6 +217,7 @@ struct Composer: View {
 
     private func header(_ title: String, _ text: String, close: @escaping () -> Void) -> some View {
         HStack {
+            if let message = draft.replying { QuoteThumbnail(thread: spot.id, id: message.id) }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.footnote.bold())
                 Text(text).font(.footnote).foregroundStyle(.secondary).lineLimit(1)

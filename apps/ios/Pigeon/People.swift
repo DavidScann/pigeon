@@ -7,6 +7,7 @@ import SwiftUI
     @Published private(set) var note = ""
     /// The server's search the people in `far` came from.
     private(set) var search: Int?
+    private(set) var matches = Set<String>()
     /// The people written with lately, and everyone saved here.
     private var offered: [Person] = [], known: [Person] = []
 
@@ -22,6 +23,7 @@ import SwiftUI
 
     func look(_ text: String, _ model: Model) async {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        matches = []
         (far, search) = ([], nil)
         guard !words.isEmpty else { near = offered; note = near.isEmpty ? "Type a name to find people." : ""; return }
         near = known.filter { $0.name.localizedStandardContains(words) }
@@ -38,6 +40,7 @@ import SwiftUI
             case "pending": continue
             case "done":
                 let ids = Set(near.map(\.id))
+                matches = Set(found.rows("people").map { $0.text("id") })
                 far = found.rows("people").map(Person.init).filter { !ids.contains($0.id) && $0.id != model.account }
                 search = number
                 note = near.isEmpty && far.isEmpty ? "No people found" : ""
@@ -77,6 +80,13 @@ struct NewMessage: View {
     @State private var grouping = false
     @State private var busy = false
 
+    let recipient: Person?
+
+    init(recipient: Person? = nil) {
+        self.recipient = recipient
+        _query = State(initialValue: recipient?.name ?? "")
+    }
+
     private var link: URL? {
         guard query.contains("/"), let url = URL(string: query.hasPrefix("http") ? query : "https://" + query), url.host != nil else { return nil }
         return url
@@ -85,12 +95,22 @@ struct NewMessage: View {
     var body: some View {
         NavigationStack {
             List {
-                if query.isEmpty { Button { grouping = true } label: { Label("New group", systemImage: "person.2.fill") }.tint(.primary) }
-                if let link { Button("Open link") { if model.follow(link) { dismiss() } else { Toast.say("This isn’t a Messenger link.") } } }
-                if !finder.near.isEmpty {
-                    Section(query.isEmpty ? "Suggested" : "") { ForEach(finder.near) { person in Button { choose(person) } label: { PersonRow(person: person) } } }
+                if let recipient {
+                    Section("Message") {
+                        Button { choose(recipient) } label: { PersonRow(person: recipient) }
+                            .disabled(finder.search == nil || !finder.matches.contains(recipient.id))
+                        if finder.search != nil && !finder.matches.contains(recipient.id) {
+                            Text("This person wasn’t in the results. Try another spelling of their name.").font(.footnote)
+                        }
+                    }
+                } else {
+                    if query.isEmpty { Button { grouping = true } label: { Label("New group", systemImage: "person.2.fill") }.tint(.primary) }
+                    if let link { Button("Open link") { if model.follow(link) { dismiss() } else { Toast.say("This isn’t a Messenger link.") } } }
+                    if !finder.near.isEmpty {
+                        Section(query.isEmpty ? "Suggested" : "") { ForEach(finder.near) { person in Button { choose(person) } label: { PersonRow(person: person) } } }
+                    }
+                    if !finder.far.isEmpty { Section("More people") { ForEach(finder.far) { person in Button { choose(person) } label: { PersonRow(person: person) } } } }
                 }
-                if !finder.far.isEmpty { Section("More people") { ForEach(finder.far) { person in Button { choose(person) } label: { PersonRow(person: person) } } } }
                 if !finder.note.isEmpty { Text(finder.note).font(.footnote).foregroundStyle(.secondary).listRowSeparator(.hidden) }
             }
             .listStyle(.plain).disabled(busy)
@@ -107,23 +127,26 @@ struct NewMessage: View {
                 }
             }
         }
-        .task { await finder.open(model, members: false) }
+        .task { if recipient == nil { await finder.open(model, members: false) } }
         .task(id: query) { await finder.look(query, model) }
     }
 
     private func choose(_ person: Person) {
+        let generation = model.accountGeneration
         busy = true
         Task {
             defer { busy = false }
             var thread = person.thread
             if thread == nil { thread = (try? await model.ask("chat_with", ["person": person.id]))?.words("thread") }
-            if let thread, let spot = await model.spot(thread) { dismiss(); model.show(spot); return }
-            guard let search = finder.search else { Toast.say(model.online ? "Search for this person by name to start a chat." : "You are offline. Nothing was sent."); return }
-            asked = Question(title: "Start a chat with \(person.name)?", text: "This creates the chat on Messenger. No message is sent.", button: "Start chat") { await start(person, search) }
+            guard model.isCurrentAccount(generation), !model.hidden else { return }
+            if let thread, let spot = await model.spot(thread), model.isCurrentAccount(generation) { dismiss(); model.show(spot); return }
+            guard model.isCurrentAccount(generation), let search = finder.search, finder.matches.contains(person.id) else { Toast.say(model.online ? "Search for this person by name to start a chat." : "You are offline. Nothing was sent."); return }
+            asked = Question(title: "Start a chat with \(person.name)?", text: "This creates the chat on Messenger. No message is sent.", button: "Start chat") { if model.isCurrentAccount(generation) && !model.hidden { await start(person, search) } }
         }
     }
 
     private func start(_ person: Person, _ search: Int) async {
+        let generation = model.accountGeneration
         busy = true
         defer { busy = false }
         guard let request = (try? await model.ask("new_chat", ["search": search, "person": person.id]))?["request"] as? Int else {
@@ -132,10 +155,12 @@ struct NewMessage: View {
         }
         for _ in 0..<120 {
             try? await Task.sleep(nanoseconds: 350_000_000)
+            guard model.isCurrentAccount(generation), !Task.isCancelled else { return }
             let state = (try? await model.ask("new_chat_state", ["request": request]))?.text("state") ?? "absent"
             if state == "queued" || state == "sent" { continue }
             if state == "failed" { Toast.say("The chat could not be created."); return }
             for _ in 0..<12 {
+                guard model.isCurrentAccount(generation), !Task.isCancelled else { return }
                 if let thread = (try? await model.ask("chat_with", ["person": person.id]))?.words("thread"), let spot = await model.spot(thread) {
                     dismiss()
                     model.show(spot)

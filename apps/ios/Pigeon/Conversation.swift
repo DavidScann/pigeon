@@ -13,6 +13,7 @@ import SwiftUI
     @Published var marked: String?
     /// Whose reactions are looked at.
     @Published var people: Message?
+    @Published var sender: Person?
     @Published private(set) var theme: Int?
     @Published private(set) var color: Int?
     @Published private(set) var emoji: String?

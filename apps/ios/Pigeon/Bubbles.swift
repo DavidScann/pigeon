@@ -49,6 +49,12 @@ struct MessageRow: View, Equatable {
     private var bubble: some View {
         HStack(alignment: .bottom, spacing: 6) {
             if message.own { Spacer(minLength: 48) }
+            else if line.last && group && !message.sender.isEmpty {
+                Button { chat.sender = Person(["id": message.sender, "name": message.senderName ?? "Messenger user"]) } label: {
+                    Face(person: message.sender, name: message.senderName ?? "", size: 28)
+                        .frame(width: 36, height: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("Options for " + (message.senderName ?? "sender"))
+            }
             else if line.last { Face(person: message.sender, name: message.senderName ?? "", size: 28) }
             else { Color.clear.frame(width: 28, height: 1) }
             VStack(alignment: message.own ? .trailing : .leading, spacing: 2) {
@@ -118,7 +124,10 @@ struct QuoteView: View {
             VStack(alignment: message.own ? .trailing : .leading, spacing: 2) {
                 Label(heading, systemImage: "arrowshape.turn.up.left.fill")
                     .font(.caption2).foregroundStyle(look.groundInk)
-                Text(reply.text).font(.footnote).lineLimit(3).multilineTextAlignment(.leading).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    QuoteThumbnail(thread: message.thread, id: reply.id)
+                    Text(reply.text).font(.footnote).lineLimit(3).multilineTextAlignment(.leading).foregroundStyle(.secondary)
+                }
                     .padding(.horizontal, 12).padding(.top, 7).padding(.bottom, 14).background(Color.incoming.opacity(0.7), in: RoundedRectangle(cornerRadius: 16))
             }
         }

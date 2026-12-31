@@ -139,6 +139,8 @@ struct AttachmentReplyImage {
     let outbox: Outbox, files: [URL], spot: Spot, encrypted: Bool
     var reply: AttachmentReply?
     var sent: (AttachmentReply?) -> Void = { _ in }
+    var initialCaption = ""
+    var consumed: (String) -> Void = { _ in }
     var done: () -> Void = {}
     var dismiss: () -> Void = {}
     var caption = "", once = false, asFiles = false, busy = false, hd = false

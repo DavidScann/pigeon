@@ -132,7 +132,10 @@ import Foundation
         let original = target(draft)
         let inputs = ["one.jpg", "two.pdf", "three.jpg"].map { root.appendingPathComponent($0) }
         let send = AttachmentReplyFiles(box, files: inputs, thread: "room", encrypted: true, reply: original)
-        send.caption = "  picture caption  "
+        draft.text = "  picture caption  "
+        send.initialCaption = draft.attachmentCaption
+        send.caption = send.initialCaption
+        send.consumed = draft.sentCaption
         send.sent = sheets.sentAttachment
         Maker.prepare = { url in
             await Task.yield()
@@ -143,6 +146,14 @@ import Foundation
         }
         await finish(send)
         Maker.prepare = nil
+        try expect(draft.text.isEmpty, "the accepted caption is removed from the composer")
+        draft.text = "New draft"
+        draft.sentCaption("Old draft")
+        try expect(draft.text == "New draft", "a late completion preserves new text")
+        draft.mentions = [.init(person: "person", at: 0, length: 3)]
+        try expect(draft.attachmentCaption.isEmpty, "mention ranges stay in the composer")
+        draft.mentions = []
+        draft.text = ""
         try expect(box.items.count == 3 && box.items[0].reply == original.id && box.items[0].replyName == original.name && box.items[0].replyText == original.text, "the first prepared file keeps the send-time target while preparation suspends")
         try expect(box.items.dropFirst().allSatisfy { $0.reply == nil }, "the rest of the selection observes the consumed reply, as on Android")
         try expect(box.items.map { $0.file?.caption } == ["picture caption", "", ""], "the existing first-picture caption behavior is preserved")

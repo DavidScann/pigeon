@@ -485,8 +485,12 @@ enum Groups {
 
     /// Opens the chat with someone, when there is one.
     @MainActor static func message(_ model: Model, _ person: String, _ name: String) async {
-        if let thread = (try? await model.ask("chat_with", ["person": person]))?.words("thread") { await model.show(thread: thread) }
-        else { Toast.say("There is no chat with \(name) yet. Start one with New message.") }
+        let generation = model.accountGeneration
+        guard !person.isEmpty, person != model.account else { return }
+        let thread = (try? await model.ask("chat_with", ["person": person]))?.words("thread")
+        guard model.isCurrentAccount(generation), !Task.isCancelled, !model.hidden else { return }
+        if let thread { await model.show(thread: thread) }
+        else { model.recipient = Person(["id": person, "name": name]) }
     }
 }
 

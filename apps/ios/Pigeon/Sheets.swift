@@ -1,11 +1,12 @@
 import AVKit
 import Photos
+import PhotosUI
 import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
 enum MessageAct: String, CaseIterable {
-    case reply, copy, forward, edit, unsend, share, save, link, pin, unpin, bump, remind, earlier, remove, reactions, anyReaction
+    case reply, copy, selectText, forward, edit, unsend, share, save, link, pin, unpin, bump, remind, earlier, remove, reactions, anyReaction
 }
 
 /// What can be done with a held message: reactions over it, the rest under it.
@@ -26,6 +27,9 @@ struct MessageActions: View {
         let text = !message.body.isEmpty
         if sendable { out.append((.reply, "Reply", "arrowshape.turn.up.left")) }
         if text || message.kind.filed { out.append((.copy, "Copy", "doc.on.doc")) }
+        if text && !message.kind.once && message.kind != .viewOnce && message.kind != .document && message.kind != .audio {
+            out.append((.selectText, "Select text", "selection.pin.in.out"))
+        }
         if text || message.kind.filed { out.append((.forward, "Forward", "arrowshape.turn.up.right")) }
         if message.own && sendable && message.kind == .text && text { out.append((.edit, "Edit", "pencil")) }
         if message.own && sendable { out.append((.unsend, "Unsend", "arrow.uturn.backward")) }
@@ -94,11 +98,12 @@ struct MessageActions: View {
 // MARK: Sheets of a chat
 
 enum ChatSheet: Identifiable {
-    case files, stickers(gifs: Bool), poll, contact, theme, forward(Message), emoji(Message), reactions(Message), earlier(Message), once(Message), remind(Message)
+    case files, selectText(Message), stickers(gifs: Bool), poll, contact, theme, forward(Message), emoji(Message), reactions(Message), earlier(Message), once(Message), remind(Message)
 
     var id: String {
         switch self {
         case .files: return "files"
+        case .selectText(let message): return "select" + message.id
         case .stickers(let gifs): return gifs ? "gifs" : "stickers"
         case .poll: return "poll"
         case .contact: return "contact"
@@ -122,8 +127,14 @@ struct ChatSheets: View {
 
     var body: some View {
         switch sheet {
-        case .files: SendFiles(files: draft.picked, spot: spot, encrypted: chat.kind == 2,
-                              reply: draft.attachmentReply(in: spot.id), sent: sentAttachment) { draft.picked = [] }
+        case .selectText(let message): SelectedMessageText(message: message)
+        case .files:
+            SendFiles(files: draft.picked, spot: spot, encrypted: chat.kind == 2,
+                      reply: draft.attachmentReply(in: spot.id), sent: sentAttachment,
+                      initialCaption: draft.attachmentCaption, consumed: { original in
+                          draft.sentCaption(original)
+                          draft.save(keep, spot.id)
+                      }) { draft.picked = [] }
         case .stickers(let gifs): Shelf(spot: spot, encrypted: chat.kind == 2, reply: draft.attachmentReply(in: spot.id),
                                         sent: sentAttachment, gifs: gifs).presentationDetents([.medium, .large])
         case .poll: NewPoll(spot: spot)
@@ -337,6 +348,51 @@ struct NewPoll: View {
     }
 }
 
+/// Use UIKit selection handles without competing with the chat’s reply and long-press gestures.
+private struct SelectedMessageText: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var model: Model
+    let message: Message
+    var body: some View {
+        NavigationStack {
+            SelectableText(text: message.body).padding(.horizontal)
+                .navigationTitle("Select text").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .privacySensitive()
+        .onChange(of: model.hidden) { if $0 { dismiss() } }
+    }
+
+    private struct SelectableText: UIViewRepresentable {
+        let text: String
+        func makeUIView(context: Context) -> UITextView {
+            let view = UITextView()
+            view.isEditable = false
+            view.isSelectable = true
+            view.adjustsFontForContentSizeCategory = true
+            view.font = .preferredFont(forTextStyle: .body)
+            view.text = text
+            view.accessibilityIdentifier = "select-message-text"
+            return view
+        }
+        func updateUIView(_ view: UITextView, context: Context) {
+            if view.text != text { view.text = text }
+        }
+    }
+}
+
+/// Keep ephemeral playback in this sheet. An external player could outlive the presentation.
+private struct OncePlayer: UIViewControllerRepresentable {
+    let player: AVPlayer
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.allowsPictureInPicturePlayback = false
+        controller.player = player
+        return controller
+    }
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {}
+}
+
 /// A photo or video that may be seen once. It is held in memory only.
 struct OnceView: View {
     @EnvironmentObject private var model: Model
@@ -347,32 +403,61 @@ struct OnceView: View {
     @State private var player: AVPlayer?
     @State private var loader: Remembered?
     @State private var failed = false
+    @State private var closed = false
+    @State private var captured = UIScreen.screens.contains(where: \.isCaptured)
+
+    private var visible: Bool { !closed && !captured && !model.hidden && scene == .active }
+
+    private func allowed(_ generation: Int) -> Bool {
+        visible && !Task.isCancelled && model.isCurrentAccount(generation) && !UIScreen.screens.contains(where: \.isCaptured)
+    }
+
+    private func clear() {
+        closed = true
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil; loader = nil; image = nil
+    }
+
+    private func close() { clear(); dismiss() }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let image { Image(uiImage: image).resizable().scaledToFit() }
-            else if let player { VideoPlayer(player: player).onAppear { player.play() } }
+            if captured { Text("Stop screen recording or mirroring, then reopen this message.").foregroundStyle(.white).padding() }
+            else if !visible { Color.black }
+            else if let image { Image(uiImage: image).resizable().scaledToFit() }
+            else if let player { OncePlayer(player: player).onAppear { if visible { player.play() } } }
             else if failed { Text("This can’t be opened right now.").foregroundStyle(.white) }
             else { ProgressView().tint(.white) }
         }
-        .overlay(alignment: .topTrailing) { Button { dismiss() } label: { Image(systemName: "xmark").font(.headline).padding(12).background(.ultraThinMaterial, in: Circle()) }.padding().accessibilityLabel("Close") }
-        .interactiveDismissDisabled(image == nil && player == nil && !failed)
-        .onChange(of: scene) { if $0 != .active { dismiss() } }
-        .onDisappear { player?.pause(); Task { await model.reload() } }
+        .privacySensitive()
+        .overlay(alignment: .topTrailing) { Button(action: close) { Image(systemName: "xmark").font(.headline).padding(12).background(.ultraThinMaterial, in: Circle()) }.padding().accessibilityLabel("Close") }
+        .interactiveDismissDisabled(visible && image == nil && player == nil && !failed)
+        .onChange(of: scene) { if $0 != .active { close() } }
+        .onChange(of: model.hidden) { if $0 { close() } }
+        .onChange(of: model.accountGeneration) { _ in close() }
+        .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
+            if UIScreen.screens.contains(where: \.isCaptured) { captured = true; clear() }
+        }
+        .onDisappear { clear(); Task { await model.reload() } }
         .task {
-            guard let text = (try? await model.ask("view_once", ["message": message.id], in: message.thread, slow: true))?.words("bytes"), let data = Data(base64Encoded: text) else { failed = true; return }
+            let generation = model.accountGeneration
+            guard allowed(generation) else { return }
+            guard let text = (try? await model.ask("view_once", ["message": message.id], in: message.thread, slow: true))?.words("bytes"), allowed(generation), let data = Data(base64Encoded: text) else { failed = true; return }
             if message.kind == .oncePhoto || message.kind == .replayPhoto {
                 guard let found = await Pictures.load(data, edge: 2400) else { failed = true; return }
-                guard await opened() else { return }
+                guard allowed(generation), await opened(), allowed(generation) else { return }
                 image = found
             } else {
-                guard await opened() else { return }
+                guard allowed(generation), await opened(), allowed(generation) else { return }
                 let held = Remembered(data)
                 let asset = AVURLAsset(url: URL(string: "pigeon-memory://video.mp4")!)
                 asset.resourceLoader.setDelegate(held, queue: .main)
                 loader = held
-                player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                let playback = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                playback.allowsExternalPlayback = false
+                player = playback
             }
         }
     }
@@ -411,11 +496,25 @@ struct OnceView: View {
 struct SendFiles: View {
     @EnvironmentObject private var outbox: Outbox
     @Environment(\.dismiss) private var dismiss
-    let files: [URL], spot: Spot, encrypted: Bool
+    @State private var files: [URL]
+    let spot: Spot, encrypted: Bool
     let reply: AttachmentReply?
     let sent: (AttachmentReply?) -> Void
     let done: () -> Void
-    @State private var caption = ""
+    let consumed: (String) -> Void
+    @State private var initialCaption: String
+    @State private var caption: String
+    @State private var adding: [PhotosPickerItem] = []
+    @State private var importing = false
+
+    init(files: [URL], spot: Spot, encrypted: Bool, reply: AttachmentReply?, sent: @escaping (AttachmentReply?) -> Void,
+         initialCaption: String, consumed: @escaping (String) -> Void, done: @escaping () -> Void) {
+        _files = State(initialValue: files)
+        _initialCaption = State(initialValue: initialCaption)
+        _caption = State(initialValue: initialCaption)
+        self.spot = spot; self.encrypted = encrypted; self.reply = reply
+        self.sent = sent; self.consumed = consumed; self.done = done
+    }
     @State private var once = false
     @State private var asFiles = false
     @State private var busy = false
@@ -443,41 +542,70 @@ struct SendFiles: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack {
                             ForEach(files, id: \.self) { file in
-                                if pictured(file) {
-                                    ZStack {
-                                        Color(.secondarySystemFill)
-                                        if let still = stills[file] { Image(uiImage: still).resizable().scaledToFill() } else { ProgressView() }
-                                        if FileType.mime(file).hasPrefix("video/") { Image(systemName: "play.fill").foregroundStyle(.white).shadow(radius: 3) }
-                                    }
-                                    .frame(width: files.count == 1 ? 260 : 150, height: files.count == 1 ? 300 : 190).clipShape(RoundedRectangle(cornerRadius: 12))
-                                    .overlay(alignment: .topTrailing) { if still(file) { Button { edit(file) } label: {
-                                        Image(systemName: "pencil.tip.crop.circle").font(.title2).foregroundStyle(.white, .black.opacity(0.45)).padding(8) }.buttonStyle(.plain).accessibilityLabel("Edit photo") } }
-                                } else { Label(file.lastPathComponent, systemImage: "doc.fill").lineLimit(2).frame(width: 200, height: 80) }
+                                VStack {
+                                    if pictured(file) {
+                                        ZStack {
+                                            Color(.secondarySystemFill)
+                                            if let still = stills[file] { Image(uiImage: still).resizable().scaledToFill() } else { ProgressView() }
+                                            if FileType.mime(file).hasPrefix("video/") { Image(systemName: "play.fill").foregroundStyle(.white).shadow(radius: 3) }
+                                        }
+                                        .frame(width: files.count == 1 ? 260 : 150, height: files.count == 1 ? 300 : 190).clipShape(RoundedRectangle(cornerRadius: 12))
+                                        .overlay(alignment: .topTrailing) { if still(file) { Button { edit(file) } label: {
+                                            Image(systemName: "pencil.tip.crop.circle").font(.title2).foregroundStyle(.white, .black.opacity(0.45)).padding(8) }.buttonStyle(.plain).accessibilityLabel("Edit photo") } }
+                                    } else { Label(file.lastPathComponent, systemImage: "doc.fill").lineLimit(2).frame(width: 200, height: 80) }
+                                    Button(role: .destructive) {
+                                        files.removeAll { $0 == file }
+                                        stills[file] = nil; edited[file] = nil
+                                        once = false
+                                    } label: { Label("Remove", systemImage: "minus.circle") }
+                                    .buttonStyle(.borderless).accessibilityLabel("Remove " + file.lastPathComponent)
+                                }
                             }
                         }
                     }
                 }
-                if files.allSatisfy(pictured) {
-                    Section { TextField("Add a caption", text: $caption, axis: .vertical).lineLimit(1...4) }
+                if files.count < 10 {
+                    PhotosPicker(selection: $adding, maxSelectionCount: 10 - files.count, selectionBehavior: .ordered, matching: .any(of: [.images, .videos])) {
+                        Label("Add photos or videos", systemImage: "photo.badge.plus")
+                    }
+                }
+                Section { TextField("Add a caption", text: $caption, axis: .vertical).lineLimit(1...4) }
+                if !files.isEmpty && files.allSatisfy(pictured) {
                     Section {
                         if photos && !asFiles { Toggle("HD quality", isOn: $hd) }
-                        if encrypted && files.count == 1 && !asFiles { Toggle("View once", isOn: $once) }
+                        if encrypted && files.count == 1 && !asFiles && FileType.mime(files[0]) != "image/gif" {
+                            Toggle("View once", isOn: $once)
+                            if once && !caption.isEmpty { Text("The caption will be sent as a separate message and will stay in the chat.").font(.footnote) }
+                        }
                         Toggle("Send as file", isOn: $asFiles)
                     }
                 }
             }
-            .disabled(busy)
-            .overlay { if busy { ProgressView("Preparing…").padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) } }
+            .disabled(busy || importing)
+            .overlay { if busy || importing { ProgressView("Preparing…").padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) } }
             .navigationTitle(files.count == 1 ? "Send" : "Send \(files.count)").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { sending?.cancel(); done(); dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Send", action: send).disabled(busy || files.isEmpty) }
+                ToolbarItem(placement: .confirmationAction) { Button("Send", action: send).disabled(busy || importing || !adding.isEmpty || files.isEmpty) }
             }
         }
         .interactiveDismissDisabled(busy)
         .onDisappear { sending?.cancel() }
-        .task {
-            for file in files where pictured(file) {
+        .task(id: adding) {
+            guard !adding.isEmpty else { return }
+            importing = true
+            defer { importing = false }
+            var additions: [URL] = []
+            for item in adding {
+                if let picked = try? await item.loadTransferable(type: Picked.self) { additions.append(picked.url) }
+                guard !Task.isCancelled else { return }
+            }
+            if additions.count < adding.count { Toast.say("Couldn’t read everything you picked.") }
+            if !additions.isEmpty { once = false; files += additions }
+            adding = []
+        }
+        .task(id: files) {
+            for file in files where pictured(file) && stills[file] == nil {
                 stills[file] = FileType.mime(file).hasPrefix("video/") ? await Maker.frame(file) : await Pictures.load(file, edge: 700)
             }
         }
@@ -511,7 +639,10 @@ struct SendFiles: View {
             if !selection.text.isEmpty {
                 box.send(Outbox.Item(thread: thread, text: selection.text).answering(selection.files.isEmpty ? reply : nil))
             }
-            if !selection.files.isEmpty || !selection.text.isEmpty { sent(reply) }
+            if !selection.files.isEmpty || !selection.text.isEmpty {
+                if !selection.text.isEmpty || selection.files.contains(where: { !$0.caption.isEmpty }) { consumed(initialCaption) }
+                sent(reply)
+            }
             if let problem = selection.problem { Toast.say(problem) }
             done()
             dismiss()
@@ -530,33 +661,29 @@ struct Forward: View {
     let files: [URL]
     var text: String?
     @State private var query = ""
-    @State private var found: [Chat] = []
     @StateObject private var flow = ForwardFlow()
 
     var body: some View {
         NavigationStack {
-            List(query.isEmpty ? model.chats : found) { chat in
-                HStack {
-                    Face(chat: chat.id, name: chat.name, size: 42)
-                    VStack(alignment: .leading) {
-                        Text(chat.name).lineLimit(1)
-                        if !flow.line(chat.id).isEmpty {
-                            Text(flow.line(chat.id)).font(.caption).foregroundStyle(flow.state(chat.id) == .unknown || flow.state(chat.id) == .failed || flow.state(chat.id) == .refused ? Color.red : Color.secondary)
-                        } else if !chat.encrypted { Text("Not end-to-end encrypted").font(.caption).foregroundStyle(.secondary) }
+            List {
+                ChatPages(list: .chats, query: query, empty: "No matching chats") { chat in
+                    HStack {
+                        Face(chat: chat.id, name: chat.name, size: 42)
+                        VStack(alignment: .leading) {
+                            Text(chat.name).lineLimit(1)
+                            if !flow.line(chat.id).isEmpty {
+                                Text(flow.line(chat.id)).font(.caption).foregroundStyle(flow.state(chat.id) == .unknown || flow.state(chat.id) == .failed || flow.state(chat.id) == .refused ? Color.red : Color.secondary)
+                            } else if !chat.encrypted { Text("Not end-to-end encrypted").font(.caption).foregroundStyle(.secondary) }
+                        }
+                        Spacer()
+                        Button(flow.button(chat.id)) { flow.press(chat.id, encrypted: chat.encrypted) }
+                            .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(Color.pigeon).disabled(!flow.canSend(chat.id))
+                            .accessibilityLabel(flow.button(chat.id) + " to " + chat.name)
                     }
-                    Spacer()
-                    Button(flow.button(chat.id)) { flow.press(chat.id, encrypted: chat.encrypted) }
-                        .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(Color.pigeon).disabled(!flow.canSend(chat.id))
-                        .accessibilityLabel(flow.button(chat.id) + " to " + chat.name)
                 }
             }
             .listStyle(.plain)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
-            .task(id: query) {
-                let wanted = query, generation = model.accountGeneration
-                let rows = wanted.isEmpty ? [] : await model.rows(.chats, query: wanted)?.rows ?? []
-                if !Task.isCancelled, query == wanted, model.isCurrentAccount(generation) { found = rows }
-            }
             .onAppear { flow.configure(model: model, outbox: outbox, message: message, files: files, text: text) }
             .onDisappear { flow.close() }
             .navigationTitle(message == nil ? "Send to" : "Forward").navigationBarTitleDisplayMode(.inline)

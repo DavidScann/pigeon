@@ -37,6 +37,7 @@ import SwiftUI
     @Published var menu: [Page] = []
     /// A group someone was invited to by a link, asked about before joining.
     @Published var invited: Invite?
+    @Published var recipient: Person?
     @Published var tab = 0
     /// Files another app gave this one, to be sent on.
     @Published var given: [URL] = []
@@ -276,6 +277,7 @@ import SwiftUI
         inbox = ""
         (chats, loaded, expired, phase, encryption, signature, failures) = ([], false, false, "starting", "off", "", 0)
         (name, username, requests, typing, active, path, menu, tab, registered) = ("", nil, 0, [:], [:], [], [], 0, false)
+        recipient = nil
         (invited, given, cursor, appearance, looksTaken, lastChange) = (nil, [], nil, -1, 0, 0)
         revision += 1
     }

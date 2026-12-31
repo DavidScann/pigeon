@@ -66,6 +66,8 @@ extension Dictionary where Key == String, Value == Any {
     var outbox: Outbox, spot: Spot, files: [URL], encrypted: Bool
     var reply: AttachmentReply?
     var sent: (AttachmentReply?) -> Void = { _ in }
+    var initialCaption = ""
+    var consumed: (String) -> Void = { _ in }
     var done: () -> Void = {}
     var dismiss: () -> Void = {}
     var caption = "", busy = false, once = false, asFiles = false, hd = false

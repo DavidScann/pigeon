@@ -46,7 +46,6 @@ private struct ChatList: View {
     @AppStorage("stories") private var stories = false
     @State private var storyRefresh = 0
     @State private var unreadOnly = false
-    @State private var unread: [Chat] = []
 
     private var active: [Chat] { model.chats.filter { !$0.group && model.isActive($0.id) } }
 
@@ -56,9 +55,13 @@ private struct ChatList: View {
                 if let notice = model.notice { Text(notice).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity).listRowSeparator(.hidden) }
                 if stories && !unreadOnly { StoryTray(refresh: storyRefresh) }
                 if !active.isEmpty && !unreadOnly { activeRow }
-                if model.chats.contains(where: \.unread) || unreadOnly { filter }
-                ForEach(unreadOnly ? unread : model.chats) { chat in
-                    ChatLink(chat: chat, list: .chats).task { if !unreadOnly { await model.moreChats(after: chat) } }
+                filter
+                if unreadOnly {
+                    ChatPages(list: .unread, empty: "No unread chats") { ChatLink(chat: $0, list: .chats) }
+                } else {
+                    ForEach(model.chats) { chat in
+                        ChatLink(chat: chat, list: .chats).task { await model.moreChats(after: chat) }
+                    }
                 }
             }
         }
@@ -67,11 +70,9 @@ private struct ChatList: View {
         .overlay {
             if !searching && query.isEmpty {
                 if !model.loaded { ProgressView() }
-                else if unreadOnly && unread.isEmpty { Text("No unread chats").foregroundStyle(.secondary) }
-                else if model.chats.isEmpty && !stories { Nothing() }
+                else if !unreadOnly && model.chats.isEmpty && !stories { Nothing() }
             }
         }
-        .task(id: "\(unreadOnly) \(model.revision)") { if unreadOnly { unread = await model.rows(.unread, count: 200)?.rows ?? unread } }
     }
 
     private var filter: some View {
@@ -243,21 +244,20 @@ private struct ChatRow: View {
 struct FolderView: View {
     @EnvironmentObject private var model: Model
     let list: Lists
-    @State private var rows: [Chat]?
 
     private var title: String { list == .requests ? "Message requests" : list == .spam ? "Spam" : "Archive" }
 
     var body: some View {
         List {
-            if list == .requests && rows?.isEmpty == false {
+            if list == .requests {
                 Text("Open a chat to get more info about who’s messaging you. They won’t know that you’ve seen it until you accept.").font(.footnote).foregroundStyle(.secondary).listRowSeparator(.hidden)
             }
-            ForEach(rows ?? []) { ChatLink(chat: $0, list: list) }
+            ChatPages(list: list, empty: list == .requests ? "No message requests" : list == .spam ? "No spam" : "No archived chats") {
+                ChatLink(chat: $0, list: list)
+            }
         }
         .listStyle(.plain)
-        .overlay { if rows == nil { ProgressView() } else if rows?.isEmpty == true { Text(list == .requests ? "No message requests" : list == .spam ? "No spam" : "No archived chats").foregroundStyle(.secondary) } }
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-        .task(id: model.revision) { rows = await model.rows(list, count: 400)?.rows ?? [] }
     }
 }
 
