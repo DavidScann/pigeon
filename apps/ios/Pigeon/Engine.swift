@@ -178,6 +178,7 @@ struct Message: Identifiable, Equatable {
     struct Card: Equatable { let title, subtitle, url, host: String; let picture: Bool }
     struct Place: Equatable { let latitude, longitude: Double; let name, address: String }
     struct Contact: Equatable { let name: String; let mails, phones: [String] }
+    struct PhotoSet: Equatable { let id: String; let index: Int }
 
     let id, thread, sender, body: String
     let kind: Kind
@@ -192,6 +193,8 @@ struct Message: Identifiable, Equatable {
     let place: Place?
     let contact: Contact?
     let poll: Poll?
+    /// Photos and videos sent together, in the order they were picked.
+    let set: PhotoSet?
     let earlier, large: Int
     let at: Date
 
@@ -216,6 +219,9 @@ struct Message: Identifiable, Equatable {
         at = row.date("at")
         earlier = row.number("earlier")
         large = row.number("large")
+        if let together = row.row("set"), let id = together.words("id"), let index = together["index"] as? Int, index >= 0 {
+            set = PhotoSet(id: id, index: index)
+        } else { set = nil }
         reply = row.row("reply").map {
             Quote(id: $0.text("id"), text: $0.words("excerpt") ?? "Original message", name: $0.words("name"), own: $0.text("sender") == me)
         }

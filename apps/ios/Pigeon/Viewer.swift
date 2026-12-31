@@ -7,7 +7,7 @@ struct Viewer: View {
     @Environment(\.dismiss) private var dismiss
     let start: Message
     @ObservedObject var chat: Conversation
-    /// Newest first; nil for those of the open chat.
+    /// A shared gallery, newest first; nil for those of the open chat.
     var among: [Message]?
     let reply: (Message) -> Void
     @State private var now = ""
@@ -16,8 +16,8 @@ struct Viewer: View {
     @State private var pulled = CGSize.zero
 
     private var all: [Message] {
-        let found = Array((among ?? chat.rows).filter { $0.kind.pictured && !$0.unsent }.reversed())
-        return found.contains { $0.id == start.id } ? found : [start]
+        PhotoRuns.gallery(among ?? chat.rows, start: start, listed: among != nil,
+                          firstUnread: chat.lines.first(where: \.unread)?.id)
     }
 
     var body: some View {
@@ -39,7 +39,8 @@ struct Viewer: View {
                     HStack {
                         Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel("Close")
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(shown.own ? "You" : shown.senderName ?? "").font(.subheadline.bold())
+                            Text(shown.own ? "You" : shown.senderName ?? chat.message(shown.id)?.senderName ?? "Messenger user").font(.subheadline.bold())
+                                .accessibilityIdentifier("viewer-current-" + shown.id)
                             Text(Words.divider(shown.at)).font(.caption)
                         }
                         Spacer()
@@ -58,7 +59,7 @@ struct Viewer: View {
                 .foregroundStyle(.white)
             }
         }
-        .statusBarHidden(bare).onAppear { now = start.id }
+        .statusBarHidden(bare).onAppear { if now.isEmpty { now = start.id } }
         .sheet(item: $forwarding) { Forward(message: $0, files: []) }
         .preferredColorScheme(.dark)
     }

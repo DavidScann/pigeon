@@ -22,7 +22,11 @@ struct MessageRow: View, Equatable {
         VStack(alignment: message.own ? .trailing : .leading, spacing: 2) {
             if line.unread { divider }
             if let time = line.time { Text(time).font(.caption).foregroundStyle(look.groundInk).frame(maxWidth: .infinity).padding(.vertical, 12) }
-            if message.event { event } else { Pulled(id: line.id) { bubble }; readers }
+            if message.event { event }
+            else {
+                if line.photos.isEmpty { Pulled(id: line.id) { bubble } } else { bubble }
+                readers
+            }
         }
         .frame(maxWidth: .infinity, alignment: message.own ? .trailing : .leading)
         .padding(.bottom, line.last ? 8 : 2)
@@ -51,14 +55,14 @@ struct MessageRow: View, Equatable {
                 if group, !message.own, line.first, message.reply == nil, let name = message.senderName {
                     Text(name).font(.caption).foregroundStyle(look.groundInk).padding(.leading, 12)
                 }
-                if message.pinned { Label("Pinned", systemImage: "pin.fill").font(.caption2).foregroundStyle(look.groundInk).padding(.horizontal, 12) }
+                if message.pinned, line.photos.isEmpty { Label("Pinned", systemImage: "pin.fill").font(.caption2).foregroundStyle(look.groundInk).padding(.horizontal, 12) }
                 if let reply = message.reply { QuoteView(reply: reply, message: message, look: look) }
                 MessageBody(line: line, look: look, tap: tap)
-                    .overlay(alignment: message.own ? .bottomLeading : .bottomTrailing) { reactions }
-                    .padding(.bottom, reacted.isEmpty ? 0 : 16)
+                    .overlay(alignment: message.own ? .bottomLeading : .bottomTrailing) { if line.photos.isEmpty { reactions } }
+                    .padding(.bottom, line.photos.isEmpty && !reacted.isEmpty ? 16 : 0)
                 foot
             }
-            .background(Touches.Place(id: line.id, touches: touches))
+            .background { if line.photos.isEmpty { Touches.Place(id: line.id, touches: touches) } }
             if !message.own { Spacer(minLength: 48) }
         }
         .accessibilityElement(children: .contain)
@@ -261,6 +265,8 @@ struct Tile: View {
     let message: Message
     /// Fills a square of this size; nil for its own shape.
     var square: CGFloat?
+    /// The longer edge in a photo set's two-column gallery.
+    var galleryEdge: CGFloat?
     @State private var image: UIImage?
     @State private var failed = false
     @State private var facts: Media.Facts?
@@ -270,6 +276,11 @@ struct Tile: View {
 
     private var size: CGSize {
         if let square { return CGSize(width: square, height: square) }
+        if let edge = galleryEdge {
+            guard let shown, shown.size.width > 0, shown.size.height > 0 else { return CGSize(width: edge, height: edge) }
+            let scale = edge / max(shown.size.width, shown.size.height)
+            return CGSize(width: max(edge * 0.75, shown.size.width * scale), height: max(edge * 0.75, shown.size.height * scale))
+        }
         guard let shown, shown.size.width > 0, shown.size.height > 0 else { return CGSize(width: 220, height: 220) }
         let scale = min(240 / shown.size.width, 320 / shown.size.height)
         return CGSize(width: max(90, shown.size.width * scale), height: max(60, shown.size.height * scale))
@@ -311,42 +322,82 @@ struct Tile: View {
     }
 }
 
-/// Photos sent together: lines of three, after lines of two for what is left over.
+/// Photos sent together, with the first in front and a page for every picture of a pile.
 struct PhotoGrid: View {
+    @Environment(\.layoutDirection) private var direction
+    @EnvironmentObject private var chat: Conversation
+    @EnvironmentObject private var outbox: Outbox
+    @EnvironmentObject private var touches: Touches
     let photos: [Message]
     let tap: (Message) -> Void
-    private static let most = 9
+    @State private var browsing = false
 
-    private var rows: [[Message]] {
-        let shown = Array(photos.prefix(Self.most)), count = shown.count
-        if count <= 3 { return [shown] }
-        let twos = count % 3 == 0 ? 0 : count % 3 == 2 ? 1 : 2
-        var at = 0
-        return (0..<twos + (count - 2 * twos) / 3).map { row in
-            let size = row < twos ? 2 : 3
-            defer { at += size }
-            return Array(shown[at..<min(count, at + size)])
+    private var layout: PhotoLayout { PhotoLayout(count: photos.count, own: photos.first?.own ?? false) }
+
+    var body: some View {
+        Group {
+            if layout.stacked, let front = photos.first {
+                Pulled(id: front.id) {
+                    Button { browsing = true } label: { cards.contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(PhotoRuns.title(photos))
+                        .accessibilityHint("Shows every photo and video in this set")
+                        .accessibilityIdentifier("photo-set-pile-" + front.id)
+                }
+                .background(Touches.Place(id: front.id, touches: touches))
+            } else { cards }
+        }
+        .fullScreenCover(isPresented: $browsing) { PhotoSetPage(photos: photos) }
+    }
+
+    private var cards: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(layout.cards, id: \.index) { card in
+                let photo = photos[card.index]
+                Group {
+                    if layout.stacked {
+                        picture(photo, at: card.index).allowsHitTesting(false).accessibilityHidden(true)
+                    } else {
+                        Pulled(id: photo.id) {
+                            picture(photo, at: card.index).onTapGesture { tap(photo) }
+                        }
+                        .background(Touches.Place(id: photo.id, touches: touches))
+                    }
+                }
+                .rotationEffect(.degrees(card.angle))
+                .offset(x: CGFloat(card.x) * (direction == .rightToLeft ? -1 : 1), y: CGFloat(card.y)).zIndex(Double(-card.index))
+            }
+        }
+        .frame(width: CGFloat(layout.width), height: CGFloat(layout.height), alignment: .topLeading)
+        .overlay(alignment: .bottomTrailing) {
+            if layout.stacked {
+                Text(PhotoRuns.title(photos)).font(.caption.bold()).foregroundStyle(.white).padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(.black.opacity(0.65), in: Capsule()).padding(8).allowsHitTesting(false)
+            }
         }
     }
 
-    var body: some View {
-        VStack(spacing: 3) {
-            ForEach(rows, id: \.first?.id) { row in
-                HStack(spacing: 3) {
-                    ForEach(row) { photo in
-                        Tile(message: photo, square: row.count == 2 ? 126 : 83)
-                            .overlay {
-                                if photo.id == photos.prefix(Self.most).last?.id, photos.count > Self.most {
-                                    Text("+\(photos.count - Self.most + 1)").font(.title3.bold()).foregroundStyle(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
-                                        .background(.black.opacity(0.5)).allowsHitTesting(false)
-                                }
-                            }
-                            .onTapGesture { tap(photo) }
-                    }
+    private func picture(_ photo: Message, at index: Int) -> some View {
+        Tile(message: photo, square: CGFloat(PhotoLayout.edge))
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(alignment: .topLeading) {
+                if photo.pinned {
+                    Image(systemName: "pin.fill").font(.caption).foregroundStyle(.white).padding(7)
+                        .background(.black.opacity(0.5), in: Circle()).padding(6).accessibilityLabel("Pinned")
                 }
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(alignment: .bottomTrailing) {
+                let reacted = Emoji.line(photo.reactions ?? "", mine: photo.mine, chosen: outbox.reactions[photo.id])
+                if !reacted.isEmpty, !layout.stacked || index == 0 {
+                    Button { chat.people = photo } label: {
+                        Text(reacted).font(.caption).lineLimit(1).foregroundStyle(Color.primary).padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(Color.incoming, in: Capsule())
+                    }
+                    .buttonStyle(.plain).padding(6).accessibilityLabel("Reactions: \(reacted)")
+                }
+            }
+            .accessibilityLabel(PhotoRuns.position(photo, at: index, count: photos.count) + (photo.senderName.map { ". From " + $0 } ?? ""))
+            .accessibilityIdentifier("photo-set-tile-" + photo.id)
     }
 }
 
