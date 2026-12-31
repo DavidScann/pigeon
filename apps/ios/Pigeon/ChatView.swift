@@ -16,14 +16,20 @@ struct ChatView: View {
     @State private var sheet: ChatSheet?
     @State private var asked: Question?
     @State private var tapped: String?
-    @State private var atEnd = true
+    @State private var atEnd = false
+    @State private var readPresented = false
+    @State private var readLayoutGeneration = 0
+    @State private var readSpace = UUID()
+    @State private var readJumping: Bool
     @State private var jumped = false
+    @State private var jumpToken = UUID()
     /// Whose name in a message was tapped.
     @State private var tagged: Person?
 
     init(spot: Spot) {
         self.spot = spot
         _chat = StateObject(wrappedValue: Conversation(spot))
+        _readJumping = State(initialValue: spot.jump != nil)
     }
 
     private var look: Look {
@@ -39,11 +45,17 @@ struct ChatView: View {
 
     private var title: String { chat.info?.title ?? spot.name }
     private var writable: Bool { chat.kind == 1 || chat.kind == 2 }
+    private var readContext: ReadVisibility.Context {
+        .init(presented: readPresented, foreground: scene == .active, unlocked: !model.hidden,
+              shown: model.shows(spot.id), covered: held != nil || viewed != nil || sheet != nil || asked != nil
+                || chat.people != nil || tagged != nil || model.invited != nil || !model.given.isEmpty,
+              jumping: readJumping)
+    }
 
     var body: some View {
         let look = look
         ScrollViewReader { proxy in
-            list(look)
+            list(look, proxy)
                 .background { Backdrop(look: look) }
                 .overlay(alignment: .bottomTrailing) { latest(proxy) }
                 .safeAreaInset(edge: .bottom, spacing: 0) { bottom(look, proxy) }
@@ -59,11 +71,17 @@ struct ChatView: View {
         .environmentObject(chat)
         .task(id: model.revision) { await chat.read(model) }
         .task(id: chat.theme) { await looks.load(needing: keep.saved.themes?[spot.id] ?? chat.theme) }
-        .onChange(of: scene) { if $0 == .active { Task { await chat.read(model) } } }
-        // Unlocked, or back from another page: what came meanwhile is seen now.
-        .onChange(of: model.shows(spot.id)) { if $0 { Task { await chat.read(model) } } }
-        .onAppear { open() }
-        .onDisappear { draft.save(keep, spot.id); draft.composing(false, model, spot.id) }
+        .onChange(of: readContext) { context in
+            trackReadPresentation()
+            if context.allowed { Task { await chat.read(model) } }
+        }
+        .onAppear { readPresented = true; trackReadPresentation(); open() }
+        .onDisappear {
+            readPresented = false
+            trackReadPresentation()
+            draft.save(keep, spot.id)
+            draft.composing(false, model, spot.id)
+        }
         .fullScreenCover(item: $viewed) { message in Viewer(start: message, chat: chat, reply: { if writable { draft.reply(to: $0) } }) }
         .sheet(item: $chat.people) { ReactionPeople(message: $0) }
         .sheet(item: $sheet) { ChatSheets(sheet: $0, spot: spot, chat: chat, draft: draft) }
@@ -105,30 +123,49 @@ struct ChatView: View {
 
     // MARK: The messages
 
+    private func trackReadPresentation() {
+        // Require a new layout even when a stationary chat becomes active or uncovered again.
+        readLayoutGeneration += 1
+        chat.readPresentation(readContext, generation: readLayoutGeneration, model)
+    }
+
     /// The list is turned upside down, so it opens at the newest message and grows upward.
-    private func list(_ look: Look) -> some View {
+    private func list(_ look: Look, _ proxy: ScrollViewProxy) -> some View {
         let saved = Set(chat.rows.prefix(40).map(\.id))
         let waiting = outbox.items(spot.id).filter { item in !(item.saved.map(saved.contains) ?? false) }
+        let readHead = chat.readHead
         return ScrollView {
             LazyVStack(spacing: 0) {
-                Color.clear.frame(height: 6).id("end").onAppear { atEnd = true }.onDisappear { atEnd = false }
-                if let names = model.typing[spot.id] { TypingRow(names: names, spot: spot).turned() }
-                ForEach(waiting.reversed()) { PendingRow(item: $0, look: look).turned() }
+                Color.clear.frame(height: 6).id("end").readVisibilityFrame(.end, in: readSpace)
+                if let id = chat.newerAnchor { historyButton("Newer messages", id, proxy) }
+                if !chat.inHistory, let names = model.typing[spot.id] { TypingRow(names: names, spot: spot).turned() }
+                ForEach((chat.inHistory ? [] : waiting).reversed()) { PendingRow(item: $0, look: look).turned() }
                 ForEach(Array(chat.lines.enumerated()), id: \.element.id) { at, line in
-                    MessageRow(line: line, look: look, group: spot.group, status: at == 0 && waiting.isEmpty ? status(line.message) : nil,
+                    MessageRow(line: line, look: look, group: spot.group, status: !chat.inHistory && at == 0 && waiting.isEmpty ? status(line.message) : nil,
                                shown: tapped == line.id, tap: { tap(line, $0) })
                         .equatable()
                         .turned()
                         .id(line.id)
+                        .readVisibilityFrame(readHead.flatMap { line.ids.contains($0.id) ? .head($0) : nil }, in: readSpace)
                         .onAppear { if at >= chat.lines.count - 3 { Task { await chat.reachedTop(model) } } }
                 }
+                if let id = chat.olderAnchor { historyButton("Older messages", id, proxy) }
                 if chat.fetching { ProgressView().padding() }
-                if chat.loaded && chat.lines.isEmpty && waiting.isEmpty { beginning.turned() }
+                if chat.loaded && chat.lines.isEmpty {
+                    if chat.inHistory { Text("This message is unavailable.").padding().turned() }
+                    else if waiting.isEmpty { beginning.turned() }
+                }
             }
             .padding(.horizontal, 10)
             .frame(maxWidth: 820).frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
+        .readVisibilityViewport(generation: readLayoutGeneration)
+        .coordinateSpace(name: readSpace)
+        .onPreferenceChange(ReadVisibilityPreference.self) { layout in
+            atEnd = layout.atEnd
+            chat.readLayout(layout, model)
+        }
         .turned()
         .overlay { if !chat.loaded { ProgressView() } }
     }
@@ -149,23 +186,51 @@ struct ChatView: View {
     }
 
     @ViewBuilder private func latest(_ proxy: ScrollViewProxy) -> some View {
-        if !atEnd && chat.loaded {
-            Button { withAnimation { proxy.scrollTo("end", anchor: .bottom) } } label: {
+        if (!atEnd || chat.inHistory) && chat.loaded {
+            Button { showLatest(proxy) } label: {
                 Image(systemName: "chevron.down").font(.headline).frame(width: 40, height: 40).background(.regularMaterial, in: Circle())
             }
             .padding(12).accessibilityLabel("Jump to latest message")
         }
     }
 
-    private func jump(_ id: String?, _ proxy: ScrollViewProxy) async {
-        guard let id, chat.loaded, id != spot.jump || !jumped else { return }
+    private func showLatest(_ proxy: ScrollViewProxy) {
+        let token = UUID()
+        jumpToken = token
+        chat.marked = nil
+        Task {
+            guard jumpToken == token else { return }
+            let loaded = await chat.latest(model)
+            guard jumpToken == token else { return }
+            readJumping = false
+            trackReadPresentation()
+            guard loaded else { Toast.say("Couldn’t load recent messages."); return }
+            withAnimation { proxy.scrollTo("end", anchor: .bottom) }
+        }
+    }
+
+    private func historyButton(_ label: String, _ id: String, _ proxy: ScrollViewProxy) -> some View {
+        Button(label) { Task { await jump(id, proxy, moveWindow: true) } }.padding().turned()
+    }
+
+    private func jump(_ id: String?, _ proxy: ScrollViewProxy, moveWindow: Bool = false) async {
+        guard let id, chat.loaded, moveWindow || id != spot.jump || !jumped else { return }
+        let token = UUID()
+        jumpToken = token
+        chat.marked = nil
+        readJumping = true
+        trackReadPresentation()
+        defer { if jumpToken == token { readJumping = false; trackReadPresentation() } }
         if id == spot.jump { jumped = true }
-        guard await chat.find(id, model), let line = chat.line(of: id) else { Toast.say("Couldn’t load this message."); return }
+        let found = await chat.find(id, model, moveWindow: moveWindow)
+        guard jumpToken == token else { return }
+        guard found, let line = chat.line(of: id) else { Toast.say("Couldn’t load this message."); return }
         try? await Task.sleep(nanoseconds: 80_000_000)
+        guard jumpToken == token, readPresented else { return }
         withAnimation { proxy.scrollTo(line, anchor: .center) }
         chat.marked = line
         try? await Task.sleep(nanoseconds: 1_400_000_000)
-        withAnimation { chat.marked = nil }
+        if jumpToken == token { withAnimation { chat.marked = nil } }
     }
 
     private func tap(_ line: Line, _ message: Message) {
@@ -216,7 +281,7 @@ struct ChatView: View {
             }
             .frame(maxWidth: .infinity).padding().background(.bar)
         } else {
-            Composer(spot: spot, chat: chat, draft: draft, look: look, sheet: $sheet) { proxy.scrollTo("end", anchor: .bottom) }
+            Composer(spot: spot, chat: chat, draft: draft, look: look, sheet: $sheet) { showLatest(proxy) }
         }
     }
 

@@ -303,7 +303,8 @@ struct SearchTarget: Equatable {
                 let info = try await bridge.ask("info", [:], target.thread)
                 guard wanted() else { return }
                 if let id = target.message {
-                    let local = try await bridge.ask("from", ["message": id, "limit": 1], target.thread)
+                    // The native reader throws when a server hit has no local anchor yet.
+                    let local = (try? await bridge.ask("from", ["message": id, "limit": 1], target.thread)) ?? [:]
                     guard wanted() else { return }
                     if !Self.contains(id, thread: target.thread, in: local) {
                         guard bridge.online(), info["encrypted"] as? Bool != true else { throw SearchFailure.unavailable }
@@ -335,7 +336,7 @@ struct SearchTarget: Equatable {
 
     private static func contains(_ id: String, thread: String, in answer: [String: Any]) -> Bool {
         (answer["rows"] as? [[String: Any]] ?? []).contains {
-            $0["id"] as? String == id && ($0["thread"] as? String).map { $0 == thread } != false
+            $0["id"] as? String == id && ($0["thread"] as? String) == thread
         }
     }
 }

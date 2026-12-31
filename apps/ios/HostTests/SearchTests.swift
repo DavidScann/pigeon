@@ -357,7 +357,10 @@ import Foundation
             if operation == "info" { await gate.wait(); return ["name": "Generated chat"] }
             try expect(fields["message"] as? String == "generated-server", "every history lookup retains the exact server hit ID")
             switch operation {
-            case "from": reads += 1; return ["rows": reads == 1 ? [] : [["id": "generated-server", "thread": thread]]]
+            case "from":
+                reads += 1
+                if reads == 1 { throw Failure(description: "No saved anchor") }
+                return ["rows": [["id": "generated-server", "thread": thread]]]
             case "find": return ["state": 0]
             case "found": polls += 1; return ["state": polls == 1 ? 0 : 1]
             default: throw Failure(description: "Unexpected opening operation")

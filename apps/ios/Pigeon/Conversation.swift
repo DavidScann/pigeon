@@ -22,20 +22,39 @@ import SwiftUI
     private var askedAt: String?
     /// When the newest messages start that are here without a hole, in milliseconds, or 0.
     private var floor = 0
-    /// Whether a message was looked for behind a hole: then what is saved there shows too.
-    private var beyond = false
+    /// A saved window is separate from the live head, even when its newest row is on screen.
+    private struct Window {
+        let anchor: String
+        let rows: [Message]
+        let older, newer: Bool
+    }
+    @Published private var window: Window?
+    private var navigation = UUID()
+    var inHistory: Bool { window != nil }
+    var olderAnchor: String? { window?.older == true ? rows.last?.id : nil }
+    var newerAnchor: String? { window?.newer == true ? rows.first?.id : nil }
     private var firstUnread: String?
+    private var readVisibility = ReadVisibility()
+    private var readReceipt: Task<Void, Never>?
+    private var attemptedRead: ReadVisibility.Head?
 
     init(_ spot: Spot) { self.spot = spot }
 
     var kind: Int? { info?.sendKind }
+    var readHead: ReadVisibility.Head? {
+        guard !inHistory, rows.first(where: { !$0.event })?.thread == spot.id else { return nil }
+        return ReadVisibility.head(rows)
+    }
 
     /// Reads what is saved now. One that comes while another runs is run after it.
     func read(_ model: Model, seen: Bool = true) async {
+        guard readVisibility.bind(readScope(model)) else { return }
         guard !reading else { again = true; return }
         reading = true
         repeat {
             again = false
+            let revision = navigation
+            guard readVisibility.bind(readScope(model)) else { break }
             if !loaded { firstUnread = model.chats.first { $0.id == spot.id }?.firstUnread }
             if let row = try? await model.ask("info", in: spot.id) {
                 let fresh = Info(row)
@@ -47,13 +66,25 @@ import SwiftUI
                     if next.2 != emoji { emoji = next.2 }
                 }
             }
+            guard readVisibility.owner == readScope(model), revision == navigation else { continue }
+            if let anchor = window?.anchor {
+                let fresh = await history(anchor, model, revision)
+                guard current(model, revision) else { continue }
+                if let fresh { display(fresh); continue }
+                // The anchor may have expired or been removed. Never retain a stale snapshot.
+                display(Window(anchor: anchor, rows: [], older: false, newer: false))
+                continue
+            }
             // Its pinned messages that are not saved here are fetched.
             if !loaded { _ = try? await model.ask("pins", in: spot.id) }
             guard let page = await model.messages(spot.id, count: count) else { continue }
+            guard current(model, revision) else { continue }
+            let edge = (try? await model.ask("edges", in: spot.id))?.number("from_ms") ?? 0
+            guard current(model, revision) else { continue }
             more = page.more
-            floor = (try? await model.ask("edges", in: spot.id))?.number("from_ms") ?? 0
+            floor = edge
             var fresh = page.rows
-            if floor > 0, !beyond, model.online {
+            if floor > 0, model.online {
                 // Nothing that is on screen goes away when a message comes that leaves a hole before it.
                 let start = min(floor, loaded ? rows.last.map(milliseconds) ?? floor : floor)
                 fresh = fresh.filter { milliseconds($0) >= start }
@@ -65,20 +96,63 @@ import SwiftUI
             }
             loaded = true
             model.outbox.read(rows)
-            if seen, let newest = rows.first, model.shows(spot.id) {
-                await model.viewed(spot.id, newest.id)
-                _ = try? await model.ask("seen", ["message": newest.id], in: spot.id)
-            }
-        } while again
+            if seen { reportVisibleRead(model) }
+        } while again && !Task.isCancelled
         reading = false
+        // A new SwiftUI revision can arrive while the cancelled read is still unwinding.
+        if again { Task { await read(model) }; return }
         // What is missing between the rows on screen comes without being scrolled to.
-        if floor > 0, !beyond, let oldest = rows.last, milliseconds(oldest) < floor { Task { await askOlder(model) } }
+        if floor > 0, !inHistory, let oldest = rows.last, milliseconds(oldest) < floor { Task { await askOlder(model) } }
+    }
+
+    /// Only the actual chat screen supplies a presentation. Saved previews and media lists do not.
+    func readPresentation(_ context: ReadVisibility.Context, generation: Int, _ model: Model) {
+        _ = readVisibility.bind(readScope(model))
+        readVisibility.context = context
+        readVisibility.layoutGeneration = generation
+        reportVisibleRead(model)
+    }
+
+    func readLayout(_ layout: ReadVisibility.Layout, _ model: Model) {
+        guard layout.generation == readVisibility.layoutGeneration else { return }
+        readVisibility.layout = layout
+        reportVisibleRead(model)
+    }
+
+    private func readScope(_ model: Model) -> ReadVisibility.Scope? {
+        guard model.isCurrentAccount(model.accountGeneration) else { return nil }
+        return .init(account: model.account, inbox: model.inbox, generation: model.accountGeneration)
+    }
+
+    private func canRead(_ head: ReadVisibility.Head, _ model: Model) -> Bool {
+        !Task.isCancelled && !inHistory && readHead == head && model.shows(spot.id) && !model.hidden
+            && readVisibility.allows(head, current: readScope(model))
+    }
+
+    private func reportVisibleRead(_ model: Model) {
+        guard let head = readHead, canRead(head, model) else {
+            readReceipt?.cancel()
+            readReceipt = nil
+            attemptedRead = nil
+            return
+        }
+        guard attemptedRead != head else { return }
+        readReceipt?.cancel()
+        attemptedRead = head
+        readReceipt = Task { [weak self] in
+            guard let self, self.canRead(head, model) else { return }
+            await model.viewed(self.spot.id, head.id, allowed: { self.canRead(head, model) })
+            // Viewing can await the bridge; a lock, account switch, scroll or cover may have happened.
+            guard self.canRead(head, model) else { return }
+            _ = try? await model.ask("seen", ["message": head.id], in: self.spot.id)
+        }
     }
 
     private func milliseconds(_ row: Message) -> Int { Int((row.at.timeIntervalSince1970 * 1000).rounded()) }
 
     /// The oldest row is on screen: more of the saved ones, else the server's.
     func reachedTop(_ model: Model) async {
+        guard !inHistory else { return }
         if more {
             count += 80
             await read(model, seen: false)
@@ -89,7 +163,7 @@ import SwiftUI
 
     /// Asks the server for what comes before the newest messages that are here without a hole.
     private func askOlder(_ model: Model) async {
-        guard loaded, !fetching, !complete || floor > 0, model.online, let oldest = rows.last, askedAt != "\(oldest.id):\(floor)" else { return }
+        guard !inHistory, loaded, !fetching, !complete || floor > 0, model.online, let oldest = rows.last, askedAt != "\(oldest.id):\(floor)" else { return }
         askedAt = "\(oldest.id):\(floor)"
         let shown = floor > 0 ? floor : Int(oldest.at.timeIntervalSince1970 * 1000)
         guard var state = (try? await model.ask("older", ["shown_ms": shown], in: spot.id))?.number("state") else { askedAt = nil; return }
@@ -103,37 +177,88 @@ import SwiftUI
         complete = state == 3
         // Without an answer the same place is asked about again.
         if ![2, 3, 5].contains(state) { askedAt = nil }
+        guard !inHistory, readVisibility.owner == readScope(model) else { return }
         if state == 2 || state == 5 { count += 60 }
         await read(model, seen: false)
     }
 
-    /// Reads with what was just changed, after a reading that is under way.
-    private func readNow(_ model: Model) async {
-        while reading { try? await Task.sleep(nanoseconds: 50_000_000) }
-        await read(model, seen: false)
+    private func current(_ model: Model, _ revision: UUID) -> Bool {
+        !Task.isCancelled && revision == navigation && readVisibility.owner != nil && readVisibility.owner == readScope(model)
     }
 
-    /// Reads back until this message is among the rows, and fetches it first when it is not saved. False when it
-    /// cannot be had.
-    func find(_ id: String, _ model: Model) async -> Bool {
-        if rows.contains(where: { $0.id == id }) { return true }
-        let saved = (try? await model.ask("from", ["message": id, "limit": 1], in: spot.id))?.rows("rows") ?? []
-        if saved.isEmpty {
+    /// Both pages are newest first. Rust binds the newer cursor to this chat and the same snapshot.
+    private func history(_ id: String, _ model: Model, _ revision: UUID) async -> Window? {
+        guard current(model, revision), let account = model.account,
+              let page = try? await model.ask("from", ["message": id, "limit": 41], in: spot.id),
+              current(model, revision), page.rows("rows").first?.text("id") == id else { return nil }
+        var saved = page.rows("rows"), newer = false
+        if let cursor = page.words("newer") {
+            guard let next = try? await model.ask("newer", ["cursor": cursor, "limit": 40], in: spot.id),
+                  current(model, revision), let neighbors = next["rows"] as? [Row] else { return nil }
+            saved = neighbors + saved
+            newer = next.words("newer") != nil
+        }
+        var ids = Set<String>()
+        guard saved.allSatisfy({ $0.text("thread") == spot.id && !$0.text("id").isEmpty && ids.insert($0.text("id")).inserted }) else { return nil }
+        return Window(anchor: id, rows: saved.map { Message($0, me: account) }, older: page.words("cursor") != nil, newer: newer)
+    }
+
+    private func display(_ page: Window) {
+        window = page
+        if rows != page.rows {
+            rows = page.rows
+            lines = Self.lines(rows, firstUnread: firstUnread)
+        }
+        readReceipt?.cancel()
+        attemptedRead = nil
+    }
+
+    /// Jump directly to the selected message, independent of how many newer rows are saved.
+    func find(_ id: String, _ model: Model, moveWindow: Bool = false) async -> Bool {
+        guard !id.isEmpty, readVisibility.bind(readScope(model)), !model.hidden else { return false }
+        navigation = UUID()
+        let revision = navigation
+        if !moveWindow && rows.contains(where: { $0.id == id }) { return true }
+        var page = await history(id, model, revision)
+        if page == nil {
+            guard current(model, revision), !model.hidden, model.online, !spot.encrypted, !moveWindow else { return false }
             var state = (try? await model.ask("find", ["message": id], in: spot.id))?.number("state") ?? 2
             if state == 0 { Toast.say("Loading message…") }
             for _ in 0..<200 where state == 0 {
-                try? await Task.sleep(nanoseconds: 200_000_000)
+                do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return false }
+                guard current(model, revision), !model.hidden else { return false }
                 state = (try? await model.ask("found", ["message": id], in: spot.id))?.number("state") ?? 2
             }
             guard state == 1 else { return false }
+            page = await history(id, model, revision)
         }
-        beyond = true
-        await readNow(model)
-        while !rows.contains(where: { $0.id == id }) {
-            guard more, count < 6000 else { return false }
-            count += 400
-            await readNow(model)
+        guard let page, current(model, revision), !model.hidden else { return false }
+        display(page)
+        if model.online, !spot.encrypted, let target = message(id) {
+            // Ask for any missing neighbors. A later inbox revision refreshes this same window.
+            let at = milliseconds(target)
+            if at > 0 {
+                _ = try? await model.ask("around", ["top_ms": page.rows.last.map(milliseconds) ?? at,
+                    "at_ms": at, "bottom_ms": page.rows.first.map(milliseconds) ?? at], in: spot.id)
+            }
         }
+        return current(model, revision)
+    }
+
+    func latest(_ model: Model) async -> Bool {
+        navigation = UUID()
+        let revision = navigation
+        guard inHistory else { return true }
+        guard current(model, revision), let page = await model.messages(spot.id, count: 60),
+              current(model, revision), !model.hidden else { return false }
+        let edge = (try? await model.ask("edges", in: spot.id))?.number("from_ms") ?? 0
+        guard current(model, revision), !model.hidden else { return false }
+        count = 60; floor = edge; askedAt = nil; complete = false
+        rows = edge > 0 && model.online ? page.rows.filter { milliseconds($0) >= edge } : page.rows
+        more = page.more && rows.count == page.rows.count
+        lines = Self.lines(rows, firstUnread: firstUnread)
+        window = nil
+        model.outbox.read(rows)
         return true
     }
 
