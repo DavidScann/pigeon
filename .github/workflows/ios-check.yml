@@ -4,13 +4,15 @@ name: iOS check
 on:
   push:
     tags: ["ios-check-*"]
+    branches: ["feat/ios-parity"]
 permissions:
   contents: read
 concurrency:
-  group: ios-check
+  group: ios-check-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   check:
+    if: startsWith(github.ref, 'refs/tags/') || !contains(github.event.head_commit.message, '[build]') && !contains(github.event.head_commit.message, '[test]')
     runs-on: macos-26
     timeout-minutes: 8
     steps:

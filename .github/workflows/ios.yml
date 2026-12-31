@@ -7,14 +7,14 @@ on:
     tags: ["ios-[0-9]*"]
     # A tag never finds what an earlier build kept. A branch does, so a build during work is asked for with
     # "[build]" in the commit message, or "[test]" for the simulator part alone.
-    branches: ["feat/ios"]
+    branches: ["feat/ios", "feat/ios-parity"]
 permissions:
   contents: read
 jobs:
   build:
     if: startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '[build]') || contains(github.event.head_commit.message, '[test]')
     # Of the job, not the workflow: a push without "[build]" must not stop a build.
-    concurrency: { group: ios, cancel-in-progress: true }
+    concurrency: { group: "ios-${{ github.ref }}", cancel-in-progress: true }
     runs-on: macos-26
     timeout-minutes: 40
     env:
