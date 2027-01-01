@@ -56,8 +56,12 @@ enum SoundNoteExport {
         guard let plan = SoundNote.plan(seconds: Double(input.length) / format.sampleRate, sampleRate: format.sampleRate,
                                         channels: Int(format.channelCount), most: most),
               let pcm = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(plan.sampleRate),
-                                      channels: AVAudioChannelCount(plan.channels), interleaved: false),
-              let converter = AVAudioConverter(from: format, to: pcm) else { throw Failed() }
+                                      channels: AVAudioChannelCount(plan.channels), interleaved: false) else { throw Failed() }
+        // A WAV with more than two channels can have no speaker layout. Core Audio can
+        // produce silence when asked to choose a mono channel from such a layout.
+        let sourceFormat = format.channelCount > 2
+            ? AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1) : format
+        guard let sourceFormat, let converter = AVAudioConverter(from: sourceFormat, to: pcm) else { throw Failed() }
         try Task.checkCancellation()
         // Only our unique temporary directory is ever cleaned up. An existing destination, symlink,
         // or accidental source alias cannot be overwritten or deleted, even on failure.
@@ -95,6 +99,9 @@ enum SoundNoteExport {
         let capacity = AVAudioFrameCount(SoundNote.bufferFrames)
         guard let read = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: capacity),
               let made = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: capacity) else { throw Failed() }
+        let channels = Int(input.processingFormat.channelCount)
+        let mono = channels > 2 ? AVAudioPCMBuffer(pcmFormat: converter.inputFormat, frameCapacity: capacity) : nil
+        guard channels <= 2 || mono != nil else { throw Failed() }
         var writer: AVAudioFile?
         do {
             writer = try AVAudioFile(forWriting: file, settings: [
@@ -127,7 +134,16 @@ enum SoundNoteExport {
                         let count = Int64(read.frameLength)
                         reads.withLock { $0.frames += count }
                         state.pointee = read.frameLength == 0 ? .endOfStream : .haveData
-                        return read.frameLength == 0 ? nil : read
+                        guard read.frameLength > 0 else { return nil }
+                        guard let mono else { return read }
+                        guard let original = read.floatChannelData, let mixed = mono.floatChannelData else { throw Failed() }
+                        mono.frameLength = read.frameLength
+                        for index in 0..<Int(read.frameLength) {
+                            var value: Float = 0
+                            for channel in 0..<channels { value += original[channel][index] }
+                            mixed[0][index] = value / Float(channels)
+                        }
+                        return mono
                     } catch {
                         reads.withLock { $0.failure = error }
                         state.pointee = .endOfStream
