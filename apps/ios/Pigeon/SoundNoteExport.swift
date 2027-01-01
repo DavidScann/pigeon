@@ -49,7 +49,9 @@ enum SoundNoteExport {
               let attributes = try? manager.attributesOfItem(atPath: source.path),
               attributes[.type] as? FileAttributeType == .typeRegular,
               (attributes[.size] as? NSNumber)?.int64Value ?? 0 > 0 else { throw Failed() }
-        let input = try AVAudioFile(forReading: source, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let input: AVAudioFile
+        do { input = try AVAudioFile(forReading: source, commonFormat: .pcmFormatFloat32, interleaved: false) }
+        catch { throw Failed() }
         let format = input.processingFormat
         guard let plan = SoundNote.plan(seconds: Double(input.length) / format.sampleRate, sampleRate: format.sampleRate,
                                         channels: Int(format.channelCount), most: most),
@@ -70,7 +72,9 @@ enum SoundNoteExport {
         var shape = try encode(input, converter: converter, pcm: pcm, plan: plan, to: temporary)
         try Task.checkCancellation()
         // Reopen only after AVAudioFile has closed and finalized the AAC packet table and MP4 header.
-        let output = try AVAudioFile(forReading: temporary)
+        let output: AVAudioFile
+        do { output = try AVAudioFile(forReading: temporary) }
+        catch { throw Failed() }
         let seconds = Double(output.length) / output.processingFormat.sampleRate
         let bytes = (try manager.attributesOfItem(atPath: temporary.path)[.size] as? NSNumber)?.intValue ?? 0
         guard output.fileFormat.streamDescription.pointee.mFormatID == kAudioFormatMPEG4AAC,
@@ -91,10 +95,13 @@ enum SoundNoteExport {
         let capacity = AVAudioFrameCount(SoundNote.bufferFrames)
         guard let read = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: capacity),
               let made = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: capacity) else { throw Failed() }
-        var writer: AVAudioFile? = try AVAudioFile(forWriting: file, settings: [
-            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: plan.sampleRate, AVNumberOfChannelsKey: plan.channels,
-            AVEncoderBitRateKey: plan.bitRate, AVEncoderBitRateStrategyKey: AVAudioBitRateStrategy_Constant
-        ], commonFormat: .pcmFormatFloat32, interleaved: false)
+        var writer: AVAudioFile?
+        do {
+            writer = try AVAudioFile(forWriting: file, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: Double(plan.sampleRate),
+                AVNumberOfChannelsKey: plan.channels, AVEncoderBitRateKey: plan.bitRate
+            ], commonFormat: .pcmFormatFloat32, interleaved: false)
+        } catch { throw Failed() }
         defer { converter.reset() }
         var shape = SoundNote.Shape(sampleRate: plan.sampleRate)
         // AVAudioConverter's input block is Sendable. Publish its results once per buffer.
@@ -112,7 +119,11 @@ enum SoundNoteExport {
                     do {
                         try Task.checkCancellation()
                         guard requested > 0 else { throw Failed() }
-                        try input.read(into: read, frameCount: min(capacity, requested))
+                        let remaining = input.length - input.framePosition
+                        guard remaining > 0 else { state.pointee = .endOfStream; return nil }
+                        let wanted = min(capacity, requested, AVAudioFrameCount(clamping: remaining))
+                        do { try input.read(into: read, frameCount: wanted) }
+                        catch { throw Failed() }
                         let count = Int64(read.frameLength)
                         reads.withLock { $0.frames += count }
                         state.pointee = read.frameLength == 0 ? .endOfStream : .haveData
@@ -143,7 +154,8 @@ enum SoundNoteExport {
                     }
                     writtenFrames += Int64(made.frameLength)
                     guard Double(writtenFrames) / Double(plan.sampleRate) <= plan.seconds + SoundNote.timeTolerance else { throw Failed() }
-                    try writer!.write(from: made)
+                    do { try writer!.write(from: made) }
+                    catch { throw Failed() }
                     let size = (try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.intValue ?? 0
                     guard size <= plan.mostBytes else { throw Failed() }
                     dry = 0

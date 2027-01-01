@@ -127,8 +127,8 @@ import Foundation
         guard let buffer = AVAudioPCMBuffer(pcmFormat: decoded.processingFormat, frameCapacity: 4_096) else { throw Failed() }
         var frames: Int64 = 0
         var energy = 0.0
-        while true {
-            try decoded.read(into: buffer, frameCount: buffer.frameCapacity)
+        while decoded.framePosition < decoded.length {
+            try decoded.read(into: buffer, frameCount: min(buffer.frameCapacity, AVAudioFrameCount(clamping: decoded.length - decoded.framePosition)))
             if buffer.frameLength == 0 { break }
             frames += Int64(buffer.frameLength)
             guard let channels = buffer.floatChannelData else { throw Failed() }
