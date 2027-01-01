@@ -385,6 +385,7 @@ enum Maker {
 
     /// Any file as this chat takes it. `room` gives a new place in the outbox by its ending.
     @MainActor static func file(_ source: URL, encrypted: Bool, hd: Bool = false, asFile: Bool = false, room: (String) -> URL?) async throws -> OutFile {
+        try Task.checkCancellation()
         guard let copy = room(source.pathExtension) else { throw Trouble(words: "This file can’t be read.") }
         let type = UTType(filenameExtension: source.pathExtension) ?? FileType.ending(source).flatMap { UTType(filenameExtension: $0) }
         let most = encrypted ? sealedMost : plainMost
@@ -397,14 +398,24 @@ enum Maker {
                 return try await video(source, to: to, most: most)
             }
         }
+        // Work only on this outbox copy. A cancellation or failed limit check must not leave a sendable
+        // partial attachment; unsupported formats keep all their original bytes and the sheet's warning.
+        var ready = false, ownsCopy = false
+        defer { if ownsCopy && !ready { try? FileManager.default.removeItem(at: copy) } }
         do { try FileManager.default.copyItem(at: source, to: copy) } catch { throw Trouble(words: "This file can’t be read.") }
+        ownsCopy = true
         let size = (try? FileManager.default.attributesOfItem(atPath: copy.path)[.size] as? Int) ?? 0
         guard size > 0 else { throw Trouble(words: "This file is empty.") }
         guard size <= most else { throw Trouble(words: "This file is too large. This chat takes files up to \(Words.size(most)).") }
+        _ = try await FilePrivacy.clean(copy, most: most)
+        try Task.checkCancellation()
+        let finalSize = (try? FileManager.default.attributesOfItem(atPath: copy.path)[.size] as? Int) ?? 0
+        guard finalSize > 0, finalSize <= most else { throw Trouble(words: "This file can’t be read.") }
         // As a file it must not turn into a picture, and an encrypted chat takes sounds only as voice messages.
         let shown = type.map { $0.conforms(to: .image) || $0.conforms(to: .movie) || $0.conforms(to: .audio) && encrypted } ?? false
         var mime = shown ? "application/octet-stream" : type?.preferredMIMEType ?? "application/octet-stream"
-        if type?.conforms(to: .gif) == true && !encrypted { mime = "image/gif" }
+        if !asFile && type?.conforms(to: .gif) == true && !encrypted { mime = "image/gif" }
+        ready = true
         return OutFile(path: copy.path, name: String(source.lastPathComponent.suffix(200)), mime: mime)
     }
 }

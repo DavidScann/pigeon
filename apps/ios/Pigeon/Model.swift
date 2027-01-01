@@ -45,8 +45,16 @@ import SwiftUI
     @Published var incomingCompose = false
     var incomingLinkTask: Task<Void, Never>?
     @Published var tab = 0
-    /// Files another app gave this one, to be sent on.
-    @Published var given: [URL] = []
+    /// Text and files offered by another app, awaiting explicit review.
+    @Published var given: IncomingShare?
+    var shareImport: Task<IncomingShare, Error>?
+    var shareReady = false
+
+    private func discardShare() {
+        shareImport?.cancel()
+        shareImport = nil
+        given = nil
+    }
 
     @Published private(set) var outbox = Outbox()
     @Published private(set) var faces = Faces()
@@ -66,7 +74,7 @@ import SwiftUI
     /// The app lock lies over everything.
     @Published var hidden = false { didSet {
         if oldValue != hidden {
-            if hidden { cancelIncomingLink() }
+            if hidden { cancelIncomingLink(); discardShare() }
             ChatShortcuts.privacyChanged()
             Notices.privacyChanged()
         }
@@ -399,6 +407,7 @@ import SwiftUI
     private func invalidateAccount() {
         ChatShortcuts.accountChanged()
         cancelIncomingLink()
+        discardShare()
         calls.stop()
         life += 1
         watching?.cancel(); watching = nil
@@ -423,7 +432,7 @@ import SwiftUI
         (chats, loaded, expired, phase, encryption, signature, failures) = ([], false, false, "starting", "off", "", 0)
         (name, username, requests, typing, active, path, menu, tab, registered) = ("", nil, 0, [:], [:], [], [], 0, false)
         recipient = nil
-        (invited, given, cursor, appearance, looksTaken, lastChange) = (nil, [], nil, -1, 0, 0)
+        (invited, cursor, appearance, looksTaken, lastChange) = (nil, nil, -1, 0, 0)
         revision += 1
     }
 
@@ -933,6 +942,13 @@ import SwiftUI
             active = ["101": Active(until: .distantFuture, last: nil), "105": Active(until: .distantPast, last: Date().addingTimeInterval(-900))]
             await reload()
             let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("-share-text") {
+                try? await ShareIntake.receive { try IncomingShare(text: "A link to review https://example.org", generation: $0) }
+            } else if arguments.contains("-share-files") {
+                try? await ShareIntake.receive { generation in
+                    try IncomingShare(count: 2, generation: generation) { .bytes(Data("Example".utf8), "Document \($0 + 1).txt") }
+                }
+            }
             if let at = arguments.firstIndex(of: "-page"), arguments.count > at + 1 { await showDemo(arguments[at + 1]) }
         }
     }

@@ -37,18 +37,26 @@ import SwiftUI
                 .alert("Account change", isPresented: Binding { model.accountError != nil } set: { if !$0 { model.accountError = nil } }) {
                     Button("OK") { model.accountError = nil }
                 } message: { Text(model.accountError ?? "") }
-                .onAppear { model.hidden = lock.locked || chooserLocked; lock.moved(to: scene, signedIn: model.account != nil || !model.savedAccounts.isEmpty); ChatShortcuts.refresh(model) }
+                .onAppear {
+                    IncomingShare.prepare()
+                    lock.moved(to: scene, signedIn: model.account != nil || !model.savedAccounts.isEmpty)
+                    model.hidden = lock.locked || chooserLocked
+                    model.shareReady = scene == .active
+                    ChatShortcuts.refresh(model)
+                }
                 .onChange(of: lock.locked) { model.hidden = $0 || chooserLocked }
                 .onChange(of: model.account) { _ in lock.moved(to: scene, signedIn: model.account != nil || !model.savedAccounts.isEmpty) }
                 .onChange(of: scene) { phase in
                     lock.moved(to: phase, signedIn: model.account != nil || !model.savedAccounts.isEmpty)
                     model.hidden = lock.locked || chooserLocked
+                    model.shareReady = phase == .active
                     model.moved(to: phase)
                     ChatShortcuts.refresh(model)
                 }
                 .onOpenURL { url in
                     guard !model.hidden, !model.accountBusy else { return }
-                    if !url.isFileURL { _ = model.follow(url) } else if let copy = Saving.copy(url) { model.given.append(copy) }
+                    if url.isFileURL { Task { await ShareIntake.document(url) } }
+                    else { _ = model.follow(url) }
                 }
         }
         .backgroundTask(.appRefresh(Notices.task)) { await Model.shared.refresh() }
@@ -71,6 +79,6 @@ private struct Home: View {
         .sheet(item: $model.recipient) { NewMessage(recipient: $0) }
         .sheet(isPresented: $model.incomingCompose) { NewMessage() }
         .sheet(item: $model.invited) { JoinView(invite: $0) }
-        .sheet(isPresented: Binding { !model.given.isEmpty } set: { if !$0 { model.given = [] } }) { Forward(message: nil, files: model.given) }
+        .sheet(item: $model.given) { ShareReview($0) }
     }
 }

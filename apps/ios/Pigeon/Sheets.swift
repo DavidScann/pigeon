@@ -544,6 +544,7 @@ struct SendFiles: View {
     private func pictured(_ file: URL) -> Bool { let mime = FileType.mime(file); return mime.hasPrefix("image/") || mime.hasPrefix("video/") }
     private func still(_ file: URL) -> Bool { FileType.mime(file).hasPrefix("image/") && file.pathExtension.lowercased() != "gif" }
     private var photos: Bool { files.contains(where: still) }
+    private var originalFiles: Bool { asFiles || files.contains { !pictured($0) || FileType.mime($0) == "image/gif" } }
 
     private func edit(_ file: URL) {
         Saving.preview(edited[file] ?? file) { made in
@@ -584,6 +585,13 @@ struct SendFiles: View {
                 if files.count < 10 {
                     PhotosPicker(selection: $adding, maxSelectionCount: 10 - files.count, selectionBehavior: .ordered, matching: .any(of: [.images, .videos])) {
                         Label("Add photos or videos", systemImage: "photo.badge.plus")
+                    }
+                }
+                if originalFiles {
+                    Section {
+                        Label(FilePrivacy.warning, systemImage: "exclamationmark.shield").font(.footnote)
+                    } footer: {
+                        Text(FilePrivacy.disclosure)
                     }
                 }
                 Section { TextField("Add a caption", text: $caption, axis: .vertical).lineLimit(1...4) }

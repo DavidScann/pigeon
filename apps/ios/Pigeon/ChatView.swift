@@ -51,7 +51,7 @@ struct ChatView: View {
               shown: model.shows(spot.id), covered: held != nil || viewed != nil || sheet != nil || asked != nil || queued != nil
                 || expandedCall || model.calls.presented != nil
                 || chat.people != nil || tagged != nil || chat.editingContact || model.incomingCompose
-                || model.invited != nil || model.recipient != nil || !model.given.isEmpty,
+                || model.invited != nil || model.recipient != nil || model.given != nil,
               jumping: readJumping)
     }
 
