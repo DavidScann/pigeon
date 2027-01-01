@@ -15,7 +15,7 @@ enum PhotoBatch {
         }
     }
 
-    private static func pictured(_ file: OutFile) -> Bool {
+    static func pictured(_ file: OutFile) -> Bool {
         !file.voice && !file.sticker && ["image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4"].contains(file.mime)
     }
 

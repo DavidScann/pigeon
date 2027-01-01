@@ -20,6 +20,7 @@ PY
 "$compiler" -swift-version 5 -parse-as-library -I "$build" -L "$build" -lSwiftUI \
     -Xlinker -rpath -Xlinker "$build" -module-cache-path "$build/modules" \
     "$ios/Pigeon/Engine.swift" "$build/ForwardOutFile.swift" \
+    "$ios/Pigeon/PhotoBatch.swift" "$ios/Pigeon/IncomingShare.swift" \
     "$ios/Pigeon/ForwardDelivery.swift" "$ios/Pigeon/ForwardVoice.swift" "$ios/Pigeon/ForwardFlow.swift" \
     "$ios/Pigeon/ForwardMedia.swift" "$ios/Pigeon/ForwardSending.swift" \
     "$ios/HostTests/ForwardHost.swift" "$ios/HostTests/ForwardTests.swift" -o "$build/forwards"

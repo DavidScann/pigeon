@@ -23,11 +23,12 @@ struct ShareFilesWithPigeon: AppIntent {
     static var openAppWhenRun: Bool { true }
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
     @Parameter(title: "Files") var files: [IntentFile]
+    @Parameter(title: "Caption") var caption: String?
 
     func perform() async throws -> some IntentResult {
-        let inputs = files
+        let inputs = files, words = caption
         try await ShareIntake.receive { generation in
-            try IncomingShare(count: inputs.count, generation: generation) { index in
+            try IncomingShare(count: inputs.count, generation: generation, caption: words) { index in
                 let input = inputs[index]
                 var name = input.filename
                 if (name as NSString).pathExtension.isEmpty, let ext = input.type?.preferredFilenameExtension {

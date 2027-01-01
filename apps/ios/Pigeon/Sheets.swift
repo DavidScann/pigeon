@@ -608,14 +608,17 @@ struct SendFiles: View {
                     }
                 }
                 Section { TextField("Add a caption", text: $caption, axis: .vertical).lineLimit(1...4) }
-                if !files.isEmpty && files.allSatisfy(pictured) {
+                if !files.isEmpty && (files.allSatisfy(pictured) || encrypted && files.contains { FileType.mime($0).hasPrefix("audio/") }) {
                     Section {
                         if photos && !asFiles { Toggle("HD quality", isOn: $hd) }
-                        if encrypted && files.count == 1 && !asFiles && FileType.mime(files[0]) != "image/gif" {
+                        if encrypted && files.count == 1 && pictured(files[0]) && !asFiles && FileType.mime(files[0]) != "image/gif" {
                             Toggle("View once", isOn: $once)
                             if once && !caption.isEmpty { Text("The caption will be sent as a separate message and will stay in the chat.").font(.footnote) }
                         }
                         Toggle("Send as file", isOn: $asFiles)
+                        if encrypted && !asFiles && files.contains(where: { FileType.mime($0).hasPrefix("audio/") }) {
+                            Text("Compatible audio will play as a voice message. Other audio will be sent as a file.").font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -698,6 +701,8 @@ struct Forward: View {
     let message: Message?
     let files: [URL]
     var text: String?
+    var asFiles = false
+    var caption = ""
     @State private var query = ""
     @StateObject private var flow = ForwardFlow()
 
@@ -723,7 +728,7 @@ struct Forward: View {
             }
             .listStyle(.plain)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
-            .onAppear { flow.configure(model: model, outbox: outbox, message: message, files: files, text: text) }
+            .onAppear { flow.configure(model: model, outbox: outbox, message: message, files: files, text: text, asFiles: asFiles, caption: caption) }
             .onDisappear { flow.close() }
             .navigationTitle(message == nil ? "Send to" : "Forward").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }

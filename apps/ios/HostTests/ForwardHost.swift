@@ -50,6 +50,6 @@ enum Maker {
     @MainActor static func file(_ source: URL, encrypted: Bool, hd: Bool = false, asFile: Bool = false, room: (String) -> URL?) async throws -> OutFile {
         guard let to = room(source.pathExtension) else { throw Trouble(words: "No room") }
         try FileManager.default.copyItem(at: source, to: to)
-        return OutFile(path: to.path, name: source.lastPathComponent, mime: "application/octet-stream")
+        return OutFile(path: to.path, name: source.lastPathComponent, mime: !asFile && source.pathExtension == "jpg" ? "image/jpeg" : "application/octet-stream")
     }
 }

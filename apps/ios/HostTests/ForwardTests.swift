@@ -17,6 +17,7 @@ import Foundation
         try await delivery()
         try await batches()
         try await adapter()
+        try await incoming()
         print("Forwarding: \(checks) offline regression checks passed")
     }
     static func temporary() throws -> URL {
@@ -191,6 +192,50 @@ import Foundation
         try expect(retryRoute.state("changed-after-failure") == .refused && tried == 1, "retry cannot change a batch to a new encryption route or replay its confirmed files")
     }
     static func throwaway() {}
+    static func incoming() async throws {
+        let directory = try temporary()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = Model(), box = Outbox(directory)
+        let photo = directory.appendingPathComponent("photo.jpg"), document = directory.appendingPathComponent("document.txt")
+        for file in [photo, document] { try Data([1, 2, 3]).write(to: file) }
+        for (files, asFiles, text, caption) in [
+            ([photo], false, Optional("Don’t drop the file"), ""),
+            ([photo, photo], false, nil, "Ambiguous"),
+            ([photo], true, nil, "File mode"),
+            ([photo], false, nil, String(repeating: "🌍", count: 5001))
+        ] {
+            let flow = ForwardFlow()
+            flow.configure(model: model, outbox: box, message: nil, files: files, text: text, asFiles: asFiles, caption: caption)
+            try expect(!flow.canSend("plain"), "a mixed or malformed share must never send just the text or a subset of files")
+        }
+        var request = 1000
+        model.answer = { call in
+            guard call.op == "forward_file" else { throw Engine.Refused(code: "unexpected") }
+            request += 1
+            box.forwarding.settle([["request": request, "state": "confirmed"]])
+            return ["request": request]
+        }
+        let unsupported = ForwardFlow()
+        unsupported.configure(model: model, outbox: box, message: nil, files: [document], text: nil, caption: "Caption")
+        unsupported.press("plain", encrypted: false)
+        try await until { unsupported.state("plain") == .failed }
+        try expect(model.calls.isEmpty, "an unsupported caption cannot send a silent uncaptioned file")
+        for destination in ["plain", "sealed"] {
+            for asFiles in [true, false] {
+                let caption = asFiles ? "" : "Coffee ☕️", flow = ForwardFlow()
+                let before = model.calls.count
+                flow.configure(model: model, outbox: box, message: nil, files: [photo], text: nil, asFiles: asFiles, caption: caption)
+                try expect(model.calls.count == before, "review alone never sends")
+                flow.press(destination, encrypted: destination == "sealed")
+                try await until { flow.state(destination) == .sent }
+                let call = model.calls.last!, file = call.fields.row("file")!
+                try expect(model.calls.count == before + 1 && call.fields["source"] == nil && call.fields["message"] == nil, "each recipient receives one new attachment")
+                try expect(file.text("caption") == caption && file.text("mime") == (asFiles ? "application/octet-stream" : "image/jpeg"), "the chosen caption and mode reach the uploader")
+            }
+        }
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        try expect(Set(remaining) == ["photo.jpg", "document.txt", "forwarding"], "temporary copies, including a refused caption, are removed")
+    }
     static func adapter() async throws {
         let directory = try temporary()
         defer { try? FileManager.default.removeItem(at: directory) }

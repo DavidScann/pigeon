@@ -2,7 +2,8 @@ import Foundation
 
 /// Preparation for forwards uses original bytes, including Android's Ogg/Opus voice messages.
 @MainActor enum ForwardMedia {
-    static func prepare(_ index: Int, encrypted: Bool, message: Message?, files: [URL], model: Model, outbox: Outbox, current: () -> Bool) async throws -> ForwardFlow.Prepared {
+    static func prepare(_ index: Int, encrypted: Bool, message: Message?, files: [URL], asFiles: Bool = false,
+                        caption: String = "", model: Model, outbox: Outbox, current: () -> Bool) async throws -> ForwardFlow.Prepared {
         var allocated: [URL] = []
         var retained = false
         defer { if !retained { for url in allocated { try? FileManager.default.removeItem(at: url) } } }
@@ -67,13 +68,21 @@ import Foundation
         } else if mediaKind == .sticker, FileType.ending(source) == "webp" {
             file = OutFile(path: source.path, name: "Sticker.webp", mime: "image/webp", sticker: encrypted)
         } else {
-            do { file = try await Maker.file(source, encrypted: encrypted, asFile: mediaKind == .document, room: room) }
+            do { file = try await Maker.file(source, encrypted: encrypted, asFile: asFiles || mediaKind == .document, room: room) }
             catch let error as Maker.Trouble { throw ForwardFlow.Trouble(words: error.words, skip: error.words.contains("too large")) }
         }
         var made = file
-        if !originalName.isEmpty, mediaKind == .document || mediaKind == .audio { made.name = originalName }
+        if !originalName.isEmpty, mediaKind == .document || mediaKind == .audio {
+            made.name = made.voice ? (originalName as NSString).deletingPathExtension + ".m4a" : originalName
+        }
         if let message, mediaKind?.pictured == true { made.caption = message.body; if mediaKind == .gif && encrypted { made.gif = true } }
         if let thumbnail = made.thumbnail { allocated.append(URL(fileURLWithPath: thumbnail)) }
+        if !caption.isEmpty {
+            guard message == nil, files.count == 1, !asFiles, PhotoBatch.pictured(made) else {
+                throw ForwardFlow.Trouble(words: "This format can’t include a caption. Review the file and share again.")
+            }
+            made.caption = caption
+        }
         retained = true
         return ForwardFlow.Prepared(file: made, paths: allocated)
     }

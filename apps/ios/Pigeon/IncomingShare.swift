@@ -3,12 +3,13 @@ import Foundation
 /// A review owns its temporary copies. They never become outbox items until a recipient is chosen.
 final class IncomingShare: Identifiable, Sendable {
     enum Failure: LocalizedError {
-        case text, count, file, size, unavailable, busy
+        case text, count, caption, file, size, unavailable, busy
 
         var errorDescription: String? {
             switch self {
             case .text: return "Choose some text or a link up to 20,000 UTF-8 bytes."
             case .count: return "Choose between 1 and 30 files."
+            case .caption: return "A caption requires one photo or video and can contain up to 20,000 UTF-8 bytes."
             case .file: return "Pigeon couldn’t open one of the files. Check the selection and try again."
             case .size: return "Choose nonempty files up to 100 MB each."
             case .unavailable: return "Open Pigeon, unlock it and sign in before sharing."
@@ -26,6 +27,7 @@ final class IncomingShare: Identifiable, Sendable {
     let id = UUID()
     let generation: Int
     let text: String?
+    let caption: String
     let files: [URL]
     private let directory: URL?
     private static let limit = 100_000_000
@@ -49,13 +51,17 @@ final class IncomingShare: Identifiable, Sendable {
         guard let words = Self.cleanText(raw) else { throw Failure.text }
         self.generation = generation
         text = words
+        caption = ""
         files = []
         directory = nil
     }
 
     /// Read one input at a time. If any input fails, discard the entire selection.
-    init(count: Int, generation: Int, source: (Int) throws -> Source) throws {
+    init(count: Int, generation: Int, caption raw: String? = nil, source: (Int) throws -> Source) throws {
         guard (1...30).contains(count) else { throw Failure.count }
+        let words = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard words.isEmpty || count == 1 && Self.cleanText(words) != nil else { throw Failure.caption }
+        caption = words
         let folder = Self.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         var staged: [URL] = []
         do {

@@ -2,8 +2,11 @@ import Foundation
 
 extension ForwardFlow {
     /// Freeze the owning account and session. A chat's displayed encryption is checked again before every send.
-    func configure(model: Model, outbox: Outbox, message: Message?, files: [URL], text: String?) {
+    func configure(model: Model, outbox: Outbox, message: Message?, files: [URL], text: String?,
+                   asFiles: Bool = false, caption: String = "") {
         guard driver == nil, let account = model.account, let session = model.session else { return }
+        guard files.isEmpty || message == nil && text == nil,
+              caption.isEmpty || (files.count == 1 && !asFiles && IncomingShare.cleanText(caption) == caption) else { return }
         if let message, message.unsent || message.event || message.kind.once || message.kind == .viewOnce { return }
         let generation = model.accountGeneration, context = outbox.forwarding.context
         let current = { model.account == account && model.session == session && model.isCurrentAccount(generation)
@@ -20,7 +23,8 @@ extension ForwardFlow {
             return facts.flag("encrypted") ? 1 : facts.rows("parts").count
         }, prepare: { index, encrypted in
             guard current() else { throw Trouble(words: "Connection changed.") }
-            return try await ForwardMedia.prepare(index, encrypted: encrypted, message: message, files: files, model: model, outbox: outbox, current: current)
+            return try await ForwardMedia.prepare(index, encrypted: encrypted, message: message, files: files,
+                                                  asFiles: asFiles, caption: caption, model: model, outbox: outbox, current: current)
         }, send: { thread, payload in
             await outbox.forwarding.send(in: thread, current: current) {
                 guard current() else { throw Engine.Refused(code: "no_account") }

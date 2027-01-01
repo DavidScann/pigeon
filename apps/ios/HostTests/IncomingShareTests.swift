@@ -44,6 +44,16 @@ import Foundation
         refuse(.shortcut(original, "../original"))
         refuse(.document(URL(string: "https://example.org/no-download")!))
         do {
+            let share = try IncomingShare(count: 1, generation: 9, caption: "  A caption\n") { _ in .document(original) }
+            precondition(share.text == nil && share.caption == "A caption")
+        }
+        for (count, words) in [(1, full + "x"), (2, "Caption")] {
+            do {
+                _ = try IncomingShare(count: count, generation: 9, caption: words) { _ in fatalError("Invalid caption should fail before opening files") }
+                fatalError("Accepted invalid caption")
+            } catch IncomingShare.Failure.caption { precondition(empty()) }
+        }
+        do {
             let share = try IncomingShare(count: 30, generation: 42) { index in
                 switch index {
                 case 0: return .document(original)
