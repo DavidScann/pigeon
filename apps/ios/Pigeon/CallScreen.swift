@@ -2,6 +2,7 @@ import SwiftUI
 
 @MainActor struct CallScreen: View {
     @EnvironmentObject private var model: Model
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ObservedObject var call: CallSession
     @ObservedObject var calls: Calls
     @State private var adding = false
@@ -42,6 +43,7 @@ import SwiftUI
             }
             if call.group { Text("Group audio call").font(.footnote).foregroundStyle(.secondary) }
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var waiting: some View {
@@ -49,6 +51,7 @@ import SwiftUI
             if calls.waiting != nil {
                 Label("Another incoming call · Your current call stays connected", systemImage: "phone.badge.waveform")
                     .font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("call-waiting")
             }
         }
@@ -56,29 +59,61 @@ import SwiftUI
 
     private var videoStage: some View {
         GeometryReader { geometry in
-            ZStack {
+            let layout = CallCompactLayout(size: geometry.size, headerHeight: headerHeight, controlsHeight: controlsHeight)
+            ZStack(alignment: .trailing) {
                 CallVideoView(video: call.video)
-                    .callStageInsets(EdgeInsets(top: headerHeight + 16, leading: 0, bottom: controlsHeight + 16, trailing: 0))
+                    .callStageInsets(EdgeInsets(top: layout.reserved.top, leading: layout.reserved.leading,
+                                               bottom: layout.reserved.bottom, trailing: layout.reserved.trailing))
                     .callStageLocked(model.hidden)
                     .frame(width: geometry.size.width, height: geometry.size.height)
-                VStack(spacing: 0) {
-                    identity.padding(14).frame(maxWidth: .infinity)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
-                        .background(height(CallHeaderHeight.self))
-                    Spacer(minLength: 12)
-                    VStack(spacing: 12) {
-                        waiting
-                        if let notice = call.notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
-                        controls
+                if layout.usesSidebar {
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            identity
+                            notices
+                            callControls(compact: true)
+                        }
+                        .padding(14).frame(maxWidth: .infinity)
                     }
-                    .padding(14).frame(maxWidth: .infinity)
+                    .frame(width: layout.sidebarWidth, height: layout.contentHeight)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
-                    .background(height(CallControlsHeight.self))
+                    .padding(CallCompactLayout.margin)
+                    .accessibilityIdentifier("call-compact-panel")
+                } else {
+                    VStack(spacing: 0) {
+                        ScrollView {
+                            identity.padding(14).frame(maxWidth: .infinity)
+                                .background(height(CallHeaderHeight.self))
+                        }
+                        .frame(height: layout.headerHeight)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                        Spacer(minLength: 0)
+                        ScrollView {
+                            VStack(spacing: 12) {
+                                notices
+                                controls
+                            }
+                            .padding(14).frame(maxWidth: .infinity)
+                            .background(height(CallControlsHeight.self))
+                        }
+                        .frame(height: layout.controlsHeight)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                    }
+                    .padding(CallCompactLayout.margin)
                 }
-                .padding(16)
             }
-            .onPreferenceChange(CallHeaderHeight.self) { headerHeight = $0 }
-            .onPreferenceChange(CallControlsHeight.self) { controlsHeight = $0 }
+            // Sidebar mode emits no height preferences. Retain the last portrait
+            // measurements so rotating back never starts with zero-height panels.
+            .onPreferenceChange(CallHeaderHeight.self) { if $0 > 0 { headerHeight = $0 } }
+            .onPreferenceChange(CallControlsHeight.self) { if $0 > 0 { controlsHeight = $0 } }
+        }
+    }
+
+    @ViewBuilder private var notices: some View {
+        waiting
+        if let notice = call.notice {
+            Text(notice).font(.footnote).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -127,32 +162,58 @@ import SwiftUI
         }
     }
 
-    private var controls: some View {
+    private var controls: some View { callControls(compact: false) }
+
+    private func callControls(compact: Bool) -> some View {
         VStack(spacing: 18) {
-            HStack(alignment: .top, spacing: 24) {
-                control(call.muted ? "Unmute" : "Mute", call.muted ? "mic.slash.fill" : "mic.fill", on: call.muted) { calls.mute(call) }
-                CallRoutePicker(audio: call.audio)
-                if !call.group {
-                    control("Camera", call.camera ? "video.fill" : "video.slash.fill", on: call.camera) { Task { await calls.camera(call) } }
+            Group {
+                if compact || dynamicTypeSize.isAccessibilitySize {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .top),
+                                             count: dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 14) {
+                        mediaControls
+                    }
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: 24) { mediaControls }
+                            .fixedSize(horizontal: true, vertical: false)
+                        VStack(spacing: 18) { mediaControls }
+                    }
                 }
             }
             .disabled(!call.canControl)
             if call.camera && !call.group {
-                Button { call.video.flip() } label: { Label("Flip camera", systemImage: "arrow.triangle.2.circlepath.camera") }
-                    .disabled(!call.canControl)
+                Button { call.video.flip() } label: {
+                    Label("Flip camera", systemImage: "arrow.triangle.2.circlepath.camera")
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: compact ? 44 : nil)
+                }.disabled(!call.canControl)
             }
             Button(role: .destructive) { calls.end(call) } label: {
-                Label("End call", systemImage: "phone.down.fill").frame(minWidth: 140)
+                Label("End call", systemImage: "phone.down.fill")
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: compact ? 0 : 140, minHeight: compact ? 44 : nil)
             }.buttonStyle(.borderedProminent).tint(.red)
+        }
+    }
+
+    @ViewBuilder private var mediaControls: some View {
+        control(call.muted ? "Unmute" : "Mute", call.muted ? "mic.slash.fill" : "mic.fill", on: call.muted) { calls.mute(call) }
+        CallRoutePicker(audio: call.audio)
+            // The picker's symbol uses a scaled title font inside a 56-point
+            // circle. Leave room for its largest accessibility-size glyph.
+            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 12 : 0)
+            .fixedSize(horizontal: false, vertical: true)
+        if !call.group {
+            control("Camera", call.camera ? "video.fill" : "video.slash.fill", on: call.camera) { Task { await calls.camera(call) } }
         }
     }
 
     private func control(_ label: String, _ icon: String, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 7) {
-                Image(systemName: icon).font(.title3).frame(width: 56, height: 56)
+                Image(systemName: icon).font(.system(size: 20)).frame(width: 56, height: 56)
                     .background(on ? Color.pigeon.opacity(0.2) : Color(.secondarySystemFill), in: Circle())
-                Text(label).font(.caption)
+                Text(label).font(.caption).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
         }
         .buttonStyle(.plain).accessibilityLabel(label).accessibilityValue(on ? "On" : "Off")
@@ -284,6 +345,36 @@ import SwiftUI
         .interactiveDismissDisabled()
         .privacySensitive()
     }
+}
+
+/// Bounds scrollable chrome independently of its text's intrinsic height. Insets
+/// describe only the visible panels; the remote picture always fills the stage.
+struct CallCompactLayout {
+    static let margin: CGFloat = 16
+    let usesSidebar: Bool
+    let sidebarWidth: CGFloat
+    let contentHeight: CGFloat
+    let headerHeight: CGFloat
+    let controlsHeight: CGFloat
+
+    var reserved: CallStageInsets {
+        if usesSidebar { return CallStageInsets(trailing: sidebarWidth + Self.margin) }
+        return CallStageInsets(top: headerHeight + Self.margin, bottom: controlsHeight + Self.margin)
+    }
+
+    init(size: CGSize, headerHeight: CGFloat, controlsHeight: CGFloat) {
+        let width = Self.length(size.width), height = Self.length(size.height)
+        usesSidebar = width > height
+        sidebarWidth = min(max(0, width - 2 * Self.margin), min(320, max(220, width * 0.36)))
+        contentHeight = max(0, height - 2 * Self.margin)
+        // Keep a usable preview gap even when accessibility text, a long title or
+        // a waiting notice makes both portrait panels need vertical scrolling.
+        let chromeBudget = contentHeight - min(120, contentHeight / 3)
+        self.headerHeight = min(Self.length(headerHeight), max(chromeBudget * 0.4, chromeBudget - Self.length(controlsHeight)))
+        self.controlsHeight = min(Self.length(controlsHeight), chromeBudget - self.headerHeight)
+    }
+
+    private static func length(_ value: CGFloat) -> CGFloat { value.isFinite ? max(0, value) : 0 }
 }
 
 private struct CallHeaderHeight: PreferenceKey {
