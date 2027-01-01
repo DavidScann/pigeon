@@ -156,20 +156,19 @@ import Foundation
         await unresolved.incomingLinkTask?.value
         check(UIApplication.shared.opened.last?.absoluteString == "https://m.me/Sample.Page", "Missing resolved chat also falls back")
 
-        for (place, tab, path, menu, compose) in [
-            (IncomingLink.Place.chats, 0, [Page](), [Page](), false),
-            (.compose, 0, [], [], true), (.requests, 0, [.list(.requests)], [], false),
-            (.settings, 1, [], [.settings], false)
+        for (place, path, compose) in [
+            (IncomingLink.Place.chats, [Page](), false),
+            (.compose, [], true), (.requests, [.list(.requests)], false),
+            (.settings, [.menu, .settings], false)
         ] {
             let screen = Model()
             screen.path = [.chat(saved)]
-            screen.menu = [.settings]
             screen.invited = Invite(id: "old_hash")
             screen.recipient = Person(id: "old_person")
             let host: String
             switch place { case .chats: host = "threads"; case .compose: host = "compose"; case .requests: host = "messagerequests"; case .settings: host = "settings" }
             check(screen.follow(URL(string: "fb-messenger://" + host + "?text=bad&account=other")!), "Handle place")
-            check(screen.tab == tab && screen.path == path && screen.menu == menu && screen.incomingCompose == compose, "Navigate to exact place \(place)")
+            check(screen.path == path && screen.incomingCompose == compose, "Navigate to exact place \(place)")
             check(screen.invited == nil && screen.recipient == nil && screen.lookups.isEmpty, "Place carries no recipient or mutation")
         }
 
@@ -194,7 +193,7 @@ import Foundation
             for text in ["https://m.me/1234567?send=1", "https://m.me/j/AbCd_-12", "fb-messenger://compose", "https://messenger.com/t/unknown?send=1"] {
                 check(paused.follow(URL(string: text)!), "Known blocked links are consumed")
             }
-            check(paused.lookups.isEmpty && paused.path.isEmpty && paused.menu.isEmpty && !paused.incomingCompose && paused.invited == nil, "Blocked links have no effects")
+            check(paused.lookups.isEmpty && paused.path.isEmpty && !paused.incomingCompose && paused.invited == nil, "Blocked links have no effects")
         }
         check(UIApplication.shared.opened.count == opened, "Blocked links do not escape to system")
         for text in ["https://m.me/%31%32", "https://m.me/1234567/more", "https://user@m.me/1234567", "https://M.me/1234567", "https://m.me:443/1234567", "https://example.invalid/"] {
@@ -240,7 +239,7 @@ import Foundation
         _ = superseded.follow(URL(string: "fb-messenger://settings")!)
         gate.release()
         await old.value
-        check(superseded.shown.isEmpty && superseded.tab == 1 && superseded.menu == [.settings], "New link supersedes pending navigation")
+        check(superseded.shown.isEmpty && superseded.path == [.menu, .settings], "New link supersedes pending navigation")
 
         let cancelled = Model()
         let task = Task { @MainActor in

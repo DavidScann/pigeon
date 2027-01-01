@@ -69,11 +69,8 @@ private struct Home: View {
     @EnvironmentObject private var model: Model
 
     var body: some View {
-        TabView(selection: $model.tab) {
-            NavigationStack(path: $model.path) { ChatsView().navigationDestination(for: Page.self) { PageView(page: $0) } }
-                .tabItem { Label("Chats", systemImage: "message.fill") }.tag(0).badge(model.chats.filter { $0.unread && !$0.muted }.count)
-            NavigationStack(path: $model.menu) { MenuView().navigationDestination(for: Page.self) { PageView(page: $0) } }
-                .tabItem { Label("Menu", systemImage: "line.3.horizontal") }.tag(1).badge(model.requests)
+        NavigationStack(path: $model.path) {
+            ChatsView().navigationDestination(for: Page.self) { PageView(page: $0) }
         }
         .tint(Color.pigeon)
         // Links to chats and groups stay in the app.

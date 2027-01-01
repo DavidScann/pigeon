@@ -28,7 +28,7 @@ import SwiftUI
                 ZStack {
                     Color.black
                     if let photo { Image(uiImage: photo.image).resizable().scaledToFit().accessibilityLabel("Your story photo preview") }
-                    else { Text("Choose a photo for your story").foregroundStyle(.white.opacity(0.8)).multilineTextAlignment(.center).padding() }
+                    else { Image(systemName: "photo").font(.largeTitle).foregroundStyle(.white.opacity(0.7)).accessibilityHidden(true) }
                     if preparing { ProgressView("Preparing photo…").tint(.white).foregroundStyle(.white) }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -36,10 +36,10 @@ import SwiftUI
                     if let audience {
                         Text("Who can see your story: \(audience.name)").font(.subheadline.bold())
                         if !audience.about.isEmpty { Text(audience.about).font(.footnote).foregroundStyle(.secondary) }
-                        Text("Your story will be visible for 24 hours on Facebook and Messenger.").font(.footnote)
-                        Text("To change the audience, use Facebook or Messenger, then reload it here before sharing.").font(.caption).foregroundStyle(.secondary)
+                        Text("Visible for 24 hours on Facebook and Messenger.").font(.footnote)
+                        Text("Change your audience in Facebook or Messenger, then reload it here.").font(.caption).foregroundStyle(.secondary)
                     } else if audienceLoading { ProgressView("Loading story audience…") }
-                    else { Text("The audience must load before you can share.").font(.footnote).foregroundStyle(.secondary) }
+                    else if problem.isEmpty { Text("Load your audience before sharing.").font(.footnote).foregroundStyle(.secondary) }
                     if !problem.isEmpty { Text(problem).font(.footnote).foregroundStyle(.secondary) }
                     HStack(spacing: 16) {
                         PhotosPicker(selection: $picked, matching: .images, photoLibrary: .shared()) { Label(pickerTitle, systemImage: "photo") }
@@ -48,7 +48,7 @@ import SwiftUI
                     }
                     .font(.subheadline)
                     Button { Task { await share() } } label: {
-                        Group { if sharing { ProgressView("Sharing…") } else { Text("Add to story").bold() } }.frame(maxWidth: .infinity, minHeight: 40)
+                        Group { if sharing { ProgressView("Sharing…") } else { Text("Share").bold() } }.frame(maxWidth: .infinity, minHeight: 40)
                     }
                     .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).disabled(!mayShare)
                 }

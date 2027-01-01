@@ -71,7 +71,7 @@ final class ChatPreviewTests: XCTestCase {
     }
 
     func testRequestsAndArchiveAlsoHavePreviews() {
-        app.tabBars.buttons["Menu"].tap()
+        app.buttons["inbox.menu"].tap()
         app.staticTexts["Message requests"].tap()
         menu("107")
         XCTAssertFalse(app.buttons["Mark as read"].exists)

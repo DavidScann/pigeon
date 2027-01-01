@@ -12,6 +12,7 @@ struct PageView: View {
         case .pins(let spot): PinsView(spot: spot)
         case .members(let spot): MembersView(spot: spot)
         case .search(let spot, let query): ChatSearch(spot: spot, query: query)
+        case .menu: MenuView()
         case .list(let list): FolderView(list: list)
         case .settings: SettingsView()
         case .restore: RestoreView()
@@ -27,24 +28,40 @@ struct ChatsView: View {
     @EnvironmentObject private var outbox: Outbox
     @State private var query = ""
     @State private var writing = false
-    @State private var accounts = false
+    @State private var unreadOnly = false
     @State private var queued: PendingActionsViewScope?
 
     var body: some View {
-        ChatList(query: $query, presenting: writing || accounts || queued != nil)
+        ChatList(query: $query, unreadOnly: unreadOnly, presenting: writing || queued != nil)
             .safeAreaInset(edge: .top, spacing: 0) { KeepWarning() }
-            .navigationTitle("Chats")
+            .navigationTitle(unreadOnly ? "Unread" : "Chats")
+            .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
             .autocorrectionDisabled()
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button { accounts = true } label: {
-                        Face(person: model.account ?? "", name: model.name.isEmpty ? "Me" : model.name, size: 32)
-                    }.accessibilityLabel("Switch account").accessibilityIdentifier("inbox.accounts")
+                    Button { model.path.append(.menu) } label: {
+                        Image(systemName: "line.3.horizontal")
+                            .overlay(alignment: .topTrailing) {
+                                if model.requests > 0 {
+                                    Circle().fill(.red).frame(width: 8, height: 8)
+                                        .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 1.5))
+                                        .offset(x: 4, y: -3).accessibilityHidden(true)
+                                }
+                            }
+                            .frame(minWidth: 36, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Menu")
+                    .accessibilityValue(model.requests == 0 ? "" : model.requests == 1 ? "1 message request" : "\(model.requests) message requests")
+                    .accessibilityIdentifier("inbox.menu")
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    Button { model.path.append(.settings) } label: { Image(systemName: "gearshape") }
-                        .accessibilityLabel("Settings").accessibilityIdentifier("inbox.settings")
+                    Button { unreadOnly.toggle() } label: {
+                        Image(systemName: unreadOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    }
+                    .accessibilityLabel(unreadOnly ? "Show all chats" : "Show unread chats")
+                    .accessibilityAddTraits(unreadOnly ? .isSelected : [])
+                    .accessibilityIdentifier("inbox.unread")
                     if !outbox.pendingActions.isEmpty {
                         Button { queued = PendingActionsViewScope(generation: model.accountGeneration, context: outbox.fileContext) } label: {
                             HStack(spacing: 4) {
@@ -59,7 +76,6 @@ struct ChatsView: View {
                     Button { writing = true } label: { Image(systemName: "square.and.pencil") }.accessibilityLabel("New message")
                 }
             }
-            .sheet(isPresented: $accounts) { AccountView() }
             .sheet(isPresented: $writing) { NewMessage() }
             .sheet(item: $queued) { PendingActionsView(scope: $0) }
             .onChange(of: model.online) { if $0 { Notices.ask() } }
@@ -73,17 +89,17 @@ private struct ChatList: View {
     @EnvironmentObject private var restore: HistoryRestore
     @Environment(\.scenePhase) private var scene
     @Binding var query: String
+    let unreadOnly: Bool
     let presenting: Bool
     @AppStorage("stories") private var stories = false
     @State private var storyRefresh = 0
-    @State private var unreadOnly = false
 
     @AppStorage(Choice.seeActive) private var seeActive = true
 
     private var mayOfferRestore: Bool {
         restore.status?.asksPIN == true && keep.saved.offeredRestore != true && model.historyReady &&
             model.online && model.encryption == "online" && scene == .active && !model.hidden &&
-            !model.accountBusy && !model.opening && model.tab == 0 && model.path.isEmpty &&
+            !model.accountBusy && !model.opening && model.path.isEmpty &&
             !searching && query.isEmpty && !presenting && model.invited == nil && model.recipient == nil &&
             !model.incomingCompose && model.given == nil && model.accountError == nil
     }
@@ -111,7 +127,6 @@ private struct ChatList: View {
                         }.font(.subheadline).listRowSeparator(.hidden)
                     }
                 }
-                filter
                 if unreadOnly {
                     ChatPages(list: .unread, empty: "No unread chats") { ChatLink(chat: $0, list: .chats) }
                 } else {
@@ -143,30 +158,6 @@ private struct ChatList: View {
         }
     }
 
-    private var filter: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach([false, true], id: \.self) { only in
-                    Button(only ? "Unread" : "All") { unreadOnly = only }
-                        .tint(unreadOnly == only ? Color.pigeon : .secondary)
-                        .accessibilityAddTraits(unreadOnly == only ? .isSelected : [])
-                }
-                Button { model.path.append(.list(.requests)) } label: {
-                    HStack(spacing: 5) {
-                        Text("Requests")
-                        if model.requests > 0 {
-                            Text("\(model.requests)").font(.caption.bold()).monospacedDigit().foregroundStyle(Color.pigeon)
-                        }
-                    }
-                }.tint(.secondary).accessibilityIdentifier("inbox.requests")
-                Button("Archive") { model.path.append(.list(.archived)) }
-                    .tint(.secondary).accessibilityIdentifier("inbox.archive")
-            }
-            .font(.subheadline.weight(.semibold)).buttonStyle(.bordered).buttonBorderShape(.capsule)
-            .padding(.vertical, 3)
-        }.listRowSeparator(.hidden)
-    }
-
     private func activeRow(_ contacts: [RecentContact]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .top, spacing: 12) {
@@ -175,7 +166,7 @@ private struct ChatList: View {
                         Image(systemName: "plus.bubble.fill").font(.title2)
                             .foregroundStyle(Color.pigeon).frame(width: 58, height: 58)
                             .background(Color.pigeon.opacity(0.11), in: Circle())
-                        Text("Notes & stories").font(.caption.weight(.medium)).foregroundStyle(Color.pigeon)
+                        Text("Show updates").font(.caption.weight(.medium)).foregroundStyle(Color.pigeon)
                     }
                 }
                 .buttonStyle(.plain).accessibilityIdentifier("story.enable.inbox")
@@ -241,7 +232,7 @@ struct ChatLink: View {
                     Button { muting = true } label: { Label(muted ? "Unmute" : "Mute", systemImage: muted ? "bell" : "bell.slash") }
                 }
                 if list == .chats || list == .archived { archive }
-                Button { model.way += [.chat(chat.spot), .details(chat.spot)] } label: { Label("Chat info", systemImage: "info.circle") }
+                Button { model.path += [.chat(chat.spot), .details(chat.spot)] } label: { Label("Chat info", systemImage: "info.circle") }
                 Button(role: .destructive, action: delete) { Label("Delete", systemImage: "trash") }
             } preview: {
                 ChatPreviewView(spot: chat.spot, account: model.account, inbox: model.inbox)
@@ -257,7 +248,7 @@ struct ChatLink: View {
 
     private func openChat() {
         if let searchOpen { searchOpen() }
-        else { model.way.append(.chat(chat.listSpot)) }
+        else { model.path.append(.chat(chat.listSpot)) }
     }
 
     private var read: some View {
@@ -363,13 +354,26 @@ struct MenuView: View {
     var body: some View {
         List {
             Section {
-                HStack(spacing: 14) {
-                    Face(person: model.account ?? "", name: model.name.isEmpty ? "Me" : model.name, size: 60)
-                    Text(model.name.isEmpty ? "You" : model.name).font(.title3.bold())
-                    Spacer()
-                    Button { code = true } label: { Image(systemName: "qrcode").font(.title3) }.accessibilityLabel("Your QR code")
+                HStack(spacing: 12) {
+                    Button { accounts = true } label: {
+                        HStack(spacing: 12) {
+                            Face(person: model.account ?? "", name: model.name.isEmpty ? "Me" : model.name, size: 48)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(model.name.isEmpty ? "You" : model.name).font(.headline).foregroundStyle(.primary)
+                                Text("Switch account").font(.subheadline).foregroundStyle(Color.pigeon)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }.contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("menu.accounts")
+                    Button { code = true } label: {
+                        Image(systemName: "qrcode").font(.title3).foregroundStyle(Color.pigeon)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Your QR code")
+                    .accessibilityIdentifier("menu.qr")
                 }
-                .padding(.vertical, 4)
+                .buttonStyle(.plain).padding(.vertical, 4)
             }
             Section {
                 NavigationLink(value: Page.list(.requests)) { Label("Message requests", systemImage: "ellipsis.bubble").badge(model.requests) }
@@ -378,11 +382,10 @@ struct MenuView: View {
             }
             Section {
                 NavigationLink(value: Page.restore) { Label("Restore chat history", systemImage: "lock.shield") }
-                Button { accounts = true } label: { Label("Switch account", systemImage: "person.2") }
                 NavigationLink(value: Page.settings) { Label("Settings", systemImage: "gearshape") }
             }
         }
-        .navigationTitle("Menu")
+        .navigationTitle("Menu").navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $code) { CodeView(title: model.name, link: link) }
         .sheet(isPresented: $accounts) { AccountView() }
     }

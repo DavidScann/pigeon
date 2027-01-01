@@ -812,8 +812,7 @@ struct Bars: View {
         .onReceive(model.$hidden) { hidden in
             if hidden { cancelRequest(); if mine { player.stop() } }
         }
-        .onChange(of: model.way) { _ in cancelRequest() }
-        .onChange(of: model.tab) { _ in cancelRequest() }
+        .onChange(of: model.path) { _ in cancelRequest() }
         .onReceive(model.calls.$current) { call in
             if let call, !call.phase.ended { cancelRequest(); if mine { player.stop() } }
         }
@@ -823,11 +822,11 @@ struct Bars: View {
     private func toggle() {
         guard visible, allowed, !playback.loading, let account = model.account else { return }
         let generation = model.accountGeneration, session = model.session, inbox = model.inbox
-        let way = model.way, tab = model.tab, appearance = appearance
+        let path = model.path, appearance = appearance
         let current = {
             visible && self.appearance == appearance && allowed && model.account == account
                 && model.isCurrentAccount(generation) && model.session == session && model.inbox == inbox
-                && model.way == way && model.tab == tab
+                && model.path == path
         }
         if let file = media.here(message) { player.toggle(message.id, file); return }
         playback.start(message.id, player: player, current: current, file: { await media.file(message, quiet: true) })

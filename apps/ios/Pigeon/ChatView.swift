@@ -90,7 +90,6 @@ struct ChatView: View {
         .toolbarColorScheme(look.barScheme, for: .navigationBar)
         .tint(look.keyColor)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
         .environmentObject(touches)
         .environmentObject(chat)
         .task(id: [model.revision, looks.revision]) { await chat.read(model) }
@@ -145,7 +144,7 @@ struct ChatView: View {
         })
         .confirmationDialog(tagged?.name ?? "", isPresented: Binding { tagged != nil } set: { if !$0 { chat.sender = nil } }, titleVisibility: .visible, presenting: tagged) { person in
             if person.id != model.account { Button("Send message") { Task { await Groups.message(model, person.id, person.name) } } }
-            Button("View profile") { model.way.append(.person(person.id, person.name)) }
+            Button("View profile") { model.path.append(.person(person.id, person.name)) }
         }
     }
 
@@ -239,7 +238,7 @@ struct ChatView: View {
     @ViewBuilder private var historyAction: some View {
         if restore.status?.needsAttention == true || model.encryption == "failed" ||
             (model.online && !model.historyReady) || (chat.lines.isEmpty && restore.status?.stage != .joined) {
-            Button { model.way.append(.restore) } label: {
+            Button { model.path.append(.restore) } label: {
                 Label("Restore chat history", systemImage: "lock.shield")
             }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(Color.pigeon)
                 .accessibilityIdentifier("chat.restore").padding(.vertical, 16)
@@ -386,10 +385,9 @@ struct ChatView: View {
             } else {
                 VStack(spacing: 0) {
                     if !model.sendingAllowed {
-                        Button { model.way.append(.settings) } label: {
-                            Label("Sending is off. Open Settings", systemImage: "pause.circle")
-                                .font(.footnote).padding(8).frame(maxWidth: .infinity).background(.bar)
-                        }
+                        Label("Sending is off. Enable it in Menu → Settings.", systemImage: "pause.circle")
+                            .font(.footnote).padding(8).frame(maxWidth: .infinity).background(.bar)
+                            .accessibilityIdentifier("chat.sending-off")
                     }
                     Composer(spot: spot, chat: chat, draft: draft, look: look, sheet: $sheet) { showLatest(proxy) }
                 }

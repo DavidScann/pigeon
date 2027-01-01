@@ -6,7 +6,7 @@ struct Spot: Equatable { let id: String }
 struct Person: Equatable { let id: String }
 struct Invite: Equatable { let id: String }
 enum Lists: Equatable { case requests }
-enum Page: Equatable { case chat(Spot), list(Lists), settings }
+enum Page: Equatable { case menu, chat(Spot), list(Lists), settings }
 typealias Row = [String: Any]
 extension Dictionary where Key == String, Value == Any {
     func words(_ key: String) -> String? { (self[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
@@ -35,8 +35,6 @@ enum Notices { @MainActor static func privacyChanged() {} }
     var invited: Invite?
     var recipient: Person?
     var path: [Page] = []
-    var menu: [Page] = []
-    var tab = 0
     var online = true
     var sendingAllowed = true
     var spots: [String: Spot] = [:]
@@ -65,7 +63,7 @@ enum Notices { @MainActor static func privacyChanged() {} }
         return saved
     }
     func reload() async { reloads += 1; await beforeReload?() }
-    func show(_ spot: Spot) { shown.append(spot); tab = 0; path = [.chat(spot)] }
+    func show(_ spot: Spot) { shown.append(spot); path = [.chat(spot)] }
     // INCOMING_LINK_URL_FOLLOW
 }
 

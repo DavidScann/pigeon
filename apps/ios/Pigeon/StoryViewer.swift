@@ -261,7 +261,7 @@ import SwiftUI
         guard !Task.isCancelled, origin.accepts(model.storyEnvironment) else { return }
         dismiss()
         if let spot { model.show(spot) }
-        else { model.way.append(.person(who.id, who.name)) }
+        else { model.path.append(.person(who.id, who.name)) }
     }
 }
 

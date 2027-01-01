@@ -22,7 +22,7 @@ final class CallPresentationTests: XCTestCase {
         XCTAssertTrue(found, "Return button missing after minimizing. \(app.debugDescription.prefix(3000))")
         XCTAssertFalse(minimize.exists)
         XCTAssertTrue(banner.isHittable)
-        app.tabBars.buttons["Menu"].tap()
+        app.buttons["inbox.menu"].tap()
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 6))
         capture("menu")
         banner.tap()

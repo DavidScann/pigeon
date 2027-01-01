@@ -43,13 +43,11 @@ import SwiftUI
     @Published private(set) var active: [String: Active] = [:]
     /// The way from the chat list to where one is.
     @Published var path: [Page] = []
-    @Published var menu: [Page] = []
     /// A group someone was invited to by a link, asked about before joining.
     @Published var invited: Invite?
     @Published var recipient: Person?
     @Published var incomingCompose = false
     var incomingLinkTask: Task<Void, Never>?
-    @Published var tab = 0
     /// Text and files offered by another app, awaiting explicit review.
     @Published var given: IncomingShare?
     var shareImport: Task<IncomingShare, Error>?
@@ -77,7 +75,7 @@ import SwiftUI
     }
     /// The chat on screen.
     var open: String? {
-        for case .chat(let spot) in way.reversed() { return spot.id }
+        for case .chat(let spot) in path.reversed() { return spot.id }
         return nil
     }
 
@@ -90,21 +88,15 @@ import SwiftUI
         }
     } }
 
-    /// Whether this chat is on screen, and not under its details, on the other tab or behind the lock.
+    /// Only the foreground chat at the top of the navigation stack is visible.
     func shows(_ thread: String) -> Bool {
-        guard !hidden, !accountBusy, UIApplication.shared.applicationState == .active, case .chat(let spot)? = way.last else { return false }
+        guard !hidden, !accountBusy, UIApplication.shared.applicationState == .active, case .chat(let spot)? = path.last else { return false }
         return spot.id == thread
-    }
-
-    /// The way of the tab on screen.
-    var way: [Page] {
-        get { tab == 1 ? menu : path }
-        set { if tab == 1 { menu = newValue } else { path = newValue } }
     }
 
     /// Back to the list the open chat was chosen from.
     func leaveChat() {
-        if let at = way.firstIndex(where: { if case .chat = $0 { return true } else { return false } }) { way.removeSubrange(at...) }
+        if let at = path.firstIndex(where: { if case .chat = $0 { return true } else { return false } }) { path.removeSubrange(at...) }
     }
 
     private var watching: Task<Void, Never>?
@@ -455,7 +447,7 @@ import SwiftUI
         inboxReadFailed = false
         inboxRead = UUID()
         (chats, loaded, expired, phase, encryption, signature, failures) = ([], false, false, "starting", "off", "", 0)
-        (name, username, requests, typing, active, path, menu, tab, registered) = ("", nil, 0, [:], [:], [], [], 0, false)
+        (name, username, requests, typing, active, path, registered) = ("", nil, 0, [:], [:], [], false)
         recipient = nil
         (invited, cursor, appearance, looksTaken, lastChange) = (nil, nil, -1, 0, 0)
         revision += 1
@@ -869,8 +861,7 @@ import SwiftUI
     /// Shows a chat from wherever one is.
     func show(_ spot: Spot) {
         guard account != nil, !accountBusy, !Task.isCancelled else { return }
-        tab = 0
-        if open == spot.id && spot.jump == nil { return }
+        if case .chat(let current)? = path.last, current.id == spot.id && spot.jump == nil { return }
         path = [.chat(spot)]
     }
 
@@ -1070,9 +1061,9 @@ import SwiftUI
         case "details": path = [.chat(group), .details(group)]
         case "person": path = [.chat(one), .details(one)]
         case "request": path = [.list(.requests)]
-        case "menu": tab = 1
-        case "settings": path = []; tab = 1; menu = [.settings]
-        case "restore": tab = 1; menu = [.settings, .restore]
+        case "menu": path = [.menu]
+        case "settings": path = [.menu, .settings]
+        case "restore": path = [.menu, .restore]
         default: break
         }
     }
@@ -1082,7 +1073,7 @@ import SwiftUI
 /// The screens one can be on.
 enum Page: Hashable {
     case chat(Spot), details(Spot), media(Spot), pins(Spot), members(Spot), search(Spot, query: String = "")
-    case list(Lists), settings, restore, people(PeopleList), keys(Spot), person(String, String)
+    case menu, list(Lists), settings, restore, people(PeopleList), keys(Spot), person(String, String)
 }
 
 struct Invite: Identifiable, Hashable { let id: String }

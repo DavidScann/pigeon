@@ -96,13 +96,13 @@ struct SharedMedia: View {
         }
         .onDisappear {
             // A cover also disappears the list. Closing here would release unsaved native tokens.
-            if viewed == nil && previewed == nil || key == nil || model.way.last != .media(spot) { clear() }
+            if viewed == nil && previewed == nil || key == nil || model.path.last != .media(spot) { clear() }
         }
     }
 
     private func clear() { saved.clear(); server.clear(); opening.clear() }
 
-    private func current(_ scope: SearchKey) -> Bool { key == scope && model.way.last == .media(spot) }
+    private func current(_ scope: SearchKey) -> Bool { key == scope && model.path.last == .media(spot) }
 
     private func access(_ scope: SearchKey) -> SharedMediaAccess {
         SharedMediaAccess(bridge: searchBridge(scope, model) { current(scope) }, contains: { target in
@@ -177,7 +177,7 @@ struct SharedMedia: View {
               source.tab == 2 || self.target(message, from: source)?.saved == true,
               !target.replyOnOpen || chat.canReply else { return }
         model.leaveChat()
-        model.way.append(.chat(target))
+        model.path.append(.chat(target))
     }
 
     private func open(_ message: Message, from displayed: SearchKey?) {

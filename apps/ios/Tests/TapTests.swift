@@ -35,7 +35,9 @@ final class TapTests: XCTestCase {
         let maya = app.buttons["chat-link-101"], jordan = app.buttons["chat-link-104"]
         let group = app.buttons["chat-link-102"]
         XCTAssertTrue(group.exists)
-        app.buttons["Unread"].tap()
+        let filter = app.buttons["inbox.unread"]
+        XCTAssertEqual(filter.label, "Show unread chats")
+        filter.tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: group)
         waitForExpectations(timeout: 8)
         shows(jordan, "unread chats")
@@ -48,7 +50,8 @@ final class TapTests: XCTestCase {
         waitForExpectations(timeout: 8)
         XCTAssertTrue(jordan.exists)
         XCTAssertFalse(app.textViews.firstMatch.exists)
-        app.buttons["All"].tap()
+        XCTAssertEqual(filter.label, "Show all chats")
+        filter.tap()
         shows(group, "all chats after leaving unread")
         XCTAssertFalse(maya.label.contains("Unread"))
     }
@@ -82,7 +85,7 @@ final class TapTests: XCTestCase {
     }
 
     func testTurningOffSendingKeepsTheDraft() {
-        app.tabBars.buttons["Menu"].tap()
+        app.buttons["inbox.menu"].tap()
         app.buttons["Settings"].tap()
         let toggle = app.switches["sending.allowed"]
         for _ in 0..<3 where !toggle.isHittable { app.swipeUp() }
@@ -90,9 +93,10 @@ final class TapTests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "1")
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         XCTAssertEqual(toggle.value as? String, "0")
-        app.tabBars.buttons["Chats"].tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
         open("Weekend plans")
-        shows(app.buttons["Sending is off. Open Settings"], "the paused sending notice")
+        shows(app.descendants(matching: .any)["chat.sending-off"].firstMatch, "the paused sending notice")
         let box = app.textViews.firstMatch
         box.tap()
         box.typeText("Save this draft")
@@ -190,6 +194,26 @@ final class TapTests: XCTestCase {
         picture("links")
     }
 
+    func testMenuIsTheOnlyInboxRouteToSettingsAndFolders() {
+        let menu = app.buttons["inbox.menu"]
+        shows(menu, "menu button")
+        XCTAssertTrue(menu.isHittable)
+        XCTAssertFalse(app.tabBars.firstMatch.exists)
+        XCTAssertFalse(app.buttons["Settings"].exists)
+        XCTAssertFalse(app.buttons["Archive"].exists)
+        XCTAssertFalse(app.buttons["Requests"].exists)
+        menu.tap()
+        shows(app.navigationBars["Menu"], "menu")
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == 'Settings'")).count, 1)
+        shows(app.staticTexts["Archive"], "archive in menu")
+        app.buttons["menu.accounts"].tap()
+        shows(app.navigationBars["Accounts"], "account switcher")
+        app.buttons["Done"].tap()
+        shows(app.buttons["Settings"], "settings in menu")
+        app.navigationBars.buttons.firstMatch.tap()
+        shows(app.buttons["chat-link-101"], "inbox after menu")
+    }
+
     func testMenuSettingsAndNewMessage() {
         app.buttons["New message"].tap()
         shows(app.navigationBars["New message"], "new message")
@@ -202,7 +226,7 @@ final class TapTests: XCTestCase {
         picture("new-group")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["Cancel"].firstMatch.tap()
-        app.tabBars.buttons["Menu"].tap()
+        app.buttons["inbox.menu"].tap()
         text("Message requests").tap()
         shows(text("Sam Okafor"), "a request")
         text("Sam Okafor").tap()
@@ -214,7 +238,7 @@ final class TapTests: XCTestCase {
         shows(text("Dark mode"), "settings")
         app.swipeUp()
         picture("settings-below")
-        app.swipeUp()
+        for _ in 0..<3 where !text("App version").isHittable { app.swipeUp() }
         shows(text("App version"), "the version")
     }
 

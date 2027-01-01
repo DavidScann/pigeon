@@ -28,6 +28,7 @@ enum Demo {
             let photo = picture(Message(["id": "story", "kind": "Image"], me: account))
             try photo.jpegData(compressionQuality: 0.9)?.write(to: URL(fileURLWithPath: file))
             return ["ok": true]
+        case "story_audience": return ["name": "Friends", "about": ""]
         case "note_audience": return ["audience": "FRIENDS"]
         case "worn_themes": return ["lines": [String]()]
         case "themes":

@@ -54,6 +54,7 @@ protocol ObservableObject: AnyObject {}
     }
 
     @MainActor static func main() async throws {
+        try avatarActions()
         try await gating()
         try await loadAndRead()
         try await ownChanges()
@@ -65,6 +66,27 @@ protocol ObservableObject: AnyObject {}
         try await cardLimitWithOwn()
         try await ownUpdateWins()
         print("Stories feed: \(checks) production-controller regression checks passed")
+    }
+
+    private static func avatarActions() throws {
+        let photo = StoryCard(card("self", "own-photo"))!
+        let note = StoryCard(card("self", "own-note", kind: "note"))!
+        var own = StoryPerson(id: "self", name: "You", up: false, seenFirst: true, own: true, cards: [])
+        try expect(StoryAvatarAction(own, hasContact: false) == .addPhoto, "an empty own avatar opens the photo composer directly")
+        own.cards = [note]
+        try expect(StoryAvatarAction(own, hasContact: false) == .addPhoto, "an own note stays on its bubble and does not change the add-story avatar")
+        own.cards = [note, photo]
+        try expect(StoryAvatarAction(own, hasContact: false) == .story, "an existing own story opens directly from its avatar")
+        own.cards = []
+        try expect(StoryAvatarAction(own, hasContact: false, storiesUnavailable: true) == .story, "an unavailable own story retries its read rather than assuming no story")
+        var friend = StoryPerson(id: "friend", name: "Friend", up: true, seenFirst: false)
+        try expect(StoryAvatarAction(friend, hasContact: true) == .story, "an unloaded story ring reads stories before falling back to a chat shortcut")
+        friend.cards = [StoryCard(card("friend", "friend-note", kind: "note"))!]
+        try expect(StoryAvatarAction(friend, hasContact: true) == .chat, "a note-only contact has one note route and keeps its avatar chat shortcut")
+        try expect(StoryAvatarAction(friend, hasContact: false) == .profile, "a note-only avatar without a chat opens the profile")
+        try expect(StoryAvatarAction(friend, hasContact: true, storiesUnavailable: true) == .story, "a failed story bucket remains retryable even when a note loaded")
+        friend.cards?.append(StoryCard(card("friend", "friend-photo"))!)
+        try expect(StoryAvatarAction(friend, hasContact: true) == .story, "a contact with a story opens that story from the ring")
     }
 
     @MainActor private static func ownChanges() async throws {

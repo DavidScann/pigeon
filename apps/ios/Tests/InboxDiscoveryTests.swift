@@ -36,7 +36,7 @@ final class InboxDiscoveryTests: XCTestCase {
         let reappeared = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true"), object: field)
         reappeared.isInverted = true
         wait(for: [reappeared], timeout: 1.5)
-        app.tabBars.buttons["Menu"].tap()
+        app.buttons["inbox.menu"].tap()
         app.staticTexts["Restore chat history"].firstMatch.tap()
         require(field, "manual-pin")
     }

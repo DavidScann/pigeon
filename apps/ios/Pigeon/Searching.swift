@@ -75,8 +75,8 @@ struct SearchSavedFooter: View {
         let list = target.destination == .chat && listed?.id == target.thread ? listed : nil
         let spot = Spot(id: target.thread, name: recent?.name ?? info.title, encrypted: info.encrypted, group: info.group,
                         jump: target.message ?? list?.jump, firstUnread: list?.firstUnread)
-        if target.message == nil && !target.direct { model.way.append(.search(spot, query: target.query)) }
-        else { model.leaveChat(); model.way.append(.chat(spot)) }
+        if target.message == nil && !target.direct { model.path.append(.search(spot, query: target.query)) }
+        else { model.leaveChat(); model.path.append(.chat(spot)) }
     }
 }
 
@@ -369,7 +369,7 @@ struct PinsView: View {
             ForEach(pins ?? [], id: \.id) { pin in
                 Button {
                     model.leaveChat()
-                    model.way.append(.chat(spot.showing(pin.id)))
+                    model.path.append(.chat(spot.showing(pin.id)))
                 } label: { row(pin.message) }
                 .swipeActions { Button("Unpin") { Task { await model.change("pin", ["message": pin.id, "pin": false], in: spot.id, done: "Unpinned") } }.tint(.orange) }
             }

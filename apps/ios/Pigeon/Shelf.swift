@@ -9,7 +9,7 @@ struct Shelf: View {
     let spot: Spot, encrypted: Bool
     let reply: AttachmentReply?
     let sent: (AttachmentReply?) -> Void
-    @State var gifs: Bool
+    @State private var gifs = false
     @State private var query = ""
     @State private var items: [Item] = []
     @State private var packs: [Item] = []

@@ -102,13 +102,13 @@ struct MessageActions: View {
 // MARK: Sheets of a chat
 
 enum ChatSheet: Identifiable {
-    case files, selectText(Message), stickers(gifs: Bool), poll, contact, theme, forward(Message), emoji(Message), reactions(Message), earlier(Message), once(Message), remind(Message)
+    case files, selectText(Message), stickers, poll, contact, theme, forward(Message), emoji(Message), reactions(Message), earlier(Message), once(Message), remind(Message)
 
     var id: String {
         switch self {
         case .files: return "files"
         case .selectText(let message): return "select" + message.id
-        case .stickers(let gifs): return gifs ? "gifs" : "stickers"
+        case .stickers: return "stickers"
         case .poll: return "poll"
         case .contact: return "contact"
         case .theme: return "theme"
@@ -139,8 +139,8 @@ struct ChatSheets: View {
                           draft.sentCaption(original)
                           draft.save(keep, spot.id)
                       }) { draft.picked = [] }
-        case .stickers(let gifs): Shelf(spot: spot, encrypted: chat.kind == 2, reply: draft.attachmentReply(in: spot.id),
-                                        sent: sentAttachment, gifs: gifs).presentationDetents([.medium, .large])
+        case .stickers: Shelf(spot: spot, encrypted: chat.kind == 2, reply: draft.attachmentReply(in: spot.id),
+                              sent: sentAttachment).presentationDetents([.medium, .large])
         case .poll: NewPoll(spot: spot)
         case .contact: ShareContact(spot: spot)
         case .theme: ThemePicker(spot: spot, everyone: chat.info?.theme == true, current: chat.theme)

@@ -285,8 +285,6 @@ struct Composer: View {
                 if open {
                     Menu {
                         Button { files = true } label: { Label("File", systemImage: "doc") }
-                        Button { sheet = .stickers(gifs: false) } label: { Label("Stickers", systemImage: "face.smiling") }
-                        Button { sheet = .stickers(gifs: true) } label: { Label("GIFs", systemImage: "sparkles.rectangle.stack") }
                         if sealed { Button(action: place) { Label("Location", systemImage: "location") } }
                         if chat.kind == 1 { Button { sheet = .contact } label: { Label("Share contact", systemImage: "person.crop.circle") } }
                         if chat.info?.polls == true { Button { sheet = .poll } label: { Label("Poll", systemImage: "chart.bar") } }
@@ -306,7 +304,7 @@ struct Composer: View {
                            pasted: { pick($0) }, hand: draft.hand)
                     .background(alignment: .leading) { if draft.text.isEmpty { Text("Message").foregroundStyle(look.fieldHintColor).padding(.leading, 13).allowsHitTesting(false).accessibilityHidden(true) } }
                 if draft.editing == nil {
-                    Button { sheet = .stickers(gifs: false) } label: { Image(systemName: "face.smiling").font(.system(size: 21)).frame(width: 34, height: 36) }.accessibilityLabel("Stickers and GIFs")
+                    Button { sheet = .stickers } label: { Image(systemName: "face.smiling").font(.system(size: 21)).frame(width: 34, height: 36) }.accessibilityLabel("Stickers and GIFs")
                 }
             }
             .tint(look.fieldKeyColor)

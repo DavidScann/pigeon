@@ -24,14 +24,11 @@ extension Model {
             recipient = nil
             invited = nil
             incomingCompose = false
-            path = []
-            menu = []
-            tab = 0
             switch place {
-            case .chats: break
-            case .compose: incomingCompose = true
+            case .chats: path = []
+            case .compose: path = []; incomingCompose = true
             case .requests: path = [.list(.requests)]
-            case .settings: tab = 1; menu = [.settings]
+            case .settings: path = [.menu, .settings]
             }
             return true
         case .invite(let hash):

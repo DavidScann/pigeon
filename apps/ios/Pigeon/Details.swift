@@ -95,7 +95,7 @@ struct DetailsView: View {
                     round("Video", "video.fill") { asked = .call(model: model, spot: spot, info: info, video: true, name: title) }
                 }
                 round(muted ? "Unmute" : "Mute", muted ? "bell.slash.fill" : "bell.fill") { muting = true }
-                round("Search", "magnifyingglass") { model.way.append(.search(spot)) }
+                round("Search", "magnifyingglass") { model.path.append(.search(spot)) }
             }
             .padding(.top, 8)
         }
@@ -534,7 +534,7 @@ struct MembersView: View {
         let person = Int(member.id) ?? 0, who = member.shown
         return Menu {
             Button("Message") { Task { await Groups.message(model, member.id, who) } }
-            Button("Profile") { model.way.append(.person(member.id, who)) }
+            Button("Profile") { model.path.append(.person(member.id, who)) }
             if info?.plainGroup == true && info?.admin == true {
                 Button(member.admin ? "Remove as admin" : "Make admin") {
                     asked = Question(title: member.admin ? "Remove \(who) as admin?" : "Make \(who) an admin?", text: "Everyone in the group can see this.", button: member.admin ? "Remove admin" : "Make admin") {

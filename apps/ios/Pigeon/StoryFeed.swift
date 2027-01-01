@@ -1,5 +1,25 @@
 import SwiftUI
 
+/// Notes have their own bubble. The avatar has only the action its story or contact needs.
+enum StoryAvatarAction: Equatable {
+    case story, addPhoto, chat, profile
+
+    init(_ person: StoryPerson, hasContact: Bool, storiesUnavailable: Bool = false) {
+        if person.ring || storiesUnavailable { self = .story }
+        else if person.own { self = .addPhoto }
+        else { self = hasContact ? .chat : .profile }
+    }
+
+    var hint: String {
+        switch self {
+        case .story: return "Open story"
+        case .addPhoto: return "Choose a photo for your story"
+        case .chat: return "Open chat"
+        case .profile: return "Open profile"
+        }
+    }
+}
+
 extension Model {
     var storyEnvironment: StoryEnvironment {
         StoryEnvironment(enabled: Choice.on("stories"), online: online,
@@ -282,69 +302,42 @@ extension Model {
     @State private var viewing: StoryPresentation?
     @State private var note: NotePresentation?
     @State private var writingPhoto = false
-    @State private var choosing = false
     @State private var opening = false
     @State private var openingTask: Task<Void, Never>?
     @State private var followup: Task<Void, Never>?
+    @ScaledMetric(relativeTo: .caption) private var tileWidth = 76.0
     let refresh: Int
     let contacts: [RecentContact]
 
     private struct NotePresentation: Identifiable { let id = UUID(); let entry: NoteEntry? }
-    private var visible: Bool { scene == .active && !model.hidden && model.tab == 0 && model.path.isEmpty }
+    private var visible: Bool { scene == .active && !model.hidden && model.path.isEmpty }
     private var ready: Bool { model.storyEnvironment.readable && visible && viewing == nil && note == nil && !writingPhoto }
     private var loadKey: String { "\(model.account ?? ""):\(model.session ?? 0):\(ready)" }
     private var listed: [StoryPerson] { feed.matches(model) ? feed.people : [] }
     private var me: StoryPerson? { listed.first(where: \.own) }
     private var people: [StoryPerson] {
-        let shown = listed.filter { $0.own || $0.up || $0.note != nil || !$0.stories.isEmpty }
+        let shown = listed.filter { $0.own || $0.ring || $0.note != nil || feed.problems.people.contains($0.id) }
         if shown.contains(where: \.own) { return shown }
         guard let account = model.account else { return [] }
         return [StoryPerson(id: account, name: model.name.isEmpty ? "You" : model.name, up: false, seenFirst: true, own: true)] + shown
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text("Notes and stories").font(.subheadline.weight(.semibold))
-                if feed.loading || opening {
-                    ProgressView().controlSize(.mini).accessibilityLabel("Loading notes and stories")
-                }
-                Spacer(minLength: 0)
-                Button { note = NotePresentation(entry: nil) } label: {
-                    Image(systemName: "square.and.pencil").frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("New note").accessibilityIdentifier("story.note.new")
-                .disabled(!model.storyEnvironment.readable)
-                Button { if model.requireSending() { writingPhoto = true } } label: {
-                    Image(systemName: "camera").frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Add photo to story").accessibilityIdentifier("story.photo.new")
-                .disabled(!model.storyEnvironment.readable)
-            }
-            .foregroundStyle(Color.pigeon)
+        VStack(alignment: .leading, spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 12) {
+                LazyHStack(alignment: .bottom, spacing: 12) {
                     ForEach(StoryTile.row(people, contacts: contacts)) { tile in
                         switch tile {
                         case .updates(let person, let contact): personTile(person, contact: contact)
                         case .shortcut(let contact): RecentContactView(contact: contact, inTray: true)
                         }
                     }
-                    if people.allSatisfy(\.own) && contacts.isEmpty {
-                        VStack(alignment: .leading, spacing: 7) {
-                            Image(systemName: feed.loading ? "bubble.left.and.bubble.right" : "sparkles")
-                                .font(.title3).foregroundStyle(Color.pigeon)
-                            Text(feed.loading ? "Checking for updates…" : feed.problem.isEmpty && feed.settled ? "You’re all caught up" : "A little more from your people")
-                                .font(.subheadline.weight(.medium))
-                            Text("Friends’ notes and daily moments appear here.")
-                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
-                        .frame(width: 182, alignment: .leading).padding(12)
-                        .background(Color.pigeon.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))
-                        .accessibilityIdentifier("story.empty")
-                    }
                 }
                 .padding(.vertical, 4)
+            }
+            if feed.loading || opening {
+                ProgressView(opening ? "Opening story…" : "Loading notes and stories…")
+                    .font(.caption).controlSize(.small).accessibilityIdentifier("story.loading")
             }
             if !feed.problem.isEmpty {
                 HStack(alignment: .center, spacing: 8) {
@@ -356,12 +349,7 @@ extension Model {
                         .frame(minHeight: 44).foregroundStyle(Color.pigeon)
                         .disabled(!ready).accessibilityIdentifier("story.retry")
                 }
-            } else if !model.online {
-                Label("Connect to load notes and stories.", systemImage: "wifi.slash")
-                    .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("story.status")
-            } else if !model.storyEnvironment.readable {
-                Text("Waiting for your account to connect…").font(.caption).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("story.status")
+
             }
         }
         .accessibilityIdentifier("story.tray")
@@ -376,92 +364,111 @@ extension Model {
         }
         .onChange(of: refresh) { _ in reload() }
         .onDisappear { feed.cancel(); followup?.cancel(); openingTask?.cancel() }
-        .confirmationDialog("Your notes and story", isPresented: $choosing, titleVisibility: .visible) {
-            if let me, !me.stories.isEmpty { Button("View story") { open(me) } }
-            if let entry = me?.note { Button("View note") { showNote(entry) } }
-            if feed.problems.own || me.map({ feed.problems.people.contains($0.id) || $0.up && $0.cards == nil }) == true {
-                Button("Load your notes and story") { if let me { open(me) } else { reload() } }
-            }
-            Button("New note") { note = NotePresentation(entry: nil) }.disabled(!model.storyEnvironment.readable)
-            Button("Add photo to story") { if model.requireSending() { writingPhoto = true } }.disabled(!model.storyEnvironment.readable)
-            Button("Cancel", role: .cancel) {}
-        }
         .sheet(item: $note, onDismiss: { reload() }) { shown in NoteSheet(entry: shown.entry, files: feed.files, refresh: { changed() }) }
         .fullScreenCover(item: $viewing, onDismiss: { reload() }) { shown in StoryViewer(presentation: shown, feed: feed, changed: { changed() }) }
         .fullScreenCover(isPresented: $writingPhoto, onDismiss: { reload() }) { StoryComposer(refresh: { changed() }) }
     }
 
     private func personTile(_ person: StoryPerson, contact: RecentContact?) -> some View {
-        VStack(spacing: 6) {
+        let failed = feed.problems.stories.contains(person.id) || person.own && feed.problems.own
+        let action = StoryAvatarAction(person, hasContact: contact != nil, storiesUnavailable: failed || person.own && me == nil)
+        return VStack(spacing: 6) {
             noteButton(person)
-                .frame(width: 82, height: 46)
-                .background(person.note == nil ? Color(.tertiarySystemFill) : Color.pigeon.opacity(0.09), in: RoundedRectangle(cornerRadius: 13))
-                .overlay(alignment: .bottom) {
-                    RoundedRectangle(cornerRadius: 2).fill(person.note == nil ? Color(.tertiarySystemFill) : Color.pigeon.opacity(0.09))
-                        .frame(width: 8, height: 8).rotationEffect(.degrees(45)).offset(y: 3)
-                        .accessibilityHidden(true)
+            ZStack(alignment: .topTrailing) {
+                Button {
+                    switch action {
+                    case .story: open(person)
+                    case .addPhoto: composePhoto()
+                    case .chat: if let contact { model.path.append(.chat(contact.chat.listSpot)) }
+                    case .profile: model.path.append(.person(person.id, person.name))
+                    }
+                } label: {
+                    VStack(spacing: 5) {
+                        avatar(person, contact: contact, action: action, failed: failed)
+                        Text(person.own ? action == .addPhoto ? "Add story" : "Your story" : person.name.split(separator: " ").first.map(String.init) ?? person.name)
+                            .font(.caption).foregroundStyle(.primary).lineLimit(1).frame(maxWidth: .infinity)
+                    }
+                    .contentShape(Rectangle())
                 }
-            Button { if person.own { choosing = true } else { open(person) } } label: {
-                VStack(spacing: 5) {
-                    StoryAvatar(person: person, files: feed.files, size: 50)
-                        .padding(4)
-                        .overlay(Circle().stroke(person.ring ? person.cards == nil ? Color.secondary.opacity(0.35) : person.unseen ? Color.pigeon : Color.secondary.opacity(0.4) : Color.clear,
-                            style: StrokeStyle(lineWidth: 2, dash: person.cards == nil ? [3, 3] : [])))
-                        .overlay(alignment: .bottomTrailing) {
-                            if person.own {
-                                Image(systemName: "plus.circle.fill").foregroundStyle(.white, Color.pigeon)
-                                    .font(.system(size: 20, weight: .semibold)).background(.background, in: Circle())
-                            } else if feed.problems.people.contains(person.id) {
-                                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.white, Color.orange)
-                                    .font(.system(size: 17)).background(.background, in: Circle())
-                            } else if let contact { PresenceBadge(contact: contact) }
-                        }
-                    Text(person.own ? "Your story" : person.name).font(.caption).foregroundStyle(.primary).lineLimit(1)
-                        .frame(width: 82)
+                .accessibilityLabel(avatarLabel(person, contact: contact, action: action))
+                .accessibilityHint(failed ? "Try loading this story again." : action.hint)
+                .accessibilityIdentifier(action == .addPhoto ? "story.photo.new" : "story.open." + person.id)
+                .disabled(!ready || opening || person.own && me == nil && !feed.settled)
+                if person.own && !person.stories.isEmpty {
+                    Button { composePhoto() } label: {
+                        addStoryBadge.frame(width: 44, height: 44).contentShape(Circle())
+                    }
+                    .offset(x: 43 - tileWidth / 2, y: 26)
+                    .accessibilityLabel("Add photo to story")
+                    .accessibilityIdentifier("story.photo.new").disabled(!ready || opening)
                 }
             }
-            .accessibilityLabel(person.own ? "Your notes and story" : person.name + (person.note != nil && person.stories.isEmpty ? ", note" : person.unseen ? ", unread story" : person.ring ? ", story" : "") + (contact.map { ", " + $0.spoken } ?? ""))
-            .accessibilityHint(feed.problems.people.contains(person.id) ? "Try loading notes and stories again." : person.own ? "View your updates or share a new note or photo." : "Open this person’s updates.")
-            .accessibilityIdentifier("story.open." + person.id)
-            .disabled(!ready || opening)
         }
-        .frame(width: 82)
+        .frame(width: tileWidth)
+    }
+
+    private func avatar(_ person: StoryPerson, contact: RecentContact?, action: StoryAvatarAction, failed: Bool) -> some View {
+        StoryAvatar(person: person, files: feed.files, size: 50)
+            .padding(4)
+            .overlay(Circle().stroke(person.ring ? person.cards == nil ? Color.secondary.opacity(0.35) : person.unseen ? Color.pigeon : Color.secondary.opacity(0.4) : Color.clear,
+                style: StrokeStyle(lineWidth: 2, dash: person.cards == nil ? [3, 3] : [])))
+            .overlay(alignment: .bottomTrailing) {
+                if action == .addPhoto { addStoryBadge.accessibilityHidden(true) }
+                else if let contact { PresenceBadge(contact: contact) }
+            }
+            .overlay(alignment: .topTrailing) {
+                if failed {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.white, Color.orange)
+                        .font(.system(size: 17)).background(.background, in: Circle()).accessibilityHidden(true)
+                }
+            }
+    }
+
+    private var addStoryBadge: some View {
+        Image(systemName: "plus.circle.fill").foregroundStyle(.white, Color.pigeon)
+            .font(.system(size: 22, weight: .semibold)).background(.background, in: Circle())
+    }
+
+    private func avatarLabel(_ person: StoryPerson, contact: RecentContact?, action: StoryAvatarAction) -> String {
+        switch action {
+        case .addPhoto: return "Add photo to story"
+        case .story: return (person.own ? "Your story" : person.name + (person.unseen ? ", unread story" : ", story")) + (contact.map { ", " + $0.spoken } ?? "")
+        case .chat: return person.name + (contact.map { ", " + $0.spoken } ?? "")
+        case .profile: return person.name
+        }
     }
 
     @ViewBuilder private func noteButton(_ person: StoryPerson) -> some View {
         if let entry = person.note {
             Button { showNote(entry) } label: {
-                Text(entry.words.isEmpty ? "View note" : entry.words).font(.caption2.weight(.medium)).lineLimit(2)
-                    .multilineTextAlignment(.center).padding(.horizontal, 6).frame(maxWidth: .infinity, maxHeight: .infinity)
+                noteBubble(entry.words.isEmpty ? "View note" : entry.words)
             }
-            .foregroundStyle(.primary).accessibilityLabel("\(person.name)’s note: \(entry.words)")
+            .foregroundStyle(.primary).accessibilityLabel("\(person.own ? "Your note" : person.name + "’s note"): \(entry.words)")
             .accessibilityIdentifier("story.note." + person.id)
         } else if person.own {
             Button { note = NotePresentation(entry: nil) } label: {
-                VStack(spacing: 2) {
-                    Image(systemName: "plus").font(.caption2.weight(.semibold))
-                    Text("Share a note").font(.caption2)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                noteBubble("Share a note")
             }
-            .foregroundStyle(Color.pigeon).disabled(!model.storyEnvironment.readable)
+            .foregroundStyle(.secondary)
+            .disabled(!ready || person.cards == nil || feed.problems.own || feed.problems.notes.contains(person.id))
             .accessibilityLabel("Share a note").accessibilityIdentifier("story.note.compose")
-        } else {
-            Button { open(person) } label: {
-                VStack(spacing: 3) {
-                    if feed.loading && person.cards == nil { ProgressView().controlSize(.mini) }
-                    else { Image(systemName: feed.problems.people.contains(person.id) ? "arrow.clockwise" : person.cards == nil ? "ellipsis" : person.stories.isEmpty ? "checkmark" : "play.fill").font(.caption2) }
-                    Text(updateCaption(person)).font(.caption2)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .foregroundStyle(.secondary).accessibilityIdentifier("story.updates." + person.id)
-            .disabled(!ready || opening)
         }
     }
 
-    private func updateCaption(_ person: StoryPerson) -> String {
-        if feed.problems.people.contains(person.id) { return "Try again" }
-        if person.cards == nil { return feed.loading ? "Loading updates" : "Load updates" }
-        return person.stories.isEmpty ? "No updates" : "View story"
+    private func noteBubble(_ words: String) -> some View {
+        Text(words).font(.caption2.weight(.medium)).lineLimit(2).multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8).padding(.vertical, 7)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+            .overlay(alignment: .bottom) {
+                RoundedRectangle(cornerRadius: 2).fill(Color(.secondarySystemBackground))
+                    .frame(width: 8, height: 8).rotationEffect(.degrees(45)).offset(y: 3).accessibilityHidden(true)
+            }
+    }
+
+    private func composePhoto() {
+        guard ready, model.requireSending() else { return }
+        writingPhoto = true
     }
 
     private func reload() { guard ready else { return }; Task { await feed.refresh(model, force: true) } }
@@ -496,10 +503,10 @@ extension Model {
             if !loaded.stories.isEmpty {
                 let group = loaded.own ? [loaded] : feed.people.filter { !$0.own && !feed.problems.stories.contains($0.id) }
                 viewing = StoryPresentation(people: group, start: loaded.id)
-            } else if let entry = loaded.note {
-                showNote(entry)
-            } else if loaded.own { choosing = true }
-            else { Toast.say("No notes or stories are available for \(loaded.name) right now.") }
+            } else if feed.problems.stories.contains(loaded.id) {
+                Toast.say("Couldn’t load this story. Tap Try again.")
+            } else if loaded.own { composePhoto() }
+            else { Toast.say("No story is available for \(loaded.name) right now.") }
         }
     }
 }

@@ -44,7 +44,7 @@ final class NotificationCenter {
 }
 
 struct Message: Equatable { let id, thread: String }
-enum Page: Equatable { case chat(String), media(String) }
+enum Page: Equatable { case menu, chat(String), media(String) }
 
 @MainActor final class Calls { var active = false }
 
@@ -55,8 +55,7 @@ enum Page: Equatable { case chat(String), media(String) }
     var session: Int? = 1
     var inbox = "inbox"
     var hidden = false
-    var tab = 0
-    var way: [Page] = [.chat("thread")]
+    var path: [Page] = [.chat("thread")]
     let calls = Calls()
     var media = Media()
     var player = VoicePlayer()

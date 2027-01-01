@@ -18,50 +18,48 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section {
+            Section("Preferences") {
+                StorySettings()
                 Picker("Dark mode", selection: $dark) { Text("System").tag(0); Text("On").tag(1); Text("Off").tag(2) }
                 AppIconPicker()
+                note("Data saver", "Tap to download media on mobile data. Low Data Mode also works on Wi-Fi.", $dataSaver)
+                    .onChange(of: dataSaver) { _ in model.updateDataSaver() }
+                note("Save photos", "Newly received photos only", Binding { savePhotos } set: { on in
+                    Choice.chooseSavePhotos(on)
+                    savePhotos = on
+                })
+                note("Convert emoticons", ":) → 🙂", $emoticons)
+            }
+            Section {
                 Toggle("Notifications", isOn: Binding { notices } set: { on in if on { Task { await allow() } } else { notices = false; Notices.privacyChanged() } })
                 if notices {
-                    note("Notification previews", "Show names, message text and reaction alerts for this account when Pigeon is unlocked",
+                    note("Notification previews", "Show names, messages and reactions for this account while Pigeon is unlocked",
                          Binding { model.notificationPreviews } set: { model.setNotificationPreviews($0) })
                         .accessibilityIdentifier("privacy.previews")
                         .disabled(model.account == nil || model.accountBusy)
                 }
-                note("Data saver", "Tap to download media on mobile data. Low Data Mode also works on Wi-Fi.", $dataSaver)
-                    .onChange(of: dataSaver) { _ in model.updateDataSaver() }
-                note("Save photos", "Save new photos you receive from now on", Binding { savePhotos } set: { on in
-                    Choice.chooseSavePhotos(on)
-                    savePhotos = on
-                })
-                note("Convert emoticons", "Turn :) into 🙂 as you type", $emoticons)
-            } header: { Text("Preferences") } footer: {
-                Text("Pigeon tells you of new messages and reactions while it is open. When it is closed, iPhone decides when it may look for new ones, so notifications can come late or not at all. App lock hides background previews and disables notification actions.")
-            }
-            Section {
-                note("Allow sending", "Send messages, attachments and reactions in supported chats",
-                     Binding { model.sendingAllowed } set: { model.setSending($0) })
-                    .accessibilityIdentifier("sending.allowed")
-                    .disabled(model.account == nil || model.accountBusy)
-            } header: { Text("Sending") } footer: {
-                Text("Turn this off to pause queued messages and stop sending read marks in unencrypted chats. Turn it back on to resume the queue. Messages already sent to Messenger may still arrive. This setting applies to this account.")
+            } footer: {
+                Text("Alerts appear while Pigeon is open. When it’s closed, iOS may delay or miss them. App lock hides background previews and disables notification actions.")
             }
             Section("Privacy & safety") {
                 if let status {
                     Toggle(isOn: Binding { status } set: { on in if on { Task { await setStatus(true) } } else { asked = Question(title: "Turn off Active Status?",
                         text: "Your friends and contacts won't see when you're active or recently active. You'll still appear active in any other apps where Active Status is on.", button: "Turn off") { await setStatus(false) } } }) {
-                        words("Active Status", "Show when you're active or recently active. You'll also see when others are.")
+                        words("Active Status", "Let others see when you're active or recently active")
                     }
                     .disabled(changing)
                 }
-                note("See when others are active", status == false ? "Turn on Active Status to see when others are active" : "Show when others are active or recently active", $seeActive)
-                    .onChange(of: seeActive) { _ in Task { await model.tellPresence() } }
-                note("Typing and read receipts", "Let others see when you type and when you have read their messages. Applies to this account.",
+                Toggle(isOn: $seeActive) {
+                    if status == false { words("See when others are active", "Requires Active Status") }
+                    else { Text("See when others are active") }
+                }
+                .onChange(of: seeActive) { _ in Task { await model.tellPresence() } }
+                note("Typing and read receipts", "Let others see when you type, read messages or view stories on this account.",
                      Binding { model.activitySharing } set: { model.setActivitySharing($0) })
                     .accessibilityIdentifier("privacy.activity")
                     .disabled(model.account == nil || model.accountBusy)
                 Toggle(isOn: Binding { lock } set: { on in Task { if await Lock.passed("Turn app lock \(on ? "on" : "off")") { lock = on } } }) {
-                    words("App lock", Lock.possible ? "Ask for Face ID, Touch ID or your passcode when you come back" : "Set a passcode on this device to use app lock.")
+                    words("App lock", Lock.possible ? "Use Face ID, Touch ID or your passcode when you return" : "Set a passcode on this device to use app lock.")
                 }
                 .disabled(!lock && !Lock.possible)
                 .onChange(of: lock) { _ in Notices.privacyChanged() }
@@ -69,20 +67,24 @@ struct SettingsView: View {
                 ChatShortcutsSetting(account: model.account)
                 NavigationLink("Blocked", value: Page.people(.blocked))
                 NavigationLink("Restricted profiles", value: Page.people(.restricted))
-                Button { if let url = URL(string: "https://www.facebook.com/settings?tab=how_people_find_and_contact_you") { UIApplication.shared.open(url) } } label: { words("Message delivery", "Choose who can message you. Opens Facebook’s settings.") }.tint(.primary)
+                Button { if let url = URL(string: "https://www.facebook.com/settings?tab=how_people_find_and_contact_you") { UIApplication.shared.open(url) } } label: { words("Message delivery", "Choose who can message you in Facebook’s settings") }.tint(.primary)
             }
-            Section("Chats") { StorySettings() }
-            Section("Encrypted chats") {
-                LabeledContent("End-to-end encryption", value: encryption)
-                NavigationLink(value: Page.restore) { words("Restore chat history", "See older messages of end-to-end encrypted chats on this device") }
+            Section {
+                note("Allow sending", "Messages, attachments and reactions in supported chats",
+                     Binding { model.sendingAllowed } set: { model.setSending($0) })
+                    .accessibilityIdentifier("sending.allowed")
+                    .disabled(model.account == nil || model.accountBusy)
+            } footer: {
+                Text("For this account. Off pauses queued messages and stops read marks in unencrypted chats. On resumes the queue. Items already sent to Messenger may still arrive.")
             }
             Section {
                 LabeledContent("Connection", value: model.expired ? "Session expired" : model.online ? "Connected" : model.notice == "Connecting…" ? "Connecting…" : "Disconnected")
+                LabeledContent("End-to-end encryption", value: encryption)
+                LabeledContent("App version", value: "\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""))")
                 Button("Log out", role: .destructive) {
                     asked = Question(title: "Log out?", text: "Removed from this device: your sign-in, your chats, unsent drafts and the keys for encrypted chats.", button: "Log out", danger: true) { busy = true; await model.signOut(); busy = false }
                 }
                 .disabled(busy)
-                LabeledContent("App version", value: "\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""))")
             } header: { Text("Account") } footer: { Text("Unofficial. Not made by Meta.") }
         }
         .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
@@ -186,7 +188,7 @@ struct RestoreView: View {
             }
             .multilineTextAlignment(.center).padding(24).frame(maxWidth: 460).frame(maxWidth: .infinity)
         }
-        .tint(Color.pigeon).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
+        .tint(Color.pigeon).navigationBarTitleDisplayMode(.inline)
         .asking($asked)
         .task(id: prompt) {
             guard prompt else { clear(); return }

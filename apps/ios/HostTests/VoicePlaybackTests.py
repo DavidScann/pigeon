@@ -20,7 +20,7 @@ bubble_actions = (allowed + actions).replace("    private ", "    ")
 for hook in [
     ".onDisappear { visible = false; cancelRequest() }",
     ".onChange(of: model.accountGeneration)", ".onReceive(model.$accountBusy)",
-    ".onReceive(model.$hidden)", ".onChange(of: model.way)", ".onChange(of: model.tab)",
+    ".onReceive(model.$hidden)", ".onChange(of: model.path)",
     ".onReceive(model.calls.$current)", "UIApplication.willResignActiveNotification",
     ".disabled(playback.loading || !allowed)",
 ]:
