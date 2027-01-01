@@ -4,6 +4,8 @@ import SwiftUI
 struct ShareReview: View {
     @EnvironmentObject private var model: Model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var editorHeight: CGFloat = 84
     let draft: IncomingShare
     @State private var text: String
     @State private var files: [URL]
@@ -49,7 +51,8 @@ struct ShareReview: View {
                         }
                         if draft.text != nil {
                             Section {
-                                TextEditor(text: $text).frame(minHeight: 128).accessibilityIdentifier("share-text")
+                                TextEditor(text: $text).frame(minHeight: editorHeight)
+                                    .accessibilityLabel("Message").accessibilityIdentifier("share-text")
                             } header: { Text("Message") } footer: {
                                 if !valid { Text("Enter a message up to 20,000 UTF-8 bytes.").foregroundStyle(.red) }
                             }
@@ -57,12 +60,14 @@ struct ShareReview: View {
                             Section {
                                 ForEach(files, id: \.self) { file in
                                     HStack {
-                                        Label(file.lastPathComponent, systemImage: "doc").lineLimit(2)
+                                        Label(file.lastPathComponent, systemImage: "doc")
+                                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2).truncationMode(.middle)
                                         Spacer()
                                         Button(role: .destructive) { files.removeAll { $0 == file } } label: {
                                             Image(systemName: "minus.circle").frame(width: 44, height: 44)
                                         }.buttonStyle(.borderless).accessibilityLabel("Remove " + file.lastPathComponent)
                                     }
+                                    .pigeonPhotoRow(vertical: 3)
                                 }
                             } header: { Text(files.count == 1 ? "1 file" : "\(files.count) files") }
                             footer: { Text("Files can include their original metadata, including location. Some chats limit files to 25 MB.") }
@@ -85,6 +90,7 @@ struct ShareReview: View {
                                 .accessibilityIdentifier("share-choose")
                         } footer: { Text("Tap Send beside each chat on the next screen to share.") }
                     }
+                    .pigeonGroups().scrollDismissesKeyboard(.interactively)
                     .navigationTitle("Review share").navigationBarTitleDisplayMode(.inline)
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
                 }

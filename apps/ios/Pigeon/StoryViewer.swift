@@ -6,6 +6,7 @@ import SwiftUI
     @ObservedObject private var callMedia = CallMedia.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("stories") private var enabled = false
     @ObservedObject var feed: StoryFeed
     @StateObject private var playback = StoryPlayback()
@@ -41,39 +42,13 @@ import SwiftUI
         ZStack {
             Color.black.ignoresSafeArea()
             if let cursor {
-                VStack(spacing: 12) {
+                VStack(spacing: 8) {
                     header(cursor)
-                    ZStack {
-                        if let player = playback.player { StoryVideoSurface(player: player) }
-                        else if let image = playback.image { Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("Story photo") }
-                        if callMedia.blocked && cursor.shown.kind == .video {
-                            Label("Video paused during call", systemImage: "phone.fill").padding().background(.black.opacity(0.7), in: Capsule())
-                        } else if !playback.ready && !playback.failed {
-                            ProgressView("Loading story…").tint(.white).accessibilityIdentifier("story.viewer.loading")
-                        }
-                        StoryTouchSurface(tapped: { move($0 ? -1 : 1) }, held: { held = $0 }, pulled: { pulled = $0 }, swiped: { direction in
-                            withAnimation { pulled = 0 }
-                            if let direction { if direction != 0 { move(direction) } } else { dismiss() }
-                        })
-                        .accessibilityLabel("Story by \(cursor.who.name)")
-                        .accessibilityHint("Tap left for the previous story or right for the next. Hold to pause. Swipe down to close.")
-                        .accessibilityAction(named: Text("Previous story")) { move(-1) }
-                        .accessibilityAction(named: Text("Next story")) { move(1) }
-                        .accessibilityAction(named: Text(paused ? "Play" : "Pause")) { resting.toggle() }
-                        if playback.failed {
-                            VStack(spacing: 12) {
-                                Label("Couldn’t load story", systemImage: "exclamationmark.circle")
-                                    .accessibilityIdentifier("story.viewer.problem")
-                                Button("Try again") { retry() }.buttonStyle(.bordered)
-                                    .disabled(retrying || !model.storyEnvironment.readable).accessibilityIdentifier("story.viewer.retry")
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).offset(y: pulled)
-                    footer(cursor)
+                    media(cursor).offset(y: pulled)
                 }
-                .padding(.vertical, 8)
-            } else { Button("Close") { dismiss() } }
+                .padding(.top, 8)
+                .safeAreaInset(edge: .bottom, spacing: 0) { footer(cursor) }
+            } else { Button { dismiss() } label: { Text("Close").frame(minWidth: 44, minHeight: 44) } }
         }
         .foregroundStyle(.white).preferredColorScheme(.dark)
         .statusBarHidden().interactiveDismissDisabled(busy)
@@ -98,8 +73,43 @@ import SwiftUI
         } message: { Text("Delete this from your story on Facebook and Messenger?") }
     }
 
+    private func media(_ cursor: StoryCursor) -> some View {
+        GeometryReader { area in
+            ZStack {
+                if let player = playback.player { StoryVideoSurface(player: player) }
+                else if let image = playback.image { Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("Story photo") }
+                if callMedia.blocked && cursor.shown.kind == .video {
+                    Label("Video paused during call", systemImage: "phone.fill")
+                        .padding(16).background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 16))
+                } else if !playback.ready && !playback.failed {
+                    ProgressView("Loading story…").tint(.white).accessibilityIdentifier("story.viewer.loading")
+                }
+                StoryTouchSurface(tapped: { previous in
+                    if writing { writing = false } else { move(previous ? -1 : 1) }
+                }, held: { held = $0 }, pulled: { pulled = $0 }, swiped: { direction in
+                    withAnimation { pulled = 0 }
+                    if let direction { if direction != 0 { move(direction) } } else { dismiss() }
+                })
+                .accessibilityLabel("Story by \(cursor.who.name)")
+                .accessibilityHint("Tap left for the previous story or right for the next. Hold to pause. Swipe down to close.")
+                .accessibilityAction(named: Text("Previous story")) { move(-1) }
+                .accessibilityAction(named: Text("Next story")) { move(1) }
+                .accessibilityAction(named: Text(paused ? "Play" : "Pause")) { resting.toggle() }
+                if playback.failed {
+                    VStack(spacing: 12) {
+                        Label("Couldn’t load story", systemImage: "exclamationmark.circle")
+                            .accessibilityIdentifier("story.viewer.problem")
+                        Button { retry() } label: { Text("Try again").frame(minHeight: 44) }.buttonStyle(.bordered)
+                            .disabled(retrying || !model.storyEnvironment.readable).accessibilityIdentifier("story.viewer.retry")
+                    }.multilineTextAlignment(.center).padding(20)
+                }
+            }.frame(width: area.size.width, height: area.size.height)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private func header(_ cursor: StoryCursor) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 6) {
             HStack(spacing: 3) {
                 ForEach(cursor.who.stories.indices, id: \.self) { index in
                     GeometryReader { area in
@@ -111,49 +121,66 @@ import SwiftUI
                 }
             }
             .accessibilityElement(children: .ignore).accessibilityLabel("Story \(cursor.card + 1) of \(cursor.who.stories.count)")
-            HStack(spacing: 10) {
-                StoryAvatar(person: cursor.who, files: playback.files)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(cursor.who.own ? "Your story" : cursor.who.name).font(.subheadline.bold())
-                    Text(Words.when(cursor.shown.at)).font(.caption).foregroundStyle(.white.opacity(0.8))
-                }
-                Spacer(minLength: 0)
-                Button { resting.toggle() } label: { Image(systemName: resting ? "play.fill" : "pause.fill").frame(width: 40, height: 44) }.accessibilityLabel(resting ? "Play story" : "Pause story")
-                if cursor.who.own { Button { deleting = true } label: { Image(systemName: "trash").frame(width: 40, height: 44) }.accessibilityLabel("Delete from your story").disabled(busy || !model.online) }
-                Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 40, height: 44) }
-                    .accessibilityLabel("Close stories").accessibilityIdentifier("story.viewer.close")
+            PigeonLine {
+                HStack(spacing: 10) {
+                    StoryAvatar(person: cursor.who, files: playback.files)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(cursor.who.own ? "Your story" : cursor.who.name).font(.headline).lineLimit(2)
+                        Text(Words.when(cursor.shown.at)).font(.subheadline).foregroundStyle(.white.opacity(0.8))
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 0) {
+                    Button { resting.toggle() } label: {
+                        Image(systemName: resting ? "play.fill" : "pause.fill").frame(minWidth: 44, minHeight: 44)
+                    }.accessibilityLabel(resting ? "Play story" : "Pause story")
+                    if cursor.who.own {
+                        Button { deleting = true } label: { Image(systemName: "trash").frame(minWidth: 44, minHeight: 44) }
+                            .accessibilityLabel("Delete from your story").disabled(busy || !model.online)
+                    }
+                    Button { dismiss() } label: { Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44) }
+                        .accessibilityLabel("Close stories").accessibilityIdentifier("story.viewer.close")
+                }.font(.body.weight(.semibold)).frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, alignment: .trailing)
             }
         }
-        .padding(.horizontal, 12).buttonStyle(.plain)
+        .padding(.horizontal, 12).padding(.bottom, 4).buttonStyle(.plain)
     }
 
     @ViewBuilder private func footer(_ cursor: StoryCursor) -> some View {
         if !cursor.who.own {
-            VStack(spacing: 12) {
+            VStack(spacing: 8) {
                 if cursor.shown.answer {
-                    HStack {
-                        ForEach(StoryRules.reactions, id: \.self) { emoji in
-                            Button { Task { await react(emoji) } } label: { Text(emoji).font(.system(size: 29)).frame(maxWidth: .infinity, minHeight: 44) }.accessibilityLabel("React \(emoji)")
+                    if !writing {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(StoryRules.reactions, id: \.self) { emoji in
+                                    Button { Task { await react(emoji) } } label: {
+                                        Text(emoji).font(.title).frame(minWidth: 44, minHeight: 44)
+                                    }.accessibilityLabel("React \(emoji)")
+                                }
+                            }
                         }
+                        .disabled(busy || !model.online || !playback.ready)
                     }
-                    .disabled(busy || !model.online || !playback.ready)
                     if thread != nil {
                         HStack(spacing: 10) {
                             TextField("Reply to \(cursor.who.name)…", text: $reply, axis: .vertical)
-                                .lineLimit(1...3).textFieldStyle(.plain).padding(12)
+                                .lineLimit(1...3).font(.body).textFieldStyle(.plain).padding(12)
                                 .background(.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 22)).focused($writing)
-                            Button { Task { await answer() } } label: { Image(systemName: "paperplane.fill").font(.title3).frame(width: 44, height: 44) }
+                            Button { writing = false; Task { await answer() } } label: { Image(systemName: "paperplane.fill").font(.title3).frame(minWidth: 44, minHeight: 44) }
                                 .accessibilityLabel("Send story reply")
                                 .disabled(busy || !model.online || !StoryRules.validReply(reply))
                         }
                     }
                 }
                 if !cursor.shown.answer || thread == nil {
-                    Button("Open chat") { Task { await message(cursor.who) } }.buttonStyle(.bordered).disabled(busy)
+                    Button { Task { await message(cursor.who) } } label: { Text("Open chat").frame(maxWidth: .infinity, minHeight: 44) }
+                        .buttonStyle(.bordered).disabled(busy)
                 }
                 if busy { ProgressView().tint(.white) }
             }
-            .padding(.horizontal, 14).padding(.bottom, 8).buttonStyle(.plain)
+            .padding(.horizontal, 14).padding(.vertical, 8).frame(maxWidth: 560).frame(maxWidth: .infinity)
+            .background(.black).buttonStyle(.plain)
         }
     }
 

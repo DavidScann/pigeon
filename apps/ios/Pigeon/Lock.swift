@@ -62,11 +62,11 @@ struct Cover: View {
     var body: some View {
         ZStack {
             Color(.systemBackground).ignoresSafeArea()
-            VStack(spacing: 20) {
-                ZStack { Image("Bird").resizable(); Image("Wing").resizable() }.frame(width: 84, height: 84).accessibilityHidden(true)
+            PigeonPrompt {
+                ZStack { Image("Bird").resizable(); Image("Wing").resizable() }.frame(width: 76, height: 76).accessibilityHidden(true)
                 if lock.locked {
                     Text("Pigeon is locked.")
-                    Button("Unlock") { lock.unlock() }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(Color.pigeon)
+                    Button("Unlock") { lock.unlock() }.buttonStyle(.borderedProminent).controlSize(.large).buttonBorderShape(.capsule).tint(Color.pigeon)
                 }
             }
         }

@@ -61,13 +61,14 @@ struct MessageActions: View {
                     VStack(spacing: 0) {
                         ForEach(rows, id: \.act) { row in
                             Button(role: row.act == .remove || row.act == .unsend ? .destructive : nil) { act(row.act, message) } label: {
-                                HStack { Text(row.name); Spacer(); Image(systemName: row.icon) }.padding(.horizontal, 16).padding(.vertical, 11).contentShape(Rectangle())
+                                HStack { Text(row.name).multilineTextAlignment(.leading); Spacer(minLength: 8); Image(systemName: row.icon) }
+                                    .padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
                             }
                             .disabled([MessageAct.edit, .unsend, .bump].contains(row.act) && !canChange)
                             if row.act != rows.last?.act { Divider() }
                         }
                     }
-                    .frame(width: 250).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .frame(idealWidth: 250, maxWidth: 320).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .tint(.primary)
                 }
                 .frame(maxWidth: .infinity, alignment: message.own ? .trailing : .leading).padding(16)
@@ -83,18 +84,25 @@ struct MessageActions: View {
     private var reactions: some View {
         let mine = outbox.mine(message)
         let choices = Emoji.quick + (mine.isEmpty || Emoji.quick.contains { Emoji.same($0, mine) } ? [] : [mine])
-        return HStack(spacing: 4) {
-            ForEach(choices, id: \.self) { emoji in
-                Button { close(); outbox.react(emoji, to: message) } label: {
-                    Text(emoji).font(.system(size: 28)).frame(width: 40, height: 44)
-                        .background(Emoji.same(emoji, mine) ? look.accent.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 12))
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 0) {
+                ForEach(choices, id: \.self) { emoji in
+                    Button { close(); outbox.react(emoji, to: message) } label: {
+                        Text(emoji).font(.system(size: 28)).frame(width: 44, height: 44)
+                            .background(Emoji.same(emoji, mine) ? look.accent.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .accessibilityLabel(emoji + (Emoji.same(emoji, mine) ? ", selected" : ""))
                 }
-                .accessibilityLabel(emoji + (Emoji.same(emoji, mine) ? ", selected" : ""))
+                Button { act(.anyReaction, message) } label: {
+                    Image(systemName: "plus").font(.headline).frame(width: 32, height: 32).background(Color(.tertiarySystemFill), in: Circle())
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                    .accessibilityLabel("More reactions")
             }
-            Button { act(.anyReaction, message) } label: { Image(systemName: "plus").font(.headline).frame(width: 36, height: 36).background(Color(.tertiarySystemFill), in: Circle()) }
-                .accessibilityLabel("More reactions")
+            .padding(.horizontal, 4).padding(.vertical, 4)
         }
-        .buttonStyle(.plain).padding(.horizontal, 8).padding(.vertical, 4).background(Color(.secondarySystemGroupedBackground), in: Capsule())
+        .frame(maxWidth: CGFloat(choices.count + 1) * 44 + 8).frame(height: 52)
+        .buttonStyle(.plain).background(Color(.secondarySystemGroupedBackground), in: Capsule())
         .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
     }
 }
@@ -140,7 +148,7 @@ struct ChatSheets: View {
                           draft.save(keep, spot.id)
                       }) { draft.picked = [] }
         case .stickers: Shelf(spot: spot, encrypted: chat.kind == 2, reply: draft.attachmentReply(in: spot.id),
-                              sent: sentAttachment).presentationDetents([.medium, .large])
+                              sent: sentAttachment).presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         case .poll: NewPoll(spot: spot)
         case .contact: ShareContact(spot: spot)
         case .theme: ThemePicker(spot: spot, everyone: chat.info?.theme == true, current: chat.theme)
@@ -152,11 +160,11 @@ struct ChatSheets: View {
                 outbox.react(emoji, to: current)
             }
             .disabled(!outbox.canQueueAction(in: message.thread) || outbox.changing(message.id, in: message.thread))
-            .presentationDetents([.height(140)])
+            .presentationDetents([.height(180), .large]).presentationDragIndicator(.visible)
         case .reactions(let message): ReactionPeople(message: message)
-        case .earlier(let message): EarlierTexts(message: message).presentationDetents([.medium, .large])
+        case .earlier(let message): EarlierTexts(message: message).presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         case .once(let message): OnceView(message: message)
-        case .remind(let message): RemindView(message: message, name: chat.info?.title ?? spot.name).presentationDetents([.medium, .large])
+        case .remind(let message): RemindView(message: message, name: chat.info?.title ?? spot.name).presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         }
     }
 
@@ -200,15 +208,18 @@ struct RemindView: View {
 /// Any emoji, from the system's keyboard.
 struct EmojiSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @ScaledMetric(relativeTo: .title) private var fieldHeight: CGFloat = 50
     var title = "React"
     let choose: (String) -> Void
 
     var body: some View {
-        VStack(spacing: 12) {
-            Text(title).font(.headline)
-            Field { choose($0); dismiss() }.frame(width: 80, height: 50).background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+        ScrollView {
+            VStack(spacing: 8) {
+                Text(title).font(.headline)
+                Field { choose($0); dismiss() }.frame(width: 80, height: fieldHeight).background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+            }
+            .frame(maxWidth: .infinity).padding(16)
         }
-        .padding()
     }
 
     private struct Field: UIViewRepresentable {
@@ -234,7 +245,8 @@ struct EmojiSheet: View {
             let field = EmojiField()
             field.delegate = context.coordinator
             field.textAlignment = .center
-            field.font = .systemFont(ofSize: 30)
+            field.font = .preferredFont(forTextStyle: .title1)
+            field.adjustsFontForContentSizeCategory = true
             field.accessibilityLabel = "Emoji"
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { field.becomeFirstResponder() }
             return field
@@ -271,7 +283,7 @@ struct ReactionPeople: View {
                     Button { if own { outbox.react(one.emoji, to: message); dismiss() } } label: {
                         HStack {
                             Face(person: one.id, name: one.name, size: 40)
-                            VStack(alignment: .leading) { Text(own ? "You" : one.name); if own { Text("Tap to remove").font(.caption).foregroundStyle(.secondary) } }
+                            VStack(alignment: .leading, spacing: 2) { Text(own ? "You" : one.name); if own { Text("Tap to remove").font(.caption).foregroundStyle(.secondary) } }
                             Spacer()
                             Text(one.emoji).font(.title2)
                         }
@@ -285,6 +297,7 @@ struct ReactionPeople: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         .task {
             var found: [(id: String, name: String, emoji: String)] = [], after: String?
             for _ in 0..<20 {
@@ -335,9 +348,9 @@ struct NewPoll: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section { TextField("Ask a question", text: $question) }
+                TextField("Ask a question", text: $question, axis: .vertical).lineLimit(1...3)
                 Section("Options") {
-                    ForEach(options.indices, id: \.self) { TextField("Option \($0 + 1)", text: $options[$0]) }
+                    ForEach(options.indices, id: \.self) { TextField("Option \($0 + 1)", text: $options[$0], axis: .vertical).lineLimit(1...3) }
                     if options.count < 100 { Button("Add option") { options.append("") } }
                 }
             }
@@ -366,7 +379,7 @@ private struct SelectedMessageText: View {
     let message: Message
     var body: some View {
         NavigationStack {
-            SelectableText(text: message.body).padding(.horizontal)
+            SelectableText(text: message.body)
                 .navigationTitle("Select text").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
@@ -382,6 +395,8 @@ private struct SelectedMessageText: View {
             view.isSelectable = true
             view.adjustsFontForContentSizeCategory = true
             view.font = .preferredFont(forTextStyle: .body)
+            view.textContainerInset = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+            view.textContainer.lineFragmentPadding = 0
             view.text = text
             view.accessibilityIdentifier = "select-message-text"
             return view
@@ -452,7 +467,7 @@ private struct OncePlayer: UIViewControllerRepresentable {
             else { ProgressView().tint(.white) }
         }
         .privacySensitive()
-        .overlay(alignment: .topTrailing) { Button(action: close) { Image(systemName: "xmark").font(.headline).padding(12).background(.ultraThinMaterial, in: Circle()) }.padding().accessibilityLabel("Close") }
+        .overlay(alignment: .topTrailing) { Button(action: close) { Image(systemName: "xmark").font(.headline).frame(width: 44, height: 44).background(.ultraThinMaterial, in: Circle()) }.padding().accessibilityLabel("Close") }
         .interactiveDismissDisabled(visible && image == nil && player == nil && !failed && !(video && (callBlocked || callMedia.blocked)))
         .onChange(of: scene) { if $0 != .active { close() } }
         .onChange(of: model.hidden) { if $0 { close() } }
@@ -571,43 +586,43 @@ struct SendFiles: View {
             Form {
                 Section {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack {
+                        HStack(alignment: .top, spacing: 12) {
                             ForEach(files, id: \.self) { file in
-                                VStack {
+                                VStack(spacing: 4) {
                                     if pictured(file) {
                                         ZStack {
                                             Color(.secondarySystemFill)
-                                            if let still = stills[file] { Image(uiImage: still).resizable().scaledToFill() } else { ProgressView() }
+                                            if let still = stills[file] { Image(uiImage: still).resizable().scaledToFit() } else { ProgressView() }
                                             if FileType.mime(file).hasPrefix("video/") { Image(systemName: "play.fill").foregroundStyle(.white).shadow(radius: 3) }
                                         }
-                                        .frame(width: files.count == 1 ? 260 : 150, height: files.count == 1 ? 300 : 190).clipShape(RoundedRectangle(cornerRadius: 12))
+                                        .frame(width: files.count == 1 ? 224 : 136, height: files.count == 1 ? 216 : 144).clipShape(RoundedRectangle(cornerRadius: 12))
                                         .overlay(alignment: .topTrailing) { if still(file) { Button { edit(file) } label: {
-                                            Image(systemName: "pencil.tip.crop.circle").font(.title2).foregroundStyle(.white, .black.opacity(0.45)).padding(8) }.buttonStyle(.plain).accessibilityLabel("Edit photo") } }
+                                            Image(systemName: "pencil.tip.crop.circle").font(.title2).foregroundStyle(.white, .black.opacity(0.45)).frame(width: 44, height: 44).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel("Edit photo") } }
                                     } else { Label(file.lastPathComponent, systemImage: "doc.fill").lineLimit(2).frame(width: 200, height: 80) }
                                     Button(role: .destructive) {
                                         files.removeAll { $0 == file }
                                         stills[file] = nil; edited[file] = nil
                                         once = false
-                                    } label: { Label("Remove", systemImage: "minus.circle") }
+                                    } label: { Label("Remove", systemImage: "minus.circle").frame(minHeight: 44).contentShape(Rectangle()) }
                                     .buttonStyle(.borderless).accessibilityLabel("Remove " + file.lastPathComponent)
                                 }
                             }
                         }
                     }
-                }
-                if files.count < 10 {
-                    PhotosPicker(selection: $adding, maxSelectionCount: 10 - files.count, selectionBehavior: .ordered, matching: .any(of: [.images, .videos])) {
-                        Label("Add photos or videos", systemImage: "photo.badge.plus")
+                    if files.count < 10 {
+                        PhotosPicker(selection: $adding, maxSelectionCount: 10 - files.count, selectionBehavior: .ordered, matching: .any(of: [.images, .videos])) {
+                            Label("Add photos or videos", systemImage: "photo.badge.plus")
+                        }
                     }
                 }
-                if originalFiles {
-                    Section {
+                Section {
+                    TextField("Add a caption", text: $caption, axis: .vertical).lineLimit(1...4)
+                    if originalFiles {
                         Label(FilePrivacy.warning, systemImage: "exclamationmark.shield").font(.footnote)
-                    } footer: {
-                        Text(FilePrivacy.disclosure)
                     }
+                } footer: {
+                    if originalFiles { Text(FilePrivacy.disclosure) }
                 }
-                Section { TextField("Add a caption", text: $caption, axis: .vertical).lineLimit(1...4) }
                 if !files.isEmpty && (files.allSatisfy(pictured) || encrypted && files.contains { FileType.mime($0).hasPrefix("audio/") }) {
                     Section {
                         if photos && !asFiles { Toggle("HD quality", isOn: $hd) }
@@ -698,6 +713,7 @@ struct Forward: View {
     @EnvironmentObject private var model: Model
     @EnvironmentObject private var outbox: Outbox
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     let message: Message?
     let files: [URL]
     var text: String?
@@ -707,20 +723,25 @@ struct Forward: View {
     @StateObject private var flow = ForwardFlow()
 
     var body: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 10))
         NavigationStack {
             List {
                 if !model.sendingAllowed { Text("Turn on Allow sending in Settings to forward messages.").font(.footnote) }
                 ChatPages(list: .chats, query: query, empty: "No matching chats") { chat in
-                    HStack {
-                        Face(chat: chat.id, name: chat.name, size: 42)
-                        VStack(alignment: .leading) {
-                            Text(chat.name).lineLimit(1)
-                            if !flow.line(chat.id).isEmpty {
-                                Text(flow.line(chat.id)).font(.caption).foregroundStyle(flow.state(chat.id) == .unknown || flow.state(chat.id) == .failed || flow.state(chat.id) == .refused ? Color.red : Color.secondary)
-                            } else if !chat.encrypted { Text("Not end-to-end encrypted").font(.caption).foregroundStyle(.secondary) }
+                    layout {
+                        HStack(spacing: 10) {
+                            Face(chat: chat.id, name: chat.name, size: 42)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(chat.name).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                                if !flow.line(chat.id).isEmpty {
+                                    Text(flow.line(chat.id)).font(.caption).foregroundStyle(flow.state(chat.id) == .unknown || flow.state(chat.id) == .failed || flow.state(chat.id) == .refused ? Color.red : Color.secondary)
+                                } else if !chat.encrypted { Text("Not end-to-end encrypted").font(.caption).foregroundStyle(.secondary) }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        Spacer()
-                        Button(flow.button(chat.id)) { flow.press(chat.id, encrypted: chat.encrypted) }
+                        Button { flow.press(chat.id, encrypted: chat.encrypted) } label: {
+                            Text(flow.button(chat.id)).frame(minWidth: 44, minHeight: 28)
+                        }
                             .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(Color.pigeon).disabled(!model.sendingAllowed || !flow.canSend(chat.id))
                             .accessibilityLabel(flow.button(chat.id) + " to " + chat.name)
                     }

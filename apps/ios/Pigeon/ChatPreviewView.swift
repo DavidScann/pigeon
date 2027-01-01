@@ -56,12 +56,12 @@ struct ChatPreviewView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 4) {
+            VStack(spacing: 2) {
                 Text(verbatim: allowed && scope != nil ? origin.spot.name : "Chat preview")
-                    .font(.headline).lineLimit(1).accessibilityIdentifier("chat-preview-title")
+                    .font(.headline).lineLimit(compact ? 1 : nil).accessibilityIdentifier("chat-preview-title")
                 Text("Recent saved messages").font(.caption).foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity).padding(14)
+            .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.horizontal, 16).padding(.vertical, 8)
             Divider()
             content
         }
@@ -86,11 +86,11 @@ struct ChatPreviewView: View {
         case .messages(let rows):
             ScrollViewReader { reader in
                 ScrollView {
-                    LazyVStack(spacing: 9) {
+                    LazyVStack(spacing: 6) {
                         ForEach(rows) { ChatPreviewBubble(entry: $0) }
                         Color.clear.frame(height: 1).id("latest")
                     }
-                    .padding(12)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
                 }
                 .onAppear { reader.scrollTo("latest", anchor: .bottom) }
             }
@@ -114,6 +114,7 @@ struct ChatPreviewView: View {
 }
 
 private struct ChatPreviewBubble: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let entry: ChatPreview.Entry
 
     var body: some View {
@@ -126,10 +127,10 @@ private struct ChatPreviewBubble: View {
                 if entry.own { Spacer(minLength: 24) }
                 VStack(alignment: .leading, spacing: 4) {
                     if let author = entry.author {
-                        Text(verbatim: author).font(.caption.weight(.semibold)).lineLimit(1)
+                        Text(verbatim: author).font(.caption.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                             .accessibilityIdentifier("chat-preview-author-" + entry.id)
                     }
-                    Text(verbatim: entry.text).font(.subheadline).lineLimit(6)
+                    Text(verbatim: entry.text).font(.subheadline).lineLimit(typeSize.isAccessibilitySize ? nil : 6)
                         .accessibilityIdentifier("chat-preview-message-" + entry.id)
                     if let date = entry.at {
                         Text(date, style: .time).font(.caption2).opacity(0.7)

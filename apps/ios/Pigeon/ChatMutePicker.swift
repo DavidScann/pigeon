@@ -32,6 +32,7 @@ struct ChatMutePicker: View {
                          : "This changes Messenger notifications on all your devices. This device’s separate mute stays as it is.")
                 }
             }
+            .pigeonGroups()
             .disabled(working || model.account == nil || model.accountBusy)
             .navigationTitle("Chat notifications").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }

@@ -7,6 +7,7 @@ struct Viewer: View {
     @EnvironmentObject private var media: Media
     @EnvironmentObject private var outbox: Outbox
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let start: Message
     @ObservedObject var chat: Conversation
     /// A shared gallery, newest first; nil for those of the open chat.
@@ -95,44 +96,79 @@ struct Viewer: View {
 
     private func controls(_ shown: Message, _ check: Check) -> some View {
         let mayOpen = allowsChatAction?(shown) != false
-        return VStack {
-            HStack {
-                Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel("Close")
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(shown.own ? "You" : shown.senderName ?? chat.message(shown.id)?.senderName ?? "Messenger user").font(.subheadline.bold())
-                        .accessibilityIdentifier("viewer-current-" + shown.id)
-                    if shown.at.timeIntervalSince1970 > 0 { Text(Words.divider(shown.at)).font(.caption) }
+        return GeometryReader { space in
+            VStack(spacing: 8) {
+                chrome(height: max(44, space.size.height * 0.3), alignment: .top) {
+                    header(shown, check, mayOpen: mayOpen)
                 }
-                Spacer()
-                if mayOpen && model.sendingAllowed && chat.canReply {
-                    reactionMenu(shown, check)
-                }
-                if let showInChat, mayOpen {
-                    Button { if current(shown, check), allowsChatAction?(shown) != false { showInChat(shown); dismiss() } } label: {
-                        Image(systemName: "bubble.left").frame(width: 44, height: 44)
-                    }.accessibilityLabel("Show in chat")
-                }
-            }
-            Spacer()
-            if !shown.body.isEmpty { Text(shown.body).font(.subheadline).padding(12).background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 12)).padding(.horizontal) }
-            HStack {
-                button("Save", "square.and.arrow.down") { Task { if current(shown, check) { await Saving.save(shown, media, allowed: { current(shown, check) }) } } }
-                button("Copy", "doc.on.doc") { Task { if current(shown, check) { await Saving.clip(shown, media, allowed: { current(shown, check) }) } } }
-                button("Share", "square.and.arrow.up") { Task {
-                    if current(shown, check), let file = await media.file(shown), current(shown, check) { Saving.share([file]) }
-                } }
-                if model.sendingAllowed && mayOpen {
-                    button("Forward", "arrowshape.turn.up.right") { if current(shown, check) { forwarding = shown } }
-                    if let reply, chat.canReply {
-                        button("Reply", "arrowshape.turn.up.left") {
-                            if current(shown, check), allowsChatAction?(shown) != false { reply(shown); dismiss() }
+                Spacer(minLength: 8)
+                chrome(height: max(48, space.size.height * 0.45), alignment: .bottom) {
+                    VStack(spacing: 8) {
+                        if !shown.body.isEmpty {
+                            Text(shown.body).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
                         }
+                        Group {
+                            if dynamicTypeSize.isAccessibilitySize {
+                                VStack(spacing: 4) { actions(shown, check, mayOpen: mayOpen) }
+                            } else { HStack(alignment: .top, spacing: 0) { actions(shown, check, mayOpen: mayOpen) } }
+                        }
+                        .padding(.vertical, 4).background(.black.opacity(0.35))
                     }
+                    .padding(.horizontal, 8).frame(maxWidth: 760).frame(maxWidth: .infinity)
                 }
             }
-            .padding(.vertical, 4).background(.black.opacity(0.35))
         }
         .foregroundStyle(.white)
+    }
+
+    // Keep ordinary chrome at its intrinsic height; only overflowing text and
+    // controls scroll, leaving the full-size media and its gestures untouched.
+    private func chrome<Chrome: View>(height: CGFloat, alignment: Alignment, @ViewBuilder content: () -> Chrome) -> some View {
+        ViewThatFits(in: .vertical) {
+            content().fixedSize(horizontal: false, vertical: true)
+            ScrollView { content() }
+        }
+        .frame(maxHeight: height, alignment: alignment)
+    }
+
+    private func header(_ shown: Message, _ check: Check, mayOpen: Bool) -> some View {
+        HStack(spacing: 4) {
+            Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel("Close")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(shown.own ? "You" : shown.senderName ?? chat.message(shown.id)?.senderName ?? "Messenger user").font(.subheadline.bold())
+                    .accessibilityIdentifier("viewer-current-" + shown.id)
+                if shown.at.timeIntervalSince1970 > 0 { Text(Words.divider(shown.at)).font(.caption) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if mayOpen && model.sendingAllowed && chat.canReply { reactionMenu(shown, check) }
+            if let showInChat, mayOpen {
+                Button { if current(shown, check), allowsChatAction?(shown) != false { showInChat(shown); dismiss() } } label: {
+                    Image(systemName: "bubble.left").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Show in chat")
+            }
+        }
+        .padding(.horizontal, 4).padding(.vertical, 2).background(.black.opacity(0.35))
+    }
+
+    @ViewBuilder private func actions(_ shown: Message, _ check: Check, mayOpen: Bool) -> some View {
+        button("Save", "square.and.arrow.down") { Task { if current(shown, check) { await Saving.save(shown, media, allowed: { current(shown, check) }) } } }
+        button("Copy", "doc.on.doc") { Task { if current(shown, check) { await Saving.clip(shown, media, allowed: { current(shown, check) }) } } }
+        button("Share", "square.and.arrow.up") { Task {
+            if current(shown, check), let file = await media.file(shown), current(shown, check) { Saving.share([file]) }
+        } }
+        if model.sendingAllowed && mayOpen {
+            button("Forward", "arrowshape.turn.up.right") { if current(shown, check) { forwarding = shown } }
+            if let reply, chat.canReply {
+                button("Reply", "arrowshape.turn.up.left") {
+                    if current(shown, check), allowsChatAction?(shown) != false { reply(shown); dismiss() }
+                }
+            }
+        }
     }
 
     private func reactionMenu(_ message: Message, _ check: Check) -> some View {
@@ -173,7 +209,16 @@ struct Viewer: View {
     }
 
     private func button(_ name: String, _ icon: String, _ act: @escaping () -> Void) -> some View {
-        Button(action: act) { VStack(spacing: 3) { Image(systemName: icon).font(.title3); Text(name).font(.caption2) }.frame(maxWidth: .infinity, minHeight: 48) }
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 3))
+        return Button(action: act) {
+            layout {
+                Image(systemName: icon).font(.title3)
+                Text(name).font(dynamicTypeSize.isAccessibilitySize ? .body : .caption)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
+        }
     }
 
     @MainActor

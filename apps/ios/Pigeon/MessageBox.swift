@@ -34,7 +34,8 @@ struct MessageBox: UIViewRepresentable {
         box.adjustsFontForContentSizeCategory = true
         box.backgroundColor = .clear
         box.textColor = ink
-        box.textContainerInset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        box.textContainerInset = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 8)
+        box.textContainer.lineFragmentPadding = 0
         box.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         box.accessibilityLabel = "Message"
         context.coordinator.box = box
@@ -49,7 +50,8 @@ struct MessageBox: UIViewRepresentable {
         minder.parent = self
         hand.box = box
         hand.minder = minder
-        if box.text != text || minder.shown != mentions || minder.accent != accent || minder.ink != ink || minder.mentionInk != (mentionInk ?? accent) {
+        if box.text != text || minder.shown != mentions || minder.accent != accent || minder.ink != ink || minder.mentionInk != (mentionInk ?? accent)
+            || minder.contentSize != box.traitCollection.preferredContentSizeCategory {
             minder.show(text, mentions)
         }
         box.tintColor = accent
@@ -68,9 +70,13 @@ struct MessageBox: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView box: Box, context: Context) -> CGSize? {
         guard let width = proposal.width, width > 0, width < .infinity else { return nil }
         let wanted = box.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let most = (box.font?.lineHeight ?? 20) * 6 + 16
+        let insets = box.textContainerInset.top + box.textContainerInset.bottom
+        // Leave conversation context visible above the keyboard at accessibility text sizes.
+        let large = box.traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let lines: CGFloat = context.environment.verticalSizeClass == .compact ? (large ? 1 : 3) : (large ? 3 : 6)
+        let most = (box.font?.lineHeight ?? 20) * lines + insets
         box.isScrollEnabled = wanted > most
-        return CGSize(width: width, height: min(wanted, most))
+        return CGSize(width: width, height: max(44, min(wanted, most)))
     }
 
     final class Box: UITextView {
@@ -121,6 +127,7 @@ struct MessageBox: UIViewRepresentable {
         fileprivate var accent: UIColor?
         fileprivate var ink: UIColor?
         fileprivate var mentionInk: UIColor?
+        fileprivate var contentSize: UIContentSizeCategory?
 
         init(_ parent: MessageBox) { self.parent = parent }
 
@@ -148,14 +155,14 @@ struct MessageBox: UIViewRepresentable {
             box.selectedRange = NSRange(location: cursor, length: 0)
         }
 
-        private var usual: [NSAttributedString.Key: Any] { [.font: UIFont.preferredFont(forTextStyle: .body), .foregroundColor: parent.ink] }
+        private var usual: [NSAttributedString.Key: Any] { [.font: UIFont.preferredFont(forTextStyle: .body, compatibleWith: box?.traitCollection), .foregroundColor: parent.ink] }
 
         /// Shows this text with its names.
         func show(_ text: String, _ mentions: [Keep.Mention]) {
             guard let box, box.markedTextRange == nil else { return }
             let drawn = NSMutableAttributedString(string: text, attributes: usual)
             for one in mentions where one.at >= 0 && one.at + one.length <= drawn.length {
-                drawn.addAttributes([.foregroundColor: parent.mentionInk ?? parent.accent, .font: UIFont.preferredFont(forTextStyle: .headline)], range: NSRange(location: one.at, length: one.length))
+                drawn.addAttributes([.foregroundColor: parent.mentionInk ?? parent.accent, .font: UIFont.preferredFont(forTextStyle: .headline, compatibleWith: box.traitCollection)], range: NSRange(location: one.at, length: one.length))
             }
             let place = box.selectedRange, whole = box.text != text
             box.attributedText = drawn
@@ -163,6 +170,7 @@ struct MessageBox: UIViewRepresentable {
             box.selectedRange = whole ? NSRange(location: drawn.length, length: 0) : NSRange(location: start, length: min(place.length, drawn.length - start))
             box.typingAttributes = usual
             (shown, accent, ink, mentionInk) = (mentions, parent.accent, parent.ink, parent.mentionInk ?? parent.accent)
+            contentSize = box.traitCollection.preferredContentSizeCategory
         }
 
         /// Keeps the names whose words an edit left alone, and moves those behind it.

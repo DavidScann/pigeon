@@ -7,6 +7,7 @@ import SwiftUI
     @EnvironmentObject private var model: Model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("stories") private var enabled = false
     @State private var picked: PhotosPickerItem?
     @State private var photo: StoryPhotoMaker.Photo?
@@ -22,37 +23,27 @@ import SwiftUI
     private var mayShare: Bool { enabled && !model.hidden && model.online && audience != nil && photo != nil && !preparing && !sharing && model.account == account && model.session == session }
 
     var body: some View {
-        let pickerTitle = photo == nil ? "Choose photo" : "Change photo"
         NavigationStack {
-            VStack(spacing: 16) {
-                ZStack {
-                    Color.black
-                    if let photo { Image(uiImage: photo.image).resizable().scaledToFit().accessibilityLabel("Your story photo preview") }
-                    else { Image(systemName: "photo").font(.largeTitle).foregroundStyle(.white.opacity(0.7)).accessibilityHidden(true) }
-                    if preparing { ProgressView("Preparing photo…").tint(.white).foregroundStyle(.white) }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                VStack(spacing: 12) {
-                    if let audience {
-                        Text("Who can see your story: \(audience.name)").font(.subheadline.bold())
-                        if !audience.about.isEmpty { Text(audience.about).font(.footnote).foregroundStyle(.secondary) }
-                        Text("Visible for 24 hours on Facebook and Messenger.").font(.footnote)
-                        Text("Change your audience in Facebook or Messenger, then reload it here.").font(.caption).foregroundStyle(.secondary)
-                    } else if audienceLoading { ProgressView("Loading story audience…") }
-                    else if problem.isEmpty { Text("Load your audience before sharing.").font(.footnote).foregroundStyle(.secondary) }
-                    if !problem.isEmpty { Text(problem).font(.footnote).foregroundStyle(.secondary) }
-                    HStack(spacing: 16) {
-                        PhotosPicker(selection: $picked, matching: .images, photoLibrary: .shared()) { Label(pickerTitle, systemImage: "photo") }
-                            .disabled(sharing || preparing)
-                        Button("Reload audience") { Task { await readAudience() } }.disabled(sharing || audienceLoading || !model.online)
+            GeometryReader { area in
+                ScrollView {
+                    let sideBySide = area.size.width >= 640 && !typeSize.isAccessibilitySize
+                    let layout = sideBySide ? AnyLayout(HStackLayout(alignment: .top, spacing: 20)) : AnyLayout(VStackLayout(spacing: 16))
+                    layout {
+                        preview(height: photo == nil ? 160 : min(420, max(180, area.size.height * 0.58)))
+                        options
                     }
-                    .font(.subheadline)
-                    Button { Task { await share() } } label: {
-                        Group { if sharing { ProgressView("Sharing…") } else { Text("Share").bold() } }.frame(maxWidth: .infinity, minHeight: 40)
-                    }
-                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).disabled(!mayShare)
+                    .padding(20).frame(maxWidth: sideBySide ? 840 : 560).frame(maxWidth: .infinity)
                 }
-                .multilineTextAlignment(.center).frame(maxWidth: 560).padding(.horizontal, 20).padding(.bottom, 12)
+            }
+            .background(Color(.systemGroupedBackground))
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Button { Task { await share() } } label: {
+                    Group { if sharing { ProgressView("Sharing…") } else { Text("Share").bold() } }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent).disabled(!mayShare)
+                .frame(maxWidth: 520).padding(.horizontal, 20).padding(.vertical, 12)
+                .frame(maxWidth: .infinity).background(.bar)
             }
             .navigationTitle("Add to story").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(sharing) } }
@@ -65,6 +56,59 @@ import SwiftUI
         .onChange(of: model.account) { _ in dismiss() }
         .onChange(of: model.hidden) { if $0 { dismiss() } }
         .onDisappear { photo?.remove() }
+    }
+
+    private func preview(height: CGFloat) -> some View {
+        ZStack {
+            if let photo {
+                Color.black
+                Image(uiImage: photo.image).resizable().scaledToFit().padding(8).accessibilityLabel("Your story photo preview")
+            } else {
+                Color(.secondarySystemGroupedBackground)
+                VStack(spacing: 10) {
+                    Image(systemName: "photo").font(.largeTitle).foregroundStyle(Color.pigeon).accessibilityHidden(true)
+                    Text("Add a photo to your story").font(.headline)
+                    Text("Review it here before sharing.").font(.subheadline).foregroundStyle(.secondary)
+                }.multilineTextAlignment(.center).padding(16)
+            }
+            if preparing {
+                ProgressView("Preparing photo…").padding(16).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+        .frame(maxWidth: .infinity).frame(height: photo == nil ? nil : height).frame(minHeight: 160)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var options: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            PhotosPicker(selection: $picked, matching: .images, photoLibrary: .shared()) {
+                Label(photo == nil ? "Choose photo" : "Change photo", systemImage: "photo")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered).disabled(sharing || preparing)
+            VStack(alignment: .leading, spacing: 10) {
+                if let audience {
+                    Label {
+                        Text("Who can see your story: \(audience.name)").font(.headline)
+                    } icon: { Image(systemName: "person.2").foregroundStyle(Color.pigeon) }
+                    if !audience.about.isEmpty { Text(audience.about).font(.subheadline).foregroundStyle(.secondary) }
+                    Text("Visible for 24 hours on Facebook and Messenger.").font(.subheadline).foregroundStyle(.secondary)
+                    Text("Change your audience in Facebook or Messenger, then reload it here.").font(.footnote).foregroundStyle(.secondary)
+                } else if audienceLoading { ProgressView("Loading story audience…") }
+                else if problem.isEmpty { Text("Load your audience before sharing.").font(.subheadline).foregroundStyle(.secondary) }
+                Divider()
+                Button { Task { await readAudience() } } label: {
+                    Label("Reload audience", systemImage: "arrow.clockwise").frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .disabled(sharing || audienceLoading || !model.online)
+            }
+            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(16)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+            if !problem.isEmpty {
+                Label(problem, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func readAudience() async {

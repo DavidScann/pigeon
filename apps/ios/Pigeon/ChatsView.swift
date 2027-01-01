@@ -49,7 +49,7 @@ struct ChatsView: View {
                                         .offset(x: 4, y: -3).accessibilityHidden(true)
                                 }
                             }
-                            .frame(minWidth: 36, minHeight: 44).contentShape(Rectangle())
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Menu")
                     .accessibilityValue(model.requests == 0 ? "" : model.requests == 1 ? "1 message request" : "\(model.requests) message requests")
@@ -115,6 +115,7 @@ private struct ChatList: View {
                         if stories { StoryTray(refresh: storyRefresh, contacts: contacts) }
                         else { activeRow(contacts) }
                     }
+                    .pigeonPhotoRow(vertical: 4)
                     .listRowSeparator(.hidden)
                     if model.online && !model.catalogReady {
                         Button { Task { await model.reconnectEncryptedChats() } } label: {
@@ -133,14 +134,14 @@ private struct ChatList: View {
                     if model.inboxReadFailed || !model.loaded && (model.phase == "failed" || model.phase == "stopped") {
                         ReadRetry(title: "Couldn’t load chats", action: model.hurry).listRowSeparator(.hidden)
                     } else if !model.loaded { ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden) }
-                    else if model.chats.isEmpty { Nothing().padding(.vertical, 40).frame(maxWidth: .infinity).listRowSeparator(.hidden) }
+                    else if model.chats.isEmpty { Nothing().padding(.vertical, 20).frame(maxWidth: .infinity).listRowSeparator(.hidden) }
                     ForEach(model.chats) { chat in
                         ChatLink(chat: chat, list: .chats).task { await model.moreChats(after: chat) }
                     }
                 }
             }
         }
-        .listStyle(.plain)
+        .pigeonList()
         .refreshable { await model.hurry(); storyRefresh += 1 }
         .task(id: mayOfferRestore) {
             // Defer until the login sheet, system permission prompt or a call has gone away.
@@ -158,24 +159,36 @@ private struct ChatList: View {
         }
     }
 
-    private func activeRow(_ contacts: [RecentContact]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 12) {
-                Button { stories = true } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: "plus.bubble.fill").font(.title2)
-                            .foregroundStyle(Color.pigeon).frame(width: 58, height: 58)
-                            .background(Color.pigeon.opacity(0.11), in: Circle())
-                        Text("Show updates").font(.caption.weight(.medium)).foregroundStyle(Color.pigeon)
-                    }
-                }
-                .buttonStyle(.plain).accessibilityIdentifier("story.enable.inbox")
-                .accessibilityLabel("Show notes and stories")
-                .accessibilityHint("Turns on the tray above your chats. Keeps your current read receipt setting.")
-                ForEach(contacts) { RecentContactView(contact: $0) }
+    @ViewBuilder private func activeRow(_ contacts: [RecentContact]) -> some View {
+        if contacts.isEmpty {
+            enableUpdates {
+                Label("Show notes and stories", systemImage: "plus.bubble")
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            .padding(.vertical, 4)
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 8) {
+                    enableUpdates {
+                        VStack(spacing: 3) {
+                            Image(systemName: "plus.bubble.fill").font(.title2)
+                                .frame(width: 48, height: 48)
+                                .background(Color.pigeon.opacity(0.11), in: Circle())
+                            Text("Show updates").font(.caption.weight(.medium))
+                        }
+                    }
+                    ForEach(contacts) { RecentContactView(contact: $0) }
+                }
+            }
         }
+    }
+
+    private func enableUpdates<Content: View>(@ViewBuilder label: () -> Content) -> some View {
+        Button { stories = true } label: { label().foregroundStyle(Color.pigeon) }
+            .buttonStyle(.plain).accessibilityIdentifier("story.enable.inbox")
+            .accessibilityLabel("Show notes and stories")
+            .accessibilityHint("Turns on the tray above your chats. Keeps your current read receipt setting.")
     }
 }
 
@@ -212,6 +225,7 @@ struct ChatLink: View {
 
     var body: some View {
         Button(action: openChat) { ChatRow(chat: chat) }
+            .pigeonPhotoRow(vertical: 7)
             .accessibilityIdentifier("chat-link-" + chat.id)
             .asking($asked)
             .swipeActions(edge: .leading) {
@@ -279,37 +293,76 @@ struct ChatLink: View {
 private struct ChatRow: View {
     @EnvironmentObject private var model: Model
     @EnvironmentObject private var keep: Keep
+    @Environment(\.dynamicTypeSize) private var typeSize
     let chat: Chat
 
+    private var expanded: Bool { typeSize >= .xxLarge }
+
     var body: some View {
-        HStack(spacing: 12) {
-            Face(chat: chat.id, name: chat.name, size: 56, dot: true, group: chat.group)
-            VStack(alignment: .leading, spacing: 3) {
+        HStack(alignment: expanded ? .top : .center, spacing: 10) {
+            Face(chat: chat.id, name: chat.name, size: 50, dot: true, group: chat.group)
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Text(chat.name).font(chat.unread ? .body.bold() : .body).foregroundStyle(Color.primary).lineLimit(1)
-                    if chat.muted || keep.muted(chat.id) { Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Muted") }
-                    if chat.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Pinned") }
+                    Text(chat.name).font(chat.unread ? .body.bold() : .body)
+                        .foregroundStyle(Color.primary).lineLimit(expanded ? nil : 1)
+                    if !expanded {
+                        flags
+                        Spacer(minLength: 4)
+                        timestamp
+                    }
                 }
-                HStack(spacing: 0) {
-                    line.lineLimit(1).layoutPriority(0)
-                    Text(" · " + Words.when(chat.at)).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
+                HStack(spacing: 8) {
+                    line.font(.subheadline.weight(chat.unread ? .semibold : .regular))
+                        .lineLimit(expanded ? 2 : 1)
+                    if !expanded {
+                        Spacer(minLength: 0)
+                        status
+                    }
                 }
-                .font(.subheadline.weight(chat.unread ? .semibold : .regular))
+                if expanded {
+                    HStack(spacing: 6) {
+                        timestamp
+                        flags
+                        Spacer(minLength: 0)
+                        status
+                    }
+                }
             }
-            Spacer(minLength: 0)
-            if chat.unread {
-                if chat.unreadCount > 0 {
-                    Text(chat.unreadCount > 99 ? "99+" : String(chat.unreadCount))
-                        .font(.caption.bold().monospacedDigit()).foregroundStyle(.white)
-                        .padding(.horizontal, 6).frame(minWidth: 22, minHeight: 22).background(Color.pigeon, in: Capsule())
-                        .accessibilityLabel("Unread, \(chat.unreadCount)")
-                } else { Circle().fill(Color.pigeon).frame(width: 11, height: 11).accessibilityLabel("Unread") }
-            }
-            else if chat.own && chat.seen { Image(systemName: "eye.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Seen") }
-            else if chat.own { Image(systemName: chat.delivered ? "checkmark.circle.fill" : "checkmark.circle").font(.caption).foregroundStyle(.secondary).accessibilityLabel(chat.delivered ? "Delivered" : "Sent") }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 3).contentShape(Rectangle())
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+
+    private var timestamp: some View {
+        Text(Words.when(chat.at)).font(.caption).foregroundStyle(.secondary)
+            .lineLimit(expanded ? nil : 1).layoutPriority(1)
+    }
+
+    @ViewBuilder private var flags: some View {
+        if chat.muted || keep.muted(chat.id) {
+            Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Muted")
+        }
+        if chat.pinned {
+            Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Pinned")
+        }
+    }
+
+    @ViewBuilder private var status: some View {
+        if chat.unread {
+            if chat.unreadCount > 0 {
+                Text(chat.unreadCount > 99 ? "99+" : String(chat.unreadCount))
+                    .font(.caption.bold().monospacedDigit()).foregroundStyle(.white)
+                    .padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20)
+                    .background(Color.pigeon, in: Capsule()).fixedSize()
+                    .accessibilityLabel("Unread, \(chat.unreadCount)")
+            } else { Circle().fill(Color.pigeon).frame(width: 10, height: 10).accessibilityLabel("Unread") }
+        } else if chat.own && chat.seen {
+            Image(systemName: "eye.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Seen")
+        } else if chat.own {
+            Image(systemName: chat.delivered ? "checkmark.circle.fill" : "checkmark.circle")
+                .font(.caption).foregroundStyle(.secondary).accessibilityLabel(chat.delivered ? "Delivered" : "Sent")
+        }
     }
 
     private var line: Text {
@@ -338,7 +391,7 @@ struct FolderView: View {
                 ChatLink(chat: $0, list: list)
             }
         }
-        .listStyle(.plain)
+        .pigeonList()
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -373,7 +426,7 @@ struct MenuView: View {
                     .accessibilityLabel("Your QR code")
                     .accessibilityIdentifier("menu.qr")
                 }
-                .buttonStyle(.plain).padding(.vertical, 4)
+                .buttonStyle(.plain).pigeonPhotoRow()
             }
             Section {
                 NavigationLink(value: Page.list(.requests)) { Label("Message requests", systemImage: "ellipsis.bubble").badge(model.requests) }
@@ -385,6 +438,7 @@ struct MenuView: View {
                 NavigationLink(value: Page.settings) { Label("Settings", systemImage: "gearshape") }
             }
         }
+        .pigeonGroups()
         .navigationTitle("Menu").navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $code) { CodeView(title: model.name, link: link) }
         .sheet(isPresented: $accounts) { AccountView() }

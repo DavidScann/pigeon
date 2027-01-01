@@ -11,7 +11,7 @@ struct QuoteThumbnail: View {
         let key = Key(thread: thread, id: id, generation: model.accountGeneration, revision: model.revision, hidden: model.hidden, sparing: model.sparing)
         ZStack {
             if !model.hidden, let image {
-                Image(uiImage: image).resizable().scaledToFill().frame(width: 38, height: 38)
+                Image(uiImage: image).resizable().scaledToFill().frame(width: 32, height: 32)
                     .clipShape(RoundedRectangle(cornerRadius: 6)).accessibilityHidden(true)
             }
         }

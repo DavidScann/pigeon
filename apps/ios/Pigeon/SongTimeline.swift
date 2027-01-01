@@ -7,8 +7,9 @@ struct SongClipTimeline: View {
     let move: (Int, Bool) -> Void
 
     var body: some View {
-        VStack(spacing: 14) {
-            Text(SongTimeline.range(selection)).font(.headline.monospacedDigit())
+        VStack(alignment: .leading, spacing: 10) {
+            Text(SongTimeline.range(selection)).font(.title3.weight(.semibold).monospacedDigit())
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("song.range")
             Slider(value: Binding(get: { Double(selection.from) }, set: { wanted in
                 guard wanted.isFinite else { return }
@@ -16,6 +17,7 @@ struct SongClipTimeline: View {
             }), in: 0...Double(max(1, selection.track.latest)), step: 100, onEditingChanged: { editing in
                 move(selection.from, !editing)
             })
+            .frame(minHeight: 44)
             .disabled(selection.track.latest == 0).accessibilityLabel("Where the part starts")
             .accessibilityValue(SongTimeline.range(selection)).accessibilityIdentifier("song.position")
             .accessibilityAdjustableAction { direction in
@@ -28,11 +30,13 @@ struct SongClipTimeline: View {
                 .accessibilityLabel("Music preview progress")
             if !selection.track.points.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Recommended parts").font(.caption).foregroundStyle(.secondary)
+                    Text("Recommended parts").font(.subheadline).foregroundStyle(.secondary)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack {
                             ForEach(selection.track.points, id: \.self) { point in
-                                Button(SongTimeline.clock(point)) { move(point, true) }
+                                Button { move(point, true) } label: {
+                                    Text(SongTimeline.clock(point)).font(.body.monospacedDigit()).frame(minWidth: 44, minHeight: 44)
+                                }
                                     .buttonStyle(.bordered).tint(point == selection.from ? Color.pigeon : .secondary)
                                     .accessibilityLabel("Recommended part at " + SongTimeline.clock(point))
                             }

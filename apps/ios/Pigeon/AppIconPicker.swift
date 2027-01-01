@@ -13,6 +13,7 @@ struct AppIconPicker: View {
                 Text("Pigeon").tag("Pigeon")
                 Text("Outline").tag("Outline")
             }
+            .pickerStyle(.navigationLink)
             .disabled(changing)
             .onChange(of: scene) { phase in
                 if phase == .active { selected = UIApplication.shared.alternateIconName ?? "Pigeon" }

@@ -135,6 +135,58 @@ enum Balloon {
     }
 }
 
+/// Measures the same three composer views in one row, or gives the field its own row.
+/// Keeping the views mounted preserves the cursor, keyboard, and a held microphone touch.
+struct ChatComposerMetrics {
+    let width: CGFloat
+    let attachments: CGSize
+    let action: CGSize
+    let minimumFieldWidth: CGFloat
+    var fieldHeight: CGFloat = 44
+
+    private var leadingGap: CGFloat { attachments.width > 0 ? 4 : 0 }
+    var wrapped: Bool { attachments.width > 0 && width < attachments.width + leadingGap + minimumFieldWidth + 4 + action.width }
+    var fieldWidth: CGFloat { max(0, width - action.width - 4 - (wrapped ? 0 : attachments.width + leadingGap)) }
+    var height: CGFloat {
+        let row = max(fieldHeight, action.height)
+        return wrapped ? attachments.height + 4 + row : max(row, attachments.height)
+    }
+    var attachmentOrigin: CGPoint { CGPoint(x: 0, y: wrapped ? 0 : height - attachments.height) }
+    var fieldOrigin: CGPoint { CGPoint(x: wrapped ? 0 : attachments.width + leadingGap, y: height - fieldHeight) }
+    var actionOrigin: CGPoint { CGPoint(x: width - action.width, y: height - action.height) }
+}
+
+private struct ComposerBarLayout: Layout {
+    let minimumFieldWidth: CGFloat
+    let direction: LayoutDirection
+
+    private func metrics(_ proposal: ProposedViewSize, _ subviews: Subviews) -> ChatComposerMetrics {
+        let attachments = subviews[0].sizeThatFits(.unspecified), action = subviews[2].sizeThatFits(.unspecified)
+        let idealWidth = attachments.width + (attachments.width > 0 ? 4 : 0) + minimumFieldWidth + 4 + action.width
+        let width = proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? idealWidth
+        var result = ChatComposerMetrics(width: width, attachments: attachments, action: action, minimumFieldWidth: minimumFieldWidth)
+        result.fieldHeight = subviews[1].sizeThatFits(ProposedViewSize(width: result.fieldWidth, height: nil)).height
+        return result
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let measured = metrics(proposal, subviews)
+        return CGSize(width: measured.width, height: measured.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let measured = metrics(ProposedViewSize(width: bounds.width, height: nil), subviews)
+        let sizes = [measured.attachments, CGSize(width: measured.fieldWidth, height: measured.fieldHeight), measured.action]
+        let origins = [measured.attachmentOrigin, measured.fieldOrigin, measured.actionOrigin]
+        for index in subviews.indices {
+            let center = origins[index].x + sizes[index].width / 2
+            subviews[index].place(at: CGPoint(x: direction == .rightToLeft ? bounds.maxX - center : bounds.minX + center,
+                                              y: bounds.minY + origins[index].y + sizes[index].height / 2),
+                                 anchor: .center, proposal: ProposedViewSize(sizes[index]))
+        }
+    }
+}
+
 /// The bar a message is written in.
 struct Composer: View {
     @ObservedObject private var callMedia = CallMedia.shared
@@ -163,6 +215,9 @@ struct Composer: View {
     @State private var linkDraft = LinkDraft.State()
     @Environment(\.scenePhase) private var linkScene
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var minimumFieldWidth: CGFloat = 124
 
     private var sealed: Bool { chat.kind == 2 }
     private var editingBlocked: Bool {
@@ -193,7 +248,7 @@ struct Composer: View {
                 if recorder.showing { recording.background { composerBackground }.contentShape(Rectangle()) }
             }
         }
-        .frame(maxWidth: 820).frame(maxWidth: .infinity)
+        .frame(maxWidth: 720).frame(maxWidth: .infinity)
         .overlayPreferenceValue(VoiceRecordButton.Place.self) { at in
             GeometryReader { space in
                 if let at {
@@ -265,22 +320,48 @@ struct Composer: View {
     }
 
     private func header(_ title: String, _ text: String, close: @escaping () -> Void) -> some View {
-        HStack {
+        HStack(spacing: 8) {
             if let message = draft.replying { QuoteThumbnail(thread: spot.id, id: message.id) }
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.footnote.bold()).foregroundStyle(look.fieldInkColor)
+                Text(title).font(.footnote.bold()).foregroundStyle(look.fieldInkColor).fixedSize(horizontal: false, vertical: true)
                 Text(text).font(.footnote).foregroundStyle(look.fieldHintColor).lineLimit(1)
             }
-            Spacer()
-            Button(action: close) { Image(systemName: "xmark").font(.footnote.bold()).padding(8) }.accessibilityLabel("Cancel")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: close) { Image(systemName: "xmark").font(.footnote.bold()).frame(width: 44, height: 44).contentShape(Rectangle()) }.accessibilityLabel("Cancel")
         }
-        .padding(.horizontal, 16).padding(.top, 8)
+        .padding(.leading, 16).padding(.trailing, 8).padding(.top, 4)
         .tint(look.fieldKeyColor)
         .background { if let field = look.field { Color(argb: field) } }
     }
 
     private var bar: some View {
-        HStack(alignment: .bottom, spacing: 4) {
+        ComposerBarLayout(minimumFieldWidth: minimumFieldWidth, direction: direction) {
+            attachments
+            HStack(alignment: .bottom, spacing: 0) {
+                MessageBox(text: $draft.text, mentions: $draft.mentions, query: $draft.query, focused: $draft.focused, accent: UIColor(look.fieldKeyColor),
+                           ink: look.fieldInk.map { UIColor(Color(argb: $0)) } ?? .label, mentionInk: UIColor(look.mentionColor), scheme: look.fieldScheme,
+                           pasted: { pick($0) }, hand: draft.hand)
+                    .frame(minHeight: 44)
+                    .background(alignment: .leading) { if draft.text.isEmpty { Text("Message").foregroundStyle(look.fieldHintColor).lineLimit(1).padding(.leading, 12).allowsHitTesting(false).accessibilityHidden(true) } }
+                if draft.editing == nil {
+                    Button { sheet = .stickers } label: { icon("face.smiling") }.accessibilityLabel("Stickers and GIFs")
+                }
+            }
+            .tint(look.fieldKeyColor)
+            .background(look.field.map { Color(argb: $0) } ?? Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            Group {
+                if draft.words.isEmpty && draft.editing == nil { quick } else {
+                    Button(action: send) { icon(draft.editing == nil ? "paperplane.fill" : "checkmark.circle.fill") }.disabled(draft.words.isEmpty || chat.kind == nil || editingBlocked)
+                        .accessibilityLabel(draft.editing == nil ? "Send" : "Save")
+                        .accessibilityHint(editingBlocked ? "A change is already waiting or this chat can’t queue another action." : "")
+                }
+            }
+        }
+        .tint(look.footKeyColor).padding(.horizontal, 8).padding(.vertical, 4)
+    }
+
+    private var attachments: some View {
+        HStack(spacing: 0) {
             if draft.editing == nil {
                 if open {
                     Menu {
@@ -292,39 +373,22 @@ struct Composer: View {
                     .accessibilityLabel("More")
                     Button { if UIImagePickerController.isSourceTypeAvailable(.camera) { camera = true } } label: { icon("camera.fill") }.accessibilityLabel("Camera")
                     Button { choosing = true } label: { icon("photo.fill") }.accessibilityLabel("Photos and videos")
-                    Color.clear.frame(width: 36, height: 38).accessibilityHidden(true)
+                    Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
                         .anchorPreference(key: VoiceRecordButton.Place.self, value: .bounds) { $0 }
                 } else {
                     Button { withAnimation(.easeOut(duration: 0.15)) { open = true } } label: { icon("chevron.right") }.accessibilityLabel("Show attachments")
                 }
             }
-            HStack(alignment: .bottom, spacing: 0) {
-                MessageBox(text: $draft.text, mentions: $draft.mentions, query: $draft.query, focused: $draft.focused, accent: UIColor(look.fieldKeyColor),
-                           ink: look.fieldInk.map { UIColor(Color(argb: $0)) } ?? .label, mentionInk: UIColor(look.mentionColor), scheme: look.fieldScheme,
-                           pasted: { pick($0) }, hand: draft.hand)
-                    .background(alignment: .leading) { if draft.text.isEmpty { Text("Message").foregroundStyle(look.fieldHintColor).padding(.leading, 13).allowsHitTesting(false).accessibilityHidden(true) } }
-                if draft.editing == nil {
-                    Button { sheet = .stickers } label: { Image(systemName: "face.smiling").font(.system(size: 21)).frame(width: 34, height: 36) }.accessibilityLabel("Stickers and GIFs")
-                }
-            }
-            .tint(look.fieldKeyColor)
-            .background(look.field.map { Color(argb: $0) } ?? Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
-            .padding(.vertical, 1)
-            if draft.words.isEmpty && draft.editing == nil { quick } else {
-                Button(action: send) { icon(draft.editing == nil ? "paperplane.fill" : "checkmark.circle.fill") }.disabled(draft.words.isEmpty || chat.kind == nil || editingBlocked)
-                    .accessibilityLabel(draft.editing == nil ? "Send" : "Save")
-                    .accessibilityHint(editingBlocked ? "A change is already waiting or this chat can’t queue another action." : "")
-            }
         }
-        .tint(look.footKeyColor).padding(.horizontal, 8).padding(.vertical, 6)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
-    private func icon(_ name: String) -> some View { Image(systemName: name).font(.system(size: 21)).frame(width: 36, height: 38).contentShape(Rectangle()) }
+    private func icon(_ name: String) -> some View { Image(systemName: name).font(.system(size: typeSize.isAccessibilitySize ? 25 : 21)).frame(width: 44, height: 44).contentShape(Rectangle()) }
 
     /// A tap sends it. Held, it swells like a balloon and is sent in the size it got to; held too long, it pops and
     /// nothing is sent. The sizes and times are those of Android and the desktop.
     private var quick: some View {
-        Text(look.emoji).font(.system(size: 25)).frame(width: 40, height: 38).contentShape(Rectangle())
+        Text(look.emoji).font(.system(size: typeSize.isAccessibilitySize ? 29 : 25)).frame(width: 44, height: 44).contentShape(Rectangle())
             .overlay(alignment: .bottomTrailing) { if let swelling { balloon(swelling) } }
             .gesture(DragGesture(minimumDistance: 0).onChanged { _ in
                 guard growing == nil else { return }
@@ -455,6 +519,7 @@ struct Composer: View {
 
     /// Who can be named after an "@".
     private struct People: View {
+        @Environment(\.dynamicTypeSize) private var typeSize
         let query: String, members: [Info.Member], me: String
         let look: Look
         let choose: (String, String) -> Void
@@ -469,7 +534,7 @@ struct Composer: View {
                         ForEach(found.prefix(20)) { row($0.shown, $0.name == $0.shown ? "" : $0.name, called($0), $0.id, nil) }
                     }
                 }
-                .frame(maxHeight: 200).fixedSize(horizontal: false, vertical: true)
+                .frame(maxHeight: typeSize.isAccessibilitySize ? 280 : 200).fixedSize(horizontal: false, vertical: true)
                 .background { if let field = look.field { Color(argb: field) } }
             }
         }
@@ -485,10 +550,10 @@ struct Composer: View {
                         Text(name).foregroundStyle(look.fieldInkColor)
                         if !under.isEmpty { Text(under).font(.caption).foregroundStyle(look.fieldHintColor) }
                     }
-                    .lineLimit(1)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                     Spacer()
                 }
-                .padding(.horizontal, 16).padding(.vertical, 6).contentShape(Rectangle())
+                .padding(.horizontal, 16).padding(.vertical, 4).frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }

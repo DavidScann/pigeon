@@ -22,6 +22,7 @@ import ImageIO
     @EnvironmentObject private var model: Model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("stories") private var enabled = false
     @StateObject private var catalog = SongCatalog()
     @ObservedObject var music: NoteSong
@@ -30,6 +31,7 @@ import ImageIO
     @State private var positioned = false
     @State private var heard = false
     @State private var began = false
+    @State private var clipHeight: CGFloat = 440
     private let chosen: (SongSelection) -> Void
 
     init(selection: SongSelection?, music: NoteSong, chosen: @escaping (SongSelection) -> Void) {
@@ -46,7 +48,11 @@ import ImageIO
             .navigationTitle(selection == nil ? "Music" : "Choose a part")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    if selection != nil {
+                        Button { music.stop(); self.selection = nil } label: { Label("Back to music", systemImage: "chevron.left") }
+                    } else { Button("Cancel") { dismiss() } }
+                }
                 if let selection {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done") { music.stop(); chosen(selection); dismiss() }
@@ -57,6 +63,9 @@ import ImageIO
             }
         }
         .tint(Color.pigeon)
+        .presentationDetents(selection == nil || typeSize.isAccessibilitySize ? [.large] : [.height(max(400, min(680, clipHeight + 64))), .large])
+        .presentationDragIndicator(.visible)
+        .onPreferenceChange(SongClipHeight.self) { clipHeight = $0 }
         .task(id: query) {
             catalog.configure(environment: { SongServices.context(model) }, ask: SongServices.bridge(model))
             if !began {
@@ -96,40 +105,65 @@ import ImageIO
 
     private var browse: some View {
         VStack(spacing: 0) {
-            TextField("Search music or artists", text: $query)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .textFieldStyle(.roundedBorder).submitLabel(.search).padding()
-                .accessibilityIdentifier("song.search")
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("Search music or artists", text: $query)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
+                    .accessibilityIdentifier("song.search")
+            }
+            .font(.body).frame(minHeight: 44).padding(.horizontal, 12)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 16).padding(.vertical, 8)
             List {
                 if catalog.loading { ProgressView("Loading music…") }
                 if let message = catalog.message {
                     Text(message).foregroundStyle(.secondary)
                     Button("Try again") { Task { await catalog.search(query) } }.disabled(!model.online)
                 }
-                ForEach(Array(catalog.tracks.enumerated()), id: \.element.id) { index, track in
-                    if !track.section.isEmpty && (index == 0 || catalog.tracks[index - 1].section != track.section) {
-                        Text(track.section).font(.caption.bold()).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+                ForEach(groups) { group in
+                    Section {
+                        ForEach(group.tracks) { track in trackRow(track) }
+                    } header: {
+                        if !group.title.isEmpty { Text(group.title).textCase(nil) }
                     }
-                    HStack(spacing: 14) {
-                        Button { open(track) } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "music.note").font(.title2).frame(width: 36)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(track.title).font(.headline).foregroundStyle(.primary)
-                                    Text([track.artist, SongTimeline.clock(track.duration)].filter { !$0.isEmpty }.joined(separator: " · "))
-                                        .font(.subheadline).foregroundStyle(.secondary)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                        }
-                        .buttonStyle(.plain).accessibilityIdentifier("song.choose." + track.id)
-                        SongPlayButton(music: music, source: SongSource(SongSelection(track: track)), title: track.title)
-                    }
-                    .padding(.vertical, 6)
                 }
             }
-            if music.phase == .failed { Text("Couldn’t play the song. Tap Play to try again.").font(.footnote).padding() }
+            .pigeonGroups().scrollDismissesKeyboard(.interactively)
+            if music.phase == .failed {
+                Text("Couldn’t play the song. Tap Play to try again.").font(.footnote).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 8)
+            }
         }
+        .background(Color(.systemGroupedBackground))
+    }
+
+    private var groups: [SongGroup] {
+        var result = [SongGroup]()
+        for track in catalog.tracks {
+            if result.last?.title == track.section { result[result.count - 1].tracks.append(track) }
+            else { result.append(SongGroup(id: result.count, title: track.section, tracks: [track])) }
+        }
+        return result
+    }
+
+    private func trackRow(_ track: SongTrack) -> some View {
+        HStack(spacing: 12) {
+            Button { open(track) } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "music.note").font(.title3).foregroundStyle(Color.pigeon)
+                        .frame(width: 36, height: 40).background(Color.pigeon.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(track.title).font(.headline).foregroundStyle(.primary)
+                        Text([track.artist, SongTimeline.clock(track.duration)].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }.fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("song.choose." + track.id)
+            SongPlayButton(music: music, source: SongSource(SongSelection(track: track)), title: track.title)
+        }.pigeonPhotoRow()
     }
 
     private func open(_ track: SongTrack) {
@@ -140,15 +174,16 @@ import ImageIO
 
     private func clip(_ selection: SongSelection) -> some View {
         ScrollView {
-            VStack(spacing: 20) {
-                Button { music.stop(); self.selection = nil } label: { Label("Back to music", systemImage: "chevron.left") }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                SongCover(song: selection.track.id).frame(width: 160, height: 160)
-                VStack(spacing: 6) {
-                    Text(selection.track.title).font(.title2.bold())
-                    Text(selection.track.artist).font(.subheadline).foregroundStyle(.secondary)
-                }.multilineTextAlignment(.center)
-                SongPlayButton(music: music, source: SongSource(selection), title: selection.track.title)
+            VStack(alignment: .leading, spacing: 16) {
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 16))
+                layout {
+                    SongCover(song: selection.track.id).frame(width: 88, height: 88)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(selection.track.title).font(.title2.bold())
+                        if !selection.track.artist.isEmpty { Text(selection.track.artist).font(.body).foregroundStyle(.secondary) }
+                    }.fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    SongPlayButton(music: music, source: SongSource(selection), title: selection.track.title)
+                }
                 SongClipTimeline(selection: Binding(get: { self.selection ?? selection }, set: { self.selection = $0 }),
                                  position: music.source == SongSource(selection) ? music.position : selection.from,
                                  move: { position, settled in
@@ -157,11 +192,16 @@ import ImageIO
                     self.selection = picked
                     if settled { music.play(SongSource(picked)) } else { music.stop() }
                 })
+                .padding(16).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
                 if music.phase == .failed { Text("Couldn’t play the song. You can still choose this part or try Play again.").font(.footnote).foregroundStyle(.secondary) }
                 Text("Choose up to 30 seconds. Done adds this music to your draft.").font(.footnote).foregroundStyle(.secondary)
                 if model.sparing { Text("Data saver is on. Music loads when you choose or play it.").font(.footnote).foregroundStyle(.secondary) }
-            }.padding(24).frame(maxWidth: 560).frame(maxWidth: .infinity)
+            }.padding(20).frame(maxWidth: 560).frame(maxWidth: .infinity)
+                .background {
+                    GeometryReader { area in Color.clear.preference(key: SongClipHeight.self, value: area.size.height) }
+                }
         }
+        .background(Color(.systemGroupedBackground))
     }
 }
 
@@ -190,7 +230,7 @@ import ImageIO
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 18).fill(Color.pigeon.opacity(0.12))
-            if let image { Image(uiImage: image).resizable().scaledToFill() }
+            if let image { Image(uiImage: image).resizable().scaledToFit().padding(8) }
             else { Image(systemName: "music.note").font(.system(size: 52)).foregroundStyle(Color.pigeon) }
         }
         .clipShape(RoundedRectangle(cornerRadius: 18)).accessibilityHidden(true)
@@ -216,4 +256,15 @@ import ImageIO
             } catch { /* A cover is optional. */ }
         }
     }
+}
+
+private struct SongGroup: Identifiable {
+    let id: Int
+    let title: String
+    var tracks: [SongTrack]
+}
+
+private struct SongClipHeight: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

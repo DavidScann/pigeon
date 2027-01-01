@@ -21,18 +21,18 @@ struct PresenceBadge: View {
 
 struct RecentContactView: View {
     @EnvironmentObject private var model: Model
-    @ScaledMetric(relativeTo: .caption) private var trayWidth = 76.0
+    @ScaledMetric(relativeTo: .caption) private var trayWidth = 72.0
     let contact: RecentContact
     var inTray = false
 
     var body: some View {
         Button { model.path.append(.chat(contact.chat.listSpot)) } label: {
-            VStack(spacing: inTray ? 5 : 4) {
-                Face(chat: contact.chat.id, name: contact.chat.name, size: inTray ? 50 : 58)
+            VStack(spacing: 3) {
+                Face(chat: contact.chat.id, name: contact.chat.name, size: 48)
                     .padding(inTray ? 4 : 0)
                     .overlay(alignment: .bottomTrailing) { PresenceBadge(contact: contact) }
                 Text(contact.chat.name.split(separator: " ").first.map(String.init) ?? contact.chat.name)
-                    .font(.caption).foregroundStyle(.primary).lineLimit(1).frame(width: inTray ? trayWidth : 66)
+                    .font(.caption).foregroundStyle(.primary).lineLimit(1).frame(width: inTray ? trayWidth : trayWidth - 8)
             }
         }
         .buttonStyle(.plain)

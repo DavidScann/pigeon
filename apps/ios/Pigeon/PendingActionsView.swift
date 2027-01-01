@@ -29,7 +29,7 @@ struct PendingActionsView: View {
                             Text("Actions leave this list when sending starts, or when they are cancelled or expire.")
                                 .font(.subheadline).foregroundStyle(.secondary)
                         }
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 2)
                     } else {
                         if !model.sendingAllowed {
                             Label("Sending is off. You can still cancel queued actions.", systemImage: "pause.circle")
@@ -52,6 +52,7 @@ struct PendingActionsView: View {
                     Text("Queued actions are unavailable.").foregroundStyle(.secondary)
                 }
             }
+            .pigeonGroups()
             .navigationTitle("Queued actions").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
@@ -66,18 +67,18 @@ struct PendingActionsView: View {
     }
 
     private func row(_ action: PendingAction) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             Label(PendingActionsViewState.label(action), systemImage: PendingActionsViewState.icon(action)).font(.headline)
             Text(PendingActionsViewState.detail(action)).font(.subheadline).lineLimit(3)
             Text(action.at, format: .dateTime.month(.abbreviated).day().hour().minute())
                 .font(.caption).foregroundStyle(.secondary)
-            HStack {
+            PigeonLine {
                 Text(PendingActionsViewState.status(sendingAllowed: model.sendingAllowed)).font(.caption).foregroundStyle(.secondary)
-                Spacer(minLength: 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 PendingActionCancelButton(action: action, scope: scope)
             }
         }
-        .padding(.vertical, 4).accessibilityElement(children: .contain)
+        .pigeonPhotoRow().accessibilityElement(children: .contain)
         .accessibilityIdentifier("pending-action-" + action.id.uuidString)
     }
 }
@@ -93,7 +94,7 @@ struct PendingActionsChatStatus: View {
         let actions = PendingActionsViewState.changes(outbox.waitingActions(in: thread))
         if let first = actions.first {
             let scope = PendingActionsViewScope(generation: model.accountGeneration, context: outbox.fileContext)
-            HStack(spacing: 8) {
+            PigeonLine {
                 Button(action: show) {
                     HStack(spacing: 8) {
                         Image(systemName: "clock").accessibilityHidden(true)
@@ -111,7 +112,7 @@ struct PendingActionsChatStatus: View {
                 .accessibilityIdentifier("chat-pending-actions")
                 if actions.count == 1 { PendingActionCancelButton(action: first, scope: scope) }
             }
-            .padding(.horizontal, 16).padding(.vertical, 4).background(.bar)
+            .padding(.horizontal, 16).padding(.vertical, 2).background(.bar)
         }
     }
 }

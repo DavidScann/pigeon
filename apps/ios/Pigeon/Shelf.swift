@@ -2,6 +2,7 @@ import SwiftUI
 
 /// The account's stickers, sticker search and GIFs, to be sent with a tap.
 struct Shelf: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @EnvironmentObject private var model: Model
     @EnvironmentObject private var outbox: Outbox
     @EnvironmentObject private var keep: Keep
@@ -39,14 +40,23 @@ struct Shelf: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 8) {
-                Picker("", selection: $gifs) { Text("Stickers").tag(false); Text("GIFs").tag(true) }.pickerStyle(.segmented).padding(.horizontal)
-                HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField(gifs ? "Search GIFs" : "Search stickers", text: $query).submitLabel(.search).autocorrectionDisabled()
-                    if !query.isEmpty { Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.accessibilityLabel("Clear") }
+            VStack(spacing: 6) {
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize { categories.pickerStyle(.menu) }
+                    else { categories.pickerStyle(.segmented) }
                 }
-                .padding(9).background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10)).padding(.horizontal)
+                .frame(minHeight: 44).padding(.horizontal, 16)
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField(gifs ? "Search GIFs" : "Search stickers", text: $query).submitLabel(.search).autocorrectionDisabled().frame(minHeight: 44)
+                    if !query.isEmpty {
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).frame(minWidth: 44, minHeight: 44)
+                        }.accessibilityLabel("Clear")
+                    }
+                }
+                .padding(.leading, 10).padding(.trailing, query.isEmpty ? 10 : 0)
+                .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10)).padding(.horizontal, 16)
                 if !gifs && query.isEmpty { packRow }
                 ScrollView {
                     if !gifs && query.isEmpty && pack == nil && !displayed.isEmpty { recentGrid }
@@ -56,11 +66,21 @@ struct Shelf: View {
                         }
                     }
                     .padding(.horizontal)
-                    if more && !busy { Button("More") { Task { await load(next: true) } }.padding() }
+                    if more && !busy {
+                        Button { Task { await load(next: true) } } label: { Text("More").frame(minHeight: 44) }
+                            .padding(.vertical, 4)
+                    }
                 }
                 .overlay {
-                    if busy { ProgressView() } else if failed { Button("Couldn’t load. Try again.") { Task { await load(next: false) } } }
-                    else if items.isEmpty && (gifs || !query.isEmpty || pack != nil || displayed.isEmpty) { Text(gifs ? "No GIFs found" : favoritesOnly && pack == nil && query.isEmpty ? "Hold a recent sticker to add it to Favorites." : "No stickers found").foregroundStyle(.secondary) }
+                    if busy { ProgressView() } else if failed {
+                        Button { Task { await load(next: false) } } label: {
+                            Text("Couldn’t load. Try again.").multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true).frame(minHeight: 44).padding(.horizontal, 16)
+                        }
+                    } else if items.isEmpty && (gifs || !query.isEmpty || pack != nil || displayed.isEmpty) {
+                        Text(gifs ? "No GIFs found" : favoritesOnly && pack == nil && query.isEmpty ? "Hold a recent sticker to add it to Favorites." : "No stickers found")
+                            .foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 16)
+                    }
                 }
             }
             .navigationTitle(gifs ? "GIFs" : pack?.name ?? "Stickers").navigationBarTitleDisplayMode(.inline)
@@ -76,16 +96,31 @@ struct Shelf: View {
         .onChange(of: model.accountGeneration) { _ in stickerSending?.cancel() }
     }
 
+    private var categories: some View {
+        Picker("Show", selection: $gifs) { Text("Stickers").tag(false); Text("GIFs").tag(true) }
+    }
+
     private var packRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack {
-                Button("Recent") { favoritesOnly = false; pack = nil }.tint(pack == nil && !favoritesOnly ? Color.pigeon : .secondary)
-                Button("Favorites") { favoritesOnly = true; pack = nil }.tint(pack == nil && favoritesOnly ? Color.pigeon : .secondary)
-                ForEach(packs) { one in Button(one.name.isEmpty ? "Sticker pack" : one.name) { pack = one }.tint(pack == one ? Color.pigeon : .secondary) }
-                if morePacks { Button("More packs") { Task { await loadPacks(next: true) } }.disabled(loadingPacks) }
+            HStack(spacing: 8) {
+                packButton("Recent", selected: pack == nil && !favoritesOnly) { favoritesOnly = false; pack = nil }
+                packButton("Favorites", selected: pack == nil && favoritesOnly) { favoritesOnly = true; pack = nil }
+                ForEach(packs) { one in
+                    packButton(one.name.isEmpty ? "Sticker pack" : one.name, selected: pack == one) { pack = one }
+                }
+                if morePacks { packButton("More packs") { Task { await loadPacks(next: true) } }.disabled(loadingPacks) }
             }
-            .buttonStyle(.bordered).buttonBorderShape(.capsule).font(.footnote).padding(.horizontal)
+            .padding(.horizontal, 16)
         }
+    }
+
+    private func packButton(_ title: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.footnote).padding(.horizontal, 12).frame(minHeight: 44)
+                .foregroundStyle(selected ? Color.pigeon : .secondary)
+                .background(selected ? Color.pigeon.opacity(0.12) : Color(.secondarySystemFill), in: Capsule())
+        }
+        .buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var recentGrid: some View {

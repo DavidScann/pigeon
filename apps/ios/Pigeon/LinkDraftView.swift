@@ -3,6 +3,7 @@ import SwiftUI
 /// A draft card above the box. The first action explains and authorizes this site's anonymous visit.
 struct LinkDraftView: View {
     @EnvironmentObject private var model: Model
+    @Environment(\.dynamicTypeSize) private var typeSize
     let candidate: LinkDraft.Candidate?
     /// Reads the live composer again after every suspension, including before the image request.
     let current: () -> LinkDraft.Candidate?
@@ -14,15 +15,15 @@ struct LinkDraftView: View {
     var body: some View {
         VStack(spacing: 0) {
             if let candidate, let presentation = state.presentation(for: candidate) {
-                HStack(spacing: 10) {
+                HStack(alignment: .top, spacing: 8) {
                     if case .card(let card) = presentation, let data = card.thumbnail?.jpeg, let image = UIImage(data: data) {
-                        Image(uiImage: image).resizable().scaledToFill().frame(width: 56, height: 56)
+                        Image(uiImage: image).resizable().scaledToFill().frame(width: 44, height: 44)
                             .clipped().clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
                     }
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 2) {
                         switch presentation {
                         case .card(let card):
-                            Text(verbatim: card.title).font(.footnote.bold()).lineLimit(2)
+                            Text(verbatim: card.title).font(.footnote.bold()).lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
                             if !card.description.isEmpty { Text(verbatim: card.description).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                             Text(verbatim: card.host).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         case .loading:
@@ -30,12 +31,15 @@ struct LinkDraftView: View {
                             Text(verbatim: candidate.host).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         case .offer, .unavailable:
                             Button { state.authorize(current()) } label: {
-                                Text(presentation == .offer ? "Add link preview" : "Try link preview again").font(.footnote.weight(.semibold))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(presentation == .offer ? "Add link preview" : "Try link preview again").font(.footnote.weight(.semibold))
+                                    Text(presentation == .offer ? "Visits this site to make a preview." : "Couldn’t load a preview. You can send the text.")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    Text(verbatim: candidate.host).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                .multilineTextAlignment(.leading).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                             }
                             .accessibilityIdentifier("link-draft-add")
-                            Text(presentation == .offer ? "Visits this site to make a preview." : "Couldn’t load a preview. You can send the text.")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Text(verbatim: candidate.host).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -44,7 +48,7 @@ struct LinkDraftView: View {
                     }
                     .accessibilityLabel("Remove preview").accessibilityIdentifier("link-draft-dismiss")
                 }
-                .padding(.leading, 16).padding(.trailing, 4).padding(.vertical, 8).tint(accent)
+                .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 4).tint(accent)
                 .accessibilityIdentifier("link-draft")
             }
         }

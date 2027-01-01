@@ -112,7 +112,7 @@ struct SearchResults: View {
                             FoundRow(face: message.thread, name: model.chats.first { $0.id == message.thread }?.name ?? message.senderName ?? "Chat",
                                      text: (message.own ? "You: " : "") + message.body, at: message.at, query: SearchKey.words(query))
                         }
-                        .disabled(opening.busy)
+                        .pigeonPhotoRow().disabled(opening.busy)
                     }
                     SearchSavedFooter(pages: saved, key: key)
                 }
@@ -120,7 +120,7 @@ struct SearchResults: View {
                     ForEach(hits) { hit in
                         Button { open(hit.id, nil, saved: true, from: displayed) } label: {
                             FoundRow(face: hit.id, name: hit.name, text: hit.count > 1 ? "\(hit.count) matched messages" : hit.text, at: hit.at, query: SearchKey.words(query))
-                        }.disabled(opening.busy)
+                        }.pigeonPhotoRow().disabled(opening.busy)
                     }
                     if server.shows(key) && server.busy { ProgressView().frame(maxWidth: .infinity) }
                     else if !server.shows(key) || !server.asked { Button("Search all messages") { search() }.disabled(!canSearch) }
@@ -176,18 +176,18 @@ struct SearchResults: View {
                         .accessibilityLabel("Remove \(chat.name) from recent chats")
                         .accessibilityHint("Only removes this recent destination.")
                         .accessibilityIdentifier("search-recent-remove-" + chat.id)
-                    }.buttonStyle(.plain).disabled(opening.busy)
+                    }.buttonStyle(.plain).disabled(opening.busy).pigeonPhotoRow(vertical: 2)
                 }
                 if recent.busy || !recent.shows(request) { ProgressView().frame(maxWidth: .infinity) }
                 else if chats.isEmpty { Text("No recent chats available").foregroundStyle(.secondary) }
             } header: {
                 HStack {
                     Text("Recent chats"); Spacer()
-                    Button("Clear") {
+                    Button {
                         guard self.recentRequest == request else { return }
                         keep.change { $0.recentChats = [] }
-                    }
-                    .font(.caption).disabled(opening.busy)
+                    } label: { Text("Clear").frame(minWidth: 44, minHeight: 44) }
+                    .font(.subheadline).disabled(opening.busy)
                     .accessibilityLabel("Clear recent chats").accessibilityIdentifier("search-recents-clear")
                 }
             }
@@ -200,7 +200,8 @@ struct SearchResults: View {
             } header: {
                 HStack {
                     Text("Recent searches"); Spacer()
-                    Button("Clear") { guard self.key == owner else { return }; keep.change { $0.searches = [] } }.font(.caption)
+                    Button { guard self.key == owner else { return }; keep.change { $0.searches = [] } }
+                        label: { Text("Clear").font(.subheadline).frame(minWidth: 44, minHeight: 44) }
                         .accessibilityLabel("Clear recent searches").accessibilityIdentifier("search-queries-clear")
                 }
             }
@@ -241,17 +242,33 @@ struct SearchResults: View {
     }
 }
 
+private struct ResultHeading: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let name: String
+    let at: Date
+
+    var body: some View {
+        PigeonLine {
+            Text(name).font(.body.weight(.medium)).foregroundStyle(Color.primary)
+                .lineLimit(typeSize >= .xxLarge ? nil : 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(Words.when(at)).font(.caption).foregroundStyle(.secondary).layoutPriority(1)
+        }
+    }
+}
+
 private struct FoundRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     var face: String?
     let name, text: String
     let at: Date, query: String
 
     var body: some View {
-        HStack(spacing: 12) {
-            if let face { Face(chat: face, name: name, size: 42) }
+        HStack(spacing: 10) {
+            if let face { Face(chat: face, name: name, size: 40) }
             VStack(alignment: .leading, spacing: 2) {
-                HStack { Text(name).foregroundStyle(Color.primary).lineLimit(1); Spacer(); Text(Words.when(at)).font(.caption).foregroundStyle(.secondary) }
-                Text(marked).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                ResultHeading(name: name, at: at)
+                Text(marked).font(.subheadline).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
             }
         }
     }
@@ -303,7 +320,7 @@ struct ChatSearch: View {
             ForEach(rows) { message in
                 Button { open(message.id, saved: true, from: displayed) } label: {
                     FoundRow(name: message.own ? "You" : message.senderName ?? spot.name, text: message.body, at: message.at, query: SearchKey.words(query))
-                }.disabled(opening.busy)
+                }.pigeonPhotoRow(vertical: 8).disabled(opening.busy)
             }
             SearchSavedFooter(pages: saved, key: key)
             if key?.query.isEmpty == false && !spot.encrypted {
@@ -311,7 +328,7 @@ struct ChatSearch: View {
                     ForEach(hits) { hit in
                         Button { open(hit.id, saved: hit.saved, from: displayed) } label: {
                             FoundRow(name: hit.name.isEmpty ? spot.name : hit.name, text: hit.text, at: hit.at, query: SearchKey.words(query))
-                        }.disabled(opening.busy || !hit.saved && !model.online)
+                        }.pigeonPhotoRow(vertical: 8).disabled(opening.busy || !hit.saved && !model.online)
                     }
                     if server.shows(key) && server.busy { ProgressView().frame(maxWidth: .infinity) }
                     else if !server.shows(key) || !server.asked { Button("Search all messages") { search() }.disabled(!canSearch) }
@@ -324,7 +341,7 @@ struct ChatSearch: View {
                 }
             }
         }
-        .listStyle(.plain)
+        .pigeonList()
         .disabled(model.accountBusy || model.hidden)
         .overlay {
             if opening.busy { ProgressView("Loading message…") }
@@ -371,10 +388,11 @@ struct PinsView: View {
                     model.leaveChat()
                     model.path.append(.chat(spot.showing(pin.id)))
                 } label: { row(pin.message) }
+                .pigeonPhotoRow(vertical: 8)
                 .swipeActions { Button("Unpin") { Task { await model.change("pin", ["message": pin.id, "pin": false], in: spot.id, done: "Unpinned") } }.tint(.orange) }
             }
         }
-        .listStyle(.plain)
+        .pigeonList()
         .overlay { if pins == nil { ProgressView() } else if pins?.isEmpty == true { Text("No pinned messages").foregroundStyle(.secondary) } }
         .navigationTitle("Pinned messages").navigationBarTitleDisplayMode(.inline)
         .task(id: model.revision) {
@@ -388,8 +406,9 @@ struct PinsView: View {
             HStack {
                 Face(person: message.text("sender"), name: message.words("sender_name") ?? "?", size: 36)
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack { Text(message.text("sender") == model.account ? "You" : message.words("sender_name") ?? "Messenger user").bold(); Spacer(); Text(Words.when(message.date("at"))).font(.caption).foregroundStyle(.secondary) }
-                    Text(body.isEmpty ? kind.words : body).lineLimit(3)
+                    ResultHeading(name: message.text("sender") == model.account ? "You" : message.words("sender_name") ?? "Messenger user",
+                                  at: message.date("at"))
+                    Text(body.isEmpty ? kind.words : body).font(.subheadline).lineLimit(3)
                 }
             }
             .foregroundStyle(Color.primary)

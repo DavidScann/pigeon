@@ -19,11 +19,12 @@ import SwiftUI
             }
             if let error = audio.routeError { Text(error) }
         } label: {
-            VStack(spacing: 7) {
+            VStack(spacing: 4) {
                 Image(systemName: audio.routes.current?.symbol ?? "speaker.wave.2")
-                    .font(.title3).frame(width: 56, height: 56)
+                    .font(.title3).frame(minWidth: 56, minHeight: 56)
                     .background(Color(.secondarySystemFill), in: Circle())
-                Text(audio.routes.current?.name ?? "Audio").font(.caption).lineLimit(2)
+                Text(audio.routes.current?.name ?? "Audio").font(.caption)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
         }
         .buttonStyle(.plain)

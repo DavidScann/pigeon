@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Saved pages keep their native order. The native server visit stays alive through owned presentations.
 struct SharedMedia: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @EnvironmentObject private var model: Model
     @EnvironmentObject private var media: Media
     let spot: Spot
@@ -35,10 +36,15 @@ struct SharedMedia: View {
     var body: some View {
         let displayed = key
         VStack(spacing: 0) {
-            Picker("", selection: $tab) { Text("Media").tag(0); Text("Files").tag(1); Text("Links").tag(2) }.pickerStyle(.segmented).padding()
+            Group {
+                if dynamicTypeSize.isAccessibilitySize { categories.pickerStyle(.menu) }
+                else { categories.pickerStyle(.segmented) }
+            }
+            .frame(minHeight: 44).padding(.horizontal, 16).padding(.vertical, 4)
             ScrollView {
                 if tab == 0 {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 100, maximum: 180), spacing: 2)], spacing: 2) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 180 : 100,
+                                                          maximum: dynamicTypeSize.isAccessibilitySize ? 260 : 180), spacing: 2)], spacing: 2) {
                         ForEach(rows) { message in
                             Button { open(message, from: displayed) } label: {
                                 Color.clear.aspectRatio(1, contentMode: .fit).overlay { GeometryReader { space in Tile(message: message, square: space.size.width) } }.clipped()
@@ -55,13 +61,18 @@ struct SharedMedia: View {
                             Divider()
                         }
                     }
+                    .frame(maxWidth: 760).frame(maxWidth: .infinity)
                 }
-                SearchSavedFooter(pages: saved, key: key).padding()
+                SearchSavedFooter(pages: saved, key: key).padding(.horizontal, 16).padding(.vertical, 6)
                 if saved.shows(key) && SearchMedia.offersOlder(loaded: saved.loaded, failed: saved.failed, cursor: saved.cursor, encrypted: spot.encrypted) { onServer }
             }
             .overlay {
                 if opening.busy {
-                    VStack { ProgressView("Opening…"); Button("Cancel") { opening.clear() } }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    VStack(spacing: 8) {
+                        ProgressView("Opening…")
+                        Button { opening.clear() } label: { Text("Cancel").frame(minHeight: 44) }
+                    }
+                    .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                 } else if saved.shows(key) && saved.loaded && !saved.busy && !saved.failed && rows.isEmpty && far.isEmpty && !server.busy {
                     Text(tab == 0 ? "No photos or videos" : tab == 1 ? "No files" : "No links").foregroundStyle(.secondary).allowsHitTesting(false)
                 }
@@ -98,6 +109,10 @@ struct SharedMedia: View {
             // A cover also disappears the list. Closing here would release unsaved native tokens.
             if viewed == nil && previewed == nil || key == nil || model.path.last != .media(spot) { clear() }
         }
+    }
+
+    private var categories: some View {
+        Picker("Show", selection: $tab) { Text("Media").tag(0); Text("Files").tag(1); Text("Links").tag(2) }
     }
 
     private func clear() { saved.clear(); server.clear(); opening.clear() }
@@ -207,7 +222,7 @@ struct SharedMedia: View {
     @ViewBuilder private func entry(_ message: Message, from displayed: SearchKey?) -> some View {
         if tab == 1 {
             if message.kind == .voice || message.kind == .audio {
-                VoiceBubble(message: message, ink: .primary).padding(.horizontal).padding(.vertical, 10)
+                VoiceBubble(message: message, ink: .primary).padding(.horizontal, 16).padding(.vertical, 6)
             } else {
                 Button { open(message, from: displayed) } label: { SharedMediaFileLabel(message: message) }
                     .buttonStyle(.plain).disabled(opening.busy)
@@ -229,17 +244,25 @@ struct SharedMedia: View {
     }
 
     private func linkLabel(_ url: URL) -> some View {
-        HStack {
+        HStack(spacing: 10) {
             Image(systemName: "link").frame(width: 36, height: 36).background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 8))
-            VStack(alignment: .leading) { Text(url.host ?? "").foregroundStyle(Color.primary); Text(url.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(url.host ?? "").foregroundStyle(Color.primary)
+                Text(url.absoluteString).font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        .padding(.horizontal, 16).padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
     }
 
     private var onServer: some View {
         let displayed = key
         return VStack(alignment: .leading, spacing: 0) {
-            if !far.isEmpty { Text("On Messenger").font(.headline).padding() }
+            if !far.isEmpty {
+                Text("On Messenger").font(.headline).padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 4)
+            }
             ForEach(far, id: \.selfID) { row in
                 Button {
                     guard let displayed, current(displayed), let visit = server.visit, far.contains(where: { $0.text("id") == row.text("id") }),
@@ -248,14 +271,17 @@ struct SharedMedia: View {
                 } label: {
                     if let displayed, tab == 2, let url = SharedMediaPolicy.link(row, key: displayed) { linkLabel(url) }
                     else {
-                        HStack {
+                        HStack(spacing: 10) {
                             Image(systemName: tab == 0 ? row.text("kind") == "Video" ? "video" : "photo" : "doc").frame(width: 36, height: 36).background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 8))
-                            VStack(alignment: .leading) {
-                                Text(row.words("name") ?? (tab == 2 ? "Link" : (Kind(rawValue: row.text("kind")) ?? .other).words)).foregroundStyle(Color.primary).lineLimit(1)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.words("name") ?? (tab == 2 ? "Link" : (Kind(rawValue: row.text("kind")) ?? .other).words)).foregroundStyle(Color.primary)
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                                 if row.number("at") > 0 { Text(Words.when(row.date("at"))).font(.caption).foregroundStyle(.secondary) }
                             }
+                            .fixedSize(horizontal: false, vertical: true)
                         }
-                        .padding(.horizontal).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        .padding(.horizontal, 16).padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                     }
                 }
                 .buttonStyle(.plain).disabled(opening.busy || tab != 2 && !row.flag("saved") && !model.online)
@@ -263,15 +289,23 @@ struct SharedMedia: View {
                     if row.flag("saved") { Button("Show in chat") { show(Message(row, me: displayed?.account ?? ""), from: displayed) } }
                 }
             }
-            if server.shows(key) && server.busy { ProgressView().frame(maxWidth: .infinity).padding() }
+            if server.shows(key) && server.busy { ProgressView().frame(maxWidth: .infinity, minHeight: 44).padding(.vertical, 4) }
             else if server.shows(key) && server.phase == .failed {
-                Button("Couldn’t load older results. Try again.") { server.retry() }.disabled(!canAsk).frame(maxWidth: .infinity).padding()
+                Button { server.retry() } label: {
+                    Text("Couldn’t load older results. Try again.")
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .disabled(!canAsk).padding(.horizontal, 16).padding(.vertical, 4)
             } else if server.shows(key) && server.phase == .unsupported {
-                Text("Older media isn’t available for this chat.").foregroundStyle(.secondary).padding()
+                Text("Older media isn’t available for this chat.").foregroundStyle(.secondary)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
             } else if !server.shows(key) || !server.asked || server.more {
-                Button("Look for older ones") { ask() }.disabled(!canAsk).frame(maxWidth: .infinity).padding()
+                Button { ask() } label: { Text("Look for older ones").frame(maxWidth: .infinity, minHeight: 44) }
+                    .disabled(!canAsk).padding(.horizontal, 16).padding(.vertical, 4)
             }
         }
+        .frame(maxWidth: 760).frame(maxWidth: .infinity)
     }
 
     private func ask() {
@@ -285,18 +319,22 @@ private extension Dictionary where Key == String, Value == Any { var selfID: Str
 
 private struct SharedMediaFileLabel: View {
     @EnvironmentObject private var media: Media
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let message: Message
     @State private var facts: Media.Facts?
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "doc.fill").frame(width: 38, height: 38).background(Color(.secondarySystemFill), in: Circle())
-            VStack(alignment: .leading) {
-                Text(facts.map { $0.name.isEmpty ? message.kind.words : $0.name } ?? message.kind.words).font(.subheadline.bold()).lineLimit(2)
+            Image(systemName: "doc.fill").frame(width: 36, height: 36).background(Color(.secondarySystemFill), in: Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text(facts.map { $0.name.isEmpty ? message.kind.words : $0.name } ?? message.kind.words).font(.subheadline.bold())
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 if let size = facts?.size, size > 0 { Text(Words.size(size)).font(.caption) }
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .foregroundStyle(Color.primary).padding(.horizontal, 12).padding(.vertical, 10)
+        .foregroundStyle(Color.primary).padding(.horizontal, 16).padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
         .task(id: media.version) { facts = await media.facts(message) }
     }
 }

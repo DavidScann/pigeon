@@ -6,15 +6,20 @@ struct ReadRetry: View {
     @State private var working = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).accessibilityHidden(true)
-            Text(title).font(.subheadline).foregroundStyle(.primary).frame(maxWidth: .infinity, alignment: .leading)
-            if working { ProgressView() }
-            Button("Retry") {
+        PigeonLine {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).accessibilityHidden(true)
+                Text(title).font(.subheadline).foregroundStyle(.primary).frame(maxWidth: .infinity, alignment: .leading)
+                if working { ProgressView() }
+            }
+            Button {
                 working = true
                 Task { await action(); working = false }
-            }.buttonStyle(.bordered).buttonBorderShape(.capsule).disabled(working)
+            } label: {
+                Text("Retry").frame(minWidth: 44, minHeight: 32)
+            }
+            .buttonStyle(.bordered).buttonBorderShape(.capsule).disabled(working)
         }
-        .frame(minHeight: 48)
+        .frame(minHeight: 44)
     }
 }

@@ -35,11 +35,17 @@ import SwiftUI
     }
 
     private var identity: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 4) {
             Text(call.title).font(.title2.bold()).multilineTextAlignment(.center)
-            Text(call.phase.words).foregroundStyle(.secondary).accessibilityIdentifier("call-status")
-            if let at = call.connectedAt, !call.phase.ended {
-                Text(at, style: .timer).font(.body.monospacedDigit()).accessibilityLabel("Call duration")
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 6))
+            layout {
+                Text(call.phase.words).foregroundStyle(.secondary).accessibilityIdentifier("call-status")
+                if let at = call.connectedAt, !call.phase.ended {
+                    if !dynamicTypeSize.isAccessibilitySize { Text("·").foregroundStyle(.secondary).accessibilityHidden(true) }
+                    Text(at, style: .timer).font(.body.monospacedDigit()).accessibilityLabel("Call duration")
+                        .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: true)
+                }
             }
             if call.group { Text("Group audio call").font(.footnote).foregroundStyle(.secondary) }
         }
@@ -68,12 +74,12 @@ import SwiftUI
                     .frame(width: geometry.size.width, height: geometry.size.height)
                 if layout.usesSidebar {
                     ScrollView {
-                        VStack(spacing: 16) {
+                        VStack(spacing: 12) {
                             identity
                             notices
                             callControls(compact: true)
                         }
-                        .padding(14).frame(maxWidth: .infinity)
+                        .padding(12).frame(maxWidth: .infinity)
                     }
                     .frame(width: layout.sidebarWidth, height: layout.contentHeight)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
@@ -82,18 +88,18 @@ import SwiftUI
                 } else {
                     VStack(spacing: 0) {
                         ScrollView {
-                            identity.padding(14).frame(maxWidth: .infinity)
+                            identity.padding(12).frame(maxWidth: .infinity)
                                 .background(height(CallHeaderHeight.self))
                         }
                         .frame(height: layout.headerHeight)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
                         Spacer(minLength: 0)
                         ScrollView {
-                            VStack(spacing: 12) {
+                            VStack(spacing: 8) {
                                 notices
                                 controls
                             }
-                            .padding(14).frame(maxWidth: .infinity)
+                            .padding(12).frame(maxWidth: .infinity)
                             .background(height(CallControlsHeight.self))
                         }
                         .frame(height: layout.controlsHeight)
@@ -123,9 +129,9 @@ import SwiftUI
 
     private var audioStage: some View {
         ScrollView {
-            VStack(spacing: 22) {
+            VStack(spacing: 16) {
                 Image(systemName: call.group ? "person.3.fill" : "person.crop.circle.fill")
-                    .font(.system(size: 64)).foregroundStyle(Color.pigeon).accessibilityHidden(true)
+                    .font(.system(size: 48)).foregroundStyle(Color.pigeon).accessibilityHidden(true)
                 identity
                 waiting
                 if let notice = call.notice { Text(notice).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center) }
@@ -134,7 +140,8 @@ import SwiftUI
                 else { controls }
                 if call.group, !call.phase.ended { participants }
             }
-            .padding(24).frame(maxWidth: 620).frame(maxWidth: .infinity)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .frame(maxWidth: 620).frame(maxWidth: .infinity)
         }
     }
 
@@ -142,22 +149,26 @@ import SwiftUI
         VStack(spacing: 12) {
             if call.supported {
                 Button { Task { await calls.answer(call, camera: false) } } label: {
-                    Label(call.offeredVideo ? "Answer with audio" : "Answer", systemImage: "phone.fill").frame(maxWidth: .infinity)
+                    Label(call.offeredVideo ? "Answer with audio" : "Answer", systemImage: "phone.fill")
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }.buttonStyle(.borderedProminent).tint(.green).disabled(call.answering)
                 if call.offeredVideo && !call.group {
                     Button { Task { await calls.answer(call, camera: true) } } label: {
-                        Label("Answer with camera", systemImage: "video.fill").frame(maxWidth: .infinity)
+                        Label("Answer with camera", systemImage: "video.fill")
+                            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }.buttonStyle(.bordered).disabled(call.answering)
                 }
                 if call.group && call.offeredVideo {
-                    Button("Answer in Messenger") { Task { await calls.external() } }.disabled(call.answering)
+                    Button { Task { await calls.external() } } label: { Text("Answer in Messenger").frame(minHeight: 44) }.disabled(call.answering)
                 }
                 Text("Your microphone turns on only when you answer. Camera stays off unless you choose it.")
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             } else {
-                Button("Open Messenger") { Task { await calls.external() } }.buttonStyle(.borderedProminent)
+                Button { Task { await calls.external() } } label: { Text("Open Messenger").frame(minHeight: 44) }.buttonStyle(.borderedProminent)
             }
-            Button(role: .destructive) { calls.end(call) } label: { Label("Decline", systemImage: "phone.down.fill") }.buttonStyle(.bordered)
+            Button(role: .destructive) { calls.end(call) } label: { Label("Decline", systemImage: "phone.down.fill").frame(minHeight: 44) }.buttonStyle(.bordered)
             if call.answering { ProgressView("Answering…") }
         }
     }
@@ -165,18 +176,18 @@ import SwiftUI
     private var controls: some View { callControls(compact: false) }
 
     private func callControls(compact: Bool) -> some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 12) {
             Group {
                 if compact || dynamicTypeSize.isAccessibilitySize {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .top),
-                                             count: dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 14) {
+                                             count: dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 10) {
                         mediaControls
                     }
                 } else {
                     ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .top, spacing: 24) { mediaControls }
+                        HStack(alignment: .top, spacing: 16) { mediaControls }
                             .fixedSize(horizontal: true, vertical: false)
-                        VStack(spacing: 18) { mediaControls }
+                        VStack(spacing: 12) { mediaControls }
                     }
                 }
             }
@@ -185,13 +196,13 @@ import SwiftUI
                 Button { call.video.flip() } label: {
                     Label("Flip camera", systemImage: "arrow.triangle.2.circlepath.camera")
                         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                        .frame(minHeight: compact ? 44 : nil)
+                        .frame(minHeight: 44)
                 }.disabled(!call.canControl)
             }
             Button(role: .destructive) { calls.end(call) } label: {
                 Label("End call", systemImage: "phone.down.fill")
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    .frame(minWidth: compact ? 0 : 140, minHeight: compact ? 44 : nil)
+                    .frame(minWidth: compact ? 0 : 140, minHeight: 44)
             }.buttonStyle(.borderedProminent).tint(.red)
         }
     }
@@ -199,9 +210,6 @@ import SwiftUI
     @ViewBuilder private var mediaControls: some View {
         control(call.muted ? "Unmute" : "Mute", call.muted ? "mic.slash.fill" : "mic.fill", on: call.muted) { calls.mute(call) }
         CallRoutePicker(audio: call.audio)
-            // The picker's symbol uses a scaled title font inside a 56-point
-            // circle. Leave room for its largest accessibility-size glyph.
-            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 12 : 0)
             .fixedSize(horizontal: false, vertical: true)
         if !call.group {
             control("Camera", call.camera ? "video.fill" : "video.slash.fill", on: call.camera) { Task { await calls.camera(call) } }
@@ -210,8 +218,8 @@ import SwiftUI
 
     private func control(_ label: String, _ icon: String, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 7) {
-                Image(systemName: icon).font(.system(size: 20)).frame(width: 56, height: 56)
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.title3).frame(minWidth: 56, minHeight: 56)
                     .background(on ? Color.pigeon.opacity(0.2) : Color(.secondarySystemFill), in: Circle())
                 Text(label).font(.caption).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
@@ -220,38 +228,41 @@ import SwiftUI
     }
 
     private var ended: some View {
-        VStack(spacing: 14) {
-            Button("Done") { calls.dismiss() }.buttonStyle(.borderedProminent)
-            Button("Open Messenger") { Task { await calls.external() } }.buttonStyle(.bordered)
+        VStack(spacing: 8) {
+            Button { calls.dismiss() } label: { Text("Done").frame(minHeight: 44) }.buttonStyle(.borderedProminent)
+            Button { Task { await calls.external() } } label: { Text("Open Messenger").frame(minHeight: 44) }.buttonStyle(.bordered)
             Text("Choose this chat in Messenger to call there.").font(.footnote).foregroundStyle(.secondary)
         }
     }
 
     private var participants: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
+        VStack(alignment: .leading, spacing: 8) {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
                 Text("People").font(.headline)
-                Spacer()
-                Button { adding = true } label: { Label("Ring people", systemImage: "person.badge.plus") }
+                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 8) }
+                Button { adding = true } label: { Label("Ring people", systemImage: "person.badge.plus").frame(minHeight: 44) }
                     .disabled(!call.canInvite)
             }
             Label(call.muted ? "You · Muted" : "You", systemImage: call.muted ? "mic.slash" : "person.fill")
             ForEach(call.participants) { person in
-                HStack {
-                    Text(person.name)
-                    Spacer()
+                layout {
+                    Text(person.name).fixedSize(horizontal: false, vertical: true)
+                    if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 8) }
                     if person.ringing { Text("Ringing…").font(.footnote).foregroundStyle(.secondary) }
                     else if person.muted { Image(systemName: "mic.slash.fill").accessibilityLabel("Muted") }
                 }
             }
             if call.participants.isEmpty { Text("Waiting for others to join").foregroundStyle(.secondary).font(.footnote) }
         }
-        .padding(18).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+        .padding(12).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 }
 
 @MainActor private struct CallInvite: View {
     @EnvironmentObject private var model: Model
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ObservedObject var call: CallSession
     @ObservedObject var calls: Calls
     @Environment(\.dismiss) private var dismiss
@@ -265,9 +276,11 @@ import SwiftUI
         NavigationStack {
             List {
                 Section {
-                    HStack {
+                    let layout = dynamicTypeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
                         Text("\(selection.chosen.count) selected · \(eligible.count) eligible")
-                        Spacer()
+                        if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 8) }
                         Button("Clear") { selection.clear() }.disabled(selection.chosen.isEmpty)
                     }
                     Button("Select all eligible") { selection.selectAll(eligible: eligible) }
@@ -297,8 +310,10 @@ import SwiftUI
                 if call.inviting { ProgressView("Checking people and ringing…") }
                 if call.refreshingInvitees { ProgressView("Refreshing group members…") }
             }
+            .pigeonGroups()
             .searchable(text: $query, prompt: "Search group members")
             .navigationTitle("Ring people")
+            .navigationBarTitleDisplayMode(.inline)
             .task { await calls.refreshInvitees(call) }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -334,10 +349,16 @@ import SwiftUI
     var body: some View {
         Group {
             if model.hidden || obscured {
-                VStack(spacing: 20) {
-                    Label("Unlock Pigeon to view this call", systemImage: "lock.fill")
-                    if call.accepted, !call.phase.ended { Button("Minimize call") { calls.minimize(call) } }
-                    Button("End call", role: .destructive) { calls.end(call); calls.dismiss() }
+                ScrollView {
+                    VStack(spacing: 12) {
+                        Label("Unlock Pigeon to view this call", systemImage: "lock.fill")
+                            .fixedSize(horizontal: false, vertical: true)
+                        if call.accepted, !call.phase.ended {
+                            Button { calls.minimize(call) } label: { Text("Minimize call").frame(minHeight: 44) }
+                        }
+                        Button(role: .destructive) { calls.end(call); calls.dismiss() } label: { Text("End call").frame(minHeight: 44) }
+                    }
+                    .multilineTextAlignment(.center).padding(16).frame(maxWidth: 620).frame(maxWidth: .infinity)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(.systemBackground))
             } else { CallScreen(call: call, calls: calls) }

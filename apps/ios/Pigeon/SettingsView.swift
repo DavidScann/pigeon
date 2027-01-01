@@ -21,6 +21,7 @@ struct SettingsView: View {
             Section("Preferences") {
                 StorySettings()
                 Picker("Dark mode", selection: $dark) { Text("System").tag(0); Text("On").tag(1); Text("Off").tag(2) }
+                    .pickerStyle(.navigationLink)
                 AppIconPicker()
                 note("Data saver", "Tap to download media on mobile data. Low Data Mode also works on Wi-Fi.", $dataSaver)
                     .onChange(of: dataSaver) { _ in model.updateDataSaver() }
@@ -63,7 +64,11 @@ struct SettingsView: View {
                 }
                 .disabled(!lock && !Lock.possible)
                 .onChange(of: lock) { _ in Notices.privacyChanged() }
-                if lock { Picker("Lock after", selection: $lockAfter) { Text("Immediately").tag(0); Text("After 1 minute").tag(1); Text("After 5 minutes").tag(5); Text("After 30 minutes").tag(30) } }
+                if lock {
+                    Picker("Lock after", selection: $lockAfter) {
+                        Text("Immediately").tag(0); Text("After 1 minute").tag(1); Text("After 5 minutes").tag(5); Text("After 30 minutes").tag(30)
+                    }.pickerStyle(.navigationLink)
+                }
                 ChatShortcutsSetting(account: model.account)
                 NavigationLink("Blocked", value: Page.people(.blocked))
                 NavigationLink("Restricted profiles", value: Page.people(.restricted))
@@ -87,6 +92,7 @@ struct SettingsView: View {
                 .disabled(busy)
             } header: { Text("Account") } footer: { Text("Unofficial. Not made by Meta.") }
         }
+        .pigeonGroups()
         .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
         .overlay { if busy { ProgressView() } }
         .asking($asked)
@@ -94,7 +100,10 @@ struct SettingsView: View {
     }
 
     private func words(_ title: String, _ about: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) { Text(title); Text(about).font(.caption).foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            Text(about).font(.caption).foregroundStyle(.secondary)
+        }.fixedSize(horizontal: false, vertical: true)
     }
 
     private func note(_ title: String, _ about: String, _ on: Binding<Bool>) -> some View { Toggle(isOn: on) { words(title, about) } }
@@ -149,44 +158,42 @@ struct RestoreView: View {
     private var joined: Bool { restore.status?.stage == .joined }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 18) {
-                Image(systemName: joined ? "checkmark.shield.fill" : "lock.shield.fill")
-                    .font(.system(size: 42)).foregroundStyle(joined ? Color.green : Color.pigeon)
-                    .frame(width: 88, height: 88).background(Color(.secondarySystemFill), in: Circle())
-                    .padding(.top, 24).accessibilityHidden(true)
-                Text(joined ? "History connected" : "Restore chat history").font(.title.bold())
-                    .accessibilityAddTraits(.isHeader)
-                if !ready { disconnected }
-                else if let status = restore.status {
-                    Text(status.detail).foregroundStyle(.secondary)
-                    if status.asksPIN { entry }
-                    if let tries = status.tries, status.asksPIN || status.stage == .fewTries {
-                        Text(tries == 1 ? "1 PIN attempt left" : "\(max(0, tries)) PIN attempts left")
-                            .font(.subheadline.weight(.medium))
-                    }
-                    if restore.submissionError {
-                        Text("Couldn’t start that step. Check your connection. A PIN Messenger already refused won’t be tried again.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if status.stage == .working { ProgressView() }
-                    if status.asksPIN || status.stage == .unknown || status.stage == .unsettled || status.stage == .failed {
-                        Button { press(status) } label: {
-                            Text(status.asksPIN ? "Restore now" : status.stage == .unknown ? "Continue" : "Try again")
-                                .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 7)
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(spacing: 12) {
+                    Image(systemName: joined ? "checkmark.shield.fill" : "lock.shield.fill")
+                        .font(.system(size: 28, weight: .semibold)).foregroundStyle(joined ? Color.green : Color.pigeon)
+                        .frame(width: 56, height: 56).background(Color(.secondarySystemFill), in: Circle())
+                        .accessibilityHidden(true)
+                    Text(joined ? "History connected" : "Restore chat history").font(.title2.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    if !ready { disconnected }
+                    else if let status = restore.status {
+                        Text(status.detail).font(.callout).foregroundStyle(.secondary)
+                        if status.asksPIN { entry.id("restore.pin") }
+                        if let tries = status.tries, status.asksPIN || status.stage == .fewTries {
+                            Text(tries == 1 ? "1 PIN attempt left" : "\(max(0, tries)) PIN attempts left")
+                                .font(.subheadline.weight(.medium))
                         }
-                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
-                        .disabled(status.asksPIN && pin.utf8.count != 6).accessibilityIdentifier("restore.submit")
-                    }
-                    if status.asksPIN {
-                        Text("Use the six-digit PIN you set up in Messenger for end-to-end encrypted chats. Pigeon doesn’t save your PIN.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                } else { ProgressView("Checking your secure storage…") }
-                Button(prompt ? "Not now" : "Done") { dismiss() }
-                    .font(.body.weight(.semibold)).frame(minHeight: 44).accessibilityIdentifier("restore.close")
+                        if restore.submissionError {
+                            Text("Couldn’t start that step. Check your connection. A PIN Messenger already refused won’t be tried again.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        if status.stage == .working { ProgressView() }
+                        if status.asksPIN {
+                            Text("Use the six-digit PIN you set up in Messenger for end-to-end encrypted chats. Pigeon doesn’t save your PIN.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } else { ProgressView("Checking your secure storage…") }
+                }
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 460).padding(.horizontal, 20).padding(.vertical, 12).frame(maxWidth: .infinity)
             }
-            .multilineTextAlignment(.center).padding(24).frame(maxWidth: 460).frame(maxWidth: .infinity)
+            .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom, spacing: 0) { actions }
+            .onChange(of: typing) { focused in
+                if focused { scroll.scrollTo("restore.pin", anchor: .center) }
+            }
         }
         .tint(Color.pigeon).navigationBarTitleDisplayMode(.inline)
         .asking($asked)
@@ -204,14 +211,36 @@ struct RestoreView: View {
 
     private var entry: some View {
         SecureField("Enter your PIN", text: $pin)
-            .keyboardType(.numberPad).textContentType(.oneTimeCode).font(.title.monospacedDigit())
-            .padding(14).background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 16))
-            .frame(maxWidth: 268).focused($typing).privacySensitive()
+            .keyboardType(.numberPad).textContentType(.oneTimeCode).font(.title3.monospacedDigit())
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+            .frame(maxWidth: 320).focused($typing).privacySensitive()
             .accessibilityIdentifier("restore.pin")
             .onChange(of: pin) { value in
                 let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
                 if value != digits { pin = digits }
             }
+    }
+
+    private var actions: some View {
+        VStack(spacing: 4) {
+            if ready, let status = restore.status,
+               status.asksPIN || status.stage == .unknown || status.stage == .unsettled || status.stage == .failed {
+                Button { press(status) } label: {
+                    Text(status.asksPIN ? "Restore now" : status.stage == .unknown ? "Continue" : "Try again")
+                        .font(.headline).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
+                .disabled(status.asksPIN && pin.utf8.count != 6).accessibilityIdentifier("restore.submit")
+            }
+            Button { dismiss() } label: {
+                Text(prompt ? "Not now" : "Done").font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("restore.close")
+        }
+        .frame(maxWidth: 460).padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 4)
+        .frame(maxWidth: .infinity).background(.regularMaterial)
     }
 
     @ViewBuilder private var disconnected: some View {
@@ -265,15 +294,21 @@ struct PeopleListView: View {
         List {
             Section {
                 ForEach(people ?? []) { person in
-                    HStack {
-                        Face(person: person.id, name: person.name, size: 40)
-                        Text(person.name)
-                        Spacer()
-                        Button(blocked ? "Unblock" : "Unrestrict") { undo(person) }.buttonStyle(.bordered).buttonBorderShape(.capsule)
+                    PigeonLine {
+                        HStack(spacing: 12) {
+                            Face(person: person.id, name: person.name, size: 40)
+                            Text(person.name).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        Button { undo(person) } label: {
+                            Text(blocked ? "Unblock" : "Unrestrict").frame(minHeight: 44)
+                        }.buttonStyle(.borderless)
                     }
+                    .pigeonPhotoRow(vertical: 4)
                 }
             } footer: { Text(blocked ? "People you blocked on Messenger, and people this app has seen." : "Chats with people you restrict will appear here instead of your inbox.") }
         }
+        .pigeonGroups()
         .overlay { if people == nil { ProgressView() } else if people?.isEmpty == true { Text(blocked ? "You haven't blocked anyone" : "You haven't restricted anyone").foregroundStyle(.secondary) } }
         .navigationTitle(blocked ? "Blocked" : "Restricted profiles").navigationBarTitleDisplayMode(.inline)
         .asking($asked)

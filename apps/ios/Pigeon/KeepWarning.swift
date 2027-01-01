@@ -8,13 +8,15 @@ struct KeepWarning: View {
     var body: some View {
         Group {
             if let problem = keep.problem {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
-                    Text(problem.message).frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Retry", action: keep.retry)
+                PigeonLine {
+                    Label(problem.message, systemImage: "exclamationmark.triangle")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(action: keep.retry) {
+                        Text("Retry").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
                         .accessibilityLabel("Retry saving and restoring drafts and settings")
                 }
-                .font(.footnote).padding(.horizontal, 16).padding(.vertical, 8)
+                .font(.footnote).padding(.horizontal, 16).padding(.vertical, 4)
                 .background(.regularMaterial)
                 .accessibilityElement(children: .contain)
             }

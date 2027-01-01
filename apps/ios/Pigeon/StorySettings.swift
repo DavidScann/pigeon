@@ -4,8 +4,10 @@ import SwiftUI
     @AppStorage("stories") private var stories = false
 
     var body: some View {
-        Toggle("Notes and stories", isOn: $stories)
-            .accessibilityHint("Show friends’ updates above your chats.")
-            .accessibilityIdentifier("story.enabled")
+        Toggle(isOn: $stories) {
+            Text("Notes and stories").fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityHint("Show friends’ updates above your chats.")
+        .accessibilityIdentifier("story.enabled")
     }
 }

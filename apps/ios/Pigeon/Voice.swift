@@ -733,10 +733,11 @@ struct Bars: View {
                     context.fill(Path(roundedRect: bar, cornerRadius: 1.5), with: .color(color.opacity(heard ? 1 : 0.4)))
                 }
             }
+            .frame(height: 30).frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 4).onChanged { seek?($0.location.x / space.size.width) }, including: seek == nil ? .none : .all)
         }
-        .frame(height: 30)
+        .frame(height: seek == nil ? 30 : 44)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityName)
         .accessibilityValue(VoiceTimeline.value(part, duration: duration))
@@ -760,6 +761,7 @@ struct Bars: View {
     @EnvironmentObject private var media: Media
     @EnvironmentObject private var player: VoicePlayer
     @ObservedObject private var callMedia = CallMedia.shared
+    @Environment(\.dynamicTypeSize) private var typeSize
     let message: Message
     let ink: Color
     @State private var facts: Media.Facts?
@@ -777,30 +779,39 @@ struct Bars: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 6))
+        HStack(spacing: 6) {
             Button(action: toggle) {
-                if playback.loading { ProgressView().tint(ink).frame(width: 32, height: 32) } else {
-                    Image(systemName: mine && player.playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 32))
+                Group {
+                    if playback.loading { ProgressView().tint(ink).frame(width: 32, height: 32) } else {
+                        Image(systemName: mine && player.playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 32))
+                    }
                 }
+                .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel(mine && player.playing ? "Pause voice message" : "Play voice message")
             .accessibilityValue(playback.loading ? "Loading" : "")
             .disabled(playback.loading || !allowed)
             .disabled(callMedia.blocked)
-            Bars(bars: facts?.bars ?? [], part: part, color: ink,
-                 seek: mine ? { if allowed, mine { player.seek($0) } } : nil,
-                 duration: mine ? player.length : facts?.seconds ?? 0)
-                .frame(width: 130)
-                .accessibilityIdentifier("voice-message-position")
-            if mine {
-                Button { player.faster() } label: {
-                    Text(speed).font(.caption.bold()).frame(minWidth: 30, minHeight: 24)
-                        .background(ink.opacity(0.18), in: Capsule())
+            layout {
+                Bars(bars: facts?.bars ?? [], part: part, color: ink,
+                     seek: mine ? { if allowed, mine { player.seek($0) } } : nil,
+                     duration: mine ? player.length : facts?.seconds ?? 0)
+                    .frame(minWidth: 44, idealWidth: 130, maxWidth: 130)
+                    .accessibilityIdentifier("voice-message-position")
+                HStack(spacing: 4) {
+                    if mine {
+                        Button { player.faster() } label: {
+                            Text(speed).font(.caption.bold()).padding(.horizontal, 6).padding(.vertical, 3)
+                                .background(ink.opacity(0.18), in: Capsule())
+                                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Playback speed")
+                        .accessibilityValue(speed)
+                    }
+                    Text(clock).font(.caption.monospacedDigit()).fixedSize()
                 }
-                .accessibilityLabel("Playback speed")
-                .accessibilityValue(speed)
             }
-            Text(clock).font(.caption.monospacedDigit())
         }
         .buttonStyle(.plain).foregroundStyle(ink)
         .task(id: "\(message.id)/\(media.version)/\(model.hidden)/\(model.accountBusy)") { await loadFacts() }

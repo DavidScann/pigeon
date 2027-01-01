@@ -54,19 +54,21 @@ import SwiftUI
 }
 
 struct PersonRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let person: Person
     var mark: Bool?
 
     var body: some View {
-        HStack(spacing: 12) {
-            Face(person: person.id, name: person.name, size: 42, dot: true)
+        HStack(spacing: 10) {
+            Face(person: person.id, name: person.name, size: 40, dot: true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(person.name).foregroundStyle(Color.primary).lineLimit(1)
-                if !person.context.isEmpty { Text(person.context).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                Text(person.name).foregroundStyle(Color.primary).lineLimit(typeSize >= .xxLarge ? nil : 1)
+                if !person.context.isEmpty { Text(person.context).font(.caption).foregroundStyle(.secondary).lineLimit(typeSize >= .xxLarge ? 3 : 1) }
             }
             Spacer(minLength: 0)
             if let mark { Image(systemName: mark ? "checkmark.circle.fill" : "circle").font(.title3).foregroundStyle(mark ? Color.pigeon : .secondary) }
         }
+        .frame(minHeight: 44)
         .contentShape(Rectangle())
     }
 }
@@ -97,6 +99,7 @@ struct NewMessage: View {
                 if let recipient {
                     Section("Message") {
                         Button { choose(recipient) } label: { PersonRow(person: recipient) }
+                            .pigeonPhotoRow(vertical: 4)
                             .disabled(finder.search == nil || !finder.matches.contains(recipient.id))
                         if finder.search != nil && !finder.matches.contains(recipient.id) {
                             Text("This person wasn’t in the results. Try another spelling of their name.").font(.footnote)
@@ -113,13 +116,17 @@ struct NewMessage: View {
                         }
                     }
                     if !finder.near.isEmpty {
-                        Section(query.isEmpty ? "Suggested" : "") { ForEach(finder.near) { person in Button { choose(person) } label: { PersonRow(person: person) } } }
+                        Section {
+                            ForEach(finder.near) { person in personButton(person) }
+                        } header: { if query.isEmpty { Text("Suggested") } }
                     }
-                    if !finder.far.isEmpty { Section("More people") { ForEach(finder.far) { person in Button { choose(person) } label: { PersonRow(person: person) } } } }
+                    if !finder.far.isEmpty {
+                        Section("More people") { ForEach(finder.far) { person in personButton(person) } }
+                    }
                 }
                 if !finder.note.isEmpty { Text(finder.note).font(.footnote).foregroundStyle(.secondary).listRowSeparator(.hidden) }
             }
-            .listStyle(.plain).disabled(busy)
+            .pigeonList().disabled(busy)
             .overlay { if busy { ProgressView("Starting the chat…").padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) } }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
             .navigationTitle("New message").navigationBarTitleDisplayMode(.inline)
@@ -142,6 +149,11 @@ struct NewMessage: View {
             guard model.isCurrentAccount(pending.generation), !model.hidden else { return }
             model.follow(pending.link)
         }
+    }
+
+    private func personButton(_ person: Person) -> some View {
+        Button { choose(person) } label: { PersonRow(person: person) }
+            .pigeonPhotoRow(vertical: 4)
     }
 
     private func choose(_ person: Person) {
@@ -221,7 +233,7 @@ private struct PeopleChooser: View {
         List {
             if !chosen.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 14) {
+                    HStack(spacing: 10) {
                         ForEach(chosen) { person in
                             Button { toggle(person) } label: {
                                 VStack(spacing: 3) {
@@ -232,17 +244,19 @@ private struct PeopleChooser: View {
                             .buttonStyle(.plain).accessibilityLabel("Remove \(person.name)")
                         }
                     }
-                    .padding(.vertical, 4)
                 }
+                .pigeonPhotoRow()
             }
             ForEach(finder.near + finder.far) { person in
                 if !without.contains(person.id) {
                     Button { toggle(person) } label: { PersonRow(person: person, mark: chosen.contains { $0.id == person.id }) }
+                        .pigeonPhotoRow(vertical: 4)
+                        .accessibilityAddTraits(chosen.contains { $0.id == person.id } ? .isSelected : [])
                 }
             }
             if !finder.note.isEmpty { Text(finder.note).font(.footnote).foregroundStyle(.secondary).listRowSeparator(.hidden) }
         }
-        .listStyle(.plain).disabled(busy)
+        .pigeonList().disabled(busy)
         .overlay { if busy { ProgressView() } }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
@@ -278,9 +292,9 @@ struct JoinView: View {
     }
 
     var body: some View {
-        VStack(spacing: 18) {
-            Image(systemName: "person.2.fill").font(.system(size: 40)).foregroundStyle(Color.pigeon).padding(.top, 24)
-            Text("Join group chat?").font(.title3.bold())
+        PigeonPrompt {
+            Image(systemName: "person.2.fill").font(.largeTitle).foregroundStyle(Color.pigeon).accessibilityHidden(true)
+            Text("Join group chat?").font(.title3.bold()).accessibilityAddTraits(.isHeader)
             Text("If you join, you and other members will be able to make group calls and may see info like Active Status and when messages have been seen.\n\nThe group’s members will see that you joined. Its name can’t be shown before you join.")
                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             if !said.isEmpty { Text(said).font(.subheadline).multilineTextAlignment(.center) }
@@ -288,11 +302,11 @@ struct JoinView: View {
                 Button("Join group chat") {
                     guard current, joining == nil else { return }
                     joining = Task { await join() }
-                }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(Color.pigeon).disabled(!current)
+                }.buttonStyle(.borderedProminent).controlSize(.large).buttonBorderShape(.capsule).tint(Color.pigeon).disabled(!current)
             }
-            Button("Cancel") { joining?.cancel(); dismiss() }
+            Button { joining?.cancel(); dismiss() } label: { Text("Cancel").frame(minHeight: 44) }
         }
-        .padding(24).presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large])
         .task { await showJoined() }
         .onChange(of: model.hidden) { if $0 { joining?.cancel(); dismiss() } }
         .onChange(of: model.accountGeneration) { _ in joining?.cancel(); dismiss() }
@@ -364,8 +378,9 @@ struct ShareContact: View {
                         await model.change("share_contact", ["person": id], in: spot.id, done: "Sent")
                     }
                 } label: { PersonRow(person: person) }
+                .pigeonPhotoRow(vertical: 4)
             }
-            .listStyle(.plain)
+            .pigeonList()
             .overlay { if people == nil { ProgressView() } else if people?.isEmpty == true { Text("No people found").foregroundStyle(.secondary) } }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
             .navigationTitle("Share contact").navigationBarTitleDisplayMode(.inline)

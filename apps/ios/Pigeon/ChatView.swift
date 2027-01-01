@@ -97,7 +97,7 @@ struct ChatView: View {
         .task(id: restoredSession) {
             if let session = restoredSession { await chat.openRestoredHistory(model, session: session) }
         }
-        .safeAreaInset(edge: .top) {
+        .safeAreaInset(edge: .top, spacing: 0) {
             if let gap = historyGap {
                 Group {
                     if chat.failedGap == gap {
@@ -212,7 +212,7 @@ struct ChatView: View {
                 }
             }
             .padding(.horizontal, 10)
-            .frame(maxWidth: 820).frame(maxWidth: .infinity)
+            .frame(maxWidth: 720).frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
         .readVisibilityViewport(generation: readLayoutGeneration)
@@ -227,12 +227,12 @@ struct ChatView: View {
 
     private var beginning: some View {
         VStack(spacing: 8) {
-            Face(chat: spot.id, name: title, size: 88)
+            Face(chat: spot.id, name: title, size: 64)
             Text(title).font(.title3.bold())
             Text((chat.info?.encrypted ?? spot.encrypted) ? "Messages and calls are end-to-end encrypted." : "No messages here yet")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
-        .padding(32).frame(maxWidth: .infinity)
+        .padding(.horizontal, 24).padding(.vertical, 20).frame(maxWidth: .infinity)
     }
 
     @ViewBuilder private var historyAction: some View {
@@ -241,18 +241,18 @@ struct ChatView: View {
             Button { model.path.append(.restore) } label: {
                 Label("Restore chat history", systemImage: "lock.shield")
             }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(Color.pigeon)
-                .accessibilityIdentifier("chat.restore").padding(.vertical, 16)
+                .accessibilityIdentifier("chat.restore").frame(minHeight: 44).padding(.vertical, 8)
         } else if chat.historyUnavailable, let session = restoredSession {
             Button("Retry loading older messages") {
                 Task { await chat.openRestoredHistory(model, session: session, retry: true) }
-            }.buttonStyle(.bordered).buttonBorderShape(.capsule).padding(.vertical, 16)
+            }.buttonStyle(.bordered).buttonBorderShape(.capsule).frame(minHeight: 44).padding(.vertical, 8)
         }
     }
 
     @ViewBuilder private func latest(_ proxy: ScrollViewProxy) -> some View {
         if (!atEnd || chat.inHistory) && chat.loaded {
             Button { showLatest(proxy) } label: {
-                Image(systemName: "chevron.down").font(.headline).frame(width: 40, height: 40).background(.regularMaterial, in: Circle())
+                Image(systemName: "chevron.down").font(.headline).frame(width: 44, height: 44).background(.regularMaterial, in: Circle())
             }
             .padding(12).accessibilityLabel("Jump to latest message")
         }
@@ -274,7 +274,9 @@ struct ChatView: View {
     }
 
     private func historyButton(_ label: String, _ id: String, _ proxy: ScrollViewProxy) -> some View {
-        Button(label) { Task { await jump(id, proxy, moveWindow: true) } }.padding().turned()
+        Button { Task { await jump(id, proxy, moveWindow: true) } } label: {
+            Text(label).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+        }.padding(.vertical, 4).turned()
     }
 
     private func jump(_ id: String?, _ proxy: ScrollViewProxy, moveWindow: Bool = false, initial: Bool = false) async {
@@ -381,7 +383,7 @@ struct ChatView: View {
                     Text(closed).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     if chat.info?.unblock == true { Button("Unblock") { Task { await model.change("block", ["block": false], in: spot.id, done: "Unblocked") } } }
                 }
-                .frame(maxWidth: .infinity).padding().background(.bar)
+                .frame(maxWidth: .infinity).padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
             } else {
                 VStack(spacing: 0) {
                     if !model.sendingAllowed {

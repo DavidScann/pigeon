@@ -17,9 +17,16 @@ struct SharedMediaPreview: View {
                 if allowed && current(), let file = opened.file, file.isFileURL {
                     if QLPreviewController.canPreview(file as NSURL) { SharedMediaQuickLook(file: file) }
                     else {
-                        VStack(spacing: 16) {
-                            Text("No preview available").foregroundStyle(.secondary)
-                            ShareLink(item: file) { Label("Share file", systemImage: "square.and.arrow.up") }
+                        ScrollView {
+                            VStack(spacing: 12) {
+                                Text("No preview available").foregroundStyle(.secondary)
+                                ShareLink(item: file) {
+                                    Label("Share file", systemImage: "square.and.arrow.up").frame(minHeight: 44)
+                                }
+                            }
+                            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 16).padding(.vertical, 12)
+                            .frame(maxWidth: 560).frame(maxWidth: .infinity)
                         }
                     }
                 } else { ProgressView() }

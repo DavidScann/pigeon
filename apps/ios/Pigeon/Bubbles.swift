@@ -7,6 +7,7 @@ struct MessageRow: View, Equatable {
     @EnvironmentObject private var chat: Conversation
     @EnvironmentObject private var outbox: Outbox
     @EnvironmentObject private var touches: Touches
+    @ScaledMetric(relativeTo: .caption) private var reactionInset: CGFloat = 16
     let line: Line, look: Look, group: Bool, latest: Bool
     /// Its time shows, because it was tapped.
     let shown: Bool
@@ -21,7 +22,7 @@ struct MessageRow: View, Equatable {
     var body: some View {
         VStack(alignment: message.own ? .trailing : .leading, spacing: 2) {
             if line.unread { divider }
-            if let time = line.time { Text(time).font(.caption).foregroundStyle(look.groundInk).frame(maxWidth: .infinity).padding(.vertical, 12) }
+            if let time = line.time { Text(time).font(.caption).foregroundStyle(look.groundInk).frame(maxWidth: .infinity).padding(.vertical, 8) }
             if message.event { event }
             else {
                 if line.photos.isEmpty { Pulled(id: line.id) { bubble } } else { bubble }
@@ -29,13 +30,13 @@ struct MessageRow: View, Equatable {
             }
         }
         .frame(maxWidth: .infinity, alignment: message.own ? .trailing : .leading)
-        .padding(.bottom, line.last ? 8 : 2)
+        .padding(.bottom, line.last ? 6 : 2)
         .background(chat.marked == line.id ? look.accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var divider: some View {
-        HStack { Rectangle().frame(height: 1).opacity(0.3); Text("Unread messages").font(.caption.bold()).fixedSize(); Rectangle().frame(height: 1).opacity(0.3) }
-            .foregroundStyle(look.accent).padding(.vertical, 8)
+        HStack(spacing: 8) { Rectangle().frame(height: 1).opacity(0.3); Text("Unread messages").font(.caption.bold()).fixedSize(horizontal: false, vertical: true); Rectangle().frame(height: 1).opacity(0.3) }
+            .foregroundStyle(look.accent).padding(.vertical, 6)
     }
 
     private var event: some View {
@@ -47,16 +48,16 @@ struct MessageRow: View, Equatable {
     }
 
     private var bubble: some View {
-        HStack(alignment: .bottom, spacing: 6) {
-            if message.own { Spacer(minLength: 48) }
+        HStack(alignment: .bottom, spacing: 4) {
+            if message.own { Spacer(minLength: 24) }
             else if line.last && group && !message.sender.isEmpty {
                 Button { chat.sender = Person(["id": message.sender, "name": message.senderName ?? "Messenger user"]) } label: {
                     Face(person: message.sender, name: message.senderName ?? "", size: 28)
-                        .frame(width: 36, height: 44).contentShape(Rectangle())
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel("Options for " + (message.senderName ?? "sender"))
             }
-            else if line.last { Face(person: message.sender, name: message.senderName ?? "", size: 28) }
-            else { Color.clear.frame(width: 28, height: 1) }
+            else if line.last { Face(person: message.sender, name: message.senderName ?? "", size: 28).frame(width: 44) }
+            else { Color.clear.frame(width: 44, height: 1) }
             VStack(alignment: message.own ? .trailing : .leading, spacing: 2) {
                 if group, !message.own, line.first, message.reply == nil, let name = message.senderName {
                     Text(name).font(.caption).foregroundStyle(look.groundInk).padding(.leading, 12)
@@ -69,11 +70,11 @@ struct MessageRow: View, Equatable {
                 if let reply = message.reply { QuoteView(reply: reply, message: message, look: look) }
                 MessageBody(line: line, look: look, tap: tap)
                     .overlay(alignment: message.own ? .bottomLeading : .bottomTrailing) { if line.photos.isEmpty { reactions } }
-                    .padding(.bottom, line.photos.isEmpty && !reacted.isEmpty ? 16 : 0)
+                    .padding(.bottom, line.photos.isEmpty && !reacted.isEmpty ? reactionInset : 0)
                 foot
             }
             .background { if line.photos.isEmpty { Touches.Place(id: line.id, touches: touches) } }
-            if !message.own { Spacer(minLength: 48) }
+            if !message.own { Spacer(minLength: message.kind.pictured || !line.photos.isEmpty ? 0 : 16) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(message.spoken)
@@ -87,8 +88,9 @@ struct MessageRow: View, Equatable {
             Button { chat.people = message } label: {
                 Text(reacted).font(.caption).lineLimit(1).fixedSize().foregroundStyle(Color.primary).padding(.horizontal, 7).padding(.vertical, 3)
                     .background(Color.incoming, in: Capsule()).overlay(Capsule().strokeBorder(Color(.systemBackground), lineWidth: 2))
+                    .frame(minWidth: 44, minHeight: 44, alignment: .bottom).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).offset(x: message.own ? -8 : 8, y: 16).accessibilityLabel("Reactions: \(reacted)")
+            .buttonStyle(.plain).offset(x: message.own ? -8 : 8, y: reactionInset).accessibilityLabel("Reactions: \(reacted)")
         }
     }
 
@@ -133,15 +135,16 @@ struct QuoteView: View {
         Button { jump(reply.id) } label: {
             VStack(alignment: message.own ? .trailing : .leading, spacing: 2) {
                 Label(heading, systemImage: "arrowshape.turn.up.left.fill")
-                    .font(.caption2).foregroundStyle(look.groundInk)
+                    .font(.caption2).foregroundStyle(look.groundInk).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
                     QuoteThumbnail(thread: message.thread, id: reply.id)
                     Text(reply.text).font(.footnote).lineLimit(3).multilineTextAlignment(.leading).foregroundStyle(.secondary)
                 }
-                    .padding(.horizontal, 12).padding(.top, 7).padding(.bottom, 14).background(Color.incoming.opacity(0.7), in: RoundedRectangle(cornerRadius: 16))
+                    .padding(.horizontal, 10).padding(.vertical, 6).background(Color.incoming.opacity(0.7), in: RoundedRectangle(cornerRadius: 14))
             }
+            .frame(minHeight: 44)
         }
-        .buttonStyle(.plain).padding(.top, 4).padding(.bottom, -10).accessibilityHint("Shows the original message")
+        .buttonStyle(.plain).padding(.top, 2).accessibilityHint("Shows the original message")
     }
 }
 
@@ -194,14 +197,14 @@ struct MessageBody: View {
                     if !message.body.isEmpty { words }
                 }
             case .sticker: StickerView(message: message, tapped: { tap(message) })
-            case .voice, .audio: filled { VoiceBubble(message: message, ink: ink).padding(.horizontal, 10).padding(.vertical, 8) }
+            case .voice, .audio: filled { VoiceBubble(message: message, ink: ink).padding(.horizontal, 8).padding(.vertical, 4) }
             case .document: filled { FileCard(message: message, ink: ink) }
             case .location, .liveLocation: PlaceCard(message: message)
             case .contact: if let contact = message.contact { filled { ContactCard(contact: contact, ink: ink) } } else { note(message.short) }
             case .poll: if let poll = message.poll { PollCard(poll: poll, thread: message.thread, look: look) } else { note(message.short) }
             case .oncePhoto, .onceVideo, .replayPhoto, .replayVideo:
                 Button { tap(message) } label: {
-                    filled { Label(message.kind == .oncePhoto || message.kind == .replayPhoto ? "View photo" : "View video", systemImage: "1.circle").padding(.horizontal, 14).padding(.vertical, 9).foregroundStyle(ink) }
+                    filled { Label(message.kind == .oncePhoto || message.kind == .replayPhoto ? "View photo" : "View video", systemImage: "1.circle").padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: 44).foregroundStyle(ink) }
                 }
                 .buttonStyle(.plain)
             case .viewedPhoto, .viewedVideo, .viewOnce, .bumped, .invite, .other: note(message.short)
@@ -218,7 +221,7 @@ struct MessageBody: View {
     private var words: some View {
         filled {
             DrawnFace.text(TextStyle.styled(message, own: message.own, ink: ink)).foregroundStyle(ink).tint(message.own || look.other != nil ? ink : Color(.link))
-                .padding(.horizontal, 13).padding(.vertical, 8)
+                .padding(.horizontal, 12).padding(.vertical, 7)
         }
         .onTapGesture { tap(message) }
     }
@@ -252,7 +255,7 @@ enum TextStyle {
     }
 
     private static func marked(_ message: Message) -> AttributedString {
-        let key = "\(message.id)#\(message.body.hashValue)" as NSString
+        let key = "\(message.id)#\(message.body.hashValue)#\(UIFont.preferredFont(forTextStyle: .headline).pointSize)" as NSString
         if let found = cache.object(forKey: key) { return AttributedString(found) }
         let text = NSMutableAttributedString(string: message.body)
         let whole = NSRange(location: 0, length: text.length)
@@ -421,6 +424,7 @@ struct PhotoGrid: View {
                     Button { chat.people = photo } label: {
                         Text(reacted).font(.caption).lineLimit(1).foregroundStyle(Color.primary).padding(.horizontal, 7).padding(.vertical, 3)
                             .background(Color.incoming, in: Capsule())
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).padding(6).accessibilityLabel("Reactions: \(reacted)")
                 }
@@ -565,15 +569,18 @@ struct LinkCard: View {
     var body: some View {
         Button { if let url = URL(string: card.url), ["https", "http"].contains(url.scheme?.lowercased()) { openURL(url) } } label: {
             VStack(alignment: .leading, spacing: 0) {
-                if let image { Image(uiImage: image).resizable().scaledToFill().frame(width: 250, height: 140).clipped() }
+                if let image {
+                    Color.clear.aspectRatio(25.0 / 14, contentMode: .fit)
+                        .overlay { Image(uiImage: image).resizable().scaledToFill() }.clipped()
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     if !card.title.isEmpty { Text(card.title).font(.subheadline.bold()).lineLimit(2) }
                     if !card.subtitle.isEmpty { Text(card.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                     if !card.host.isEmpty { Text(card.host).font(.caption2).foregroundStyle(.secondary) }
                 }
-                .padding(.horizontal, 12).padding(.vertical, 9).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
             }
-            .multilineTextAlignment(.leading).frame(width: 250).background(Color.incoming).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .multilineTextAlignment(.leading).frame(idealWidth: 250, maxWidth: 250).background(Color.incoming).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain)
         .task(id: media.version) {
@@ -598,14 +605,14 @@ struct PlaceCard: View {
                     if let map { Image(uiImage: map).resizable().scaledToFill() }
                     Image(systemName: "mappin.circle.fill").font(.largeTitle).foregroundStyle(.white, .red)
                 }
-                .frame(width: 250, height: 130).clipped()
+                .aspectRatio(25.0 / 13, contentMode: .fit).clipped()
                 VStack(alignment: .leading, spacing: 2) {
                     Text(message.place.flatMap { $0.name.isEmpty ? nil : $0.name } ?? message.kind.words).font(.subheadline.bold()).lineLimit(2)
                     if let address = message.place?.address, !address.isEmpty { Text(address).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                 }
-                .padding(.horizontal, 12).padding(.vertical, 9)
+                .padding(.horizontal, 12).padding(.vertical, 8)
             }
-            .frame(width: 250, alignment: .leading).multilineTextAlignment(.leading).background(Color.incoming).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .frame(idealWidth: 250, maxWidth: 250, alignment: .leading).multilineTextAlignment(.leading).background(Color.incoming).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain).disabled(message.place == nil)
         .task(id: scheme) {
@@ -651,8 +658,8 @@ struct ContactCard: View {
                 guard !chat.editingContact, receivedContact.begin(draft, in: scope) else { return }
                 ownsContactEditor = true
                 chat.editingContact = true
-            } label: { Label("Add to Contacts", systemImage: "person.badge.plus").font(.footnote.weight(.semibold)) }
-                .buttonStyle(.plain).padding(.top, 3)
+            } label: { Label("Add to Contacts", systemImage: "person.badge.plus").font(.footnote.weight(.semibold)).frame(minHeight: 44).contentShape(Rectangle()) }
+                .buttonStyle(.plain)
                 .disabled(scope == nil || draft.isEmpty || chat.editingContact)
                 .accessibilityIdentifier("received-contact-add")
         }
@@ -697,7 +704,7 @@ struct PollCard: View {
     /// As short as in Messenger: up to three options with their bars, and a button for the sheet. It comes back with every vote.
     var body: some View {
         let some = poll.leading, rest = poll.options.count - some.count
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(poll.question).font(.headline)
                 if poll.people > 0 { Text(people).font(.footnote).foregroundStyle(.secondary) }
@@ -713,14 +720,14 @@ struct PollCard: View {
             Button { open = true } label: { Text(!poll.open ? "Details" : busy ? "Sending…" : mine.isEmpty ? "Vote" : "Change vote").bold().frame(maxWidth: .infinity, minHeight: 32) }
                 .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(look.accent).disabled(busy)
         }
-        .padding(16).frame(width: 280).background(Color.incoming, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(12).frame(idealWidth: 280, maxWidth: 280).background(Color.incoming, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .sheet(isPresented: $open) { if !busy { chosen = nil }; (adding, option) = (false, "") } content: { sheet }
     }
 
     private var sheet: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text(poll.question).font(.title3.bold())
+                Text(poll.question).font(.headline).padding(.bottom, 4)
                 if poll.open || poll.people > 0 {
                     Text([poll.people > 0 ? people : nil, poll.open ? "Select one or more" : nil].compactMap { $0 }.joined(separator: " · ")).font(.footnote).foregroundStyle(.secondary).padding(.bottom, 8)
                 }
@@ -728,23 +735,24 @@ struct PollCard: View {
                 if poll.open, adding {
                     HStack {
                         TextField("Option", text: $option).focused($typing).submitLabel(.done).onSubmit(add)
-                        Button("Add", action: add).disabled(busy)
+                        Button("Add", action: add).frame(minWidth: 44, minHeight: 44).disabled(busy)
                     }
                     .frame(minHeight: 44)
                 } else if poll.open, poll.options.count < 100 {
                     Button("Add option") { adding = true; typing = true }.frame(minHeight: 44)
                 }
             }
-            .padding(20)
+            .padding(16)
         }
         .tint(look.accent)
         .safeAreaInset(edge: .bottom) {
             if poll.open {
                 Button { let sent = Array(now); send("vote", ["poll": poll.id, "options": sent], "Vote counted."); open = false } label: { Text(mine.isEmpty ? "Vote" : "Change vote").bold().frame(maxWidth: .infinity, minHeight: 36) }
-                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(look.accent).disabled(busy || now == mine).padding(.horizontal, 20).padding(.vertical, 12).background(.bar)
+                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(look.accent).disabled(busy || now == mine).padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private func add() {
@@ -836,8 +844,8 @@ struct TypingRow: View {
     @State private var up = false
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 6) {
-            Face(chat: spot.id, name: spot.name, size: 28)
+        HStack(alignment: .bottom, spacing: 4) {
+            Face(chat: spot.id, name: spot.name, size: 28).frame(width: 44)
             VStack(alignment: .leading, spacing: 2) {
                 if spot.group, let name = names.first(where: { !$0.isEmpty }) { Text(name).font(.caption).foregroundStyle(.secondary).padding(.leading, 12) }
                 HStack(spacing: 4) {
@@ -846,7 +854,7 @@ struct TypingRow: View {
                             .animation(.easeInOut(duration: 0.45).repeatForever().delay(Double(at) * 0.15), value: up)
                     }
                 }
-                .padding(.horizontal, 14).padding(.vertical, 13).background(Color.incoming, in: Capsule())
+                .padding(.horizontal, 12).padding(.vertical, 10).background(Color.incoming, in: Capsule())
             }
             Spacer()
         }
@@ -860,6 +868,7 @@ struct PendingRow: View {
     @EnvironmentObject private var model: Model
     @EnvironmentObject private var outbox: Outbox
     @Environment(\.scenePhase) private var scene
+    @Environment(\.dynamicTypeSize) private var typeSize
     let item: Outbox.Item, look: Look
     @State private var image: UIImage?
     @State private var asking = false
@@ -878,8 +887,8 @@ struct PendingRow: View {
         let scope = PendingActionsViewScope(generation: model.accountGeneration, context: outbox.fileContext)
         VStack(alignment: .trailing, spacing: 2) {
             if let quote = item.replyText {
-                Text(quote).font(.footnote).lineLimit(2).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.top, 7).padding(.bottom, 14)
-                    .background(Color.incoming.opacity(0.7), in: RoundedRectangle(cornerRadius: 16)).padding(.bottom, -10)
+                Text(quote).font(.footnote).lineLimit(2).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(Color.incoming.opacity(0.7), in: RoundedRectangle(cornerRadius: 14))
             }
             HStack(spacing: 8) {
                 if item.state == .failed || item.state == .unsure { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(item.state == .failed ? .red : .orange) }
@@ -893,7 +902,7 @@ struct PendingRow: View {
             case .failed: Text("Not sent. Tap to try again.").font(.caption2).foregroundStyle(.red)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 56).padding(.bottom, 4)
+        .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 28).padding(.bottom, 4)
         .contentShape(Rectangle())
         .onTapGesture { tapped(scope) }
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
@@ -951,7 +960,16 @@ struct PendingRow: View {
                 if !file.caption.isEmpty { bubble(Text(file.caption)).opacity(faded) }
             }
         } else if let file = item.file, file.voice {
-            bubble(HStack { Image(systemName: "play.circle.fill").font(.title2); Bars(bars: Array(file.shape.dropFirst()), part: 0, color: look.ownInk).frame(width: 130); Text(Words.clock(Double(file.shape.first ?? 0))).font(.caption) }).opacity(faded)
+            bubble(
+                HStack(spacing: 6) {
+                    Image(systemName: "play.circle.fill").font(.title2)
+                    let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 6))
+                    layout {
+                        Bars(bars: Array(file.shape.dropFirst()), part: 0, color: look.ownInk).frame(minWidth: 44, idealWidth: 130, maxWidth: 130)
+                        Text(Words.clock(Double(file.shape.first ?? 0))).font(.caption.monospacedDigit()).fixedSize()
+                    }
+                }
+            ).opacity(faded)
         } else if let file = item.file { bubble(Label(file.name, systemImage: "doc.fill").font(.subheadline)).opacity(faded) }
         else if item.sticker != nil || item.copied != nil { bubble(Label("Sticker", systemImage: "face.smiling")).opacity(faded) }
         else if item.place != nil { bubble(Label("Location", systemImage: "location.fill")).opacity(faded) }
@@ -961,7 +979,7 @@ struct PendingRow: View {
     }
 
     private func bubble(_ content: some View) -> some View {
-        content.foregroundStyle(look.ownInk).padding(.horizontal, 13).padding(.vertical, 8)
+        content.foregroundStyle(look.ownInk).padding(.horizontal, 12).padding(.vertical, 7)
             .background { BubbleFill(own: true, look: look) }.clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }

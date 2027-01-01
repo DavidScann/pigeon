@@ -6,11 +6,14 @@ import SwiftUI
     @EnvironmentObject private var model: Model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("stories") private var enabled = false
     @StateObject private var notes: NoteController
     @StateObject private var music = NoteSong(output: SongAudio())
     @State private var choosingMusic = false
     @State private var confirmDelete = false
+    @State private var contentHeight: CGFloat = 360
+    @ScaledMetric(relativeTo: .title3) private var editorHeight = 96.0
     @FocusState private var writing: Bool
     private let refresh: () -> Void
 
@@ -25,14 +28,18 @@ import SwiftUI
 
     private var state: NoteState { notes.state }
     private var own: Bool { notes.target?.own(model.account) == true }
+    private var detents: Set<PresentationDetent> {
+        if typeSize.isAccessibilitySize || writing || contentHeight > 600 { return [.large] }
+        return [.height(max(320, contentHeight + 64)), .large]
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 24) {
+                VStack(alignment: .leading, spacing: 16) {
                     if !enabled {
                         Label("Notes and stories are off", systemImage: "note.text")
-                            .font(.headline).padding(.vertical, 40)
+                            .font(.headline)
                         Text("Turn on Notes and stories in Settings to use notes.")
                             .font(.subheadline).foregroundStyle(.secondary)
                     } else {
@@ -45,7 +52,12 @@ import SwiftUI
                         if let message = state.message { result(message) }
                     }
                 }
-                .padding(24).frame(maxWidth: 560).frame(maxWidth: .infinity)
+                .padding(20).frame(maxWidth: 560).frame(maxWidth: .infinity)
+                .background {
+                    GeometryReader { area in
+                        Color.clear.preference(key: NoteSheetHeight.self, value: area.size.height)
+                    }
+                }
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Color(.systemGroupedBackground))
@@ -67,6 +79,9 @@ import SwiftUI
             }
         }
         .tint(Color.pigeon)
+        .presentationDetents(detents)
+        .presentationDragIndicator(.visible)
+        .onPreferenceChange(NoteSheetHeight.self) { contentHeight = $0 }
         .interactiveDismissDisabled(state.busy != nil)
         .sheet(isPresented: $choosingMusic) {
             SongPicker(selection: state.song, music: music) { selection in notes.select(selection) }
@@ -114,57 +129,75 @@ import SwiftUI
     }
 
     private var composer: some View {
-        VStack(spacing: 20) {
-            Text("Share a thought").font(.title2.bold())
-            VStack(spacing: -4) {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                NoteAvatar(files: files, person: model.account ?? "", name: model.name.isEmpty ? "You" : model.name)
+                Text("Share a thought").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+            }
+            VStack(alignment: .trailing, spacing: 8) {
                 ZStack(alignment: .topLeading) {
                     if state.text.isEmpty {
                         Text("What’s on your mind?").foregroundStyle(.secondary).padding(.horizontal, 5).padding(.top, 8)
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
                     TextEditor(text: Binding(get: { state.text }, set: { notes.text($0) }))
-                        .frame(minHeight: 96, maxHeight: 150).scrollContentBackground(.hidden)
+                        .frame(height: editorHeight).scrollContentBackground(.hidden)
                         .focused($writing).disabled(!state.mutable)
                         .accessibilityLabel("Note text").accessibilityHint("Up to 60 characters. Emoji can use more than one character.")
                         .accessibilityIdentifier("note.text")
                 }
-                .font(.title3).padding(16).background(Color(.secondarySystemGroupedBackground), in: NotePaper())
-                .frame(maxWidth: 320)
-                NoteAvatar(files: files, person: model.account ?? "", name: model.name.isEmpty ? "You" : model.name).padding(.top, 8)
+                .font(.title3)
+                Text("\(state.remaining) characters left").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("note.remaining")
             }
-            Text("\(state.remaining) characters left").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                .accessibilityIdentifier("note.remaining")
+            .padding(12).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
             draftMusic
             audience
-            Text("Your note is visible for 24 hours.").font(.footnote).foregroundStyle(.secondary)
             if own {
                 Text("Sharing a new note replaces your current note.").font(.footnote).foregroundStyle(.secondary)
-                Button("Back to current note") { writing = false; notes.showNote() }.disabled(!state.mutable)
+                Button { writing = false; notes.showNote() } label: {
+                    Text("Back to current note").frame(minHeight: 44)
+                }.disabled(!state.mutable)
             }
         }
     }
 
     private var draftMusic: some View {
-        VStack(spacing: 12) {
-            if let song = state.song {
-                HStack(spacing: 12) {
-                    SongPlayButton(music: music, source: SongSource(song), title: song.track.title)
-                        .disabled(!SongServices.context(model).readable || model.calls.active)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(song.track.title).font(.headline)
-                        if !song.track.artist.isEmpty { Text(song.track.artist).font(.subheadline).foregroundStyle(.secondary) }
-                        Text(SongTimeline.range(song)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
-                    Button { music.stop(); notes.removeSong() } label: { Image(systemName: "xmark.circle.fill").font(.title2) }
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(spacing: 0) {
+                if let song = state.song {
+                    let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+                    layout {
+                        SongPlayButton(music: music, source: SongSource(song), title: song.track.title)
+                            .disabled(!SongServices.context(model).readable || model.calls.active)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(song.track.title).font(.headline)
+                            if !song.track.artist.isEmpty { Text(song.track.artist).font(.subheadline).foregroundStyle(.secondary) }
+                            Text(SongTimeline.range(song)).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                        Button { music.stop(); notes.removeSong() } label: {
+                            Image(systemName: "xmark.circle.fill").font(.title2).frame(minWidth: 44, minHeight: 44)
+                        }
                         .accessibilityLabel("Remove music").disabled(!state.mutable).accessibilityIdentifier("note.removeMusic")
-                }.padding(14).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-                if music.phase == .failed { Text("Couldn’t play the song. Your chosen part is still in the draft.").font(.footnote).foregroundStyle(.secondary) }
+                    }.padding(12)
+                    Divider().padding(.leading, 16)
+                }
+                Button { writing = false; music.stop(); choosingMusic = true } label: {
+                    HStack(spacing: 12) {
+                        Label(state.song == nil ? "Add music" : "Change song or part", systemImage: "music.note")
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.footnote.bold())
+                    }
+                    .frame(minHeight: 44).padding(.horizontal, 16).padding(.vertical, 4).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(Color.pigeon)
+                .disabled(!model.online || !state.mutable || !model.sendingAllowed).accessibilityIdentifier("note.music")
             }
-            Button { writing = false; music.stop(); choosingMusic = true } label: {
-                Label(state.song == nil ? "Add music" : "Change song or part", systemImage: "music.note")
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+            if state.song != nil && music.phase == .failed {
+                Text("Couldn’t play the song. Your chosen part is still in the draft.").font(.footnote).foregroundStyle(.secondary)
             }
-            .disabled(!model.online || !state.mutable || !model.sendingAllowed).accessibilityIdentifier("note.music")
         }
     }
 
@@ -179,16 +212,17 @@ import SwiftUI
                         }
                     }
                 } label: {
-                    HStack {
+                    HStack(spacing: 12) {
                         Image(systemName: selected == .anyone ? "globe" : "person.2")
                         Text("Share with: \(selected.name)")
                         Spacer()
                         Image(systemName: "chevron.down").font(.caption.bold())
                     }
-                    .padding(14).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                    .frame(minHeight: 44).padding(.horizontal, 16).padding(.vertical, 4)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
                 }
                 .disabled(!state.mutable).accessibilityIdentifier("note.audience")
-                Text(selected.about).font(.footnote).foregroundStyle(.secondary)
+                Text(selected.about).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if state.audienceLoading {
                 ProgressView("Loading who can see your note…").frame(maxWidth: .infinity)
             }
@@ -196,7 +230,7 @@ import SwiftUI
                 Label(error, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.secondary)
             }
             if state.audience == nil && !state.audienceLoading || state.audienceError != nil {
-                Button("Load audience") { Task { await notes.loadAudience() } }
+                Button { Task { await notes.loadAudience() } } label: { Text("Load audience").frame(minHeight: 44) }
                     .disabled(!model.online || state.audienceLoading || !state.mutable)
             }
         }
@@ -204,33 +238,37 @@ import SwiftUI
     }
 
     private func viewer(_ target: NoteTarget) -> some View {
-        VStack(spacing: 22) {
-            VStack(spacing: 6) {
-                Text(own ? "You" : target.name).font(.headline).accessibilityAddTraits(.isHeader)
-                if target.at.timeIntervalSince1970 > 0 {
-                    Text(target.at, style: .relative).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                NoteAvatar(files: files, person: target.person, name: own ? model.name : target.name)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(own ? "You" : target.name).font(.headline).accessibilityAddTraits(.isHeader)
+                    if target.at.timeIntervalSince1970 > 0 {
+                        Text(target.at, style: .relative).font(.subheadline).foregroundStyle(.secondary)
+                    }
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
-            VStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
                 if !target.text.isEmpty {
-                    Text(target.text).font(.title2).multilineTextAlignment(.center).textSelection(.enabled)
-                        .frame(maxWidth: 320).padding(24)
-                        .background(Color(.secondarySystemGroupedBackground), in: NotePaper())
+                    Text(target.text).font(.title2).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(20)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
                         .accessibilityIdentifier("note.content")
                 }
-                NoteAvatar(files: files, person: target.person, name: own ? model.name : target.name)
                 if !target.title.isEmpty {
                     HStack(spacing: 12) {
                         if let song = SongSource(target) {
                             SongPlayButton(music: music, source: song, title: target.title)
                                 .disabled(!SongServices.context(model).readable || model.calls.active || target.expired(at: Date()))
                         }
-                        VStack(spacing: 5) {
+                        VStack(alignment: .leading, spacing: 4) {
                             Label(target.title, systemImage: "music.note").font(.headline)
                             if !target.artist.isEmpty { Text(target.artist).font(.subheadline).foregroundStyle(.secondary) }
                         }
                     }
-                    .multilineTextAlignment(.center).padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
                     .accessibilityElement(children: .contain)
                     if music.phase == .failed { Text("Couldn’t play the song. Tap Play to try again.").font(.footnote).foregroundStyle(.secondary) }
                 }
@@ -239,7 +277,7 @@ import SwiftUI
                 if target.expired(at: clock.date) {
                     Text("This note has expired. Refresh your notes to check for a new one.")
                         .font(.subheadline).foregroundStyle(.secondary)
-                    Button("Refresh notes") { refresh(); dismiss() }
+                    Button { refresh(); dismiss() } label: { Text("Refresh notes").frame(minHeight: 44) }
                 } else if own { ownerActions }
                 else { reply(to: target) }
             }
@@ -247,24 +285,29 @@ import SwiftUI
     }
 
     private var ownerActions: some View {
-        HStack(spacing: 12) {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
             Button(role: .destructive) { confirmDelete = true } label: {
-                if state.busy == .delete { ProgressView().accessibilityLabel("Deleting note") }
-                else { Label("Delete", systemImage: "trash") }
+                Group {
+                    if state.busy == .delete { ProgressView().accessibilityLabel("Deleting note") }
+                    else { Label("Delete", systemImage: "trash") }
+                }.frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.bordered).disabled(!notes.canDelete).accessibilityIdentifier("note.delete")
-            Button("New note") { notes.compose(); Task { await notes.loadAudience() } }
+            Button { notes.compose(); Task { await notes.loadAudience() } } label: {
+                Text("New note").frame(maxWidth: .infinity, minHeight: 44)
+            }
                 .buttonStyle(.borderedProminent).disabled(!state.mutable || !model.sendingAllowed)
                 .accessibilityIdentifier("note.new")
         }
     }
 
     private func reply(to target: NoteTarget) -> some View {
-        VStack(spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             if target.answer && state.thread != nil {
                 HStack(alignment: .bottom, spacing: 12) {
                     TextField("Send message", text: Binding(get: { state.reply }, set: { notes.reply($0) }), axis: .vertical)
-                        .lineLimit(1...4).padding(12)
+                        .lineLimit(1...4).padding(12).focused($writing)
                         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
                         .disabled(!state.mutable).accessibilityLabel("Reply to note").accessibilityIdentifier("note.reply")
                     Button { Task { await notes.sendReply() } } label: {
@@ -277,12 +320,15 @@ import SwiftUI
             } else if state.findingThread { ProgressView("Finding your chat…") }
             else if let error = state.threadError {
                 Text(error).font(.footnote).foregroundStyle(.secondary)
-                Button("Find chat again") { Task { await notes.findThread() } }.disabled(!model.online)
+                Button { Task { await notes.findThread() } } label: { Text("Find chat again").frame(minHeight: 44) }.disabled(!model.online)
             } else {
                 Text(target.answer ? "Start a conversation from New message to reply to this person." : "Replies aren’t available for this note.")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
-            if state.thread != nil { Button("Open chat") { openChat() }.disabled(state.busy != nil) }
+            if state.thread != nil {
+                Button { openChat() } label: { Text("Open chat").frame(maxWidth: .infinity, minHeight: 44) }
+                    .buttonStyle(.bordered).disabled(state.busy != nil)
+            }
         }
     }
 
@@ -291,8 +337,10 @@ import SwiftUI
             Label(message, systemImage: "exclamationmark.circle").font(.subheadline)
                 .foregroundStyle(.secondary).accessibilityIdentifier("note.result")
             if state.unconfirmed != nil {
-                Button(state.unconfirmed == .reply ? "Check chat" : "Refresh notes") {
+                Button {
                     if state.unconfirmed == .reply { openChat() } else { refresh(); dismiss() }
+                } label: {
+                    Text(state.unconfirmed == .reply ? "Check chat" : "Refresh notes").frame(minHeight: 44)
                 }
                 .disabled(state.unconfirmed == .reply && state.thread == nil)
             }
@@ -311,19 +359,12 @@ import SwiftUI
     let files: StoryFiles
     let person: String, name: String
     var body: some View {
-        StoryAvatar(person: StoryPerson(id: person, name: name, up: false, seenFirst: true), files: files, size: 104)
-            .overlay(Circle().strokeBorder(Color.pigeon.opacity(0.14), lineWidth: 5))
+        StoryAvatar(person: StoryPerson(id: person, name: name, up: false, seenFirst: true), files: files, size: 52)
+            .overlay(Circle().strokeBorder(Color.pigeon.opacity(0.14), lineWidth: 3))
     }
 }
 
-/// The paper and its small tail are drawn locally; there are no image or media requests.
-private struct NotePaper: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path(roundedRect: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: max(0, rect.height - 8)), cornerRadius: 22)
-        path.move(to: CGPoint(x: rect.midX - 11, y: rect.maxY - 9))
-        path.addQuadCurve(to: CGPoint(x: rect.midX + 4, y: rect.maxY), control: CGPoint(x: rect.midX - 4, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.midX + 13, y: rect.maxY - 9))
-        path.closeSubpath()
-        return path
-    }
+private struct NoteSheetHeight: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

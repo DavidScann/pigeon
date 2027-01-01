@@ -12,34 +12,35 @@ struct AccountView: View {
             List {
                 Section {
                     ForEach(model.savedAccounts) { entry in
-                        HStack(spacing: 12) {
+                        HStack(spacing: 10) {
                             Image(systemName: entry.id == model.account ? "checkmark.circle.fill" : "person.crop.circle")
                                 .foregroundStyle(entry.id == model.account ? Color.pigeon : .secondary)
                                 .font(.title2).accessibilityHidden(true)
                             Button {
                                 Task { if await model.switchAccount(entry.id) { dismiss() } }
                             } label: {
-                                VStack(alignment: .leading, spacing: 3) {
+                                VStack(alignment: .leading, spacing: 2) {
                                     Text(entry.title).foregroundStyle(.primary)
                                     Text(entry.id == model.account ? (model.expired ? "Log in again to connect" : "Current account") : "Saved on this device")
                                         .font(.caption).foregroundStyle(.secondary)
-                                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .disabled(entry.id == model.account)
                             Menu {
                                 Button { login = AccountLogin(expected: entry.id) } label: { Label("Log in again", systemImage: "arrow.clockwise") }
                                 Button(role: .destructive) { removing = entry } label: { Label("Remove from this device", systemImage: "trash") }
-                            } label: { Image(systemName: "ellipsis.circle").padding(6) }
+                            } label: { Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
                             .accessibilityLabel("Options for \(entry.title)")
                         }
-                        .padding(.vertical, 4)
+                        .pigeonPhotoRow()
                     }
                     Button { login = AccountLogin(expected: nil) } label: { Label("Add account", systemImage: "person.badge.plus") }
                 } footer: {
                     Text("Only the current account connects. Chats, drafts, unsent messages and encryption keys stay with each account. Pending sends must finish before switching.")
                 }
             }
+            .pigeonGroups()
             .navigationTitle("Accounts").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .disabled(model.accountBusy || model.hidden)
@@ -74,11 +75,11 @@ struct AccountUnlockView: View {
     var body: some View {
         ZStack {
             Color(.systemBackground).ignoresSafeArea()
-            VStack(spacing: 20) {
-                Image("Bird").resizable().frame(width: 84, height: 84).accessibilityHidden(true)
+            PigeonPrompt {
+                ZStack { Image("Bird").resizable(); Image("Wing").resizable() }.frame(width: 76, height: 76).accessibilityHidden(true)
                 Text("Pigeon is locked.")
                 Button("Unlock") { Task { busy = true; await unlock(); busy = false } }
-                    .buttonStyle(.borderedProminent).tint(Color.pigeon).disabled(busy)
+                    .buttonStyle(.borderedProminent).controlSize(.large).buttonBorderShape(.capsule).tint(Color.pigeon).disabled(busy)
             }
         }
     }

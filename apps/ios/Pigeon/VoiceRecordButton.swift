@@ -19,6 +19,7 @@ struct VoiceRecordButton: UIViewRepresentable {
 
     func updateUIView(_ view: Control, context: Context) {
         view.tintColor = tint
+        view.symbolSize(context.environment.dynamicTypeSize.isAccessibilitySize ? 25 : 21)
         view.available = available && !recorder.showing
         view.accessibilityTraits = view.available ? .button : [.button, .notEnabled]
         view.presented(recorder.showing)
@@ -41,6 +42,7 @@ struct VoiceRecordButton: UIViewRepresentable {
         private var origin = CGPoint.zero
         private var timer: Task<Void, Never>?
         private let image = UIImageView(image: UIImage(systemName: "mic.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 21)))
+        override var intrinsicContentSize: CGSize { CGSize(width: 44, height: 44) }
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -62,6 +64,7 @@ struct VoiceRecordButton: UIViewRepresentable {
         deinit { timer?.cancel(); NotificationCenter.default.removeObserver(self) }
 
         override func layoutSubviews() { super.layoutSubviews(); image.frame = bounds }
+        func symbolSize(_ size: CGFloat) { image.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: size) }
 
         func presented(_ recording: Bool) {
             // Hide the picture only. Hiding/disabling the control itself would cancel its held touch.

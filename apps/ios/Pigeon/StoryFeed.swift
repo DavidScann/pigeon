@@ -305,7 +305,7 @@ extension Model {
     @State private var opening = false
     @State private var openingTask: Task<Void, Never>?
     @State private var followup: Task<Void, Never>?
-    @ScaledMetric(relativeTo: .caption) private var tileWidth = 76.0
+    @ScaledMetric(relativeTo: .caption) private var tileWidth = 72.0
     let refresh: Int
     let contacts: [RecentContact]
 
@@ -325,7 +325,7 @@ extension Model {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .bottom, spacing: 12) {
+                LazyHStack(alignment: .bottom, spacing: 8) {
                     ForEach(StoryTile.row(people, contacts: contacts)) { tile in
                         switch tile {
                         case .updates(let person, let contact): personTile(person, contact: contact)
@@ -333,23 +333,26 @@ extension Model {
                         }
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 1)
             }
             if feed.loading || opening {
                 ProgressView(opening ? "Opening story…" : "Loading notes and stories…")
                     .font(.caption).controlSize(.small).accessibilityIdentifier("story.loading")
             }
             if !feed.problem.isEmpty {
-                HStack(alignment: .center, spacing: 8) {
-                    Image(systemName: "exclamationmark.circle").foregroundStyle(Color.orange)
-                    Text(feed.problem).font(.caption).fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("story.problem")
-                    Spacer(minLength: 0)
-                    Button("Try again") { reload() }.font(.caption.weight(.semibold))
-                        .frame(minHeight: 44).foregroundStyle(Color.pigeon)
-                        .disabled(!ready).accessibilityIdentifier("story.retry")
+                PigeonLine {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.circle").foregroundStyle(Color.orange).accessibilityHidden(true)
+                        Text(feed.problem).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("story.problem")
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Button { reload() } label: {
+                        Text("Try again").font(.subheadline.weight(.medium))
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .foregroundStyle(Color.pigeon)
+                    .disabled(!ready).accessibilityIdentifier("story.retry")
                 }
-
             }
         }
         .accessibilityIdentifier("story.tray")
@@ -372,7 +375,7 @@ extension Model {
     private func personTile(_ person: StoryPerson, contact: RecentContact?) -> some View {
         let failed = feed.problems.stories.contains(person.id) || person.own && feed.problems.own
         let action = StoryAvatarAction(person, hasContact: contact != nil, storiesUnavailable: failed || person.own && me == nil)
-        return VStack(spacing: 6) {
+        return VStack(spacing: 5) {
             noteButton(person)
             ZStack(alignment: .topTrailing) {
                 Button {
@@ -383,7 +386,7 @@ extension Model {
                     case .profile: model.path.append(.person(person.id, person.name))
                     }
                 } label: {
-                    VStack(spacing: 5) {
+                    VStack(spacing: 3) {
                         avatar(person, contact: contact, action: action, failed: failed)
                         Text(person.own ? action == .addPhoto ? "Add story" : "Your story" : person.name.split(separator: " ").first.map(String.init) ?? person.name)
                             .font(.caption).foregroundStyle(.primary).lineLimit(1).frame(maxWidth: .infinity)
@@ -408,7 +411,7 @@ extension Model {
     }
 
     private func avatar(_ person: StoryPerson, contact: RecentContact?, action: StoryAvatarAction, failed: Bool) -> some View {
-        StoryAvatar(person: person, files: feed.files, size: 50)
+        StoryAvatar(person: person, files: feed.files, size: 48)
             .padding(4)
             .overlay(Circle().stroke(person.ring ? person.cards == nil ? Color.secondary.opacity(0.35) : person.unseen ? Color.pigeon : Color.secondary.opacity(0.4) : Color.clear,
                 style: StrokeStyle(lineWidth: 2, dash: person.cards == nil ? [3, 3] : [])))
@@ -457,7 +460,7 @@ extension Model {
 
     private func noteBubble(_ words: String) -> some View {
         Text(words).font(.caption2.weight(.medium)).lineLimit(2).multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8).padding(.vertical, 7)
+            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 6).padding(.vertical, 4)
             .frame(maxWidth: .infinity, minHeight: 44)
             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
             .overlay(alignment: .bottom) {

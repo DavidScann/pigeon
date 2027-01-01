@@ -7,6 +7,7 @@ struct DetailsView: View {
     @EnvironmentObject private var model: Model
     @EnvironmentObject private var keep: Keep
     @EnvironmentObject private var looks: Looks
+    @Environment(\.dynamicTypeSize) private var textSize
     let spot: Spot
     @State private var info: Info?
     @State private var look: Row = [:]
@@ -25,10 +26,16 @@ struct DetailsView: View {
     private var muted: Bool { info?.muted == true || keep.muted(spot.id) }
     private var emoji: String { keep.saved.emoji?[spot.id] ?? look.words("emoji") ?? "👍" }
     private var pinned: Bool { model.chats.first { $0.id == spot.id }?.pinned ?? false }
+    private var canCall: Bool {
+        guard let info else { return false }
+        return (info.single || info.plainGroup || info.sealedGroup) && !info.held && !info.blocked && !info.restricted
+    }
 
     var body: some View {
         List {
-            Section { head }.listRowBackground(Color.clear).listRowSeparator(.hidden)
+            Section { head }
+                .pigeonPhotoRow(vertical: 8)
+                .listRowBackground(Color.clear).listRowSeparator(.hidden)
             Section {
                 Toggle(isOn: Binding { keep.mentionsWhenMuted(spot.id) } set: { on in
                     keep.mentionsWhenMuted(spot.id, on)
@@ -49,6 +56,7 @@ struct DetailsView: View {
                 support(info)
             }
         }
+        .pigeonGroups()
         .navigationTitle("").navigationBarTitleDisplayMode(.inline)
         .task(id: [model.revision, looks.revision]) {
             if let row = try? await model.ask("info", in: spot.id) {
@@ -71,7 +79,7 @@ struct DetailsView: View {
         .sheet(item: $sheet) { part in
             switch part {
             case .theme: ThemePicker(spot: spot, everyone: info?.theme == true, current: currentTheme)
-            case .emoji: QuickEmoji(spot: spot, everyone: info?.emoji == true, current: emoji).presentationDetents([.medium])
+            case .emoji: QuickEmoji(spot: spot, everyone: info?.emoji == true, current: emoji).presentationDetents([.medium, .large])
             case .nicknames: Nicknames(spot: spot)
             case .code: CodeView(title: title, link: info?.invite ?? "")
             case .group: PeoplePicker(title: "New group", button: "Create", chosen: info.flatMap { info in info.members.first { $0.id == info.peer }.map { Person(["id": $0.id, "name": $0.shown]) } }.map { [$0] } ?? []) { await Groups.create(model, $0) }
@@ -83,21 +91,24 @@ struct DetailsView: View {
 
     private var head: some View {
         VStack(spacing: 6) {
-            Face(chat: spot.id, name: title, size: 96, dot: true)
+            Face(chat: spot.id, name: title, size: 72, dot: true)
             Text(title).font(.title2.bold()).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
             if spot.encrypted { Label("End-to-end encrypted", systemImage: "lock.fill").font(.footnote).foregroundStyle(.secondary) }
             if let line = ChatMuteScope.summary(device: keep.muted(spot.id), account: info?.muted == true) {
                 Text(line).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
-            HStack(spacing: 22) {
-                if let info, info.single || info.plainGroup || info.sealedGroup, !info.held, !info.blocked, !info.restricted {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 44), spacing: 12),
+                                    count: canCall && !textSize.isAccessibilitySize ? 4 : 2), spacing: 12) {
+                if canCall, let info {
                     round("Audio", "phone.fill") { asked = .call(model: model, spot: spot, info: info, video: false, name: title) }
                     round("Video", "video.fill") { asked = .call(model: model, spot: spot, info: info, video: true, name: title) }
                 }
                 round(muted ? "Unmute" : "Mute", muted ? "bell.slash.fill" : "bell.fill") { muting = true }
                 round("Search", "magnifyingglass") { model.path.append(.search(spot)) }
             }
-            .padding(.top, 8)
+            .frame(maxWidth: canCall ? 320 : 240)
+            .padding(.top, 6)
         }
         .frame(maxWidth: .infinity)
     }
@@ -106,9 +117,12 @@ struct DetailsView: View {
 
     private func circle(_ name: String, _ icon: String) -> some View {
         VStack(spacing: 4) {
-            Image(systemName: icon).font(.system(size: 17)).frame(width: 42, height: 42).background(Color(.secondarySystemFill), in: Circle())
-            Text(name).font(.caption)
+            Image(systemName: icon).font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44).background(Color(.secondarySystemFill), in: Circle())
+                .accessibilityHidden(true)
+            Text(name).font(.caption).fixedSize(horizontal: false, vertical: true)
         }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(Rectangle()).accessibilityElement(children: .combine)
     }
 
     private func customization(_ info: Info) -> some View {
@@ -204,8 +218,12 @@ struct DetailsView: View {
     }
 
     private func row(_ name: String, _ icon: String, note: String = "", red: Bool = false, _ act: @escaping () -> Void) -> some View {
-        Button(role: red ? .destructive : nil, action: act) { HStack { Label(name, systemImage: icon); Spacer(); if !note.isEmpty { Text(note).foregroundStyle(.secondary) } } }
-            .tint(red ? .red : .primary)
+        Button(role: red ? .destructive : nil, action: act) {
+            LabeledContent {
+                if !note.isEmpty { Text(note).foregroundStyle(.secondary) }
+            } label: { Label(name, systemImage: icon).fixedSize(horizontal: false, vertical: true) }
+        }
+        .tint(red ? .red : .primary)
     }
 
     private func setPhoto(_ item: PhotosPickerItem) async {
@@ -227,6 +245,7 @@ struct ThemePicker: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
+    @Environment(\.dynamicTypeSize) private var textSize
     let spot: Spot, everyone: Bool, current: Int?
     @State private var chosen: Looks.Theme?
     @State private var photo: PhotosPickerItem?
@@ -243,16 +262,15 @@ struct ThemePicker: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
                     Text("Preview a theme, then choose who sees it. Colors and photos stay on this device.")
                         .font(.subheadline).foregroundStyle(.secondary)
                     heading("On this device only")
-                    HStack(spacing: 20) {
-                        PhotosPicker(selection: $photo, matching: .images) { Label(behind == nil ? "Choose a photo" : "Change photo", systemImage: "photo") }
-                        if behind != nil { Button("Remove photo", role: .destructive) { removePhoto() } }
-                        if taking { ProgressView() }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 16) { photoControls }.fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 4) { photoControls }
                     }
-                    .disabled(taking).frame(minHeight: 44)
+                    .disabled(taking)
                     grid {
                         ForEach(Look.colors, id: \.0) { value, name in
                             choice(Look(color: value), name, id: "color.\(value)", on: value == color) { keep.dress(spot.id, color: value); dismiss() }
@@ -269,8 +287,9 @@ struct ThemePicker: View {
                     heading("Themes")
                     if let worn, let issue = looks.themeIssues[worn] {
                         Text(issue).font(.footnote).foregroundStyle(.secondary)
-                        Button("Retry chat theme") { Task { await looks.load(needing: worn, retry: true) } }
-                            .disabled(!model.online || looks.reading)
+                        Button { Task { await looks.load(needing: worn, retry: true) } } label: {
+                            Text("Retry chat theme").frame(minHeight: 44)
+                        }.disabled(!model.online || looks.reading)
                     }
                     grid {
                         ForEach(looks.themes) { theme in
@@ -285,10 +304,14 @@ struct ThemePicker: View {
                     } else if looks.themes.isEmpty && !looks.reading {
                         Text("No themes are available yet. Refresh to try again.").font(.footnote).foregroundStyle(.secondary)
                     }
-                    Button(looks.themes.isEmpty ? "Load themes" : "Refresh themes") { Task { await looks.load(needing: worn, choosing: true, retry: true) } }
-                        .disabled(looks.reading || !model.online).accessibilityIdentifier("theme.retry")
+                    Button { Task { await looks.load(needing: worn, choosing: true, retry: true) } } label: {
+                        Text(looks.themes.isEmpty ? "Load themes" : "Refresh themes").frame(minHeight: 44)
+                    }
+                    .disabled(looks.reading || !model.online).accessibilityIdentifier("theme.retry")
                 }
-                .padding()
+                .frame(maxWidth: 640, alignment: .leading)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
             }
             .accessibilityIdentifier("theme.catalog")
             .refreshable { await looks.load(needing: worn, choosing: true, retry: true) }
@@ -319,13 +342,26 @@ struct ThemePicker: View {
 
     private func heading(_ words: String) -> some View { Text(words).font(.headline).accessibilityAddTraits(.isHeader) }
 
+    @ViewBuilder private var photoControls: some View {
+        PhotosPicker(selection: $photo, matching: .images) {
+            Label(behind == nil ? "Choose a photo" : "Change photo", systemImage: "photo")
+                .fixedSize(horizontal: false, vertical: true).frame(minHeight: 44)
+        }
+        if behind != nil {
+            Button(role: .destructive) { removePhoto() } label: {
+                Text("Remove photo").fixedSize(horizontal: false, vertical: true).frame(minHeight: 44)
+            }
+        }
+        if taking { ProgressView() }
+    }
+
     private func grid<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 14)], spacing: 16, content: content)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 132 : 84), spacing: 12)], spacing: 12, content: content)
     }
 
     private func choice(_ look: Look, _ name: String, id: String, on: Bool, act: @escaping () -> Void) -> some View {
         Button(action: act) {
-            VStack {
+            VStack(spacing: 6) {
                 ZStack {
                     if look.plain { Color(.secondarySystemFill) } else { Backdrop(look: look, preview: true) }
                     VStack(alignment: .trailing, spacing: 5) {
@@ -334,9 +370,9 @@ struct ThemePicker: View {
                     }
                     .padding(10)
                 }
-                .frame(width: 92, height: 92).clipShape(RoundedRectangle(cornerRadius: 18))
-                .overlay { if on { RoundedRectangle(cornerRadius: 18).strokeBorder(Color.pigeon, lineWidth: 3) } }
-                Text(name).font(.caption).lineLimit(2).multilineTextAlignment(.center)
+                .frame(height: 80).clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay { if on { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.pigeon, lineWidth: 3) } }
+                Text(name).font(.caption).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
         }
         .buttonStyle(.plain).accessibilityLabel(name).accessibilityAddTraits(on ? .isSelected : [])
@@ -365,28 +401,56 @@ struct QuickEmoji: View {
     @EnvironmentObject private var model: Model
     @EnvironmentObject private var keep: Keep
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var textSize
+    @ScaledMetric(relativeTo: .title2) private var emojiSize: CGFloat = 28
     let spot: Spot, everyone: Bool
     @State var current: String
     @State private var other = false
 
     var body: some View {
-        VStack(spacing: 18) {
-            Text("Quick reaction").font(.headline).padding(.top)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 10) {
-                ForEach(["👍", "❤️", "😆", "😮", "😢", "😡", "🔥", "🎉", "🙏", "😍", "👀", "💯", "✨", "🥰", "😎", "🤝", "🐦"], id: \.self) { emoji in
-                    Button { current = emoji } label: { Text(emoji).font(.title).frame(width: 46, height: 46).background(emoji == current ? Color.pigeon.opacity(0.25) : .clear, in: Circle()) }
+        ScrollView {
+            VStack(spacing: 12) {
+                Text("Quick reaction").font(.headline).accessibilityAddTraits(.isHeader)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: max(44, emojiSize + 12)), spacing: 8)], spacing: 8) {
+                    ForEach(["👍", "❤️", "😆", "😮", "😢", "😡", "🔥", "🎉", "🙏", "😍", "👀", "💯", "✨", "🥰", "😎", "🤝", "🐦"], id: \.self) { emoji in
+                        Button { current = emoji } label: {
+                            Text(emoji).font(.system(size: emojiSize))
+                                .frame(width: max(44, emojiSize + 12), height: max(44, emojiSize + 12))
+                                .background(emoji == current ? Color.pigeon.opacity(0.25) : .clear, in: Circle())
+                        }
+                        .accessibilityAddTraits(emoji == current ? .isSelected : [])
+                    }
+                    Button { other = true } label: {
+                        Image(systemName: "plus").font(.title3)
+                            .frame(width: max(44, emojiSize + 12), height: max(44, emojiSize + 12))
+                            .background(Color(.secondarySystemFill), in: Circle())
+                    }.accessibilityLabel("Another emoji")
                 }
-                Button { other = true } label: { Image(systemName: "plus").frame(width: 46, height: 46).background(Color(.secondarySystemFill), in: Circle()) }.accessibilityLabel("Another emoji")
+                .buttonStyle(.plain)
+                Text(current).font(.largeTitle)
+                if everyone {
+                    Button {
+                        Task {
+                            if await model.change("quick_emoji", ["emoji": current], in: spot.id, done: "Quick reaction changed") {
+                                keep.setEmoji(nil, spot.id); dismiss()
+                            }
+                        }
+                    } label: {
+                        Text("For everyone in the chat").fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
+                    }.buttonStyle(.borderedProminent)
+                }
+                Button { keep.setEmoji(current, spot.id); dismiss() } label: {
+                    Text("This device only").fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
+                }.buttonStyle(.bordered)
             }
-            .buttonStyle(.plain)
-            Text(current).font(.system(size: 44))
-            if everyone {
-                Button("For everyone in the chat") { Task { if await model.change("quick_emoji", ["emoji": current], in: spot.id, done: "Quick reaction changed") { keep.setEmoji(nil, spot.id); dismiss() } } }.buttonStyle(.borderedProminent)
-            }
-            Button("This device only") { keep.setEmoji(current, spot.id); dismiss() }.buttonStyle(.bordered)
+            .controlSize(.large).buttonBorderShape(.capsule)
+            .frame(maxWidth: 480).padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity)
         }
-        .buttonBorderShape(.capsule).tint(Color.pigeon).padding()
-        .sheet(isPresented: $other) { EmojiSheet(title: "Quick reaction") { current = $0 }.presentationDetents([.height(140)]) }
+        .tint(Color.pigeon).presentationDragIndicator(.visible)
+        .sheet(isPresented: $other) {
+            EmojiSheet(title: "Quick reaction") { current = $0 }
+                .presentationDetents(textSize.isAccessibilitySize ? [.medium, .large] : [.height(140), .medium])
+        }
     }
 }
 
@@ -409,6 +473,7 @@ struct Nicknames: View {
                 }
                 .buttonStyle(.plain)
             }
+            .pigeonGroups()
             .navigationTitle("Nicknames").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .alert(editing.map { $0.name.isEmpty ? $0.shown : $0.name } ?? "", isPresented: Binding { editing != nil } set: { if !$0 { editing = nil } }, presenting: editing) { member in
@@ -458,6 +523,7 @@ struct TimerPicker: View {
                     }
                 }
             }
+            .pigeonGroups()
             .navigationTitle("Disappearing messages").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
@@ -476,13 +542,22 @@ struct CodeView: View {
     let title: String, link: String
 
     var body: some View {
-        VStack(spacing: 20) {
-            Text(title).font(.title3.bold())
-            if let code { Image(uiImage: code).interpolation(.none).resizable().scaledToFit().frame(width: 240, height: 240).padding(16).background(.white, in: RoundedRectangle(cornerRadius: 20)).accessibilityLabel("QR code") }
-            Text(link).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
-            Button { Saving.share([link]) } label: { Label("Share link", systemImage: "square.and.arrow.up") }.buttonStyle(.bordered)
+        ScrollView {
+            VStack(spacing: 16) {
+                Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                if let code {
+                    Image(uiImage: code).interpolation(.none).resizable().scaledToFit()
+                        .frame(maxWidth: 200).padding(12)
+                        .background(.white, in: RoundedRectangle(cornerRadius: 16)).accessibilityLabel("QR code")
+                }
+                Text(link).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button { Saving.share([link]) } label: { Label("Share link", systemImage: "square.and.arrow.up") }
+                    .buttonStyle(.bordered).controlSize(.large)
+            }
+            .multilineTextAlignment(.center).frame(maxWidth: 420).padding(16).frame(maxWidth: .infinity)
         }
-        .padding().presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
     }
 
     private var code: UIImage? {
@@ -514,8 +589,10 @@ struct MembersView: View {
                     Spacer()
                     if member.id != model.account { menu(member) }
                 }
+                .pigeonPhotoRow(vertical: 4)
             }
         }
+        .pigeonGroups()
         .navigationTitle("Members").navigationBarTitleDisplayMode(.inline)
         .task(id: model.revision) { info = await model.info(spot.id) }
         .asking($asked)
@@ -547,7 +624,7 @@ struct MembersView: View {
                         await model.change("remove_person", ["person": person], in: spot.id, done: "Removed") }
                 }
             }
-        } label: { Image(systemName: "ellipsis").frame(width: 40, height: 40).contentShape(Rectangle()) }.accessibilityLabel("Options for \(who)")
+        } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle()) }.accessibilityLabel("Options for \(who)")
     }
 }
 
@@ -584,13 +661,15 @@ struct PersonView: View {
         List {
             Section {
                 VStack(spacing: 6) {
-                    Face(person: id, name: name, size: 96, dot: true)
+                    Face(person: id, name: name, size: 72, dot: true)
                     Text(found.words("name") ?? name).font(.title2.bold())
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                     if let active = model.active[id] { Text(Words.active(until: active.until, last: active.last)).font(.footnote).foregroundStyle(.secondary) }
                 }
                 .frame(maxWidth: .infinity)
             }
-            .listRowBackground(Color.clear)
+            .pigeonPhotoRow(vertical: 8)
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
             Section {
                 Button { Task { await Groups.message(model, id, name) } } label: { Label("Message", systemImage: "message.fill") }
                 Button { if let url = URL(string: "https://www.facebook.com/\(id)") { UIApplication.shared.open(url) } } label: { Label("View Facebook profile", systemImage: "safari") }
@@ -605,6 +684,7 @@ struct PersonView: View {
                 }
             }
         }
+        .pigeonGroups()
         .navigationTitle("Profile").navigationBarTitleDisplayMode(.inline)
         .task { found = (try? await model.ask("person", ["person": id])) ?? [:] }
     }
@@ -624,6 +704,7 @@ struct KeysView: View {
             ForEach(Array(others.enumerated()), id: \.offset) { _, one in Section(one.person == model.account ? "Your other device’s key" : "\(one.name)’s key") { key(one.key) } }
             if failed { Text("Couldn’t read the saved keys.").foregroundStyle(.secondary) } else if others.isEmpty { Text("No key is saved yet.").foregroundStyle(.secondary) }
         }
+        .pigeonGroups()
         .navigationTitle("Compare keys").navigationBarTitleDisplayMode(.inline)
         .task {
             guard let secret = Vault.read(.chatKey), let info = await model.info(spot.id),
