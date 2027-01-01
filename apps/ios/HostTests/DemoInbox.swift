@@ -33,6 +33,9 @@ enum DrawnFace { static func alone(_ value: String) -> Bool { false } }
         var routes = ActionRoutes()
         for (thread, expected) in [("101", PendingAction.Route.encrypted), ("102", .plain), ("107", .unavailable)] {
             let row = try await chat(thread, "info")
+            let name = SearchRecentChat(thread, info: row)?.name
+            let expectedName = ["101": "Maya Chen", "102": "Weekend plans"][thread]
+            precondition(name == expectedName, "Search destination does not match the saved inbox for \(thread)")
             routes.remember(Info(row), in: thread, pending: [])
             precondition(routes[thread]?.route == expected, "Wrong action route in demo thread " + thread)
         }

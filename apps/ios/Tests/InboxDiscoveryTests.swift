@@ -46,11 +46,16 @@ final class InboxDiscoveryTests: XCTestCase {
         let enable = app.buttons["story.enable.inbox"]
         require(enable, "enable-updates")
         XCTAssertFalse(app.secureTextFields.firstMatch.exists)
+        let recent = app.buttons["active.chat.105"]
+        require(recent, "recent-contact")
+        XCTAssertTrue(recent.label.contains("minutes ago"))
         enable.tap()
         let note = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Coffee at ten")).firstMatch
         require(note, "received-note")
         let story = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Alex Rivera, unread story")).firstMatch
         require(story, "received-story")
+        XCTAssertFalse(app.buttons["active.chat.101"].exists, "Maya already has a tile for her note")
+        XCTAssertFalse(recent.exists, "Sofia’s active badge belongs on her note tile")
         capture("notes-and-stories")
         note.tap()
         require(app.staticTexts["note.content"], "note-content")

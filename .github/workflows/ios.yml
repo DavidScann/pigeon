@@ -16,7 +16,8 @@ jobs:
     # Of the job, not the workflow: a push without "[build]" must not stop a build.
     concurrency: { group: "ios-${{ github.ref }}", cancel-in-progress: true }
     runs-on: macos-26
-    timeout-minutes: 40
+    # Include the post-login, theme, story and search journeys on slower runners.
+    timeout-minutes: 50
     env:
       CARGO_TERM_COLOR: never
     steps:
