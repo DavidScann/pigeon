@@ -2,10 +2,11 @@
 import SwiftUI
 import UIKit
 
-/// A separate app window keeps the return banner reachable over sheets and media viewers.
-/// It stays below Lock's alert window and passes all touches outside the compact banner through.
+/// Keep the call above sheets and below the app lock. Only the expanded screen takes focus.
 @MainActor private struct CallPresentation: UIViewRepresentable {
-    let calls: Calls
+    @ObservedObject var calls: Calls
+    @ObservedObject var call: CallSession
+    let obscured: Bool
     @EnvironmentObject private var model: Model
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
@@ -15,8 +16,8 @@ import UIKit
     func updateUIView(_ view: Anchor, context: Context) {
         let coordinator = context.coordinator
         view.changed = { [weak view, weak coordinator] in
-            guard let scene = view?.window?.windowScene else { return }
-            coordinator?.attach(to: scene, calls: calls, model: model, scheme: scheme, phase: phase)
+            guard let source = view?.window, let coordinator else { return }
+            coordinator.display(self, above: source)
         }
         view.changed?()
     }
@@ -29,150 +30,185 @@ import UIKit
 
     @MainActor final class Coordinator {
         private var window: CallWindow?
-        private weak var previousKey: UIWindow?
+        private weak var source: UIWindow?
 
-        func attach(to scene: UIWindowScene, calls: Calls, model: Model, scheme: ColorScheme, phase: ScenePhase) {
-            if let window, window.windowScene !== scene { close() }
-            if window == nil {
-                let window = CallWindow(windowScene: scene)
+        func display(_ presentation: CallPresentation, above source: UIWindow) {
+            let call = presentation.call, calls = presentation.calls
+            let expanded = calls.presented === call
+            guard let scene = source.windowScene, calls.current === call,
+                  expanded || (call.accepted && !call.phase.ended) else { close(); return }
+            if self.source !== source || window?.windowScene !== scene { close() }
+            self.source = source
+            let window = window ?? CallWindow(windowScene: scene)
+            if self.window == nil {
                 window.frame = scene.coordinateSpace.bounds
                 window.windowLevel = .normal + 1
                 window.backgroundColor = .clear
                 window.isOpaque = false
                 self.window = window
             }
-            guard let window else { return }
-            let root = CallWindowRoot(calls: calls) { [weak self] region in self?.area(region) }
-                .environmentObject(model).environment(\.colorScheme, scheme).environment(\.scenePhase, phase)
-            if let host = window.rootViewController as? UIHostingController<AnyView> { host.rootView = AnyView(root) }
-            else {
-                let host = UIHostingController(rootView: AnyView(root))
-                host.view.backgroundColor = .clear
-                window.rootViewController = host
+            let privateScreen = presentation.model.hidden || presentation.obscured || presentation.phase != .active
+            if expanded {
+                let root = AnyView(CallPrivacyCover(call: call, calls: calls, obscured: privateScreen)
+                    .environmentObject(presentation.model).environment(\.colorScheme, presentation.scheme)
+                    .environment(\.scenePhase, presentation.phase))
+                if let host = window.rootViewController as? UIHostingController<AnyView> { host.rootView = root }
+                else { window.rootViewController = UIHostingController(rootView: root) }
+                window.rootViewController?.view.accessibilityViewIsModal = true
+                window.isHidden = false
+                if !window.isKeyWindow, UIApplication.shared.applicationState == .active { window.makeKey() }
+            } else {
+                if window.isKeyWindow { source.makeKey() }
+                let banner = window.rootViewController as? CallBanner ?? CallBanner()
+                if window.rootViewController !== banner { window.rootViewController = banner }
+                banner.update(call, calls: calls, hidden: privateScreen)
+                window.isHidden = false
             }
-            window.isHidden = false
-        }
-
-        private func area(_ region: CallWindowRegion) {
-            guard let window else { return }
-            window.region = region
-            window.rootViewController?.view.accessibilityViewIsModal = region.expanded
-            if region.expanded, !window.isKeyWindow, UIApplication.shared.applicationState == .active {
-                previousKey = window.windowScene?.windows.first { $0.isKeyWindow && $0 !== window }
-                window.makeKey()
-            } else if !region.expanded, window.isKeyWindow { previousKey?.makeKey() }
         }
 
         func close() {
-            if window?.isKeyWindow == true { previousKey?.makeKey() }
-            window?.isHidden = true; window?.rootViewController = nil; window = nil; previousKey = nil
+            if window?.isKeyWindow == true { source?.makeKey() }
+            window?.isHidden = true
+            window?.rootViewController = nil
+            window = nil
+            source = nil
         }
     }
 }
 
 @MainActor private final class CallWindow: UIWindow {
-    var region = CallWindowRegion()
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        region.expanded || region.frame.contains(point)
+        guard let banner = rootViewController as? CallBanner else { return super.point(inside: point, with: event) }
+        return banner.button.bounds.contains(banner.button.convert(point, from: self))
     }
 }
 
-private struct CallWindowRegion: Equatable {
-    var frame: CGRect = .zero
-    var expanded = false
+/// A single native button keeps its accessibility identity across changes of key window.
+/// UIKit hit testing uses this same button's bounds, independent of SwiftUI layout passes.
+@MainActor private final class CallBanner: UIViewController {
+    let button = UIButton(type: .system)
+    private weak var call: CallSession?
+    private weak var calls: Calls?
+    private var below = false
+    private var position: NSLayoutConstraint?
+    private var clock: Timer?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+        view.accessibilityViewIsModal = false
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.accessibilityIdentifier = "call-return-banner"
+        button.isAccessibilityElement = true
+        button.addTarget(self, action: #selector(restore), for: .touchUpInside)
+        view.addSubview(button)
+        let safe = view.safeAreaLayoutGuide
+        let width = button.widthAnchor.constraint(equalToConstant: 360)
+        width.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            button.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            button.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -24),
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 48), width
+        ])
+        for direction in [UISwipeGestureRecognizer.Direction.up, .down] {
+            let gesture = UISwipeGestureRecognizer(target: self, action: #selector(swipe(_:)))
+            gesture.direction = direction
+            button.addGestureRecognizer(gesture)
+        }
+        move()
+    }
+
+    func update(_ call: CallSession, calls: Calls, hidden: Bool) {
+        loadViewIfNeeded()
+        self.call = call
+        self.calls = calls
+        button.isEnabled = !hidden
+        paint()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        clock?.invalidate()
+        clock = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            Task { @MainActor in self.paint() }
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        clock?.invalidate()
+        clock = nil
+    }
+
+    private func paint() {
+        guard let call else { return }
+        let hidden = !button.isEnabled || UIApplication.shared.applicationState != .active
+        var configuration = UIButton.Configuration.filled()
+        configuration.baseBackgroundColor = UIColor(red: 0.1, green: 0.39, blue: 0.22, alpha: 1)
+        configuration.baseForegroundColor = .white
+        configuration.cornerStyle = .large
+        configuration.image = UIImage(systemName: hidden ? "lock.fill" : "phone.fill")
+        configuration.imagePadding = 10
+        configuration.title = hidden ? "Call in progress" : "Return to call"
+        configuration.titleLineBreakMode = .byTruncatingTail
+        configuration.subtitleLineBreakMode = .byTruncatingTail
+        if hidden { configuration.subtitle = "Unlock Pigeon to return" }
+        else if calls?.waiting != nil { configuration.subtitle = "Another incoming call" }
+        else {
+            let time = call.connectedAt.map { date -> String in
+                let seconds = max(0, Int(-date.timeIntervalSinceNow))
+                return String(format: "%d:%02d", seconds / 60, seconds % 60)
+            }
+            configuration.subtitle = call.title + " · " + (time ?? call.phase.words)
+        }
+        button.configuration = configuration
+        button.accessibilityLabel = configuration.title
+        button.accessibilityValue = configuration.subtitle
+    }
+
+    @objc private func restore() {
+        guard let call, button.isEnabled, UIApplication.shared.applicationState == .active else { return }
+        calls?.restore(call)
+    }
+    @objc private func swipe(_ gesture: UISwipeGestureRecognizer) { below = gesture.direction == .down; move() }
+    @objc private func changeEdge(_ action: UIAccessibilityCustomAction) -> Bool { below.toggle(); move(); return true }
+
+    private func move() {
+        position?.isActive = false
+        let safe = view.safeAreaLayoutGuide
+        position = below ? button.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -60)
+                         : button.topAnchor.constraint(equalTo: safe.topAnchor, constant: 60)
+        position?.isActive = true
+        button.accessibilityCustomActions = [UIAccessibilityCustomAction(name: below ? "Move banner up" : "Move banner down",
+                                                                         target: self, selector: #selector(changeEdge(_:)))]
+    }
 }
 
-private struct CallWindowRegionKey: PreferenceKey {
-    static let defaultValue = CallWindowRegion()
-    static func reduce(value: inout CallWindowRegion, nextValue: () -> CallWindowRegion) { value = nextValue() }
-}
-
-@MainActor private struct CallWindowRoot: View {
-    @EnvironmentObject private var model: Model
+@MainActor private struct CallDisplay: View {
     @ObservedObject var calls: Calls
-    let area: (CallWindowRegion) -> Void
+    @EnvironmentObject private var model: Model
     @State private var obscured = UIApplication.shared.applicationState != .active
-    @State private var region = CallWindowRegion()
 
     var body: some View {
-        ZStack(alignment: .top) {
-            if let call = calls.current { CallWindowContent(call: call, calls: calls, obscured: obscured).id(call.id) }
+        Group {
+            if let call = calls.current { CallPresentation(calls: calls, call: call, obscured: obscured).id(call.id) }
+            else { Color.clear }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onPreferenceChange(CallWindowRegionKey.self) { region = $0; area($0) }
+        .frame(width: 0, height: 0).allowsHitTesting(false)
         .onChange(of: model.hidden) { if $0 { calls.backgrounded() } }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             obscured = true; calls.backgrounded()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            obscured = false; calls.expireOffers(); area(region)
-        }
-    }
-}
-
-@MainActor private struct CallWindowContent: View {
-    @EnvironmentObject private var model: Model
-    @ObservedObject var call: CallSession
-    @ObservedObject var calls: Calls
-    let obscured: Bool
-    @State private var below = false
-
-    var body: some View {
-        Group {
-            if calls.presented === call {
-                CallPrivacyCover(call: call, calls: calls, obscured: obscured)
-                    .background(region(expanded: true))
-            } else if call.accepted, !call.phase.ended {
-                Button { calls.restore(call) } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: model.hidden || obscured ? "lock.fill" : "phone.fill")
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(model.hidden || obscured ? "Call in progress" : call.title).font(.subheadline.bold()).lineLimit(1)
-                            if model.hidden || obscured { Text("Unlock Pigeon to return").font(.caption) }
-                            else {
-                                HStack(spacing: 6) {
-                                    Text("Return to call")
-                                    if let at = call.connectedAt { Text(at, style: .timer).monospacedDigit() }
-                                    else { Text(call.phase.words) }
-                                }.font(.caption)
-                                if calls.waiting != nil { Text("Another incoming call").font(.caption) }
-                            }
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    }
-                    .foregroundStyle(.white).padding(12).frame(maxWidth: 360)
-                    .background(Color(red: 0.1, green: 0.39, blue: 0.22), in: RoundedRectangle(cornerRadius: 14))
-                    .contentShape(RoundedRectangle(cornerRadius: 14))
-                }
-                .buttonStyle(.plain).disabled(model.hidden || obscured)
-                .accessibilityIdentifier("call-return-banner")
-                .accessibilityHint("Return to this call. Swipe the banner up or down to move it.")
-                .accessibilityAction(named: Text(below ? "Move banner up" : "Move banner down")) { below.toggle() }
-                .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { drag in
-                    guard abs(drag.translation.height) > 32 else { return }
-                    below = drag.translation.height > 0
-                })
-                .background(region(expanded: false))
-                // Reserve the navigation bar and bottom toolbar in the underlying window.
-                .padding(.horizontal, 12).padding(.vertical, 60)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: below ? .bottom : .top)
-                .privacySensitive()
-            }
-        }
-    }
-
-    private func region(expanded: Bool) -> some View {
-        GeometryReader { geometry in
-            Color.clear.preference(key: CallWindowRegionKey.self, value: CallWindowRegion(frame: geometry.frame(in: .global), expanded: expanded))
+            obscured = false; calls.expireOffers()
         }
     }
 }
 
 extension View {
-    /// Install once on the root. The Model still owns call and media lifetimes.
     @MainActor func callPresentation(_ calls: Calls) -> some View {
-        background { CallPresentation(calls: calls).frame(width: 0, height: 0).allowsHitTesting(false) }
+        background { CallDisplay(calls: calls) }
     }
 }
 #endif

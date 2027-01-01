@@ -7,6 +7,9 @@ final class ShareTests: XCTestCase {
         app.launchArguments = ["-demo", argument]
         app.launch()
         XCTAssertTrue(app.navigationBars["Review share"].waitForExistence(timeout: 15))
+        let folder = URL(fileURLWithPath: "/tmp/pigeon-pictures")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: folder.appendingPathComponent("tap" + argument + ".png"))
         return app
     }
 
