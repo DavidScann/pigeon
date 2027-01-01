@@ -7,6 +7,8 @@ import UIKit
     @ObservedObject var calls: Calls
     @ObservedObject var call: CallSession
     let obscured: Bool
+    let bannerHeight: CGFloat
+    @Binding var below: Bool
     @EnvironmentObject private var model: Model
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
@@ -61,7 +63,8 @@ import UIKit
                 if window.isKeyWindow { source.makeKey() }
                 let banner = window.rootViewController as? CallBanner ?? CallBanner()
                 if window.rootViewController !== banner { window.rootViewController = banner }
-                banner.update(call, calls: calls, hidden: privateScreen)
+                banner.update(call, calls: calls, hidden: privateScreen, height: presentation.bannerHeight,
+                              below: presentation.$below)
                 window.isHidden = false
             }
         }
@@ -89,7 +92,9 @@ import UIKit
     let button = UIButton(type: .system)
     private weak var call: CallSession?
     private weak var calls: Calls?
-    private var below = false
+    private var below: Binding<Bool> = .constant(false)
+    private var height: NSLayoutConstraint?
+    private var placedBelow: Bool?
     private var position: NSLayoutConstraint?
     private var clock: Timer?
 
@@ -115,13 +120,17 @@ import UIKit
             gesture.direction = direction
             button.addGestureRecognizer(gesture)
         }
-        move()
+        height = button.heightAnchor.constraint(equalToConstant: 50)
+        height?.isActive = true
     }
 
-    func update(_ call: CallSession, calls: Calls, hidden: Bool) {
+    func update(_ call: CallSession, calls: Calls, hidden: Bool, height: CGFloat, below: Binding<Bool>) {
         loadViewIfNeeded()
         self.call = call
         self.calls = calls
+        self.height?.constant = height
+        self.below = below
+        move()
         button.isEnabled = !hidden
         paint()
     }
@@ -171,44 +180,60 @@ import UIKit
         guard let call, button.isEnabled, UIApplication.shared.applicationState == .active else { return }
         calls?.restore(call)
     }
-    @objc private func swipe(_ gesture: UISwipeGestureRecognizer) { below = gesture.direction == .down; move() }
-    @objc private func changeEdge(_ action: UIAccessibilityCustomAction) -> Bool { below.toggle(); move(); return true }
+    @objc private func swipe(_ gesture: UISwipeGestureRecognizer) { below.wrappedValue = gesture.direction == .down }
+    @objc private func changeEdge(_ action: UIAccessibilityCustomAction) -> Bool { below.wrappedValue.toggle(); return true }
 
     private func move() {
+        guard placedBelow != below.wrappedValue else { return }
+        placedBelow = below.wrappedValue
         position?.isActive = false
         let safe = view.safeAreaLayoutGuide
-        position = below ? button.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -60)
-                         : button.topAnchor.constraint(equalTo: safe.topAnchor, constant: 60)
+        position = below.wrappedValue ? button.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -4)
+                                      : button.topAnchor.constraint(equalTo: safe.topAnchor, constant: 4)
         position?.isActive = true
-        button.accessibilityCustomActions = [UIAccessibilityCustomAction(name: below ? "Move banner up" : "Move banner down",
+        button.accessibilityCustomActions = [UIAccessibilityCustomAction(name: below.wrappedValue ? "Move banner up" : "Move banner down",
                                                                          target: self, selector: #selector(changeEdge(_:)))]
     }
 }
 
-@MainActor private struct CallDisplay: View {
+@MainActor private struct CallDisplay: ViewModifier {
     @ObservedObject var calls: Calls
+    @ObservedObject private var audio = CallMedia.shared
     @EnvironmentObject private var model: Model
     @State private var obscured = UIApplication.shared.applicationState != .active
+    @State private var below = false
+    @ScaledMetric(relativeTo: .body) private var scaledHeight: CGFloat = 50
 
-    var body: some View {
-        Group {
-            if let call = calls.current { CallPresentation(calls: calls, call: call, obscured: obscured).id(call.id) }
-            else { Color.clear }
-        }
-        .frame(width: 0, height: 0).allowsHitTesting(false)
-        .onChange(of: model.hidden) { if $0 { calls.backgrounded() } }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            obscured = true; calls.backgrounded()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            obscured = false; calls.expireOffers()
-        }
+    init(calls: Calls) { self.calls = calls }
+
+    func body(content: Content) -> some View {
+        let height = min(100, max(48, scaledHeight))
+        let compact = calls.presented == nil && calls.current?.accepted == true && audio.blocked
+        // The secondary window still reaches above sheets. Reserve its exact strip in
+        // the main window so the banner cannot cover navigation, search or the composer.
+        content
+            .padding(.top, compact && !below ? height + 8 : 0)
+            .padding(.bottom, compact && below ? height + 8 : 0)
+            .background {
+                if let call = calls.current {
+                    CallPresentation(calls: calls, call: call, obscured: obscured, bannerHeight: height, below: $below)
+                        .id(call.id).frame(width: 0, height: 0).allowsHitTesting(false)
+                }
+            }
+            .onChange(of: calls.current?.id) { _ in below = false }
+            .onChange(of: model.hidden) { if $0 { calls.backgrounded() } }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                obscured = true; calls.backgrounded()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                obscured = false; calls.expireOffers()
+            }
     }
 }
 
 extension View {
     @MainActor func callPresentation(_ calls: Calls) -> some View {
-        background { CallDisplay(calls: calls) }
+        modifier(CallDisplay(calls: calls))
     }
 }
 #endif
