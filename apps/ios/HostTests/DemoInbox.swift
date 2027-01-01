@@ -30,6 +30,12 @@ enum DrawnFace { static func alone(_ value: String) -> Bool { false } }
         precondition(message.id == "m4" && message.senderName == "Maya Chen" && message.kind.pictured)
         let info = try await chat(target.id, "info")
         precondition(Info(info).sendKind == 2 && !Info(info).held && target.replyOnOpen)
+        var routes = ActionRoutes()
+        for (thread, expected) in [("101", PendingAction.Route.encrypted), ("102", .plain), ("107", .unavailable)] {
+            let row = try await chat(thread, "info")
+            routes.remember(Info(row), in: thread, pending: [])
+            precondition(routes[thread]?.route == expected, "Wrong action route in demo thread " + thread)
+        }
         let result = try await chat("102", "from", ["message": "g3", "limit": 41])
         let newer = try await chat("102", "newer", ["cursor": result.text("newer"), "limit": 40])
         let rows = newer.rows("rows").map { Message($0, me: account) }
@@ -39,6 +45,6 @@ enum DrawnFace { static func alone(_ value: String) -> Bool { false } }
         precondition(earlier.id == "g3" && earlier.delivery == "Seen by Noah Kim and Alex Rivera")
         let stickers = try await chat("", "sticker_recents", ["catalog_only": false, "favorites": [[String]]()])
         precondition(StickerHistory(stickers.rows("rows")).recent.map(\.pair) == [["103", "a5"]])
-        print("Demo inbox passed Swift/C/Rust unread, gallery, reply target, reader names, paging and sticker checks")
+        print("Demo inbox passed Swift/C/Rust unread, gallery, action routes, reply target, reader names, paging and sticker checks")
     }
 }
