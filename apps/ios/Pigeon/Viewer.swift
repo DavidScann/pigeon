@@ -5,6 +5,7 @@ import SwiftUI
 struct Viewer: View {
     @EnvironmentObject private var model: Model
     @EnvironmentObject private var media: Media
+    @EnvironmentObject private var outbox: Outbox
     @Environment(\.dismiss) private var dismiss
     let start: Message
     @ObservedObject var chat: Conversation
@@ -12,6 +13,18 @@ struct Viewer: View {
     var among: [Message]?
     var reply: ((Message) -> Void)?
     var showInChat: ((Message) -> Void)?
+    var allowsChatAction: ((Message) -> Bool)?
+    var allowsMedia: ((Message) -> Bool)?
+    var validateMedia: ((Message) async -> Message?)?
+    private struct Check: Hashable {
+        let id: String
+        let generation, revision: Int
+        let allowed: Bool
+    }
+    @State private var approved: Check?
+    @State private var verified: Message?
+    @State private var reacting: Message?
+    @State private var visible = false
     @State private var now = ""
     @State private var bare = false
     @State private var forwarding: Message?
@@ -23,12 +36,25 @@ struct Viewer: View {
     }
 
     var body: some View {
-        let shown = all.first { $0.id == now } ?? start
+        let pages = all
+        let selected = now.isEmpty ? start.id : now
+        let shown = pages.first { $0.id == selected } ?? start
+        let check = Check(id: selected, generation: model.accountGeneration, revision: model.revision,
+                          allowed: selected == shown.id && available(shown))
+        let ready = check.allowed && (validateMedia == nil || approved == check)
         ZStack {
             Color.black.opacity(1 - min(0.6, abs(pulled.height) / 500)).ignoresSafeArea()
             TabView(selection: $now) {
-                ForEach(all) { message in Shown(message: message, active: message.id == now) { withAnimation { bare.toggle() } }.tag(message.id) }
+                ForEach(pages) { message in
+                    Group {
+                        // Do not instantiate an unverified neighboring page, even from cache.
+                        if validateMedia == nil || (approved?.id == message.id && message.id == selected) {
+                            Shown(message: message, active: message.id == now) { withAnimation { bare.toggle() } }
+                        } else { Color.black }
+                    }.tag(message.id)
+                }
             }
+            .opacity(ready ? 1 : 0).allowsHitTesting(ready).accessibilityHidden(!ready)
             .tabViewStyle(.page(indexDisplayMode: .never)).ignoresSafeArea()
             .offset(y: pulled.height)
             .simultaneousGesture(DragGesture(minimumDistance: 20).onChanged { drag in
@@ -36,41 +62,114 @@ struct Viewer: View {
             }.onEnded { drag in
                 if abs(drag.translation.height) > 130, abs(drag.translation.height) > abs(drag.translation.width) * 1.5 { dismiss() } else { withAnimation { pulled = .zero } }
             })
-            if !bare {
-                VStack {
-                    HStack {
-                        Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel("Close")
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(shown.own ? "You" : shown.senderName ?? chat.message(shown.id)?.senderName ?? "Messenger user").font(.subheadline.bold())
-                                .accessibilityIdentifier("viewer-current-" + shown.id)
-                            Text(Words.divider(shown.at)).font(.caption)
-                        }
-                        Spacer()
-                        if let showInChat {
-                            Button { showInChat(shown); dismiss() } label: {
-                                Image(systemName: "bubble.left").frame(width: 44, height: 44)
-                            }.accessibilityLabel("Show in chat")
-                        }
-                    }
-                    Spacer()
-                    if !shown.body.isEmpty { Text(shown.body).font(.subheadline).padding(12).background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 12)).padding(.horizontal) }
-                    HStack {
-                        button("Save", "square.and.arrow.down") { Task { await Saving.save(shown, media) } }
-                        button("Copy", "doc.on.doc") { Task { await Saving.clip(shown, media) } }
-                        button("Share", "square.and.arrow.up") { Task { if let file = await media.file(shown) { Saving.share([file]) } } }
-                        if model.sendingAllowed {
-                            button("Forward", "arrowshape.turn.up.right") { forwarding = shown }
-                            if let reply, chat.canReply { button("Reply", "arrowshape.turn.up.left") { reply(shown); dismiss() } }
-                        }
-                    }
-                    .padding(.vertical, 4).background(.black.opacity(0.35))
-                }
-                .foregroundStyle(.white)
-            }
+            if !ready { ProgressView().tint(.white) }
+            if !bare && ready { controls(validateMedia == nil ? shown : verified ?? shown, check) }
         }
-        .statusBarHidden(bare).onAppear { if now.isEmpty { now = start.id } }
+        .statusBarHidden(bare).onAppear { visible = true; if now.isEmpty { now = start.id } }
+        .onDisappear { visible = false }
+        .task(id: check) {
+            guard check.allowed else { forwarding = nil; dismiss(); return }
+            guard let validateMedia else { return }
+            let valid = await validateMedia(shown)
+            guard !Task.isCancelled, model.revision == check.revision, model.isCurrentAccount(check.generation) else { return }
+            guard let valid, valid.id == check.id, available(valid) else {
+                approved = nil; forwarding = nil; reacting = nil; dismiss(); return
+            }
+            verified = valid
+            approved = check
+        }
         .sheet(item: $forwarding) { Forward(message: $0, files: []) }
+        .sheet(item: $reacting) { message in
+            EmojiSheet { react($0, to: message, check) }.presentationDetents([.height(140)])
+        }
         .preferredColorScheme(.dark)
+    }
+
+    private func available(_ message: Message) -> Bool {
+        guard !model.hidden, !model.accountBusy, model.media === media, message.thread == chat.spot.id,
+              !message.unsent, !message.event, message.kind.pictured else { return false }
+        if let allowsMedia { return allowsMedia(message) }
+        guard let stored = chat.message(message.id) else { return false }
+        return !stored.unsent && !stored.event && stored.kind == message.kind
+    }
+
+    private func controls(_ shown: Message, _ check: Check) -> some View {
+        let mayOpen = allowsChatAction?(shown) != false
+        return VStack {
+            HStack {
+                Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel("Close")
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(shown.own ? "You" : shown.senderName ?? chat.message(shown.id)?.senderName ?? "Messenger user").font(.subheadline.bold())
+                        .accessibilityIdentifier("viewer-current-" + shown.id)
+                    if shown.at.timeIntervalSince1970 > 0 { Text(Words.divider(shown.at)).font(.caption) }
+                }
+                Spacer()
+                if mayOpen && model.sendingAllowed && chat.canReply {
+                    reactionMenu(shown, check)
+                }
+                if let showInChat, mayOpen {
+                    Button { if current(shown, check), allowsChatAction?(shown) != false { showInChat(shown); dismiss() } } label: {
+                        Image(systemName: "bubble.left").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Show in chat")
+                }
+            }
+            Spacer()
+            if !shown.body.isEmpty { Text(shown.body).font(.subheadline).padding(12).background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 12)).padding(.horizontal) }
+            HStack {
+                button("Save", "square.and.arrow.down") { Task { if current(shown, check) { await Saving.save(shown, media, allowed: { current(shown, check) }) } } }
+                button("Copy", "doc.on.doc") { Task { if current(shown, check) { await Saving.clip(shown, media, allowed: { current(shown, check) }) } } }
+                button("Share", "square.and.arrow.up") { Task {
+                    if current(shown, check), let file = await media.file(shown), current(shown, check) { Saving.share([file]) }
+                } }
+                if model.sendingAllowed && mayOpen {
+                    button("Forward", "arrowshape.turn.up.right") { if current(shown, check) { forwarding = shown } }
+                    if let reply, chat.canReply {
+                        button("Reply", "arrowshape.turn.up.left") {
+                            if current(shown, check), allowsChatAction?(shown) != false { reply(shown); dismiss() }
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 4).background(.black.opacity(0.35))
+        }
+        .foregroundStyle(.white)
+    }
+
+    private func reactionMenu(_ message: Message, _ check: Check) -> some View {
+        let mine = outbox.mine(message)
+        let choices = Emoji.quick + (mine.isEmpty || Emoji.quick.contains { Emoji.same($0, mine) } ? [] : [mine])
+        return Menu {
+            ForEach(choices, id: \.self) { emoji in
+                Button(Emoji.same(emoji, mine) ? "Remove " + emoji : emoji) { react(emoji, to: message, check) }
+            }
+            Button("More reactions") { if current(message, check) { reacting = message } }
+        } label: {
+            Group {
+                if mine.isEmpty { Image(systemName: "face.smiling") } else { Text(mine) }
+            }.frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("React").accessibilityValue(mine)
+        .disabled(!outbox.canQueueAction(in: message.thread) || outbox.changing(message.id, in: message.thread))
+    }
+
+    private func react(_ emoji: String, to message: Message, _ check: Check) {
+        guard current(message, check), allowsChatAction?(message) != false, chat.canReply, model.sendingAllowed else { return }
+        Task {
+            // The gallery can contain a lightweight row. Re-read the exact saved message
+            // before toggling, so choosing the existing reaction removes it.
+            guard let account = model.account, current(message, check),
+                  let row = (try? await model.ask("from", ["message": message.id, "limit": 1], in: message.thread))?.rows("rows").first,
+                  current(message, check), allowsChatAction?(message) != false, model.sendingAllowed, chat.canReply else { return }
+            let fresh = Message(row, me: account)
+            guard fresh.id == message.id, fresh.thread == message.thread, fresh.kind == message.kind,
+                  !fresh.unsent, !fresh.event, fresh.kind.pictured else { return }
+            outbox.react(emoji, to: fresh)
+        }
+    }
+
+    private func current(_ message: Message, _ check: Check) -> Bool {
+        visible && now == check.id && message.id == check.id && model.isCurrentAccount(check.generation) && available(message)
+            && (validateMedia == nil || approved == check && model.revision == check.revision)
     }
 
     private func button(_ name: String, _ icon: String, _ act: @escaping () -> Void) -> some View {

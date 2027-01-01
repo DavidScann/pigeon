@@ -65,6 +65,8 @@ import UniformTypeIdentifiers
 
     // MARK: Facts
 
+    func forgetFacts(_ message: Message) { known[message.id] = nil }
+
     func facts(_ message: Message) async -> Facts? {
         if let found = known[message.id] { return found }
         #if DEMO

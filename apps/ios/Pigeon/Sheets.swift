@@ -21,6 +21,9 @@ struct MessageActions: View {
     @State private var here = false
 
     private var sendable: Bool { model.sendingAllowed && chat.canReply }
+    private var canChange: Bool {
+        sendable && outbox.canQueueAction(in: message.thread) && !outbox.changing(message.id, in: message.thread)
+    }
 
     private var rows: [(act: MessageAct, name: String, icon: String)] {
         var out: [(MessageAct, String, String)] = []
@@ -52,7 +55,7 @@ struct MessageActions: View {
             Rectangle().fill(.ultraThinMaterial).ignoresSafeArea().onTapGesture(perform: close).accessibilityLabel("Close").accessibilityAddTraits(.isButton)
             ScrollView {
                 VStack(alignment: message.own ? .trailing : .leading, spacing: 10) {
-                    if sendable { reactions }
+                    if sendable { reactions.disabled(!canChange) }
                     MessageBody(line: Line(id: message.id, message: message), look: look, tap: { _ in })
                         .allowsHitTesting(false).frame(maxWidth: 300, maxHeight: 260, alignment: message.own ? .bottomTrailing : .topLeading).clipped()
                     VStack(spacing: 0) {
@@ -60,6 +63,7 @@ struct MessageActions: View {
                             Button(role: row.act == .remove || row.act == .unsend ? .destructive : nil) { act(row.act, message) } label: {
                                 HStack { Text(row.name); Spacer(); Image(systemName: row.icon) }.padding(.horizontal, 16).padding(.vertical, 11).contentShape(Rectangle())
                             }
+                            .disabled([MessageAct.edit, .unsend, .bump].contains(row.act) && !canChange)
                             if row.act != rows.last?.act { Divider() }
                         }
                     }
@@ -141,7 +145,14 @@ struct ChatSheets: View {
         case .contact: ShareContact(spot: spot)
         case .theme: ThemePicker(spot: spot, everyone: chat.info?.theme == true, current: chat.theme)
         case .forward(let message): Forward(message: message, files: [])
-        case .emoji(let message): EmojiSheet { outbox.react($0, to: message) }.presentationDetents([.height(140)])
+        case .emoji(let message):
+            EmojiSheet { emoji in
+                guard chat.canReply, let current = chat.message(message.id), !current.unsent, !current.event,
+                      current.thread == message.thread else { return }
+                outbox.react(emoji, to: current)
+            }
+            .disabled(!outbox.canQueueAction(in: message.thread) || outbox.changing(message.id, in: message.thread))
+            .presentationDetents([.height(140)])
         case .reactions(let message): ReactionPeople(message: message)
         case .earlier(let message): EarlierTexts(message: message).presentationDetents([.medium, .large])
         case .once(let message): OnceView(message: message)
@@ -718,8 +729,8 @@ struct Forward: View {
     }
 
     /// Puts the file of a message on the clipboard, for as long as Android keeps one there.
-    static func clip(_ message: Message, _ media: Media) async {
-        guard let file = await media.file(message) else { return }
+    static func clip(_ message: Message, _ media: Media, allowed: () -> Bool = { true }) async {
+        guard let file = await media.file(message), allowed() else { return }
         guard let provider = NSItemProvider(contentsOf: file) else { Toast.say("Couldn’t copy this."); return }
         provider.suggestedName = file.lastPathComponent
         UIPasteboard.general.setItemProviders([provider], localOnly: false, expirationDate: Date().addingTimeInterval(30 * 60))
@@ -752,13 +763,15 @@ struct Forward: View {
     }
 
     @discardableResult
-    static func save(_ message: Message, _ media: Media, quiet: Bool = false, autoSave: AutoSaveGuard? = nil) async -> AutoSave.Result {
+    static func save(_ message: Message, _ media: Media, quiet: Bool = false, autoSave: AutoSaveGuard? = nil,
+                     allowed: () -> Bool = { true }) async -> AutoSave.Result {
         if let autoSave, !(await autoSave.allows()) { return .retry }
-        guard let file = await media.file(message, quiet: quiet, automatic: autoSave != nil) else { return .retry }
+        guard let file = await media.file(message, quiet: quiet, automatic: autoSave != nil), allowed() else { return .retry }
         if let autoSave, !(await autoSave.allows()) { return .retry }
         let mime = FileType.mime(file)
         if autoSave != nil && !AutoSave.still(mime, ending: FileType.ending(file)) { return .skipped }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard allowed() else { return .retry }
         guard status == .authorized || status == .limited else { if !quiet { Toast.say("Let Pigeon add photos in Settings to save this.") }; return .retry }
         if let autoSave, !(await autoSave.allows()) { return .retry }
         let video = mime.hasPrefix("video/")

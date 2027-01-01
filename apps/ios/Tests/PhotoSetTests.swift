@@ -50,6 +50,7 @@ final class PhotoSetTests: XCTestCase {
         app.swipeRight()
         XCTAssertTrue(current("m4").waitForExistence(timeout: 6))
         XCTAssertTrue(app.buttons["Show in chat"].exists)
+        XCTAssertTrue(app.buttons["React"].isEnabled)
         app.buttons["Reply"].tap()
         let reply = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Replying to Maya'")).firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 10))

@@ -191,6 +191,8 @@ private func searchUnique(_ rows: [[String: Any]]) -> [[String: Any]] {
 
     var busy: Bool { phase == .loading }
     var asked: Bool { phase != .idle }
+    /// Held media tokens belong to this visit until clear or a replacement start.
+    var visit: Int? { key?.tab == nil ? nil : handle }
     func shows(_ key: SearchKey?) -> Bool { key != nil && key == self.key && bridge?.current() == true }
     var canLoadMore: Bool { !busy && phase != .unsupported && more && handle != nil }
 
@@ -259,6 +261,30 @@ private func searchUnique(_ rows: [[String: Any]]) -> [[String: Any]] {
     func retry() {
         guard !busy, let key, let bridge else { return }
         if canLoadMore { next() } else { start(key, bridge) }
+    }
+
+    /// A sync can withdraw server-only rows. Reread the visit without requesting another page.
+    @discardableResult func refresh() -> Task<Void, Never>? {
+        guard let key, key.tab != nil, let bridge, bridge.current(), let handle else { return nil }
+        if busy { return work }
+        let mine = ticket
+        phase = .loading
+        work = Task {
+            do {
+                let answer = try await bridge.ask("media_server_result", ["visit": handle, "list": key.tab!], key.thread)
+                guard self.wants(mine, bridge) else { return }
+                guard let state = answer["state"] as? String, ["done", "failed", "unsupported"].contains(state),
+                      let rows = answer["rows"] as? [[String: Any]] else { throw SearchFailure.answer }
+                self.rows = state == "unsupported" ? [] : searchUnique(rows)
+                self.more = state != "unsupported" && answer["more"] as? Bool == true
+                self.phase = state == "done" ? .done : state == "unsupported" ? .unsupported : .failed
+            } catch {
+                guard self.wants(mine, bridge) else { return }
+                self.rows = []
+                self.finishFailure(mine, bridge)
+            }
+        }
+        return work
     }
 
     private func wants(_ mine: UUID, _ bridge: SearchBridge) -> Bool {
