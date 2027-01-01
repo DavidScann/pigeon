@@ -80,9 +80,10 @@ import SwiftUI
     }
 
     private var options: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let photoAction = photo == nil ? "Choose photo" : "Change photo"
+        return VStack(alignment: .leading, spacing: 16) {
             PhotosPicker(selection: $picked, matching: .images, photoLibrary: .shared()) {
-                Label(photo == nil ? "Choose photo" : "Change photo", systemImage: "photo")
+                Label(photoAction, systemImage: "photo")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.bordered).disabled(sharing || preparing)

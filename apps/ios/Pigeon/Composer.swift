@@ -158,7 +158,6 @@ struct ChatComposerMetrics {
 
 private struct ComposerBarLayout: Layout {
     let minimumFieldWidth: CGFloat
-    let direction: LayoutDirection
 
     private func metrics(_ proposal: ProposedViewSize, _ subviews: Subviews) -> ChatComposerMetrics {
         let attachments = subviews[0].sizeThatFits(.unspecified), action = subviews[2].sizeThatFits(.unspecified)
@@ -178,9 +177,10 @@ private struct ComposerBarLayout: Layout {
         let measured = metrics(ProposedViewSize(width: bounds.width, height: nil), subviews)
         let sizes = [measured.attachments, CGSize(width: measured.fieldWidth, height: measured.fieldHeight), measured.action]
         let origins = [measured.attachmentOrigin, measured.fieldOrigin, measured.actionOrigin]
+        // SwiftUI mirrors the placed views automatically in right-to-left environments.
         for index in subviews.indices {
             let center = origins[index].x + sizes[index].width / 2
-            subviews[index].place(at: CGPoint(x: direction == .rightToLeft ? bounds.maxX - center : bounds.minX + center,
+            subviews[index].place(at: CGPoint(x: bounds.minX + center,
                                               y: bounds.minY + origins[index].y + sizes[index].height / 2),
                                  anchor: .center, proposal: ProposedViewSize(sizes[index]))
         }
@@ -215,7 +215,6 @@ struct Composer: View {
     @State private var linkDraft = LinkDraft.State()
     @Environment(\.scenePhase) private var linkScene
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.layoutDirection) private var direction
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var minimumFieldWidth: CGFloat = 124
 
@@ -335,7 +334,7 @@ struct Composer: View {
     }
 
     private var bar: some View {
-        ComposerBarLayout(minimumFieldWidth: minimumFieldWidth, direction: direction) {
+        ComposerBarLayout(minimumFieldWidth: minimumFieldWidth) {
             attachments
             HStack(alignment: .bottom, spacing: 0) {
                 MessageBox(text: $draft.text, mentions: $draft.mentions, query: $draft.query, focused: $draft.focused, accent: UIColor(look.fieldKeyColor),

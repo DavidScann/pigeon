@@ -7,7 +7,6 @@ struct MessageRow: View, Equatable {
     @EnvironmentObject private var chat: Conversation
     @EnvironmentObject private var outbox: Outbox
     @EnvironmentObject private var touches: Touches
-    @ScaledMetric(relativeTo: .caption) private var reactionInset: CGFloat = 16
     let line: Line, look: Look, group: Bool, latest: Bool
     /// Its time shows, because it was tapped.
     let shown: Bool
@@ -69,9 +68,15 @@ struct MessageRow: View, Equatable {
                 }
                 if let reply = message.reply { QuoteView(reply: reply, message: message, look: look) }
                 MessageBody(line: line, look: look, tap: tap)
-                    .overlay(alignment: message.own ? .bottomLeading : .bottomTrailing) { if line.photos.isEmpty { reactions } }
-                    .padding(.bottom, line.photos.isEmpty && !reacted.isEmpty ? reactionInset : 0)
-                foot
+                // A reaction must never take a tap meant for playback, a link or a poll.
+                // Share the status line and let the button determine its own height.
+                if line.photos.isEmpty && !reacted.isEmpty {
+                    HStack(spacing: 4) {
+                        if message.own { reactions }
+                        foot
+                        if !message.own { reactions }
+                    }
+                } else { foot }
             }
             .background { if line.photos.isEmpty { Touches.Place(id: line.id, touches: touches) } }
             if !message.own { Spacer(minLength: message.kind.pictured || !line.photos.isEmpty ? 0 : 16) }
@@ -83,15 +88,14 @@ struct MessageRow: View, Equatable {
     /// The reactions with how many there are, or what was just chosen while that is on its way.
     private var reacted: String { Emoji.line(message.reactions ?? "", mine: message.mine, chosen: outbox.reactions[message.id]) }
 
-    @ViewBuilder private var reactions: some View {
-        if !reacted.isEmpty {
-            Button { chat.people = message } label: {
-                Text(reacted).font(.caption).lineLimit(1).fixedSize().foregroundStyle(Color.primary).padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(Color.incoming, in: Capsule()).overlay(Capsule().strokeBorder(Color(.systemBackground), lineWidth: 2))
-                    .frame(minWidth: 44, minHeight: 44, alignment: .bottom).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).offset(x: message.own ? -8 : 8, y: reactionInset).accessibilityLabel("Reactions: \(reacted)")
+    private var reactions: some View {
+        Button { chat.people = message } label: {
+            Text(reacted).font(.caption).lineLimit(1).foregroundStyle(Color.primary)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(Color.incoming, in: Capsule())
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
+        .buttonStyle(.plain).accessibilityLabel("Reactions: \(reacted)")
     }
 
     @ViewBuilder private var foot: some View {
