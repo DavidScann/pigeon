@@ -606,6 +606,15 @@ impl Shared {
 
     pub(crate) fn status_json(&self) -> String { lock(&self.status).to_json() }
 
+    /// Live message sync alone does not establish either of these read capabilities.
+    #[cfg(any(feature = "app-bridge", test))]
+    pub(crate) fn app_status(&self) -> Result<serde_json::Value, &'static str> {
+        let mut status: serde_json::Value = serde_json::from_str(&self.status_json()).map_err(|_| "internal")?;
+        status["catalog_ready"] = self.reads.get().is_some().into();
+        status["history_ready"] = (self.reads.get().is_some() && self.restore_ids.get().is_some()).into();
+        Ok(status)
+    }
+
     /// Waits until the status has been written since `seen`, or `timeout` passes, and returns the count
     /// to ask with next. At once when it was written meanwhile. `None` once the session has stopped.
     pub(crate) fn wait_for_news(&self, seen: u64, timeout: Duration) -> Option<u64> {

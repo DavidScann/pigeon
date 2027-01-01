@@ -124,13 +124,13 @@ fn run(question: Question) -> Answer {
             }
         }
         Question::Status { session } => {
-            let status = web_connector::session(session).ok_or("no_session")?.status_json();
-            Ok(json!({ "status": serde_json::from_str::<Value>(&status).map_err(|_| "internal")? }))
+            let status = web_connector::session(session).ok_or("no_session")?.app_status()?;
+            Ok(json!({ "status": status }))
         }
         Question::News { session, seen, wait_ms } => {
             let shared = web_connector::session(session).ok_or("no_session")?;
             let seen = shared.wait_for_news(seen, Duration::from_millis(wait_ms.min(MAX_WAIT_MS))).ok_or("no_session")?;
-            Ok(json!({ "seen": seen, "status": serde_json::from_str::<Value>(&shared.status_json()).map_err(|_| "internal")? }))
+            Ok(json!({ "seen": seen, "status": shared.app_status()? }))
         }
         Question::Stop { session } => { web_connector::stop(session); Ok(json!({})) }
         Question::Register { session } => {

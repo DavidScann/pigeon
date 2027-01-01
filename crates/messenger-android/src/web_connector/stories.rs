@@ -69,18 +69,25 @@ impl Shared {
         lines
     }
 
-    /// The account itself, as a line of the tray. Two requests.
-    pub(super) fn story_own(&self) -> Option<String> {
+    /// The account's tray line, plus independent note and story read results.
+    pub(super) fn story_own(&self) -> Option<(String, bool, bool)> {
         let (_, account) = self.inbox.get()?;
-        let own = stories::parse_own(&self.ask(&stories::own(account))?, account)?;
+        let own = self.ask(&stories::own(account)).and_then(|body| stories::parse_own(&body, account));
+        if self.stop.load(Ordering::Acquire) { return None; }
         // Without an answer about the note the row keeps the one it had.
         let note = self.ask(&stories::note_audience()).and_then(|body| stories::parse_own_note(&body));
+        let (notes_loaded, stories_loaded) = (note.is_some(), own.is_some());
+        if self.stop.load(Ordering::Acquire) || (!notes_loaded && !stories_loaded) { return None; }
         let mut memory = lock(&self.stories);
         if let Some(note) = note { memory.own_note = note; }
-        let mut line = own.clone();
+        // A note can exist without a story bucket. The empty placeholder never enters
+        // a bucket query (up is false), and a real bucket supersedes it on the next read.
+        if let Some(own) = own { memory.own = Some(own); }
+        let mut line = memory.own.get_or_insert_with(|| Person {
+            id: account.clone(), name: String::new(), picture: String::new(), bucket: String::new(), up: false, seen: true,
+        }).clone();
         line.up |= memory.own_note.is_some();
-        memory.own = Some(own);
-        people(&[line]).pop()
+        Some((people(&[line]).pop()?, notes_loaded, stories_loaded))
     }
 
     /// The cards of up to five people of the tray, or of the account itself, a card a line: person,
@@ -440,7 +447,7 @@ mod jni_boundary {
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeStories_ownNative(mut env: JNIEnv<'_>, _: JClass<'_>, handle: jlong) -> jobjectArray {
-        guarded(|| { let line = super::super::session(handle as u64)?.story_own()?; strings(&mut env, &[line]) }).unwrap_or(ptr::null_mut())
+        guarded(|| { let (line, _, _) = super::super::session(handle as u64)?.story_own()?; strings(&mut env, &[line]) }).unwrap_or(ptr::null_mut())
     }
 
     /// Nothing left when this gives up before its request; a panic after it is not known.
@@ -591,12 +598,38 @@ mod tests {
         });
     }
 
+    #[test]
+    fn own_note_and_story_reads_can_succeed_independently() {
+        fixture(|shared, server, _| {
+            let account = &shared.inbox.get().unwrap().1;
+            assert_eq!(shared.app_status().unwrap()["catalog_ready"], true);
+            assert_eq!(shared.app_status().unwrap()["history_ready"], false);
+            server.answer(json!({"node": null}));
+            server.answer(json!({"viewer":{"actor":{"id":account, "msgr_user_rich_status":{
+                "id":"77", "description":"hello", "note_type":"TEXT_NOTE", "expiration_time":86500
+            }}}}));
+            assert_eq!(shared.story_own().unwrap(), (format!("{account}\t\t1\t1"), true, false));
+            assert_eq!(shared.story_cards(&[account]).unwrap(), [format!("{account}\tnote-77\t100\t1\t0\tnote\t\t\t\thello")]);
+            assert_eq!(server.asked().len(), 2);
+            let empty = json!({"node":{"unified_stories_buckets":{"edges":[{"node":{"id":"90",
+                "story_bucket_owner":{"id":account,"name":"Me"}, "unified_stories_with_notes":{"edges":[]}}}]}}});
+            server.answer(empty.clone());
+            server.answer(json!({"viewer": null}));
+            assert_eq!(shared.story_own().unwrap(), (format!("{account}\tMe\t1\t1"), false, true));
+            assert_eq!(shared.story_cards(&[account]).unwrap().len(), 1);
+            server.answer(empty);
+            server.answer(json!({"viewer":{"actor":{"id":account,"msgr_user_rich_status":null}}}));
+            assert_eq!(shared.story_own().unwrap(), (format!("{account}\tMe\t0\t1"), true, true));
+            assert!(shared.story_own().is_none());
+        });
+    }
+
     /// The account's own bucket with a note and a photo, and one of somebody else with a photo.
     fn listed(shared: &Shared, server: &crate::web_connector::catalog::tests::Server) {
         let account = shared.inbox.get().unwrap().1.clone();
         server.answer(json!({"node": {"unified_stories_buckets": {"edges": [{"node": {"id": "90", "story_bucket_owner": {"id": account, "name": "Me"},
             "unified_stories_with_notes": {"edges": [{}]}}}]}}}));
-        assert_eq!(shared.story_own().unwrap(), format!("{account}\tMe\t1\t1"));
+        assert_eq!(shared.story_own().unwrap(), (format!("{account}\tMe\t1\t1"), false, true));
         server.answer(tray(&[("1", true)]));
         shared.story_tray(Instant::now()).unwrap();
         let info = json!({"can_viewer_text_reply": true, "story_card_id": "55", "reply_thread_expiration_time": 900});

@@ -1062,7 +1062,10 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
         Ask::OneTheme { theme } => lines(place.shared()?.fetch_theme(theme).map(|line| vec![line])),
 
         Ask::StoryTray {} => lines(place.shared()?.story_tray(Instant::now())),
-        Ask::StoryOwn {} => lines(place.shared()?.story_own().map(|line| vec![line])),
+        Ask::StoryOwn {} => {
+            let (line, notes_loaded, stories_loaded) = place.shared()?.story_own().ok_or("fetch")?;
+            Ok(json!({ "lines": [line], "notes_loaded": notes_loaded, "stories_loaded": stories_loaded }))
+        }
         Ask::StoryCards { people } => lines(place.shared()?.story_cards(&people.iter().map(String::as_str).collect::<Vec<_>>())),
         Ask::StoryFile { story, still, to } => write(&to, &place.shared()?.story_file(&story, still).ok_or("fetch")?),
         Ask::StorySong { story, to } => write(&to, &place.shared()?.story_song(&story).ok_or("fetch")?),
