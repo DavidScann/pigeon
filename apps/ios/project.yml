@@ -18,6 +18,12 @@ targets:
       - path: ../../assets/brand/Outline.icon
         type: file
         buildPhase: resources
+      - path: ../../LICENSE
+        type: file
+        buildPhase: resources
+      - path: ../../THIRD-PARTY-NOTICES.txt
+        type: file
+        buildPhase: resources
     info:
       path: Generated/Info.plist
       properties:
