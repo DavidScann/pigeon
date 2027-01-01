@@ -942,6 +942,9 @@ import SwiftUI
             active = ["101": Active(until: .distantFuture, last: nil), "105": Active(until: .distantPast, last: Date().addingTimeInterval(-900))]
             await reload()
             let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("-demo-call"), let chat = chats.first(where: { $0.id == "101" }) {
+                calls.demoPresentation(self, chat: chat)
+            }
             if arguments.contains("-share-text") {
                 try? await ShareIntake.receive { try IncomingShare(text: "A link to review https://example.org", generation: $0) }
             } else if arguments.contains("-share-files") {

@@ -115,6 +115,7 @@ private struct CallWindowRegionKey: PreferenceKey {
     @ObservedObject var call: CallSession
     @ObservedObject var calls: Calls
     let obscured: Bool
+    @State private var below = false
 
     var body: some View {
         Group {
@@ -140,15 +141,22 @@ private struct CallWindowRegionKey: PreferenceKey {
                         Spacer(minLength: 0)
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
                     }
-                    .foregroundStyle(.white).padding(14).frame(maxWidth: 620)
+                    .foregroundStyle(.white).padding(12).frame(maxWidth: 360)
                     .background(Color(red: 0.1, green: 0.39, blue: 0.22), in: RoundedRectangle(cornerRadius: 14))
                     .contentShape(RoundedRectangle(cornerRadius: 14))
                 }
                 .buttonStyle(.plain).disabled(model.hidden || obscured)
                 .accessibilityIdentifier("call-return-banner")
-                .accessibilityHint("Reopen this call without starting another call")
+                .accessibilityHint("Return to this call. Swipe the banner up or down to move it.")
+                .accessibilityAction(named: Text(below ? "Move banner up" : "Move banner down")) { below.toggle() }
+                .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { drag in
+                    guard abs(drag.translation.height) > 32 else { return }
+                    below = drag.translation.height > 0
+                })
                 .background(region(expanded: false))
-                .padding(.horizontal, 12).padding(.top, 8)
+                // Reserve the navigation bar and bottom toolbar in the underlying window.
+                .padding(.horizontal, 12).padding(.vertical, 60)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: below ? .bottom : .top)
                 .privacySensitive()
             }
         }

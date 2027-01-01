@@ -478,9 +478,28 @@ import Foundation
     }
 
     func restore(_ call: CallSession) {
+        #if DEMO
+        if let owner, owner.demo, !owner.hidden, current === call, call.handle == 0,
+           call.accepted, !call.phase.ended { presented = call; return }
+        #endif
         guard interactive(call), call.accepted else { return }
         presented = call
     }
+
+    #if DEMO
+    /// Simulator-only presentation fixture. No native handle, permissions or media.
+    func demoPresentation(_ model: Model, chat: Chat) {
+        guard model.demo, let account = model.account, current == nil else { return }
+        let origin = CallOrigin(account: account, inbox: model.inbox, session: 0)
+        let call = CallSession(origin: origin, spot: chat.spot, title: chat.name, group: false, video: false)
+        call.accepted = true
+        call.phase = .talking
+        call.connectedAt = now()
+        owner = model
+        current = call
+        presented = call
+    }
+    #endif
 
     /// Closing presentation can minimize a live call; only End call tears it down.
     func dismiss() {

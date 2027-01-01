@@ -16,6 +16,34 @@ final class PhotoSetTests: XCTestCase {
 
     private func current(_ id: String) -> XCUIElement { app.staticTexts["viewer-current-" + id] }
 
+    func testReactToDisplayedPhotoAndCancelFromChats() {
+        let tile = app.descendants(matching: .any)["photo-set-tile-m6"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 8))
+        tile.tap()
+        XCTAssertTrue(current("m6").waitForExistence(timeout: 6))
+        let react = app.buttons["React"]
+        XCTAssertTrue(react.waitForExistence(timeout: 5))
+        react.tap()
+        let choice = app.buttons["😮"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        choice.tap()
+        expectation(for: NSPredicate(format: "value == %@", "😮"), evaluatedWith: react)
+        waitForExpectations(timeout: 6)
+        app.buttons["Close"].tap()
+        XCTAssertTrue(app.buttons["chat-pending-actions"].waitForExistence(timeout: 6))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let all = app.buttons["pending-actions-open"]
+        XCTAssertTrue(all.waitForExistence(timeout: 6))
+        all.tap()
+        let cancel = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pending-action-cancel-'")).firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 6))
+        cancel.tap()
+        XCTAssertTrue(app.staticTexts["No queued actions"].waitForExistence(timeout: 6))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.navigationBars["Chats"].waitForExistence(timeout: 6))
+        XCTAssertFalse(all.exists)
+    }
+
     func testATapOpensTheChosenPhotoOfTheSet() {
         let first = app.descendants(matching: .any)["photo-set-tile-m5"]
         let second = app.descendants(matching: .any)["photo-set-tile-m6"]
