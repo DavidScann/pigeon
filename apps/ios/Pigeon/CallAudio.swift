@@ -1,10 +1,11 @@
 #if os(iOS)
 import AVFoundation
+import Combine
 
 /// One native call's microphone and speaker. Stop before releasing the Rust handle.
 /// Both directions use the same Voice Processing I/O unit, so playback is the
 /// acoustic echo reference; the microphone must never be connected to the mixer.
-@MainActor final class CallAudio {
+@MainActor final class CallAudio: ObservableObject {
     enum Failure: LocalizedError {
         case invalidHandle, microphoneDenied, unavailable, conversion, interrupted
 
@@ -23,13 +24,18 @@ import AVFoundation
     /// notification on the main actor, with error and handle in userInfo.
     static let failedNotification = Notification.Name("PigeonCallAudioFailed")
     private(set) var lastError: Error?
+    @Published private(set) var routes = CallRouteState()
+    @Published private(set) var routeError: String?
 
     private let session = AVAudioSession.sharedInstance()
+    private let proximity = CallRouteProximity()
     private var previousSession: CallAudioSessionState?
+    private var sessionActive = false
+    private var configured = false
+    private var speakerOverride = false
     private var handle: UInt64?
     private var generation: UInt64 = 0
     private var graphGeneration: UInt64 = 0
-    private var aloud = false
     private var interrupted = false
     private var servicesLost = false
     private var graph: CallAudioGraph?
@@ -37,6 +43,7 @@ import AVFoundation
     private var observers: [NSObjectProtocol] = []
     private var engineObserver: NSObjectProtocol?
     private var restart: Task<Void, Never>?
+    private var selection: Task<Void, Never>?
 
     init() {}
 
@@ -73,23 +80,112 @@ import AVFoundation
         generation &+= 1
         restart?.cancel()
         restart = nil
+        selection?.cancel()
+        selection = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
         stopGraph()
+        proximity.update(false)
         handle = nil
         interrupted = false
         servicesLost = false
         previousSession?.restore(session)
         previousSession = nil
+        sessionActive = false
+        configured = false
+        speakerOverride = false
+        route = ""
+        routes = CallRouteState()
+        routeError = nil
     }
 
-    /// Headsets keep priority. This chooses the phone's default when no headset
-    /// is connected, including when a headset is unplugged later in the call.
+    /// Compatibility for the call's initial audio/video default. A connected
+    /// headset keeps priority; explicit named choices use chooseRoute instead.
     func speaker(_ on: Bool) {
-        aloud = on
-        guard handle != nil, previousSession != nil, !interrupted, !servicesLost else { return }
-        do { try setSpeaker() } catch { fail(error) }
+        guard handle != nil, previousSession != nil, sessionActive, !interrupted, !servicesLost else { return }
+        let snapshot = refreshRoutes()
+        guard snapshot.outputs.allSatisfy({ $0.kind == .receiver || $0.kind == .speaker }) else { return }
+        let id = on ? CallRouteChoice.speakerID : CallRouteChoice.receiverID
+        // An audio-call default is not a failed manual choice on an iPad.
+        guard snapshot.choices.contains(where: { $0.id == id && $0.canSelect }) else { return }
+        chooseRoute(id)
     }
+
+    /// Requests a connected communication input, or a built-in output. The
+    /// checkmark always follows currentRoute, never this request or preferredInput.
+    /// A failed choice leaves the call running and reports a recoverable error.
+    func chooseRoute(_ id: String) {
+        guard handle != nil, previousSession != nil, sessionActive, !interrupted, !servicesLost else { return }
+        let snapshot = refreshRoutes()
+        let target = snapshot.choices.first { $0.id == id }
+        guard id == CallRouteChoice.systemID || target?.canSelect == true else {
+            routeError = "That audio device is no longer available for this call."
+            return
+        }
+        routeError = nil
+        selection?.cancel()
+        selection = nil
+        // Selecting the current device must not reset a working route or graph.
+        if id == snapshot.current?.id { return }
+        if id == CallRouteChoice.systemID, session.preferredInput == nil,
+           !speakerOverride, snapshot.current?.kind != .speaker { return }
+        let wanted: AVAudioSessionPortDescription?
+        if let uid = target?.inputUID {
+            guard let input = session.availableInputs?.first(where: { $0.uid == uid }) else {
+                routeError = "That audio device is no longer available for this call."
+                return
+            }
+            wanted = input
+        } else { wanted = nil }
+        let oldInput = session.preferredInput?.uid
+        let oldOverride = speakerOverride
+        restart?.cancel()
+        restart = nil
+        selection?.cancel()
+        selection = nil
+        // Quiesce PCM before changing the I/O format. No C bridge call can
+        // overlap this switch or the call handle's later release.
+        stopGraph()
+        do {
+            // preferredInput can outlive the route it requested. Reissue an
+            // explicit choice whenever the actual route differs, even if the
+            // stored preference already names this input.
+            try session.setPreferredInput(wanted)
+            if id == CallRouteChoice.speakerID {
+                try session.overrideOutputAudioPort(.speaker)
+                speakerOverride = true
+            } else if id == CallRouteChoice.systemID || speakerOverride || snapshot.current?.kind == .speaker {
+                try session.overrideOutputAudioPort(.none)
+                speakerOverride = false
+            }
+        } catch {
+            // A two-step public API request can fail after changing the input.
+            // Roll back only our request, using a still-connected input.
+            let original = session.availableInputs?.first { $0.uid == oldInput }
+            if session.preferredInput?.uid != original?.uid { try? session.setPreferredInput(original) }
+            if speakerOverride != oldOverride || oldOverride {
+                try? session.overrideOutputAudioPort(oldOverride ? .speaker : .none)
+            }
+            speakerOverride = oldOverride
+            routeError = "Couldn’t switch the call’s audio. Check the current route and try again."
+        }
+        refreshRoutes()
+        let ticket = generation
+        rebuild(ticket)
+        guard routeError == nil, let target else { return }
+        selection = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
+            guard let self, !Task.isCancelled, self.generation == ticket, self.sessionActive,
+                  !self.interrupted, !self.servicesLost else { return }
+            self.selection = nil
+            let actual = self.refreshRoutes().current
+            if actual?.id != target.id {
+                self.routeError = "iOS kept audio on \(actual?.name ?? "the current route"). Choose another available device or use System Route."
+            }
+        }
+    }
+
+    func clearRouteError() { routeError = nil }
 
     private func permission() async -> Bool {
         switch session.recordPermission {
@@ -105,15 +201,22 @@ import AVFoundation
 
     private func build(_ ticket: UInt64) throws {
         guard generation == ticket, let handle, !interrupted, !servicesLost else { throw CancellationError() }
-        // HFP supports the headset microphone. A2DP
-        // would add substantial delay and cannot supply the headset microphone.
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
-        // These are preferences. Bluetooth and USB routes may choose other rates;
-        // the capture converter and the output mixer handle their actual formats.
-        try? session.setPreferredSampleRate(CallAudioPCM.rate)
-        try? session.setPreferredIOBufferDuration(0.01)
-        try session.setActive(true)
-        try setSpeaker()
+        // allowBluetooth is the public iOS 16 HFP option. A2DP cannot supply
+        // the headset microphone and is deliberately not enabled for calls.
+        let options: AVAudioSession.CategoryOptions = [.allowBluetooth]
+        if !configured || session.category != .playAndRecord || session.mode != .voiceChat || session.categoryOptions != options {
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+            // Preferences only: converters handle actual Bluetooth/USB rates.
+            try? session.setPreferredSampleRate(CallAudioPCM.rate)
+            try? session.setPreferredIOBufferDuration(0.01)
+            configured = true
+        }
+        if !sessionActive {
+            try session.setActive(true)
+            sessionActive = true
+        }
+        // A route or engine rebuild must never choose a different device.
+        refreshRoutes()
         let graphTicket = graphGeneration
         let next = try CallAudioGraph(handle: handle, duration: session.ioBufferDuration) { [weak self] error in
             Task { @MainActor [weak self] in
@@ -123,7 +226,8 @@ import AVFoundation
         }
         graph = next
         route = routeSignature()
-        engineObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: next.engine, queue: .main) { [weak self] _ in
+        refreshRoutes()
+        engineObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: next.engine, queue: nil) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.generation == ticket, self.graphGeneration == graphTicket else { return }
                 self.rebuild(ticket)
@@ -131,12 +235,14 @@ import AVFoundation
         }
     }
 
-    private func setSpeaker() throws {
-        let outputs = session.currentRoute.outputs
-        let external = outputs.contains { $0.portType != .builtInReceiver && $0.portType != .builtInSpeaker }
-        guard !external else { return }
-        let usingSpeaker = outputs.contains { $0.portType == .builtInSpeaker }
-        if aloud != usingSpeaker { try session.overrideOutputAudioPort(aloud ? .speaker : .none) }
+    @discardableResult private func refreshRoutes() -> CallRouteSnapshot {
+        let snapshot = CallRouteSnapshot(session: session)
+        let state = CallRouteState(choices: snapshot.choices, current: snapshot.current,
+                                   isActive: handle != nil && previousSession != nil && sessionActive && !servicesLost && !interrupted,
+                                   isInterrupted: interrupted)
+        if routes != state { routes = state }
+        proximity.update(state.protectsNearEar)
+        return snapshot
     }
 
     private func routeSignature() -> String {
@@ -148,7 +254,9 @@ import AVFoundation
         let center = NotificationCenter.default
         for name in [AVAudioSession.routeChangeNotification, AVAudioSession.interruptionNotification,
                      AVAudioSession.mediaServicesWereLostNotification, AVAudioSession.mediaServicesWereResetNotification] {
-            observers.append(center.addObserver(forName: name, object: session, queue: .main) { [weak self] note in
+            // Notification delivery must not synchronously wait on the main
+            // operation queue. All state changes hop to the main actor below.
+            observers.append(center.addObserver(forName: name, object: session, queue: nil) { [weak self] note in
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == ticket, self.handle != nil else { return }
                     self.changed(note, ticket: ticket)
@@ -164,10 +272,12 @@ import AVFoundation
                   let type = AVAudioSession.InterruptionType(rawValue: value) else { return }
             if type == .began {
                 interrupted = true
-                restart?.cancel()
-                restart = nil
+                sessionActive = false
+                cancelPending()
                 stopGraph()
+                refreshRoutes()
             } else {
+                guard interrupted else { return }
                 let raw = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber)?.uintValue ?? 0
                 guard AVAudioSession.InterruptionOptions(rawValue: raw).contains(.shouldResume) else {
                     fail(Failure.interrupted)
@@ -178,33 +288,49 @@ import AVFoundation
             }
         case AVAudioSession.mediaServicesWereLostNotification:
             servicesLost = true
-            restart?.cancel()
-            restart = nil
+            sessionActive = false
+            configured = false
+            speakerOverride = false
+            cancelPending()
             stopGraph()
+            refreshRoutes()
         case AVAudioSession.mediaServicesWereResetNotification:
             servicesLost = false
+            // Reset may arrive without a preceding lost notification (for
+            // example after suspension). Every media object/activation is stale.
+            sessionActive = false
+            configured = false
+            speakerOverride = false
+            cancelPending()
+            stopGraph()
+            refreshRoutes()
             rebuild(ticket)
         case AVAudioSession.routeChangeNotification:
-            let raw = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue ?? 0
-            let reason = AVAudioSession.RouteChangeReason(rawValue: raw)
-            if reason == .categoryChange, session.category == .playAndRecord, session.mode == .voiceChat { return }
-            // Our own speaker override already has this route. Avoid a feedback
-            // loop from the notifications sent by configuring the next graph.
-            if reason == .override, graph != nil, route == routeSignature() { return }
-            if reason == .newDeviceAvailable || reason == .oldDeviceUnavailable {
-                try? session.overrideOutputAudioPort(.none)
-            }
+            refreshRoutes()
+            // Inventory-only updates do not suspend working PCM. Observing a
+            // plug/unplug never clears overrides or sets a preferred input.
+            let matches = session.category == .playAndRecord && session.mode == .voiceChat && session.categoryOptions == [.allowBluetooth]
+            if matches, route == routeSignature() { return }
             rebuild(ticket)
         default: break
         }
+    }
+
+    private func cancelPending() {
+        restart?.cancel()
+        restart = nil
+        selection?.cancel()
+        selection = nil
+        routeError = nil
     }
 
     private func rebuild(_ ticket: UInt64, attempt: Int = 0) {
         guard generation == ticket, handle != nil, !interrupted, !servicesLost else { return }
         restart?.cancel()
         stopGraph()
-        // Route formats often settle just after their notification. No graph or
-        // microphone work remains active while we wait. Retries stay bounded.
+        route = routeSignature()
+        // Route formats settle after their notification. Retries stay bounded
+        // and no graph or microphone work remains active during the delay.
         restart = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: attempt == 0 ? 80_000_000 : 200_000_000) } catch { return }
             guard !Task.isCancelled else { return }
@@ -226,7 +352,6 @@ import AVFoundation
         engineObserver = nil
         graph?.stop()
         graph = nil
-        route = ""
     }
 
     private func fail(_ error: Error) {
@@ -238,6 +363,7 @@ import AVFoundation
 
     deinit {
         restart?.cancel()
+        selection?.cancel()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         if let engineObserver { NotificationCenter.default.removeObserver(engineObserver) }
         graph?.stop()
@@ -251,6 +377,7 @@ private struct CallAudioSessionState {
     let options: AVAudioSession.CategoryOptions
     let rate: Double
     let duration: TimeInterval
+    let inputUID: String?
 
     init(_ session: AVAudioSession) {
         category = session.category
@@ -258,14 +385,21 @@ private struct CallAudioSessionState {
         options = session.categoryOptions
         rate = session.preferredSampleRate
         duration = session.preferredIOBufferDuration
+        inputUID = session.preferredInput?.uid
     }
 
     func restore(_ session: AVAudioSession) {
+        // Called only after PCM teardown. Release routing before deactivating,
+        // and do not reactivate a previously interrupted app's session.
         try? session.overrideOutputAudioPort(.none)
         try? session.setActive(false, options: .notifyOthersOnDeactivation)
         try? session.setCategory(category, mode: mode, options: options)
         if rate > 0 { try? session.setPreferredSampleRate(rate) }
         if duration > 0 { try? session.setPreferredIOBufferDuration(duration) }
+        if session.preferredInput?.uid != inputUID {
+            let input = session.availableInputs?.first { $0.uid == inputUID }
+            try? session.setPreferredInput(input)
+        }
     }
 }
 

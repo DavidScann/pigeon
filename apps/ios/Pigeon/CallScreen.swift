@@ -1,46 +1,106 @@
 import SwiftUI
 
 @MainActor struct CallScreen: View {
+    @EnvironmentObject private var model: Model
     @ObservedObject var call: CallSession
     @ObservedObject var calls: Calls
     @State private var adding = false
+    @State private var headerHeight: CGFloat = 110
+    @State private var controlsHeight: CGFloat = 200
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 22) {
-                    Image(systemName: call.group ? "person.3.fill" : "person.crop.circle.fill")
-                        .font(.system(size: 64)).foregroundStyle(Color.pigeon).accessibilityHidden(true)
-                    VStack(spacing: 6) {
-                        Text(call.title).font(.title2.bold()).multilineTextAlignment(.center)
-                        Text(call.phase.words).foregroundStyle(.secondary).accessibilityIdentifier("call-status")
-                        if let at = call.connectedAt, !call.phase.ended {
-                            Text(at, style: .timer).font(.body.monospacedDigit()).accessibilityLabel("Call duration")
-                        }
-                        if call.group { Text("Group audio call").font(.footnote).foregroundStyle(.secondary) }
-                    }
-                    if !call.group, call.canControl, call.camera || call.remoteCamera || call.offeredVideo {
-                        CallVideoView(video: call.video)
-                            .frame(maxWidth: .infinity).frame(height: 260)
-                            .background(Color.black, in: RoundedRectangle(cornerRadius: 18))
-                            .clipShape(RoundedRectangle(cornerRadius: 18))
-                    }
-                    if let notice = call.notice { Text(notice).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center) }
-                    if call.phase.ended { ended }
-                    else if call.incoming && !call.accepted { incoming }
-                    else { controls }
-                    if call.group, !call.phase.ended { participants }
-                }
-                .padding(24).frame(maxWidth: 620).frame(maxWidth: .infinity)
+            Group {
+                if !call.group, call.canControl, call.camera || call.remoteCamera || call.offeredVideo { videoStage }
+                else { audioStage }
             }
             .background(Color(.systemBackground))
             .navigationTitle(call.offeredVideo && !call.group ? "Video call" : "Audio call")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if call.accepted, !call.phase.ended {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button { calls.minimize(call) } label: { Label("Minimize call", systemImage: "chevron.down") }
+                            .accessibilityIdentifier("call-minimize")
+                    }
+                }
+            }
         }
         .sheet(isPresented: $adding) { CallInvite(call: call, calls: calls) }
+        .onChange(of: call.phase.ended) { if $0 { adding = false } }
         .interactiveDismissDisabled()
         .privacySensitive()
         .accessibilityIdentifier("call-screen")
+    }
+
+    private var identity: some View {
+        VStack(spacing: 6) {
+            Text(call.title).font(.title2.bold()).multilineTextAlignment(.center)
+            Text(call.phase.words).foregroundStyle(.secondary).accessibilityIdentifier("call-status")
+            if let at = call.connectedAt, !call.phase.ended {
+                Text(at, style: .timer).font(.body.monospacedDigit()).accessibilityLabel("Call duration")
+            }
+            if call.group { Text("Group audio call").font(.footnote).foregroundStyle(.secondary) }
+        }
+    }
+
+    private var waiting: some View {
+        Group {
+            if calls.waiting != nil {
+                Label("Another incoming call · Your current call stays connected", systemImage: "phone.badge.waveform")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("call-waiting")
+            }
+        }
+    }
+
+    private var videoStage: some View {
+        GeometryReader { geometry in
+            ZStack {
+                CallVideoView(video: call.video)
+                    .callStageInsets(EdgeInsets(top: headerHeight + 16, leading: 0, bottom: controlsHeight + 16, trailing: 0))
+                    .callStageLocked(model.hidden)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                VStack(spacing: 0) {
+                    identity.padding(14).frame(maxWidth: .infinity)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                        .background(height(CallHeaderHeight.self))
+                    Spacer(minLength: 12)
+                    VStack(spacing: 12) {
+                        waiting
+                        if let notice = call.notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
+                        controls
+                    }
+                    .padding(14).frame(maxWidth: .infinity)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                    .background(height(CallControlsHeight.self))
+                }
+                .padding(16)
+            }
+            .onPreferenceChange(CallHeaderHeight.self) { headerHeight = $0 }
+            .onPreferenceChange(CallControlsHeight.self) { controlsHeight = $0 }
+        }
+    }
+
+    private func height<Key: PreferenceKey>(_ key: Key.Type) -> some View where Key.Value == CGFloat {
+        GeometryReader { geometry in Color.clear.preference(key: key, value: geometry.size.height) }
+    }
+
+    private var audioStage: some View {
+        ScrollView {
+            VStack(spacing: 22) {
+                Image(systemName: call.group ? "person.3.fill" : "person.crop.circle.fill")
+                    .font(.system(size: 64)).foregroundStyle(Color.pigeon).accessibilityHidden(true)
+                identity
+                waiting
+                if let notice = call.notice { Text(notice).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+                if call.phase.ended { ended }
+                else if call.incoming && !call.accepted { incoming }
+                else { controls }
+                if call.group, !call.phase.ended { participants }
+            }
+            .padding(24).frame(maxWidth: 620).frame(maxWidth: .infinity)
+        }
     }
 
     private var incoming: some View {
@@ -71,7 +131,7 @@ import SwiftUI
         VStack(spacing: 18) {
             HStack(alignment: .top, spacing: 24) {
                 control(call.muted ? "Unmute" : "Mute", call.muted ? "mic.slash.fill" : "mic.fill", on: call.muted) { calls.mute(call) }
-                control("Speaker", call.speaker ? "speaker.wave.3.fill" : "speaker.fill", on: call.speaker) { calls.speaker(call) }
+                CallRoutePicker(audio: call.audio)
                 if !call.group {
                     control("Camera", call.camera ? "video.fill" : "video.slash.fill", on: call.camera) { Task { await calls.camera(call) } }
                 }
@@ -112,7 +172,7 @@ import SwiftUI
                 Text("People").font(.headline)
                 Spacer()
                 Button { adding = true } label: { Label("Ring people", systemImage: "person.badge.plus") }
-                    .disabled(!call.canControl || call.candidates.isEmpty)
+                    .disabled(!call.canInvite)
             }
             Label(call.muted ? "You · Muted" : "You", systemImage: call.muted ? "mic.slash" : "person.fill")
             ForEach(call.participants) { person in
@@ -130,63 +190,92 @@ import SwiftUI
 }
 
 @MainActor private struct CallInvite: View {
-    @ObservedObject var call: CallSession
-    @ObservedObject var calls: Calls
-    @Environment(\.dismiss) private var dismiss
-    @State private var chosen: Set<String> = []
-    @State private var asked: Question?
-
-    var body: some View {
-        NavigationStack {
-            List(call.candidates) { person in
-                Button {
-                    if !chosen.insert(person.id).inserted { chosen.remove(person.id) }
-                } label: {
-                    HStack {
-                        Text(person.shown).foregroundStyle(.primary)
-                        Spacer()
-                        Image(systemName: chosen.contains(person.id) ? "checkmark.circle.fill" : "circle").foregroundStyle(Color.pigeon)
-                    }
-                }
-                .accessibilityValue(chosen.contains(person.id) ? "Selected" : "Not selected")
-            }
-            .navigationTitle("Ring people")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Ring") {
-                        let people = Array(chosen)
-                        asked = Question(title: "Ring these people?", text: "Ring \(people.count) selected group \(people.count == 1 ? "member" : "members") for this call?", button: "Ring") {
-                            await calls.invite(call, people: people)
-                            dismiss()
-                        }
-                    }.disabled(chosen.isEmpty || chosen.count > 50 || !call.canControl)
-                }
-            }
-            .asking($asked)
-        }
-    }
-}
-
-@MainActor private struct CallPresentation: ViewModifier {
-    @ObservedObject var calls: Calls
-    func body(content: Content) -> some View {
-        content.fullScreenCover(item: Binding { calls.current } set: { if $0 == nil { calls.dismiss() } }) { call in
-            CallPrivacyCover(call: call, calls: calls)
-        }
-    }
-}
-
-@MainActor private struct CallPrivacyCover: View {
     @EnvironmentObject private var model: Model
     @ObservedObject var call: CallSession
     @ObservedObject var calls: Calls
+    @Environment(\.dismiss) private var dismiss
+    @State private var selection = CallInviteSelection()
+    @State private var query = ""
+    @State private var asked: Question?
+    private var eligible: [String] { call.candidates.map(\.id) }
+    private var matches: [Info.Member] { call.candidates.filter { CallInvitePolicy.matches(query, name: $0.name, nickname: $0.nickname) } }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack {
+                        Text("\(selection.chosen.count) selected · \(eligible.count) eligible")
+                        Spacer()
+                        Button("Clear") { selection.clear() }.disabled(selection.chosen.isEmpty)
+                    }
+                    Button("Select all eligible") { selection.selectAll(eligible: eligible) }
+                        .disabled(eligible.isEmpty || eligible.count > CallInvitePolicy.limit || !call.canInvite)
+                    Button("Ring everyone…") { confirm(people: eligible, everyone: true) }
+                        .disabled(eligible.isEmpty || eligible.count > CallInvitePolicy.limit || !call.canInvite)
+                } footer: {
+                    Text(eligible.count > CallInvitePolicy.limit
+                         ? "Choose up to 50 eligible people. Ring everyone is unavailable for a larger group."
+                         : "Select all includes eligible people outside this search. Nobody rings until you confirm.")
+                }
+                Section {
+                    ForEach(matches) { person in
+                        Button { selection.toggle(person.id, eligible: eligible) } label: {
+                            HStack {
+                                Text(person.shown).foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: selection.chosen.contains(person.id) ? "checkmark.circle.fill" : "circle").foregroundStyle(Color.pigeon)
+                            }
+                        }
+                        .disabled(!call.canInvite || !selection.chosen.contains(person.id) && selection.chosen.count >= CallInvitePolicy.limit)
+                        .accessibilityValue(selection.chosen.contains(person.id) ? "Selected" : "Not selected")
+                    }
+                    if matches.isEmpty { Text(eligible.isEmpty ? "Everyone eligible has joined or already been invited." : "No matching group members").foregroundStyle(.secondary) }
+                }
+                if let notice = call.notice { Section { Text(notice).font(.footnote).foregroundStyle(.secondary) } }
+                if call.inviting { ProgressView("Checking people and ringing…") }
+                if call.refreshingInvitees { ProgressView("Refreshing group members…") }
+            }
+            .searchable(text: $query, prompt: "Search group members")
+            .navigationTitle("Ring people")
+            .task { await calls.refreshInvitees(call) }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Ring (\(selection.chosen.count))") { confirm(people: Array(selection.chosen), everyone: false) }
+                        .disabled(selection.chosen.isEmpty || !call.canInvite)
+                }
+            }
+            .onChange(of: eligible) { selection.reconcile(eligible: $0); asked = nil }
+            .onChange(of: model.hidden) { if $0 { asked = nil; dismiss() } }
+            .onChange(of: call.phase) { if $0 != .talking { asked = nil; dismiss() } }
+            .asking($asked)
+        }
+    }
+
+    private func confirm(people: [String], everyone: Bool) {
+        guard let request = calls.prepareInvite(call, people: people) else { return }
+        let names = request.people.compactMap { id in call.candidates.first { $0.id == id }?.shown }
+        let summary = names.prefix(8).joined(separator: ", ") + (names.count > 8 ? " and \(names.count - 8) more" : "")
+        asked = Question(title: everyone ? "Ring everyone eligible?" : "Ring selected people?",
+                         text: "Ring \(request.people.count) group \(request.people.count == 1 ? "member" : "members") for this call?\n\n\(summary)", button: "Ring") {
+            if await calls.invite(call, confirmed: request) { dismiss() }
+        }
+    }
+}
+
+@MainActor struct CallPrivacyCover: View {
+    @EnvironmentObject private var model: Model
+    @ObservedObject var call: CallSession
+    @ObservedObject var calls: Calls
+    var obscured = false
 
     var body: some View {
         Group {
-            if model.hidden {
+            if model.hidden || obscured {
                 VStack(spacing: 20) {
                     Label("Unlock Pigeon to view this call", systemImage: "lock.fill")
+                    if call.accepted, !call.phase.ended { Button("Minimize call") { calls.minimize(call) } }
                     Button("End call", role: .destructive) { calls.end(call); calls.dismiss() }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(.systemBackground))
@@ -194,11 +283,15 @@ import SwiftUI
         }
         .interactiveDismissDisabled()
         .privacySensitive()
-        .onChange(of: model.hidden) { hidden in if hidden { calls.backgrounded() } }
     }
 }
 
-extension View {
-    /// Install once on the signed-in root, after its environment objects.
-    @MainActor func callPresentation(_ calls: Calls) -> some View { modifier(CallPresentation(calls: calls)) }
+private struct CallHeaderHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+private struct CallControlsHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }

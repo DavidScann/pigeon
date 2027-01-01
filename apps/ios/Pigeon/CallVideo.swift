@@ -279,22 +279,103 @@ final class CallVideoMailbox: @unchecked Sendable {
     @Published var frame: CallVideoFrame?
 }
 
-/// The peer's picture, with a mirrored local preview. Controls and the peer's camera-on
-/// signaling belong to the call screen. Hiding/removing this view does not end a call.
+/// A full-stage peer picture with an aspect-correct, movable local preview. The call
+/// screen owns controls, signaling and capture; presentation never enables a camera.
 @MainActor struct CallVideoView: View {
     @ObservedObject var video: CallVideo
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.callStageIsLocked) private var locked
+    @State private var previewCorner = CallStageLayout.Corner.topTrailing
+
+    init(video: CallVideo) { self.video = video }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            CallVideoPlane(surface: video.remote, fill: false, rotation: { video.rotate($0) })
-            if video.cameraOn {
-                CallVideoPlane(surface: video.local, fill: true, rotation: { video.rotate($0) })
-                    .frame(width: 104, height: 140)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                    .padding(16)
+        GeometryReader { geometry in
+            ZStack {
+                Color.black
+                if scenePhase == .active, !locked {
+                    CallVideoPlane(surface: video.remote, fill: true, rotation: { video.rotate($0) })
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    if video.cameraOn {
+                        CallStageSelfPreview(surface: video.local, stageSize: geometry.size,
+                                             safeArea: geometry.safeAreaInsets, corner: $previewCorner,
+                                             rotation: { video.rotate($0) })
+                    }
+                }
             }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .clipped()
+            .coordinateSpace(name: CallStageCoordinateSpace.stage)
         }
-        .accessibilityHidden(true)
+        .privacySensitive()
+        .accessibilityIdentifier("call-video-stage")
+    }
+}
+
+private enum CallStageCoordinateSpace: Hashable { case stage }
+
+@MainActor private struct CallStageSelfPreview: View {
+    @ObservedObject var surface: CallVideoSurface
+    let stageSize: CGSize
+    let safeArea: EdgeInsets
+    @Binding var corner: CallStageLayout.Corner
+    let rotation: (UIInterfaceOrientation) -> Void
+    @Environment(\.callStageReservedInsets) private var reserved
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var translation = CGSize.zero
+
+    var body: some View {
+        let pixels = surface.frame?.pixels
+        let videoSize = pixels.map { CGSize(width: CVPixelBufferGetWidth($0), height: CVPixelBufferGetHeight($0)) }
+        let layout = CallStageLayout(size: stageSize, safeArea: CallStageInsets(safeArea),
+                                     reserved: CallStageInsets(reserved), videoSize: videoSize,
+                                     rightToLeft: direction == .rightToLeft)
+        if pixels != nil, layout.canShowPreview {
+            let center = layout.center(at: corner, translation: translation)
+            CallVideoPlane(surface: surface, fill: false, rotation: rotation)
+                .frame(width: layout.previewSize.width, height: layout.previewSize.height)
+                .background(Color.black)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.35), lineWidth: 1) }
+                .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+                .contentShape(RoundedRectangle(cornerRadius: 16))
+                .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .named(CallStageCoordinateSpace.stage))
+                    .updating($translation) { value, state, transaction in
+                        transaction.animation = nil
+                        state = value.translation
+                    }
+                    .onEnded { value in
+                        move(to: layout.corner(nearest: layout.center(at: corner, translation: value.translation), keeping: corner))
+                    })
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Your camera preview")
+                .accessibilityValue(layout.positionName(at: corner))
+                .accessibilityHint("Use Actions to move your preview to a corner, or swipe up or down to change position.")
+                .accessibilityAdjustableAction { adjustment in
+                    switch adjustment {
+                    case .increment: move(to: corner.step(forward: true))
+                    case .decrement: move(to: corner.step(forward: false))
+                    @unknown default: break
+                    }
+                }
+                .accessibilityAction(named: Text("Move preview to \(layout.positionName(at: .topLeading).lowercased())")) { move(to: .topLeading) }
+                .accessibilityAction(named: Text("Move preview to \(layout.positionName(at: .topTrailing).lowercased())")) { move(to: .topTrailing) }
+                .accessibilityAction(named: Text("Move preview to \(layout.positionName(at: .bottomLeading).lowercased())")) { move(to: .bottomLeading) }
+                .accessibilityAction(named: Text("Move preview to \(layout.positionName(at: .bottomTrailing).lowercased())")) { move(to: .bottomTrailing) }
+                .accessibilityIdentifier("call-self-preview")
+                .position(center)
+                // Position and drag values use physical stage coordinates. Logical RTL
+                // edges were resolved by CallStageLayout, so SwiftUI must not flip again.
+                .environment(\.layoutDirection, .leftToRight)
+        }
+    }
+
+    private func move(to corner: CallStageLayout.Corner) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { self.corner = corner }
     }
 }
 
@@ -307,10 +388,16 @@ final class CallVideoMailbox: @unchecked Sendable {
         let view = CallVideoDisplay()
         view.rotation = rotation
         view.display.videoGravity = fill ? .resizeAspectFill : .resizeAspect
+        view.clipsToBounds = true
+        view.isAccessibilityElement = false
         return view
     }
 
-    func updateUIView(_ view: CallVideoDisplay, context: Context) { view.show(surface.frame) }
+    func updateUIView(_ view: CallVideoDisplay, context: Context) {
+        view.rotation = rotation
+        view.display.videoGravity = fill ? .resizeAspectFill : .resizeAspect
+        view.show(surface.frame)
+    }
 
     static func dismantleUIView(_ view: CallVideoDisplay, coordinator: ()) {
         view.rotation = nil
