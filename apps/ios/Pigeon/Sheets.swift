@@ -405,17 +405,20 @@ private struct OncePlayer: UIViewControllerRepresentable {
 }
 
 /// A photo or video that may be seen once. It is held in memory only.
-struct OnceView: View {
+@MainActor struct OnceView: View {
     @EnvironmentObject private var model: Model
+    @ObservedObject private var callMedia = CallMedia.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
     let message: Message
     @State private var image: UIImage?
     @State private var player: AVPlayer?
+    @State private var playback = CallMediaPlayback()
     @State private var loader: Remembered?
     @State private var failed = false
     @State private var closed = false
     @State private var captured = false
+    @State private var callBlocked = false
 
     private var recording: Bool {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -423,6 +426,7 @@ struct OnceView: View {
     }
 
     private var visible: Bool { !closed && !captured && !model.hidden && scene == .active }
+    private var video: Bool { message.kind != .oncePhoto && message.kind != .replayPhoto }
 
     private func allowed(_ generation: Int) -> Bool {
         visible && !Task.isCancelled && model.isCurrentAccount(generation) && !recording
@@ -430,8 +434,7 @@ struct OnceView: View {
 
     private func clear() {
         closed = true
-        player?.pause()
-        player?.replaceCurrentItem(with: nil)
+        playback.stop()
         player = nil; loader = nil; image = nil
     }
 
@@ -442,39 +445,49 @@ struct OnceView: View {
             Color.black.ignoresSafeArea()
             if captured { Text("Stop screen recording or mirroring, then reopen this message.").foregroundStyle(.white).padding() }
             else if !visible { Color.black }
+            else if video && (callBlocked || callMedia.blocked) { Text("End the call, then reopen this video.").foregroundStyle(.white).padding() }
             else if let image { Image(uiImage: image).resizable().scaledToFit() }
-            else if let player { OncePlayer(player: player).onAppear { if visible { player.play() } } }
+            else if let player { OncePlayer(player: player).onAppear { if visible { playback.play() } } }
             else if failed { Text("This can’t be opened right now.").foregroundStyle(.white) }
             else { ProgressView().tint(.white) }
         }
         .privacySensitive()
         .overlay(alignment: .topTrailing) { Button(action: close) { Image(systemName: "xmark").font(.headline).padding(12).background(.ultraThinMaterial, in: Circle()) }.padding().accessibilityLabel("Close") }
-        .interactiveDismissDisabled(visible && image == nil && player == nil && !failed)
+        .interactiveDismissDisabled(visible && image == nil && player == nil && !failed && !(video && (callBlocked || callMedia.blocked)))
         .onChange(of: scene) { if $0 != .active { close() } }
         .onChange(of: model.hidden) { if $0 { close() } }
         .onChange(of: model.accountGeneration) { _ in close() }
+        .onReceive(NotificationCenter.default.publisher(for: CallMedia.blockedNotification)) { _ in
+            if video { close() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
             if recording { captured = true; clear() }
         }
         .onDisappear { clear(); Task { await model.reload() } }
         .task {
             let generation = model.accountGeneration
+            let audioTicket = callMedia.generation
             if recording { captured = true; clear(); return }
             guard allowed(generation) else { return }
+            // A blocked video must not be fetched or counted as opened. Photos keep their normal flow.
+            guard !video || callMedia.permits(audioTicket) else { callBlocked = true; return }
             guard let text = (try? await model.ask("view_once", ["message": message.id], in: message.thread, slow: true))?.words("bytes"), allowed(generation), let data = Data(base64Encoded: text) else { failed = true; return }
             if message.kind == .oncePhoto || message.kind == .replayPhoto {
                 guard let found = await Pictures.load(data, edge: 2400) else { failed = true; return }
                 guard allowed(generation), await opened(), allowed(generation) else { return }
                 image = found
             } else {
+                guard callMedia.permits(audioTicket) else { close(); return }
                 guard allowed(generation), await opened(), allowed(generation) else { return }
+                guard callMedia.permits(audioTicket) else { close(); return }
                 let held = Remembered(data)
                 let asset = AVURLAsset(url: URL(string: "pigeon-memory://video.mp4")!)
                 asset.resourceLoader.setDelegate(held, queue: .main)
                 loader = held
-                let playback = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-                playback.allowsExternalPlayback = false
-                player = playback
+                let next = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                next.allowsExternalPlayback = false
+                guard playback.prepare(next, ticket: audioTicket) else { close(); return }
+                player = next
             }
         }
     }

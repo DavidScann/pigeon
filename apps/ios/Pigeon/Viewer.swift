@@ -176,13 +176,16 @@ struct Viewer: View {
         Button(action: act) { VStack(spacing: 3) { Image(systemName: icon).font(.title3); Text(name).font(.caption2) }.frame(maxWidth: .infinity, minHeight: 48) }
     }
 
+    @MainActor
     private struct Shown: View {
         @EnvironmentObject private var media: Media
+        @ObservedObject private var callMedia = CallMedia.shared
         let message: Message, active: Bool
         let tap: () -> Void
         @State private var image: UIImage?
         @State private var detailFile: ZoomDetail.Source?
         @State private var player: AVPlayer?
+        @State private var playback = CallMediaPlayback()
         @State private var failed = false
         @State private var stream: VideoStream?
         @State private var whole = false
@@ -194,7 +197,7 @@ struct Viewer: View {
 
         private func stop() {
             observation = nil
-            player?.pause()
+            playback.stop()
             player = nil
             stream?.close()
             stream = nil
@@ -207,13 +210,17 @@ struct Viewer: View {
                     if let image = image ?? media.cached(message, sharp: true) ?? media.cached(message) {
                         Zoom(image: image, file: detailFile, active: active, tap: tap)
                     }
-                    if failed || loading { wait }
+                    if callMedia.blocked && (message.kind == .video || message.kind == .gif && image == nil) {
+                        Label("Video paused during call", systemImage: "phone.fill")
+                            .foregroundStyle(.white).padding().background(.black.opacity(0.7), in: Capsule())
+                    } else if failed || loading { wait }
                 }
             }
-            .task(id: "\(active)-\(whole)-\(model.hidden)-\(model.accountGeneration)-\(retry)") {
+            .task(id: "\(active)-\(whole)-\(model.hidden)-\(model.accountGeneration)-\(retry)-\(message.kind == .video || message.kind == .gif ? callMedia.generation : 0)") {
                 stop()
                 detailFile = nil
                 let generation = model.accountGeneration
+                let audioTicket = callMedia.generation
                 guard active, !model.hidden, model.media === media else { return }
                 loading = true
                 failed = false
@@ -225,12 +232,14 @@ struct Viewer: View {
                 #endif
                 let reload = retryingFile
                 retryingFile = false
+                if message.kind == .video, !callMedia.permits(audioTicket) { return }
                 if !whole, let source = await VideoStream.open(message, media: media) {
-                    guard !Task.isCancelled, !model.hidden else { source.close(); return }
-                    try? AVAudioSession.sharedInstance().setCategory(.playback)
+                    guard !Task.isCancelled, !model.hidden, callMedia.permits(audioTicket) else { source.close(); return }
+                    let next = source.player { whole = true }
+                    guard playback.prepare(next, ticket: audioTicket) else { source.close(); return }
                     stream = source
-                    player = source.player { whole = true }
-                    player?.play()
+                    player = next
+                    playback.play()
                     return
                 }
                 guard !Task.isCancelled, !model.hidden else { return }
@@ -238,7 +247,7 @@ struct Viewer: View {
                 guard !Task.isCancelled, !model.hidden else { return }
                 guard let file = local else { failed = true; return }
                 if message.kind == .video || (message.kind == .gif && !["gif", "webp"].contains(file.pathExtension)) {
-                    try? AVAudioSession.sharedInstance().setCategory(.playback)
+                    guard callMedia.permits(audioTicket) else { return }
                     let item = AVPlayerItem(url: file)
                     observation = item.observe(\.status, options: [.new]) { item, _ in
                         guard item.status == .failed else { return }
@@ -248,8 +257,10 @@ struct Viewer: View {
                             failed = true
                         }
                     }
-                    player = AVPlayer(playerItem: item)
-                    player?.play()
+                    let next = AVPlayer(playerItem: item)
+                    guard playback.prepare(next, ticket: audioTicket) else { observation = nil; return }
+                    player = next
+                    playback.play()
                 } else {
                     var decoded: UIImage?
                     if ["gif", "webp"].contains(file.pathExtension) { decoded = await Pictures.moving(file, edge: 1000) }
@@ -262,6 +273,9 @@ struct Viewer: View {
                         }
                     } else { failed = true }
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: CallMedia.blockedNotification)) { _ in
+                if player != nil || stream != nil { stop() }
             }
             .onDisappear { detailFile = nil; stop() }
         }

@@ -15,6 +15,7 @@ import SwiftUI
             Group { if model.opening { Color(.systemBackground).ignoresSafeArea() } else if model.account != nil { Home() } else { WelcomeView() } }
                 .id(model.accountGeneration)
                 .callPresentation(model.calls)
+                .callMediaProtection(model.calls)
                 .callFeedback(model.calls, model: model, locked: lock.locked || chooserLocked)
                 .environmentObject(model)
                 .environmentObject(model.outbox)

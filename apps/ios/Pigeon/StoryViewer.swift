@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor struct StoryViewer: View {
     @EnvironmentObject private var model: Model
+    @ObservedObject private var callMedia = CallMedia.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
     @AppStorage("stories") private var enabled = false
@@ -17,6 +18,7 @@ import SwiftUI
     @State private var deleting = false
     @State private var busy = false
     @State private var noticed = false
+    @State private var loadedStory: String?
     @State private var reply = ""
     @State private var thread: String?
     @State private var account: String?
@@ -32,7 +34,7 @@ import SwiftUI
         _cursor = State(initialValue: StoryCursor(people: presentation.people, start: presentation.start))
     }
 
-    private var paused: Bool { resting || held || writing || !reply.isEmpty || deleting || busy || scene != .active || model.hidden || !enabled }
+    private var paused: Bool { resting || held || writing || !reply.isEmpty || deleting || busy || scene != .active || model.hidden || !enabled || callMedia.blocked && cursor?.shown.kind == .video }
 
     var body: some View {
         ZStack {
@@ -43,7 +45,9 @@ import SwiftUI
                     ZStack {
                         if let player = playback.player { StoryVideoSurface(player: player) }
                         else if let image = playback.image { Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("Story photo") }
-                        if !playback.ready && !playback.failed { ProgressView().tint(.white) }
+                        if callMedia.blocked && cursor.shown.kind == .video {
+                            Label("Video paused during call", systemImage: "phone.fill").padding().background(.black.opacity(0.7), in: Capsule())
+                        } else if !playback.ready && !playback.failed { ProgressView().tint(.white) }
                         StoryTouchSurface(tapped: { move($0 ? -1 : 1) }, held: { held = $0 }, pulled: { pulled = $0 }, swiped: { direction in
                             withAnimation { pulled = 0 }
                             if let direction { if direction != 0 { move(direction) } } else { dismiss() }
@@ -68,7 +72,9 @@ import SwiftUI
         }
         .foregroundStyle(.white).preferredColorScheme(.dark)
         .statusBarHidden().interactiveDismissDisabled(busy)
-        .task(id: cursor?.shown.id) { await load() }
+        .task(id: "\(cursor?.shown.id ?? "")/\(cursor?.shown.kind == .video ? callMedia.generation : 0)") {
+            await load(preserveContext: loadedStory == cursor?.shown.id)
+        }
         .onReceive(ticks) { tick($0) }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { notice in
             if let item = notice.object as? AVPlayerItem, item === playback.player?.currentItem, !paused { move(1) }
@@ -144,10 +150,13 @@ import SwiftUI
         }
     }
 
-    private func load() async {
+    private func load(preserveContext: Bool = false) async {
         guard let cursor else { return }
         let card = cursor.shown
-        clock = StoryClock(); progress = 0; noticed = false; reply = ""; thread = nil; writing = false; held = false; lastTick = Date()
+        clock = StoryClock(); progress = 0; lastTick = Date()
+        // A call may interrupt and reload only the video. Keep the draft and receipt decision.
+        if !preserveContext { noticed = false; reply = ""; thread = nil; writing = false; held = false }
+        loadedStory = card.id
         await playback.load(card, model: model)
         guard !Task.isCancelled, self.cursor?.shown.id == card.id else { return }
         playback.pause(paused)
@@ -243,17 +252,21 @@ import SwiftUI
     @Published private(set) var failed = false
     let files = StoryFiles()
     private var turn = UUID()
+    private let playback = CallMediaPlayback()
 
     func load(_ card: StoryCard, model: Model) async {
-        player?.pause(); player = nil; image = nil; ready = false; failed = false
+        playback.stop(); player = nil; image = nil; ready = false; failed = false
         turn = UUID()
         let mine = turn
+        let audioTicket = CallMedia.shared.generation
         if card.kind == .video {
             async let clip = files.media(card, model: model)
             if let still = await files.media(card, model: model, still: true), let preview = await Pictures.load(still, edge: 1600), turn == mine, !Task.isCancelled { image = preview }
             guard let file = await clip, turn == mine, !Task.isCancelled else { if turn == mine && !Task.isCancelled { failed = true }; return }
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-            player = AVPlayer(url: file)
+            guard CallMedia.shared.permits(audioTicket) else { return }
+            let next = AVPlayer(url: file)
+            guard playback.prepare(next, ticket: audioTicket) else { return }
+            player = next
         } else {
             guard let file = await files.media(card, model: model), let photo = await Pictures.load(file, edge: 3000), turn == mine, !Task.isCancelled else {
                 if turn == mine && !Task.isCancelled { failed = true }; return
@@ -262,10 +275,10 @@ import SwiftUI
         }
     }
 
-    func pause(_ paused: Bool) { if paused { player?.pause() } else { player?.play() } }
+    func pause(_ paused: Bool) { if paused { player?.pause() } else { playback.play() } }
     func started() { if !ready { ready = true } }
     func fail() { player?.pause(); ready = false; failed = true }
-    func close() { turn = UUID(); player?.pause(); player = nil; image = nil; files.close() }
+    func close() { turn = UUID(); playback.stop(); player = nil; image = nil; files.close() }
 }
 
 private struct StoryVideoSurface: UIViewRepresentable {

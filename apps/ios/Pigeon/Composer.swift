@@ -117,6 +117,7 @@ enum Balloon {
 
 /// The bar a message is written in.
 struct Composer: View {
+    @ObservedObject private var callMedia = CallMedia.shared
     @EnvironmentObject private var model: Model
     @EnvironmentObject private var outbox: Outbox
     @EnvironmentObject private var keep: Keep
@@ -173,7 +174,7 @@ struct Composer: View {
             GeometryReader { space in
                 if let at {
                     let rect = space[at]
-                    VoiceRecordButton(recorder: recorder, available: chat.kind != nil && !model.hidden && !model.calls.active, tint: UIColor(look.accent),
+                    VoiceRecordButton(recorder: recorder, available: chat.kind != nil && !model.hidden && !callMedia.blocked, tint: UIColor(look.accent),
                                       start: record, released: releaseRecording)
                         .frame(width: rect.width, height: rect.height).position(x: rect.midX, y: rect.midY)
                 }

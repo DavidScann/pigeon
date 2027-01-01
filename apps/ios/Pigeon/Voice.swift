@@ -53,7 +53,10 @@ enum VoiceTimeline {
     private var notifications: [NSObjectProtocol] = []
 
     private var available: Bool {
-        !interrupted && servicesAvailable && UIApplication.shared.applicationState == .active
+        #if os(iOS)
+        guard !CallMedia.shared.blocked else { return false }
+        #endif
+        return !interrupted && servicesAvailable && UIApplication.shared.applicationState == .active
             && UIApplication.shared.isProtectedDataAvailable
     }
 
@@ -211,6 +214,7 @@ enum VoiceTimeline {
         observation = stamp
         for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
                      UIApplication.protectedDataWillBecomeUnavailableNotification,
+                     Notification.Name("PigeonCallMediaBlocked"),
                      AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification,
                      AVAudioSession.mediaServicesWereLostNotification, AVAudioSession.mediaServicesWereResetNotification] {
             notifications.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] event in
@@ -224,6 +228,9 @@ enum VoiceTimeline {
 
     private func receive(_ event: Notification) {
         switch event.name {
+        case Notification.Name("PigeonCallMediaBlocked"):
+            request = nil
+            pause(rebuild: true)
         case AVAudioSession.interruptionNotification:
             guard let raw = (event.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue,
                   let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
@@ -331,11 +338,19 @@ enum VoiceTimeline {
     var holding: Bool { state.holding }
     var reviewing: Bool { state.phase == .review }
     var pending: Bool { state.phase == .permission || state.phase == .ready }
+    private var callAllowsAudio: Bool {
+        #if os(iOS)
+        return !CallMedia.shared.blocked
+        #else
+        return true
+        #endif
+    }
 
     override init() {
         super.init()
         let events = NotificationCenter.default
         for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification, UIApplication.didBecomeActiveNotification,
+                     Notification.Name("PigeonCallMediaBlocked"),
                      AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification,
                      AVAudioSession.mediaServicesWereLostNotification, AVAudioSession.mediaServicesWereResetNotification] {
             // Audio notifications can originate off-main. Deliver synchronously on the main queue before
@@ -346,6 +361,7 @@ enum VoiceTimeline {
                     case UIApplication.willResignActiveNotification: self?.resigned()
                     case UIApplication.didEnterBackgroundNotification: self?.backgrounded()
                     case UIApplication.didBecomeActiveNotification: self?.activated()
+                    case Notification.Name("PigeonCallMediaBlocked"): self?.callBegan()
                     case AVAudioSession.interruptionNotification: self?.interrupted(event)
                     case AVAudioSession.routeChangeNotification: self?.routeChanged(event)
                     default: self?.audioLost()
@@ -371,7 +387,7 @@ enum VoiceTimeline {
 
     /// Reserves this attempt synchronously, before asking permission. Rapid taps cannot queue several starts.
     func start(at file: URL, mode: VoiceRecordState.Mode = .handsFree) {
-        guard UIApplication.shared.applicationState == .active, let ticket = state.begin(mode) else { return }
+        guard callAllowsAudio, UIApplication.shared.applicationState == .active, let ticket = state.begin(mode) else { return }
         self.file = file
         levels = []
         (cancelling, lockProgress, position) = (false, 0, 0)
@@ -406,6 +422,7 @@ enum VoiceTimeline {
     }
 
     private func startIfReady() {
+        guard callAllowsAudio else { if pending { discard() }; return }
         guard state.phase == .ready, UIApplication.shared.applicationState == .active, let file else { return }
         do {
             let session = AVAudioSession.sharedInstance()
@@ -512,7 +529,7 @@ enum VoiceTimeline {
     }
 
     func togglePlayback() {
-        guard reviewing, let file, UIApplication.shared.applicationState == .active,
+        guard callAllowsAudio, reviewing, let file, UIApplication.shared.applicationState == .active,
               UIApplication.shared.isProtectedDataAvailable else { return }
         if playing {
             pausePlayback()
@@ -626,6 +643,11 @@ enum VoiceTimeline {
     @objc private func activated() { startIfReady() }
     @objc private func backgrounded() { discard() }
 
+    private func callBegan() {
+        if recording { stop() } else if pending { discard() }
+        pausePlayback(rebuild: true)
+    }
+
     @objc private func interrupted(_ event: Notification) {
         guard (event.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue == AVAudioSession.InterruptionType.began.rawValue else { return }
         if recording { stop() } else if pending { discard() }
@@ -733,10 +755,11 @@ struct Bars: View {
 }
 
 /// A voice message or other sound inside its bubble.
-struct VoiceBubble: View {
+@MainActor struct VoiceBubble: View {
     @EnvironmentObject private var model: Model
     @EnvironmentObject private var media: Media
     @EnvironmentObject private var player: VoicePlayer
+    @ObservedObject private var callMedia = CallMedia.shared
     let message: Message
     let ink: Color
     @State private var facts: Media.Facts?
@@ -763,6 +786,7 @@ struct VoiceBubble: View {
             .accessibilityLabel(mine && player.playing ? "Pause voice message" : "Play voice message")
             .accessibilityValue(playback.loading ? "Loading" : "")
             .disabled(playback.loading || !allowed)
+            .disabled(callMedia.blocked)
             Bars(bars: facts?.bars ?? [], part: part, color: ink,
                  seek: mine ? { if allowed, mine { player.seek($0) } } : nil,
                  duration: mine ? player.length : facts?.seconds ?? 0)
