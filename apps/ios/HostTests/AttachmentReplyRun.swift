@@ -39,7 +39,7 @@ import Glibc
         let stickers = try between(shelf, "    private func send(_ item:", "\n    private struct Preview:")
         // Both recording affordances and the recent-sticker button must reach the tested methods.
         guard composer.components(separatedBy: "postAttachment(file)").count == 3,
-              shelf.contains("post(Outbox.Item(thread: spot.id, copied: [one.thread, one.id]), replyingTo: reply)"),
+              shelf.contains("sendRecent(thread: one.thread, message: one.id)"),
               sheets.components(separatedBy: "sent: sentAttachment").count == 3 else {
             throw Failed(reason: "An attachment entry point no longer uses the tested reply path")
         }
@@ -72,8 +72,8 @@ import Glibc
         let binary = output.appendingPathComponent("attachment-reply-tests").path
         try run(compiler, ["-swift-version", "5", "-warnings-as-errors", "-D", "ATTACHMENT_REPLY_HOST",
                            "-I", output.path, "-L", output.path, "-lSwiftUI", "-Xlinker", "-rpath", "-Xlinker", output.path] + modules + [
-            pigeon.appendingPathComponent("LinkDraft.swift").path, pigeon.appendingPathComponent("Outbox.swift").path,
-            pigeon.appendingPathComponent("PhotoBatch.swift").path,
+            pigeon.appendingPathComponent("LinkDraft.swift").path, pigeon.appendingPathComponent("PendingAction.swift").path, pigeon.appendingPathComponent("Outbox.swift").path,
+            pigeon.appendingPathComponent("PhotoBatch.swift").path, pigeon.appendingPathComponent("StickerSend.swift").path,
             pigeon.appendingPathComponent("ForwardDelivery.swift").path,
             pigeon.appendingPathComponent("AttachmentReply.swift").path, tests.appendingPathComponent("AttachmentReplyHost.swift").path,
             production.path, tests.appendingPathComponent("AttachmentReplyTests.swift").path, "-o", binary,

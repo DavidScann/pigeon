@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory(prefix=".photo-batch-", dir=ios / "HostTests") 
                     "-o", str(output / "libSwiftUI.so")], check=True, cwd=output)
     # Other agents share Outbox.swift. Compile one stable production snapshot rather than racing an edit.
     sources = [snapshot(ios / "Pigeon" / name) for name in
-               ["LinkDraft.swift", "ForwardDelivery.swift", "Outbox.swift", "PhotoBatch.swift", "AttachmentReply.swift"]]
+               ["LinkDraft.swift", "ForwardDelivery.swift", "PendingAction.swift", "Outbox.swift", "PhotoBatch.swift", "AttachmentReply.swift"]]
     subprocess.run([compiler, "-swift-version", "5", "-warnings-as-errors", "-I", str(output), "-L", str(output),
                     "-lSwiftUI", "-Xlinker", "-rpath", "-Xlinker", str(output), *cache,
                     *map(str, sources), str(snapshot(ios / "HostTests/PhotoBatchHost.swift")), str(production),

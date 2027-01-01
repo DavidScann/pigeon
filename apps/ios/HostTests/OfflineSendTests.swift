@@ -20,6 +20,9 @@ import Foundation
         let box = Outbox(), model = Model()
         if !online { model.session = nil }
         box.model = model
+        box.actionRoute = { _ in .init(route: .plain, revision: 0) }
+        box.checkActionRoute = { _ in .plain }
+        box.actionOnline = { [weak model] _ in model?.phase == "live" }
         box.open(folder)
         return (box, model)
     }
@@ -331,6 +334,8 @@ import Foundation
         try expect(model.sends.last?.fields["text"] as? String == original.text && model.sends.last?.fields["send_id"] as? String == original.sendID, "retry uses the saved payload and its matching ID")
         let changed = await box.act("edit", ["message": "synthetic-saved", "text": "Synthetic edit"], message: "synthetic-saved", in: "synthetic-room", failed: "Synthetic failure")
         try expect(changed, "ordinary edits still use their action path")
+        await box.settle(box.items.compactMap { item in item.request.map { ["request": $0, "state": "confirmed"] as Row } })
+        await drain(box)
         try expect(model.calls.last?.operation == "edit" && model.calls.last?.fields["send_id"] == nil, "an edit cannot inherit a queued text's identity")
         box.close()
         let (noID, port) = open(folder.appendingPathComponent("no-id"), online: true)

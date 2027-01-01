@@ -15,8 +15,14 @@ import Foundation
     }
     private static func outbox(_ root: URL, _ name: String) -> Outbox {
         let box = Outbox()
+        actionRoute(box, .plain)
         box.open(root.appendingPathComponent(name))
         return box
+    }
+    private static func actionRoute(_ box: Outbox, _ route: PendingAction.Route) {
+        box.actionRoute = { _ in .init(route: route, revision: 0) }
+        box.checkActionRoute = { _ in route }
+        box.actionOnline = { _ in true }
     }
     private static func drain(_ box: Outbox) async {
         await box.pump()
@@ -97,7 +103,10 @@ import Foundation
     }
 
     private static func voiceAndLocation(_ root: URL) async throws {
-        let box = outbox(root, "composer"), draft = Draft(), keep = Keep()
+        let box = outbox(root, "composer"), model = Model(), draft = Draft(), keep = Keep()
+        model.session = nil
+        box.model = model
+        actionRoute(box, .encrypted)
         let composer = AttachmentReplyComposer(box, draft, keep, thread: "room")
         var sent = 0
         composer.sent = { sent += 1 }
@@ -224,13 +233,16 @@ import Foundation
 
     private static func stickersAndGIFs(_ root: URL) async throws {
         let box = outbox(root, "shelf"), model = Model(), draft = Draft(), keep = Keep()
+        model.session = nil
+        box.model = model
         let sheets = AttachmentReplySheets(draft, keep, thread: "room")
         let listed = AttachmentReplyShelf(box, model, thread: "room", encrypted: false, reply: target(draft, id: "listed"))
         listed.sent = sheets.sentAttachment
         await finish(listed)
         try expect(box.items.last?.sticker == 17 && box.items.last?.reply == "listed" && draft.replying == nil, "the production catalog sticker path queues and consumes its quote")
         let copied = target(draft, id: "copied")
-        listed.post(Outbox.Item(thread: "room", copied: ["source", "sticker-message"]), replyingTo: copied)
+        listed.reply = copied
+        listed.sendRecent(thread: "source", message: "sticker-message")
         try expect(box.items.last?.copied == ["source", "sticker-message"] && box.items.last?.reply == "copied", "the recent-sticker path carries its reply separately from its source message")
 
         for (encrypted, ending) in [(false, "gif"), (false, "webp"), (true, "mp4"), (true, "gif")] {
@@ -291,6 +303,7 @@ import Foundation
         var firstCalls: [Model.Call] = []
         // Finish each upload before the next, respecting the shared outbox's upload concurrency limit.
         for item in items {
+            actionRoute(box, item.place == nil ? .plain : .encrypted)
             box.send(item)
             await drain(box)
             let waiting = box.items.first { $0.id == item.id }!
@@ -305,7 +318,7 @@ import Foundation
                 try expect(call.fields["reply"] == nil && fields["reply"] as? String == reply.id, "file.reply is nested inside the strict Outgoing payload")
                 try expect(fields["caption"] as? String == file.caption && fields["shape"] as? [Int] == file.shape && fields["voice"] as? Bool == file.voice && fields["gif"] as? Bool == file.gif && fields["once"] as? Bool == file.once, "reply wiring preserves attachment metadata")
             }
-            await box.settle([["request": waiting.request!, "state": "failed"]])
+            await box.settle([["request": waiting.request!, "state": "failed", "reason": "never_left"]])
             let failed = box.items.first { $0.id == item.id }!
             try expect(failed.state == .failed && failed.reply == reply.id && failed.replyText == reply.text, "a failed attachment retains its quote")
             _ = target(draft, id: "unrelated-new-draft")
@@ -328,11 +341,13 @@ import Foundation
         await drain(box)
         try expect(model.sends.last?.reply == reply.id, "retrying an uncertain attachment retains its reply")
         await box.settle([["request": box.items.first { $0.id == uncertain.id }!.request!, "state": "confirmed"]])
-        box.send(Outbox.Item(thread: "room", file: parts[0]))
-        box.send(Outbox.Item(thread: "room", sticker: 17))
-        box.send(Outbox.Item(thread: "room", copied: ["source", "other-sticker"]))
-        box.send(Outbox.Item(thread: "room", place: [3, 4]))
-        await drain(box)
+        for item in [Outbox.Item(thread: "room", file: parts[0]), .init(thread: "room", sticker: 17),
+                     .init(thread: "room", copied: ["source", "other-sticker"]), .init(thread: "room", place: [3, 4])] {
+            actionRoute(box, item.place == nil ? .plain : .encrypted)
+            box.send(item)
+            await drain(box)
+            await box.settle([["request": box.items.first { $0.id == item.id }!.request!, "state": "confirmed"]])
+        }
         try expect(model.sends.suffix(4).allSatisfy { $0.reply == nil }, "ordinary attachments omit the field instead of inheriting an earlier reply")
         box.close()
     }
@@ -370,18 +385,24 @@ import Foundation
         try Data([1, 2, 3]).write(to: file)
         let item = Outbox.Item(thread: "room", file: OutFile(path: file.path, name: "Saved.pdf", mime: "application/pdf")).answering(reply)
         old.send(item)
-        old.send(Outbox.Item(thread: "room", sticker: 17).answering(reply))
-        old.send(Outbox.Item(thread: "room", copied: ["source", "sticker"]).answering(reply))
-        old.send(Outbox.Item(thread: "room", place: [1, 2]).answering(reply))
         await drain(old)
         old.close()
+        // A legacy journal may contain these rows. New first-dispatch actions are memory-only.
+        let legacy = [item, Outbox.Item(thread: "room", sticker: 17).answering(reply),
+                      Outbox.Item(thread: "room", copied: ["source", "sticker"]).answering(reply),
+                      Outbox.Item(thread: "room", place: [1, 2]).answering(reply)]
+        try JSONEncoder().encode(legacy).write(to: folder.appendingPathComponent("outbox/items.json"))
         let restored = Outbox(), model = Model()
         restored.model = model
         restored.open(folder)
         try expect(restored.items.count == 4 && restored.items.allSatisfy { $0.state == .failed && $0.reply == reply.id && $0.replyName == reply.name && $0.replyText == reply.text }, "restart restores all attachment quote metadata with explicit retry required")
         try expect(model.calls.isEmpty, "opening the queue performs no sends")
-        for saved in restored.items { restored.again(saved) }
-        await drain(restored)
+        for saved in restored.items {
+            actionRoute(restored, saved.place == nil ? .plain : .encrypted)
+            restored.again(saved)
+            await drain(restored)
+            await restored.settle([["request": restored.items.first { $0.id == saved.id }!.request!, "state": "confirmed"]])
+        }
         try expect(model.sends.count == 4 && model.sends.allSatisfy { $0.reply == reply.id }, "restart retry uses each saved reply without a composer")
         try expect(restored.items.first { $0.file != nil }?.file?.path == file.path, "file restoration keeps the prepared content")
         let plain = Outbox.Item(thread: "room", sticker: 17)

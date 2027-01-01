@@ -99,7 +99,9 @@ enum NoticePlanner {
         return UInt64(timestamp) + 1
     }
 
-    static func audible(muted: Bool, localMute: Bool, forViewer: Bool = false) -> Bool { !(muted || localMute) || forViewer }
+    static func audible(muted: Bool, localMute: Bool, forViewer: Bool = false, mentionsWhenMuted: Bool = false) -> Bool {
+        !(muted || localMute) || (forViewer && mentionsWhenMuted)
+    }
 
     static func messages(_ rows: [NoticeMessage], account: String, since: UInt64, now: UInt64) -> [NoticeMessage] {
         var seen = Set<String>()

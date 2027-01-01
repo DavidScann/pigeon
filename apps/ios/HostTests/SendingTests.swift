@@ -19,7 +19,7 @@ import Foundation
     static func main() async throws {
         let root = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("generated")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let previous = ["allow_send.100", "allow_send.200", Choice.receipts].map { ($0, UserDefaults.standard.object(forKey: $0)) }
+        let previous = ["allow_send.100", "allow_send.200", AccountPrivacy.storageKey].map { ($0, UserDefaults.standard.object(forKey: $0)) }
         defer {
             for (key, value) in previous {
                 if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
@@ -28,6 +28,7 @@ import Foundation
         try preferences()
         try await startup()
         try await sharing(root)
+        try await routing(root)
         try await refusals(root)
         try await pausedQueue(root)
         try await suspendedHandover(root)
@@ -110,23 +111,73 @@ import Foundation
 
     private static func sharing(_ root: URL) async throws {
         let model = make(root, "sharing")
-        UserDefaults.standard.set(true, forKey: Choice.receipts)
+        model.setActivitySharing(true)
+        try expect(Engine.sharing[1] == true && model.activitySharing && AccountPrivacy.sharesActivity("100"), "activity is applied to the current account before the toggle returns")
         model.setSending(false)
         model.setSending(true)
         try expect(Engine.sharing[1] == true, "re-enabling a session started off reapplies the saved typing and receipt preference")
         model.setSending(false)
-        UserDefaults.standard.set(false, forKey: Choice.receipts)
+        model.setActivitySharing(false)
         model.setSending(true)
         try expect(Engine.sharing[1] == false, "turning receipts off while sending is disabled cannot revive an older Rust flag")
         model.setSending(false)
-        UserDefaults.standard.set(true, forKey: Choice.receipts)
+        model.setActivitySharing(true)
         do { _ = try await model.ask("activity", ["share": true]); throw Failed(description: "disabled activity reached Rust") }
         catch let error as Engine.Refused { try expect(error.code == "sending_off", "the saved on choice need not send anything while disabled") }
         model.setSending(true)
         try expect(Engine.sharing[1] == true, "the latest saved on choice is applied on enable even if its earlier bridge request was refused")
         let last = Array(Engine.queries.suffix(2))
         try expect((last.first?["ask"] as? Row)?["activity"] != nil && (last.last?["ask"] as? Row)?["sending"] != nil, "the activity flag is applied synchronously before the send gate opens")
+        model.setActivitySharing(false)
+        for operation in ["activity", "story_seen"] {
+            do { _ = try await model.ask(operation, ["share": true]); throw Failed(description: "stale opt-in escaped") }
+            catch let error as Engine.Refused { try expect(error.code == "activity", "a stale story or Note cannot revive sharing") }
+        }
+        try expect(Engine.sharing[1] == false, "an opt-out remains effective")
+        model.accountBusy = true
+        model.setActivitySharing(true)
+        try expect(!model.activitySharing && !AccountPrivacy.sharesActivity("100"), "switching accounts prevents preference writes")
         model.outbox.close()
+    }
+
+    private static func routing(_ root: URL) async throws {
+        let model = make(root, "routes"), box = model.outbox
+        model.configureOutbox()
+        try expect(!box.canQueueAction(in: "11"), "an unverified chat is unavailable")
+        var facts: Row = ["known": true, "send_kind": 1]
+        Engine.answer = { _ in facts }
+        _ = try await model.ask("info", in: "11")
+        let stamp = box.actionRoute?("11")
+        try expect(stamp?.route == .plain && box.canQueueAction(in: "11"), "the conversation read enables the plain route")
+        _ = try await model.ask("info", in: "11")
+        try expect(box.actionRoute?("11") == stamp, "an unchanged read never invalidates a running check")
+        model.phase = "disconnected"
+        box.react("❤️", to: .init(id: "m", thread: "11"))
+        for id in 20...180 { _ = try await model.ask("info", in: String(id)) }
+        try expect(box.pendingActions.count == 1 && box.actionRoute?("11") == stamp && box.actionRoute?("20") == nil, "queued chats survive bounded eviction")
+        model.phase = "live"
+        facts["blocked"] = true
+        await drain(box)
+        try expect(box.pendingActions.isEmpty && Engine.sends.isEmpty && box.actionRoute?("11")?.route == .unavailable, "a new block stops the action before handoff")
+        for key in ["held", "blocked", "known", "encrypted"] {
+            facts = ["known": true, "send_kind": 1]
+            facts[key] = key != "known"
+            _ = try await model.ask("info", in: "11")
+            try expect(!box.canQueueAction(in: "11"), "reject inconsistent or prohibited route " + key)
+        }
+        facts = ["known": true, "send_kind": 2, "encrypted": true]
+        _ = try await model.ask("info", in: "11")
+        try expect(box.actionRoute?("11")?.route == .encrypted && box.actionOnline?(.encrypted) == false, "encrypted chats wait for a second connection")
+        model.encryption = "online"
+        try expect(box.actionOnline?(.encrypted) == true, "both connections are ready")
+        model.expired = true
+        try expect(box.actionOnline?(.encrypted) == false, "an expired login blocks handoff")
+        model.accountBusy = true
+        try expect(box.actionRoute?("11") == nil, "account transitions hide routes")
+        model.configureOutbox()
+        model.accountBusy = false
+        try expect(box.actionRoute?("11") == nil, "a replacement outbox starts without inherited facts")
+        box.close()
     }
 
     private static func pausedQueue(_ root: URL) async throws {
@@ -200,7 +251,9 @@ import Foundation
         model.outbox.react("❤️", to: .init(id: "react", thread: "11"))
         model.setSending(false)
         await drain(model.outbox)
-        try expect(model.outbox.reactions.isEmpty && Engine.sends.isEmpty, "a disabled reaction task rolls back its pending optimistic selection")
+        try expect(model.outbox.pendingActions.count == 1 && model.outbox.reactions["react"] == "❤️" && Engine.sends.isEmpty, "a reaction accepted before disabling stays paused without dispatch")
+        model.outbox.cancelAction(model.outbox.pendingActions[0].id)
+        try expect(model.outbox.reactions.isEmpty, "cancelling the paused reaction rolls back its optimistic selection")
         composer.record(.handsFree)
         try expect(composer.recorder.started == 0, "new recordings cannot start while sending is disabled")
         composer.releaseRecording(false)

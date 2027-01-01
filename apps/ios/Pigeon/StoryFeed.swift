@@ -106,7 +106,7 @@ extension Model {
         guard model.storyEnvironment.readable, scope == (model.account ?? "") + ":" + String(model.session ?? 0) else { return }
         guard card.kind != .note, let owner = people.first(where: { $0.id == card.person }), owner.own == own,
               owner.stories.contains(where: { $0.id == card.id }) else { return }
-        let sharing = Choice.on(Choice.receipts, or: true)
+        let sharing = model.activitySharing
         let tell = reads.view(card.id, own: own, sharing: sharing, online: model.online)
         for person in people.indices {
             for index in people[person].cards?.indices ?? 0..<0 where people[person].cards?[index].id == card.id {
@@ -117,7 +117,7 @@ extension Model {
         let mine = turn
         // The same receipt switch controls both platforms; setting it never itself marks a story.
         guard (try? await model.ask("activity", ["share": sharing])) != nil, current(model, account, mine),
-              Choice.on(Choice.receipts, or: true) else { return }
+              model.activitySharing else { return }
         _ = try? await model.ask("story_seen", ["story": card.id], slow: true)
     }
 

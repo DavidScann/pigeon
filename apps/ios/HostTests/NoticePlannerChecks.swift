@@ -56,7 +56,17 @@ import Foundation
               "only live new incoming messages, once, including equal timestamps")
         check(!NoticePlanner.audible(muted: true, localMute: false), "server mute")
         check(!NoticePlanner.audible(muted: false, localMute: true), "device mute")
-        check(NoticePlanner.audible(muted: true, localMute: true, forViewer: true), "existing mention and reply exception remains")
+        check(!NoticePlanner.audible(muted: true, localMute: true, forViewer: true), "mentions cannot bypass mute by default")
+        for server in [false, true] {
+            for local in [false, true] {
+                for mentioned in [false, true] {
+                    for chosen in [false, true] {
+                        check(NoticePlanner.audible(muted: server, localMute: local, forViewer: mentioned, mentionsWhenMuted: chosen) ==
+                              (!(server || local) || (mentioned && chosen)), "mute exception needs both a targeted message and explicit permission")
+                    }
+                }
+            }
+        }
         check(NoticePlanner.since(began: 0, now: NoticePlanner.messageAge + 2) == 2, "catch-up never replays messages older than a day")
         check(NoticePlanner.since(began: 1_000, now: 1_100) == 1_000, "first sync cannot announce imported history")
         check(NoticePlanner.legacySince(999) == 1_000 && NoticePlanner.legacySince(999.5) == 1_000, "the old timestamp is consumed, including fractional first-sync baselines")

@@ -28,6 +28,20 @@ struct DetailsView: View {
     var body: some View {
         List {
             Section { head }.listRowBackground(Color.clear).listRowSeparator(.hidden)
+            Section {
+                Toggle(isOn: Binding { keep.mentionsWhenMuted(spot.id) } set: { on in
+                    keep.mentionsWhenMuted(spot.id, on)
+                    Notices.muteChanged()
+                }) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Mentions and replies")
+                        Text("Notify you when someone mentions you or replies to you, even when this chat is muted. Off by default.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("chat.mentionsWhenMuted")
+                .disabled(model.account == nil || model.accountBusy)
+            } header: { Text("Notifications on this device") }
             if let info {
                 customization(info)
                 about(info)
@@ -139,10 +153,10 @@ struct DetailsView: View {
         Section("Privacy & support") {
             if info.encrypted && !info.held { NavigationLink(value: Page.keys(spot)) { Label("Verify end-to-end encryption", systemImage: "key.fill") } }
             if info.receipts {
-                Toggle(isOn: Binding { !info.receiptsOff && Choice.on(Choice.receipts, or: true) } set: { on in
+                Toggle(isOn: Binding { !info.receiptsOff && model.activitySharing } set: { on in
                     Task { _ = try? await model.ask("receipts", ["off": !on], in: spot.id); await model.reload() }
                 }) { Label("Read receipts", systemImage: "eye.fill") }
-                    .disabled(!Choice.on(Choice.receipts, or: true))
+                    .disabled(!model.activitySharing)
             }
             if info.encrypted && info.single && !info.held && !info.blocked { row("Disappearing messages", "timer", note: info.timer >> 1 > 0 ? Words.length(info.timer >> 1) : "Off") { sheet = .timer } }
             if info.pinnable { row(pinned ? "Unpin" : "Pin", pinned ? "pin.slash" : "pin") { Task { await model.pin(spot.id, !pinned) } } }

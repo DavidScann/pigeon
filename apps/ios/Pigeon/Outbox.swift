@@ -57,6 +57,7 @@ struct OutFile: Codable, Equatable {
         var part: Double?
 
         var isText: Bool { file == nil && sticker == nil && copied == nil && place == nil }
+        var isAction: Bool { file == nil && !isText }
     }
 
     weak var model: Model?
@@ -65,8 +66,37 @@ struct OutFile: Codable, Equatable {
     @Published private(set) var items: [Item] = []
     /// Reactions just chosen, by message, until the saved row says the same. Empty takes one back.
     @Published private(set) var reactions: [String: String] = [:]
+    @Published private(set) var pendingActions: [PendingAction] = []
+    /// Supplied by Model from account-scoped routing facts, including send restrictions.
+    var actionRoute: ((String) -> PendingAction.RouteStamp?)?
+    var checkActionRoute: ((String) async -> PendingAction.Route?)?
+    var actionOnline: ((PendingAction.Route) -> Bool)?
+    /// Wall time, replaceable by synthetic tests. Pending actions expire even with sending off.
+    var actionClock: () -> Date = Date.init
+    var actionSleep: (TimeInterval) async throws -> Void = { seconds in
+        try await Task.sleep(nanoseconds: UInt64(min(86_400, max(0, seconds)) * 1_000_000_000))
+    }
+    private var actionWakeup: Task<Void, Never>?
+    private var actionWakeupAt: Date?
+    private var actionWakeupToken = UUID()
     /// What to say when one of these requests fails.
-    private var acts: [Int: (message: String, failed: String)] = [:]
+    private struct ActionJob {
+        let message, thread, failed: String
+    }
+    private var acts: [Int: ActionJob] = [:]
+    private struct ActionCheck {
+        let token: UUID, at: Date
+        var task: Task<Void, Never>?
+    }
+    private var actionChecks: [UUID: ActionCheck] = [:]
+    private var actionHanding: [UUID: PendingAction] = [:]
+    /// A status tick can beat a suspended bridge answer. These receipts never authorize a replay.
+    private var actionNews: [Int: Row] = [:]
+    private var actionEpoch = UUID()
+    private var queueOrders: [UUID: Int] = [:]
+    private var queueSequence = 0
+    private static let actionLimit = 50, sendLimit = 16
+    private static let actionWait: TimeInterval = 24 * 60 * 60, actionCheckWait: TimeInterval = 5
     private var folder: URL?
     private var pumping: UUID?
     private struct PhotoKey: Hashable { let thread, id: String }
@@ -85,7 +115,7 @@ struct OutFile: Codable, Equatable {
     private static let textWait: TimeInterval = 24 * 60 * 60
     private static let textTries = 8
 
-    var busy: Bool { forwarding.busy || !acts.isEmpty || !photoAborted.isEmpty || items.contains { $0.state == .waiting || $0.state == .sending } }
+    var busy: Bool { forwarding.busy || !pendingActions.isEmpty || !actionHanding.isEmpty || !acts.isEmpty || !photoAborted.isEmpty || items.contains { $0.state == .waiting || $0.state == .sending } }
 
     /// A preparing sheet must not enqueue into an outbox that has since closed or reopened.
     var fileContext: UUID { life }
@@ -95,6 +125,8 @@ struct OutFile: Codable, Equatable {
     func open(_ account: URL) {
         forwarding.open(account)
         clearPhotoBatches()
+        clearActions()
+        (reactions, acts, queueOrders, queueSequence) = ([:], [:], [:], 0)
         life = UUID()
         pumping = nil
         written = nil
@@ -122,6 +154,7 @@ struct OutFile: Codable, Equatable {
             else if item.state == .waiting && !Self.mayWait(item) { item.state = .failed }
             return item
         }
+        for item in items { queueOrders[item.id] = nextOrder() }
         let needed = Set(items.flatMap { [$0.file?.path, $0.file?.thumbnail].compactMap { $0.map { URL(fileURLWithPath: $0).lastPathComponent } } } + ["items.json"])
         // The app's folder can have moved with an update.
         for index in items.indices {
@@ -137,13 +170,17 @@ struct OutFile: Codable, Equatable {
     func close() {
         forwarding.close()
         clearPhotoBatches()
+        clearActions()
         life = UUID()
         pumping = nil
         (items, reactions, acts, written, folder) = ([], [:], [:], nil, nil)
+        (queueOrders, queueSequence) = ([:], 0)
     }
 
     @discardableResult func write() -> Bool {
-        guard let folder, let data = try? JSONEncoder().encode(items) else { return false }
+        // A pending sticker/location is an in-memory first dispatch, never restart permission.
+        let transient = Set(pendingActions.compactMap(\.rowID))
+        guard let folder, let data = try? JSONEncoder().encode(items.filter { !transient.contains($0.id) }) else { return false }
         do { try data.write(to: folder.appendingPathComponent("items.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
         catch { return false }
         written = items
@@ -195,6 +232,11 @@ struct OutFile: Codable, Equatable {
     @discardableResult func send(_ item: Item) -> Bool {
         guard model?.requireSending() != false else { return false }
         guard !items.contains(where: { $0.id == item.id }) else { return false }
+        if item.isAction {
+            let accepted = enqueueActionItem(item)
+            if !accepted { actionRefused(in: item.thread, failed: "Couldn’t queue this attachment.") }
+            return accepted
+        }
         var item = item
         if item.isText {
             // A new press must not inherit the protocol identity of a copied or edited item.
@@ -210,6 +252,7 @@ struct OutFile: Codable, Equatable {
     }
 
     private func queue(_ item: Item) {
+        queueOrders[item.id] = nextOrder()
         items.append(item)
         if !write() && item.isText { items[items.count - 1].state = .failed }
         Task { await pump() }
@@ -221,6 +264,7 @@ struct OutFile: Codable, Equatable {
         guard !selection.isEmpty, selection.allSatisfy({ $0.file != nil }) else { return false }
         let ids = Set(items.map(\.id))
         guard selection.allSatisfy({ !ids.contains($0.id) }) else { return false }
+        for item in selection { queueOrders[item.id] = nextOrder() }
         items.append(contentsOf: selection)
         if !write() {
             for index in items.indices where selection.contains(where: { $0.id == items[index].id }) { items[index].state = .failed }
@@ -234,6 +278,12 @@ struct OutFile: Codable, Equatable {
         if againPhotoBatch(item) { return }
         guard let index = items.firstIndex(where: { $0.id == item.id }),
               items[index].state == .failed || items[index].state == .unsure else { return }
+        if items[index].isAction {
+            var fresh = items[index]
+            (fresh.state, fresh.request, fresh.saved, fresh.part, fresh.at) = (.waiting, nil, nil, nil, actionClock())
+            if !enqueueActionItem(fresh, replacing: index) { actionRefused(in: fresh.thread, failed: "Couldn’t queue this attachment.") }
+            return
+        }
         var fresh = items.remove(at: index)
         (fresh.state, fresh.request, fresh.saved, fresh.part, fresh.at) = (.waiting, nil, nil, nil, Date())
         if fresh.isText {
@@ -248,6 +298,7 @@ struct OutFile: Codable, Equatable {
     }
 
     func forget(_ item: Item) {
+        if let action = pendingActions.first(where: { $0.rowID == item.id }) { cancelAction(action.id); return }
         if forgetPhotoBatch(item) { return }
         guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
         let item = items[index]
@@ -260,7 +311,7 @@ struct OutFile: Codable, Equatable {
                 return
             }
         }
-        if let request = item.request, item.state == .sending { Task { _ = try? await model?.ask("cancel_upload", ["request": request]) } }
+        if let request = item.request, item.state == .sending, !item.isAction { Task { _ = try? await model?.ask("cancel_upload", ["request": request]) } }
         drop(item.id)
         write()
     }
@@ -268,6 +319,7 @@ struct OutFile: Codable, Equatable {
     private func drop(_ id: UUID) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         let item = items.remove(at: index)
+        queueOrders[id] = nil
         photoHolds.remove(id)
         if let batch = item.file?.batch, !items.contains(where: { $0.thread == item.thread && $0.file?.batch?.id == batch.id }) {
             photoSettled.remove(PhotoKey(thread: item.thread, id: batch.id))
@@ -277,8 +329,9 @@ struct OutFile: Codable, Equatable {
         }
     }
 
-    /// Hands over what waits, oldest first in each chat. A refusal means nothing was sent, so it is tried again.
+    /// Hands over durable messages, oldest first in each chat, alongside first-dispatch actions.
     func pump() async {
+        pumpActions()
         guard pumping == nil else { return }
         giveUp()
         guard let model, model.sendingAllowed, model.session != nil, model.phase != "starting" else { return }
@@ -291,6 +344,10 @@ struct OutFile: Codable, Equatable {
             // Taken back while the ones before it were handed over, or the connection is gone.
             guard self.life == life, self.model === model, model.session == session, model.sendingAllowed else { break }
             guard let before = items.firstIndex(where: { $0.id == item.id && $0 == item }) else { continue }
+            if item.isAction || earlierAction(in: item.thread, than: queueOrders[item.id] ?? Int.max) || sendSlots >= Self.sendLimit {
+                held.insert(item.thread)
+                continue
+            }
             if item.isText {
                 guard Self.mayWait(item) else { items[before].state = .failed; keep(); continue }
                 if model.phase != "live" || (item.textNextTry ?? .distantPast) > Date() { held.insert(item.thread); continue }
@@ -349,7 +406,7 @@ struct OutFile: Codable, Equatable {
                 } else if !["refused", "no_session", "read_only", "read", "sending_off"].contains(code) { items[index].state = .failed }
             }
         }
-        if self.life == life { await settlePhotoBatches(); giveUp() }
+        if self.life == life { await settlePhotoBatches(); giveUp(); pumpActions() }
     }
 
     /// After a while without being taken, it is the person's turn.
@@ -357,7 +414,7 @@ struct OutFile: Codable, Equatable {
         for index in items.indices where items[index].state == .waiting && items[index].isText && !Self.mayWait(items[index]) { items[index].state = .failed }
         // A long upload before it is no reason to give up.
         guard !items.contains(where: { $0.state == .sending }) else { keep(); return }
-        for index in items.indices where items[index].state == .waiting && !items[index].isText && items[index].at < Date().addingTimeInterval(-90) { items[index].state = .failed }
+        for index in items.indices where items[index].state == .waiting && items[index].file != nil && items[index].at < Date().addingTimeInterval(-90) { items[index].state = .failed }
         keep()
     }
 
@@ -397,26 +454,299 @@ struct OutFile: Codable, Equatable {
 
     // MARK: Changing a message
 
+    func waitingActions(in thread: String) -> [PendingAction] { pendingActions.filter { $0.thread == thread } }
+
+    /// A repeated tap on an outstanding change to this message is the same request.
+    func changing(_ message: String, in thread: String) -> Bool {
+        !message.isEmpty && (pendingActions.contains { $0.thread == thread && $0.message == message }
+            || actionHanding.values.contains { $0.thread == thread && $0.message == message }
+            || acts.values.contains { $0.thread == thread && $0.message == message })
+    }
+
+    var waitingCount: Int { pendingActions.count + items.filter { $0.state == .waiting && !$0.isAction }.count }
+
+    func canQueueAction(in thread: String) -> Bool {
+        model?.sendingAllowed == true && folder != nil && !thread.isEmpty && waitingCount < Self.actionLimit
+            && actionRoute?(thread).map { $0.route != .unavailable } == true
+            && checkActionRoute != nil && actionOnline != nil
+    }
+
+    /// Cancellation is possible only before handover, including while the route is being checked.
+    @discardableResult func cancelAction(_ id: UUID) -> Bool {
+        guard let action = pendingActions.first(where: { $0.id == id }) else { return false }
+        pendingActions.removeAll { $0.id == id }
+        actionChecks.removeValue(forKey: id)?.task?.cancel()
+        if let row = action.rowID { drop(row) }
+        clearReaction(action)
+        keep()
+        armActionExpiry()
+        Task { await pump() }
+        return true
+    }
+
+    private func nextOrder() -> Int { queueSequence += 1; return queueSequence }
+
+    private var sendSlots: Int {
+        acts.count + actionHanding.values.filter { action in
+            !items.contains { $0.id == action.rowID && $0.state == .sending && !photoHolds.contains($0.id) }
+        }.count
+            + items.filter { $0.state == .sending && !photoHolds.contains($0.id) }.count
+    }
+
+    private func earlierAction(in thread: String, than order: Int) -> Bool {
+        pendingActions.contains { $0.thread == thread && $0.order < order }
+            || actionHanding.values.contains { $0.thread == thread && $0.order < order }
+    }
+
+    private func actionBlocked(_ action: PendingAction) -> Bool {
+        actionHanding.values.contains { $0.thread == action.thread }
+            || action.waited && acts.values.contains { $0.thread == action.thread }
+            || items.contains { $0.id != action.rowID && $0.thread == action.thread &&
+                ($0.state == .sending && action.waited || $0.state == .waiting && (queueOrders[$0.id] ?? 0) < action.order) }
+    }
+
+    private func clearActions() {
+        actionWakeup?.cancel()
+        actionWakeup = nil
+        actionWakeupAt = nil
+        actionWakeupToken = UUID()
+        for check in actionChecks.values { check.task?.cancel() }
+        actionChecks = [:]
+        pendingActions = []
+        actionHanding = [:]
+        actionNews = [:]
+        actionEpoch = UUID()
+    }
+
+    /// One bounded wakeup also expires queued actions when there is no session watcher.
+    private func armActionExpiry() {
+        let next = pendingActions.map { $0.at.addingTimeInterval(Self.actionWait) }.min()
+        guard next != actionWakeupAt else { return }
+        actionWakeup?.cancel()
+        actionWakeup = nil
+        actionWakeupAt = next
+        let token = UUID(), life = self.life
+        actionWakeupToken = token
+        guard let next else { return }
+        let delay = next.timeIntervalSince(actionClock()), sleep = actionSleep
+        guard delay.isFinite else { return }
+        actionWakeup = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            do { try await sleep(max(0, delay)) } catch { return }
+            guard !Task.isCancelled, let self, self.life == life, self.actionWakeupToken == token else { return }
+            self.actionWakeup = nil
+            self.actionWakeupAt = nil
+            await self.pump()
+        }
+    }
+
+    private func actionRefused(in thread: String, failed: String) {
+        if waitingCount >= Self.actionLimit { Toast.say("Not queued. There are already 50 outgoing messages and actions waiting.") }
+        else if actionRoute?(thread) == nil { Toast.say("Couldn’t verify this conversation. Reopen it before trying again.") }
+        else if actionRoute?(thread)?.route == .unavailable { Toast.say("Not queued. This conversation no longer allows this action.") }
+        else { Toast.say(failed) }
+    }
+
+    private func clearReaction(_ action: PendingAction) {
+        if case .reaction(let message, _) = action.payload { reactions[message] = nil }
+    }
+
+    private func enqueueActionItem(_ item: Item, replacing index: Int? = nil) -> Bool {
+        let payload: PendingAction.Payload
+        // A row represents exactly one action. Malformed payloads must never fall through to text.
+        guard item.file == nil, [item.sticker != nil, item.copied != nil, item.place != nil].filter({ $0 }).count == 1 else { return false }
+        if let sticker = item.sticker, sticker > 0 { payload = .sticker(sticker, reply: item.reply) }
+        else if let copied = item.copied, copied.count == 2, copied.allSatisfy({ !$0.isEmpty }) {
+            payload = .copiedSticker(source: copied[0], message: copied[1], reply: item.reply)
+        } else if let place = item.place, place.count == 2, place.allSatisfy(\.isFinite),
+                  (-90...90).contains(place[0]), (-180...180).contains(place[1]) {
+            payload = .location(latitude: place[0], longitude: place[1], reply: item.reply)
+        } else { return false }
+        return enqueueAction(payload, in: item.thread, row: item, replacing: index, failed: "Couldn’t send this attachment.")
+    }
+
+    private func enqueueAction(_ payload: PendingAction.Payload, in thread: String, row: Item? = nil,
+                               replacing index: Int? = nil, failed: String) -> Bool {
+        guard canQueueAction(in: thread), !Task.isCancelled, let stamp = actionRoute?(thread) else { return false }
+        let waited = model?.session == nil || actionOnline?(stamp.route) != true || sendSlots >= Self.sendLimit
+            || pendingActions.contains { $0.thread == thread && $0.waited }
+            || items.contains { $0.thread == thread && !$0.isAction && $0.state == .waiting }
+        let action = PendingAction(id: UUID(), thread: thread, route: stamp.route, at: actionClock(),
+                                   payload: payload, rowID: row?.id, failed: failed, order: nextOrder(), waited: waited)
+        guard action.fits(stamp.route), action.at.timeIntervalSinceReferenceDate.isFinite,
+              action.message.map({ !$0.isEmpty && !changing($0, in: thread) }) ?? true else { return false }
+        pendingActions.append(action)
+        if var row {
+            (row.at, row.state, row.request, row.saved, row.settled, row.part) = (action.at, .waiting, nil, nil, nil, nil)
+            queueOrders[row.id] = action.order
+            if let index { items[index] = row } else { items.append(row) }
+            keep()
+        }
+        armActionExpiry()
+        Task { await pump() }
+        return true
+    }
+
+    private func refuseAction(_ action: PendingAction, _ words: String) {
+        guard pendingActions.contains(where: { $0.id == action.id }) else { return }
+        pendingActions.removeAll { $0.id == action.id }
+        actionChecks.removeValue(forKey: action.id)?.task?.cancel()
+        if let row = action.rowID, let index = items.firstIndex(where: { $0.id == row }) { items[index].state = .failed }
+        clearReaction(action)
+        keep()
+        armActionExpiry()
+        Toast.say(words)
+    }
+
+    /// Read-only checks can suspend independently; a dead screen or stale lookup cannot hold the pump.
+    private func pumpActions() {
+        defer { armActionExpiry() }
+        let now = actionClock()
+        for action in pendingActions {
+            let age = now.timeIntervalSince(action.at)
+            if !age.isFinite || age < 0 || age >= Self.actionWait {
+                refuseAction(action, "Not sent. The queued action expired.")
+            } else if let check = actionChecks[action.id], now.timeIntervalSince(check.at) >= Self.actionCheckWait {
+                actionChecks.removeValue(forKey: action.id)?.task?.cancel()
+            }
+        }
+        for index in pendingActions.indices where model?.session == nil || actionOnline?(pendingActions[index].route) != true {
+            pendingActions[index].waited = true
+        }
+        guard let model, model.sendingAllowed, let session = model.session, session > 0,
+              let checkRoute = checkActionRoute else { return }
+        let life = self.life, epoch = actionEpoch
+        var held = Set<String>()
+        for action in pendingActions {
+            guard held.insert(action.thread).inserted else { continue }
+            guard actionChecks[action.id] == nil, actionOnline?(action.route) == true,
+                  sendSlots + actionChecks.count < Self.sendLimit else { continue }
+            guard !actionBlocked(action) else { continue }
+            guard let stamp = actionRoute?(action.thread) else { continue }
+            guard stamp.route == action.route else {
+                refuseAction(action, "Not sent. This conversation no longer allows this action.")
+                continue
+            }
+            let token = UUID()
+            actionChecks[action.id] = ActionCheck(token: token, at: now)
+            let task = Task { [weak self, weak model] in
+                guard !Task.isCancelled else { return }
+                let route = await checkRoute(action.thread)
+                guard let self, let model else { return }
+                await self.checkedAction(action, route: route, stamp: stamp, token: token,
+                                         model: model, session: session, life: life, epoch: epoch)
+            }
+            actionChecks[action.id]?.task = task
+        }
+    }
+
+    private func checkedAction(_ checked: PendingAction, route: PendingAction.Route?, stamp: PendingAction.RouteStamp,
+                               token: UUID, model: Model, session: Int, life: UUID, epoch: UUID) async {
+        guard self.life == life, self.model === model, actionEpoch == epoch,
+              let check = actionChecks[checked.id], check.token == token else { return }
+        actionChecks[checked.id] = nil
+        guard let action = pendingActions.first(where: { $0.id == checked.id }) else { return }
+        let checkAge = actionClock().timeIntervalSince(check.at)
+        guard checkAge.isFinite, checkAge >= 0, checkAge < Self.actionCheckWait else { return }
+        let age = actionClock().timeIntervalSince(action.at)
+        guard age.isFinite && age >= 0 && age < Self.actionWait else {
+            refuseAction(action, "Not sent. The queued action expired."); return
+        }
+        guard !Task.isCancelled, model.sendingAllowed, model.session == session,
+              actionRoute?(action.thread) == stamp else { return }
+        guard let route else { return }
+        guard route == action.route, action.fits(route) else {
+            refuseAction(action, "Not sent. This conversation no longer allows this action."); return
+        }
+        guard actionOnline?(route) == true, sendSlots < Self.sendLimit, !actionBlocked(action) else { return }
+        // Remove restart/automatic permission before any suspending bridge operation.
+        pendingActions.removeAll { $0.id == action.id }
+        armActionExpiry()
+        actionHanding[action.id] = action
+        if let row = action.rowID, let index = items.firstIndex(where: { $0.id == row }) {
+            items[index].state = .sending
+            guard write() else {
+                items[index].state = .failed
+                actionHanding[action.id] = nil
+                Toast.say(action.failed)
+                return
+            }
+        }
+        let result: Result<Row, Error>
+        do {
+            result = .success(try await model.ask(action.operation, action.fields, in: action.thread,
+                                                 slow: action.operation == "listed_sticker" || action.operation == "copy_sticker"))
+        } catch { result = .failure(error) }
+        guard self.life == life, self.model === model, actionEpoch == epoch,
+              actionHanding.removeValue(forKey: action.id) != nil else { return }
+        let index = action.rowID.flatMap { id in items.firstIndex(where: { $0.id == id }) }
+        if case .success(let answer) = result, let request = answer["request"] as? Int, request > 0, model.session == session {
+            if let index { (items[index].state, items[index].request) = (.sending, request) }
+            else if action.rowID == nil {
+                acts[request] = ActionJob(message: action.message ?? "", thread: action.thread, failed: action.failed)
+            }
+        } else {
+            let code: String
+            if case .failure(let error) = result { code = (error as? Engine.Refused)?.code ?? "" } else { code = "" }
+            let neverAccepted = ["refused", "no_session", "read", "sending_off"].contains(code)
+            if neverAccepted && (!model.sendingAllowed || model.session != session || actionOnline?(action.route) != true) {
+                var waiting = action
+                waiting.waited = true
+                pendingActions.append(waiting)
+                pendingActions.sort { $0.order < $1.order }
+                armActionExpiry()
+                if let index { (items[index].state, items[index].request) = (.waiting, nil) }
+            } else {
+                let failed = neverAccepted || ["thread", "read_only", "unknown_message", "not_your_message", "thread_changed", "not_sent", "none"].contains(code)
+                if let index { items[index].state = failed ? .failed : .unsure }
+                clearReaction(action)
+                Toast.say(failed ? action.failed : "Messenger has not confirmed this. It may or may not have happened.")
+            }
+        }
+        keep()
+        if case .success(let answer) = result, let request = answer["request"] as? Int, let news = actionNews[request] {
+            await settle([news])
+        }
+        if case .success(let answer) = result, (answer["request"] as? Int ?? 0) > 0 { Task { await pump() } }
+    }
+
     /// Asks for a change of one message. Says `failed` when it did not happen.
     @discardableResult
     func act(_ what: String, _ fields: [String: Any?], message: String, in thread: String, failed: String) async -> Bool {
         guard model?.requireSending() != false else { return false }
+        let payload: PendingAction.Payload?
+        switch what {
+        case "react":
+            guard let emoji = fields["emoji"] as? String else { Toast.say(failed); return false }
+            payload = .reaction(message: message, emoji: emoji)
+        case "edit":
+            guard let text = fields["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { Toast.say(failed); return false }
+            payload = .edit(message: message, text: text)
+        case "unsend": payload = .unsend(message: message)
+        case "bump": payload = .bump(message: message)
+        default: payload = nil
+        }
+        if let payload {
+            if changing(message, in: thread) { Toast.say("A change to this message is already waiting or sending."); return false }
+            let accepted = enqueueAction(payload, in: thread, failed: failed)
+            if !accepted { actionRefused(in: thread, failed: failed) }
+            return accepted
+        }
+        let life = self.life, epoch = actionEpoch
         let session = model?.session
-        guard let model, let request = (try? await model.ask(what, fields, in: thread))?["request"] as? Int, model.session == session else { Toast.say(failed); return false }
-        acts[request] = (message, failed)
+        guard let model, let request = (try? await model.ask(what, fields, in: thread))?["request"] as? Int, request > 0,
+              self.life == life, self.model === model, actionEpoch == epoch, model.session == session else { Toast.say(failed); return false }
+        acts[request] = ActionJob(message: message, thread: thread, failed: failed)
         return true
     }
 
     /// Chooses a reaction, or takes the same one back.
     func react(_ emoji: String, to message: Message) {
         guard model?.requireSending() != false else { return }
+        guard !changing(message.id, in: message.thread) else { Toast.say("A change to this message is already waiting or sending."); return }
         let next = Emoji.same(emoji, mine(message)) ? "" : emoji
-        reactions[message.id] = next
-        Task {
-            if await !act("react", ["message": message.id, "emoji": next], message: message.id, in: message.thread, failed: "Couldn’t react") {
-                reactions[message.id] = nil
-            }
-        }
+        if enqueueAction(.reaction(message: message.id, emoji: next), in: message.thread, failed: "Couldn’t react") { reactions[message.id] = next }
+        else { actionRefused(in: message.thread, failed: "Couldn’t queue this reaction.") }
     }
 
     /// The account's own reaction as it looks now.
@@ -434,12 +764,23 @@ struct OutFile: Codable, Equatable {
 
     /// The session ended, so nothing will hear of these any more.
     func lost() {
+        let uncertainAction = !acts.isEmpty || !actionHanding.isEmpty
         forwarding.lost()
         clearPhotoBatches()
+        for check in actionChecks.values { check.task?.cancel() }
+        actionChecks = [:]
+        actionHanding = [:]
+        actionNews = [:]
+        actionEpoch = UUID()
+        for index in pendingActions.indices { pendingActions[index].waited = true }
         for index in items.indices where items[index].state == .sending { (items[index].state, items[index].part) = (.unsure, nil) }
         keep()
         acts = [:]
         reactions = [:]
+        for action in pendingActions {
+            if case .reaction(let message, let emoji) = action.payload { reactions[message] = emoji }
+        }
+        if uncertainAction { Toast.say("Messenger has not confirmed this. It may or may not have happened.") }
     }
 
     func settle(_ sends: [Row]) async {
@@ -450,6 +791,10 @@ struct OutFile: Codable, Equatable {
         for row in sends {
             guard let request = row["request"] as? Int else { continue }
             let state = row.text("state"), index = items.firstIndex { $0.request == request && $0.state == .sending }
+            if !actionHanding.isEmpty, ["confirmed", "unconfirmed", "failed", "rejected", "not_sent", "cancelled"].contains(state) {
+                if actionNews.count >= 512 { actionNews = [:] }
+                actionNews[request] = row
+            }
             if let dropped = photoDropped[request], ["held", "confirmed", "unconfirmed", "failed", "rejected", "not_sent", "cancelled"].contains(state) {
                 photoDropped[request] = (dropped.key, false)
             }
@@ -463,17 +808,22 @@ struct OutFile: Codable, Equatable {
                 acts[request] = nil
             case "unconfirmed":
                 if let index { (items[index].state, items[index].part) = (.unsure, nil) }
-                if acts.removeValue(forKey: request) != nil { Toast.say("Messenger has not confirmed this. It may or may not have happened.") }
+                if let act = acts.removeValue(forKey: request) { reactions[act.message] = nil; Toast.say("Messenger has not confirmed this. It may or may not have happened.") }
             case "failed", "rejected", "not_sent", "cancelled":
                 if let index {
                     if items[index].isText && Self.textNeverSent(state, row.text("reason")) {
                         waitText(index, counting: model?.sendingAllowed == true && model?.phase == "live")
                     } else {
                         let uncertain = items[index].isText && state == "failed" && ["unconfirmed", "session_ended"].contains(row.text("reason"))
+                            || items[index].isAction && ForwardDelivery.State.outcome(row) == .unknown
                         (items[index].state, items[index].part) = (uncertain ? .unsure : .failed, nil)
                     }
                 }
-                if let act = acts.removeValue(forKey: request) { reactions[act.message] = nil; Toast.say(act.failed) }
+                if let act = acts.removeValue(forKey: request) {
+                    reactions[act.message] = nil
+                    Toast.say(ForwardDelivery.State.outcome(row) == .unknown
+                        ? "Messenger has not confirmed this. It may or may not have happened." : act.failed)
+                }
             default: break
             }
         }
@@ -524,6 +874,7 @@ struct OutFile: Codable, Equatable {
                 // A fresh attempt cannot pick up a late upload or abort from the previous one.
                 fresh.file?.batch = retry.count > 1 ? OutFile.Batch(id: next, size: retry.count, index: index, joined: true) : nil
             }
+            queueOrders[fresh.id] = nextOrder()
             items.append(fresh)
         }
         write()

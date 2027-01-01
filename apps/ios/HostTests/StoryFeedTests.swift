@@ -26,6 +26,7 @@ protocol ObservableObject: AnyObject {}
     struct Call { let operation: String; let fields: [String: Any?]; let thread: String; let session: Int? }
     enum Failure: Error { case unavailable }
     var account: String? = "self"
+    var activitySharing: Bool { Choice.on(Choice.receipts) }
     var session: Int? = 17
     var name = "Synthetic Self"
     var online = true, hidden = false, sparing = false

@@ -5,12 +5,10 @@ struct SettingsView: View {
     @EnvironmentObject private var model: Model
     @AppStorage(Choice.dark) private var dark = 0
     @AppStorage(Choice.notices) private var notices = false
-    @AppStorage(Choice.previews) private var previews = true
     @AppStorage(Choice.dataSaver) private var dataSaver = false
     @AppStorage(Choice.savePhotos) private var savePhotos = false
     @AppStorage(Choice.emoticons) private var emoticons = true
     @AppStorage(Choice.seeActive) private var seeActive = true
-    @AppStorage(Choice.receipts) private var receipts = true
     @AppStorage(Choice.lock) private var lock = false
     @AppStorage(Choice.lockAfter) private var lockAfter = 0
     @State private var status: Bool?
@@ -25,8 +23,10 @@ struct SettingsView: View {
                 AppIconPicker()
                 Toggle("Notifications", isOn: Binding { notices } set: { on in if on { Task { await allow() } } else { notices = false; Notices.privacyChanged() } })
                 if notices {
-                    note("Notification previews", "Show names, message text and reaction alerts when Pigeon is unlocked", $previews)
-                        .onChange(of: previews) { _ in Notices.privacyChanged() }
+                    note("Notification previews", "Show names, message text and reaction alerts for this account when Pigeon is unlocked",
+                         Binding { model.notificationPreviews } set: { model.setNotificationPreviews($0) })
+                        .accessibilityIdentifier("privacy.previews")
+                        .disabled(model.account == nil || model.accountBusy)
                 }
                 note("Data saver", "Tap to download media on mobile data. Low Data Mode also works on Wi-Fi.", $dataSaver)
                     .onChange(of: dataSaver) { _ in model.updateDataSaver() }
@@ -56,8 +56,10 @@ struct SettingsView: View {
                 }
                 note("See when others are active", status == false ? "Turn on Active Status to see when others are active" : "Show when others are active or recently active", $seeActive)
                     .onChange(of: seeActive) { _ in Task { await model.tellPresence() } }
-                note("Typing and read receipts", "Let others see when you type and when you have read their messages", $receipts)
-                    .onChange(of: receipts) { on in Task { _ = try? await model.ask("activity", ["share": on]) } }
+                note("Typing and read receipts", "Let others see when you type and when you have read their messages. Applies to this account.",
+                     Binding { model.activitySharing } set: { model.setActivitySharing($0) })
+                    .accessibilityIdentifier("privacy.activity")
+                    .disabled(model.account == nil || model.accountBusy)
                 Toggle(isOn: Binding { lock } set: { on in Task { if await Lock.passed("Turn app lock \(on ? "on" : "off")") { lock = on } } }) {
                     words("App lock", Lock.possible ? "Ask for Face ID, Touch ID or your passcode when you come back" : "Set a passcode on this device to use app lock.")
                 }

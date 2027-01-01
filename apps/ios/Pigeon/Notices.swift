@@ -19,7 +19,7 @@ import UserNotifications
 
     private static func policy(_ model: Model) -> NoticePrivacy {
         let lock = Choice.on(Choice.lock)
-        return NoticePrivacy(enabled: Choice.on(Choice.notices), previews: Choice.on(Choice.previews, or: true),
+        return NoticePrivacy(enabled: Choice.on(Choice.notices), previews: AccountPrivacy.previews(model.account),
             lockEnabled: lock, locked: model.hidden || !UIApplication.shared.isProtectedDataAvailable || (lock && UIApplication.shared.applicationState != .active),
             sendingAllowed: model.sendingAllowed)
     }
@@ -132,6 +132,29 @@ import UserNotifications
     /// Also used by the reply path after its own connection awaits.
     static func mayAnswer(_ model: Model) -> Bool { policy(model).actions && !model.demo }
 
+    /// A revoked exception invalidates an in-flight add as well as already delivered alerts.
+    static func muteChanged() {
+        // Reschedule any privacy cleanup this generation invalidates, including reminder
+        // redaction already queued by a simultaneous previews or app-lock change.
+        privacy = nil
+        privacyChanged()
+        let model = Model.shared, owner = Model.shared.account, generation = Model.shared.accountGeneration, stamp = lifetime
+        Task {
+            let delivered = await center.deliveredNotifications()
+            guard stamp == lifetime, model.account == owner, model.isCurrentAccount(generation) else { return }
+            let remove = delivered.compactMap { notice -> String? in
+                let info = notice.request.content.userInfo
+                guard info["account"] as? String == owner, let thread = info["thread"] as? String,
+                      info["notice"] as? String == "message" || info["notice"] as? String == "reaction" else { return nil }
+                let audible = NoticePlanner.audible(muted: info["muted"] as? Bool == true || model.chats.first(where: { $0.id == thread })?.muted == true,
+                    localMute: model.keep.muted(thread), forViewer: info["notice"] as? String == "message" && info["for_viewer"] as? Bool == true,
+                    mentionsWhenMuted: model.keep.mentionsWhenMuted(thread))
+                return audible ? nil : notice.request.identifier
+            }
+            center.removeDeliveredNotifications(withIdentifiers: remove)
+        }
+    }
+
     static func unsent(_ thread: String) async {
         let model = Model.shared
         guard let owner = model.account else { return }
@@ -218,7 +241,8 @@ import UserNotifications
             if let head = NoticePlanner.number(found["head"]) {
                 let rows = found.rows("rows").compactMap(NoticeMessage.init)
                 let still = Set(found.rows("active").compactMap(NoticeMessage.init).filter { row in
-                    (row.expires == nil || row.expires! > now) && NoticePlanner.audible(muted: row.muted, localMute: model.keep.muted(row.thread), forViewer: row.forViewer)
+                    (row.expires == nil || row.expires! > now) && NoticePlanner.audible(muted: row.muted || model.chats.first(where: { $0.id == row.thread })?.muted == true,
+                        localMute: model.keep.muted(row.thread), forViewer: row.forViewer, mentionsWhenMuted: model.keep.mentionsWhenMuted(row.thread))
                 }.map(\.id))
                 let gone = messages.filter { !still.contains($0.request.content.userInfo["message"] as? String ?? "") }.map { $0.request.identifier }
                 center.removeDeliveredNotifications(withIdentifiers: gone)
@@ -236,7 +260,8 @@ import UserNotifications
                     guard settings.enabled else { break }
                     if visible(row.thread, at: row.at, model) { continue }
                     let chat = model.chats.first { $0.id == row.thread }
-                    guard NoticePlanner.audible(muted: row.muted || chat?.muted == true, localMute: model.keep.muted(row.thread), forViewer: row.forViewer) else { continue }
+                    guard NoticePlanner.audible(muted: row.muted || chat?.muted == true, localMute: model.keep.muted(row.thread),
+                        forViewer: row.forViewer, mentionsWhenMuted: model.keep.mentionsWhenMuted(row.thread)) else { continue }
                     let content = UNMutableNotificationContent()
                     content.title = settings.content ? row.name ?? row.title ?? "New message" : "Pigeon"
                     if settings.content {
@@ -247,7 +272,8 @@ import UserNotifications
                     } else { content.body = "New message" }
                     content.threadIdentifier = NoticeIdentity.make(account: owner, kind: "chat", id: row.thread)
                     content.categoryIdentifier = settings.actions ? "message" : "private-message"
-                    content.userInfo = ["account": owner, "thread": row.thread, "message": row.id, "notice": "message"]
+                    content.userInfo = ["account": owner, "thread": row.thread, "message": row.id, "notice": "message",
+                                        "muted": row.muted || chat?.muted == true, "for_viewer": row.forViewer]
                     content.sound = .default
                     let id = NoticeIdentity.make(account: owner, kind: "message", id: row.id)
                     _ = await add(UNNotificationRequest(identifier: id, content: content, trigger: nil), valid: current)

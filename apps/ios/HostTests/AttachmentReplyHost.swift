@@ -157,7 +157,11 @@ struct AttachmentReplyImage {
         (self.outbox, self.files, self.spot, self.encrypted, self.reply) = (outbox, files, Spot(id: thread), encrypted, reply)
     }
 }
+@MainActor enum StickerSendBridge {
+    static func driver(model: Model, outbox: Outbox, thread: String) -> StickerSend.Driver? { nil }
+}
 @MainActor final class AttachmentReplyShelf {
+    var stickerSending: Task<Void, Never>?
     struct Item { let id: Int; var name = "Synthetic sticker" }
     let outbox: Outbox, model: Model, spot: Spot, encrypted: Bool
     var reply: AttachmentReply?

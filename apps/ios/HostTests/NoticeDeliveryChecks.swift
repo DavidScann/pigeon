@@ -82,6 +82,14 @@ protocol UNUserNotificationCenterDelegate: AnyObject {
 }
 final class BGAppRefreshTaskRequest { var earliestBeginDate: Date?; init(identifier: String) {} }
 final class BGTaskScheduler { static let shared = BGTaskScheduler(); func submit(_ request: BGAppRefreshTaskRequest) throws {} }
+enum NoticeTestPrivacy {
+    static let domain = "pigeon-notice-privacy-" + UUID().uuidString
+    static let defaults = UserDefaults(suiteName: domain)!
+    static func previews(_ enabled: Bool, account: String = "111") {
+        AccountPrivacy.setPreviews(enabled, account: account, defaults: defaults)
+    }
+}
+
 enum Choice {
     static let notices = "host_notices", previews = "host_previews", lock = "host_lock", savePhotos = "host_save_photos"
     static var values: [String: Bool] = [:]
@@ -104,11 +112,12 @@ struct Message {
 }
 @MainActor final class NoticeTestKeep {
     struct Saved { var toldUntil: Double?; var noticeSince: UInt64?; var noticeRow: UInt64?; var photoSaves: AutoSave.Queue? }
-    var saved = Saved(), mutedThreads = Set<String>()
+    var saved = Saved(), mutedThreads = Set<String>(), mentionThreads = Set<String>()
     var writes: [Saved] = []
     func change(_ edit: (inout Saved) -> Void) { edit(&saved) }
     func write() { writes.append(saved) }
     func muted(_ thread: String) -> Bool { mutedThreads.contains(thread) }
+    func mentionsWhenMuted(_ thread: String) -> Bool { mentionThreads.contains(thread) }
 }
 struct NoticeTestChat { let id: String, name: String; let unread: Bool, muted: Bool, group: Bool }
 struct NoticeTestInfo { var timer = 0, held = false }
@@ -120,7 +129,7 @@ struct NoticeTestInfo { var timer = 0, held = false }
         NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: nil)
     }
     var sendingAllowed = true
-    var account: String? = "A", accountGeneration = 0, demo = false, opening = false, hidden = false, online = true, sparing = false
+    var account: String? = "111", accountGeneration = 0, demo = false, opening = false, hidden = false, online = true, sparing = false
     var keep = NoticeTestKeep(), chats: [NoticeTestChat] = []
     var media = NoticeTestMedia(), answers = 0, opens = 0
     var incomingFails = false
@@ -152,22 +161,25 @@ enum NoticeHostError: Error { case failed }
     static func drain() async { for _ in 0..<30 { await Task.yield() } }
     @MainActor static func reset() async {
         let model = Model.shared, center = UNUserNotificationCenter.shared
-        model.account = "A"; model.accountGeneration += 1; model.hidden = false; model.opens = 0; model.answers = 0
+        model.account = "111"; model.accountGeneration += 1; model.hidden = false; model.opens = 0; model.answers = 0
         model.keep = NoticeTestKeep(); model.keep.saved.noticeSince = 1; model.chats = []
         model.query = { _, _ in ["rows": [Row](), "active": [Row](), "head": 0, "standing": [Int]()] }
         UIApplication.shared.applicationState = .active
         UIApplication.shared.isProtectedDataAvailable = true
-        Choice.values = [Choice.notices: true, Choice.previews: true, Choice.lock: false]
+        Choice.values = [Choice.notices: true, Choice.lock: false]
+        NoticeTestPrivacy.defaults.removePersistentDomain(forName: NoticeTestPrivacy.domain)
+        NoticeTestPrivacy.previews(true)
         Choice.start = nil; model.sparing = false; model.incomingFails = false; Saving.attempts = 0; Saving.result = .retry
         center.beforeAdd = nil; center.beforeAuthorization = nil
         Notices.accountChanged(); Notices.privacyChanged()
         await drain()
     }
     @MainActor static func main() async {
+        defer { NoticeTestPrivacy.defaults.removePersistentDomain(forName: NoticeTestPrivacy.domain) }
         Notices.ready()
         await reset()
         let model = Model.shared, center = UNUserNotificationCenter.shared
-        let message = Message(["id": "m", "thread": "chat", "body": "private synthetic reminder"], me: "A")
+        let message = Message(["id": "m", "thread": "chat", "body": "private synthetic reminder"], me: "111")
         let due = Date(timeIntervalSinceNow: 600)
         await Notices.remind(message, in: "Private room", at: due)
         check(center.pending.count == 1 && center.pending[0].content.body.contains("private synthetic"), "unlocked reminder created")
@@ -184,20 +196,26 @@ enum NoticeHostError: Error { case failed }
         check(center.pending.count == 1 && center.pending[0].content.body == "Message reminder", "authorization's privacy transition does not lose a reminder")
 
         await reset()
-        center.beforeAdd = { _ in center.beforeAdd = nil; Choice.values[Choice.previews] = false; Notices.privacyChanged() }
+        center.beforeAdd = { _ in center.beforeAdd = nil; NoticeTestPrivacy.previews(false); Notices.privacyChanged() }
         await Notices.remind(message, in: "Private room", at: due)
         await drain()
         check(center.pending.count == 1 && center.pending[0].content.body == "Message reminder", "a privacy transition during add retries a safe reminder")
         check(abs((center.pending[0].trigger as? UNTimeIntervalNotificationTrigger)!.nextTriggerDate()!.timeIntervalSince(due)) < 1, "safe retry preserves the due date")
 
         await reset()
-        center.beforeAdd = { _ in center.beforeAdd = nil; model.account = "B"; model.accountGeneration += 1; Notices.accountChanged() }
+        await Notices.remind(message, in: "Private room", at: due)
+        NoticeTestPrivacy.previews(false); Notices.privacyChanged(); Notices.muteChanged(); await drain()
+        check(center.pending.count == 1 && center.pending[0].content.body == "Message reminder",
+              "changing mute cannot cancel privacy cleanup that redacts an existing reminder")
+
+        await reset()
+        center.beforeAdd = { _ in center.beforeAdd = nil; model.account = "222"; model.accountGeneration += 1; Notices.accountChanged() }
         await Notices.unsent("chat")
         check(center.delivered.isEmpty && center.pending.isEmpty, "an add completing after an account switch is removed")
 
         await reset()
         let content = UNMutableNotificationContent()
-        content.userInfo = ["account": "A", "thread": "chat", "message": "m", "notice": "message"]
+        content.userInfo = ["account": "111", "thread": "chat", "message": "m", "notice": "message"]
         let request = UNNotificationRequest(identifier: "action", content: content, trigger: nil)
         model.sendingAllowed = false; Notices.privacyChanged(); await drain()
         center.delegate!.userNotificationCenter(center, didReceive: UNTextInputNotificationResponse(request, text: "must not send")) {}
@@ -211,12 +229,12 @@ enum NoticeHostError: Error { case failed }
         center.delegate!.userNotificationCenter(center, didReceive: UNTextInputNotificationResponse(request, text: "must not send")) { done = true }
         await drain()
         check(done && model.answers == 0, "an already delivered reply is blocked after app lock is enabled")
-        Choice.values[Choice.lock] = false; Choice.values[Choice.previews] = false; Notices.privacyChanged(); await drain()
+        Choice.values[Choice.lock] = false; NoticeTestPrivacy.previews(false); Notices.privacyChanged(); await drain()
         center.delegate!.userNotificationCenter(center, didReceive: UNNotificationResponse(request, action: "read")) {}
         await drain()
         check(model.answers == 0, "an old mark-read action cannot bypass previews off")
-        Choice.values[Choice.previews] = true; Notices.privacyChanged(); await drain()
-        content.userInfo["account"] = "B"
+        NoticeTestPrivacy.previews(true); Notices.privacyChanged(); await drain()
+        content.userInfo["account"] = "222"
         center.delegate!.userNotificationCenter(center, didReceive: UNTextInputNotificationResponse(request, text: "must not send")) {}
         await drain()
         check(model.answers == 0, "an inactive account cannot send")
@@ -224,7 +242,7 @@ enum NoticeHostError: Error { case failed }
         center.delegate!.userNotificationCenter(center, didReceive: UNNotificationResponse(request, action: UNNotificationDefaultActionIdentifier)) {}
         await drain()
         check(model.opens == 0, "a legacy unscoped alert cannot open another account's chat")
-        content.userInfo["account"] = "A"
+        content.userInfo["account"] = "111"
         Choice.values[Choice.lock] = true; model.hidden = true; Notices.privacyChanged(); await drain()
         center.delegate!.userNotificationCenter(center, didReceive: UNNotificationResponse(request, action: UNNotificationDefaultActionIdentifier)) {}
         await drain()
@@ -261,9 +279,79 @@ enum NoticeHostError: Error { case failed }
         await Notices.check(model)
         check(center.delivered.isEmpty && model.keep.saved.noticeRow == 10, "a mute consumes the cursor without producing an alert")
 
+        for (server, local) in [(true, false), (false, true), (true, true)] {
+            for chosen in [false, true] {
+                for targeted in [false, true] {
+                    await reset()
+                    if local { model.keep.mutedThreads.insert("chat") }
+                    if chosen { model.keep.mentionThreads.insert("chat") }
+                    let row: Row = ["id": "mention", "thread": "chat", "sender": "peer", "at": messageAt,
+                        "body": "synthetic mention", "muted": server, "for_viewer": targeted]
+                    var fresh = true
+                    model.query = { op, _ in
+                        if op != "incoming" { return ["rows": [Row](), "head": 0, "standing": [Int]()] }
+                        return ["rows": fresh ? [row] : [], "active": [row], "head": 12]
+                    }
+                    await Notices.check(model)
+                    check(center.delivered.count == (chosen && targeted ? 1 : 0) && model.keep.saved.noticeRow == 12,
+                          "server and device mute both require an explicit targeted-message exception")
+                    fresh = false; model.keep.mentionThreads.remove("chat")
+                    await Notices.check(model)
+                    check(center.delivered.isEmpty, "active snapshot removes a delivered mention after revoking its exception")
+                }
+            }
+        }
+
+        await reset()
+        model.keep.mentionThreads.insert("chat")
+        model.query = { op, _ in
+            if op != "incoming" { return ["rows": [Row](), "head": 0, "standing": [Int]()] }
+            return ["rows": [["id": "server-mention", "thread": "chat", "sender": "peer", "at": messageAt,
+                "body": "synthetic", "muted": true, "for_viewer": true]], "active": [Row](), "head": 13]
+        }
+        await Notices.check(model)
+        check(center.delivered.count == 1, "a server-only mute may deliver an explicitly allowed mention")
+        model.keep.mentionThreads.remove("chat"); Notices.muteChanged(); await drain()
+        check(center.delivered.isEmpty, "revoking the exception immediately withdraws a server-only muted alert")
+
+        await reset()
+        model.keep.mutedThreads.insert("chat"); model.keep.mentionThreads.insert("chat")
+        model.query = { op, _ in
+            if op != "incoming" { return ["rows": [Row](), "head": 0, "standing": [Int]()] }
+            return ["rows": [["id": "late-mention", "thread": "chat", "sender": "peer", "at": messageAt,
+                "body": "synthetic", "for_viewer": true]], "active": [Row](), "head": 14]
+        }
+        center.beforeAdd = { _ in
+            center.beforeAdd = nil; model.keep.mentionThreads.remove("chat"); Notices.muteChanged()
+        }
+        await Notices.check(model); await drain()
+        check(center.delivered.isEmpty && model.keep.saved.noticeRow == 14, "a late add cannot revive a revoked mention exception")
+
+        await reset()
+        NoticeTestPrivacy.previews(false, account: "222")
+        Choice.values[Choice.previews] = false
+        var requestedPreviews: [Bool] = []
+        model.query = { op, fields in
+            if op != "incoming" { return ["rows": [Row](), "head": 0, "standing": [Int]()] }
+            requestedPreviews.append(fields["previews"] as? Bool == true)
+            return ["rows": [["id": "account-preview", "thread": "chat", "sender": "peer", "at": messageAt,
+                "body": "synthetic private text", "sender_name": "Private friend"]], "active": [Row](), "head": 15]
+        }
+        await Notices.check(model)
+        check(center.delivered.count == 1 && center.delivered[0].request.content.body == "synthetic private text",
+              "account preview opt-in is independent of legacy globals")
+        model.account = "222"; model.accountGeneration += 1; model.keep = NoticeTestKeep(); model.keep.saved.noticeSince = 1
+        Notices.accountChanged(); Notices.privacyChanged(); await drain()
+        await Notices.check(model)
+        check(center.delivered.count == 1 && center.delivered[0].request.content.body == "New message" &&
+              center.delivered[0].request.content.title == "Pigeon", "switching uses the destination account preview refusal")
+        check(requestedPreviews == [true, false] && !Notices.mayAnswer(model), "private account requests masked snapshots and has no quick actions")
+        model.account = "111"; model.accountGeneration += 1; Notices.accountChanged(); Notices.privacyChanged(); await drain()
+        check(Notices.mayAnswer(model), "switching back restores only that account explicit preview choice")
+
         await reset()
         model.query = { _, _ in
-            model.account = "B"; model.accountGeneration += 1; model.keep = NoticeTestKeep(); Notices.accountChanged()
+            model.account = "222"; model.accountGeneration += 1; model.keep = NoticeTestKeep(); Notices.accountChanged()
             return ["rows": [["id": "stale", "thread": "chat", "sender": "peer", "at": messageAt, "body": "synthetic"]],
                     "active": [Row](), "head": 11]
         }
@@ -283,7 +371,7 @@ enum NoticeHostError: Error { case failed }
         check(center.delivered.isEmpty, "first reaction snapshot announces nothing")
         stage = 1; await Notices.check(model)
         check(center.delivered.count == 1 && center.delivered[0].request.content.body == "Reacted ❤️ to your photo", "fresh reaction uses Android wording")
-        check(center.delivered[0].request.content.userInfo["account"] as? String == "A", "reaction payload has the owner")
+        check(center.delivered[0].request.content.userInfo["account"] as? String == "111", "reaction payload has the owner")
         await Notices.check(model)
         check(center.delivered.count == 1, "the same reaction does not repeat")
         stage = 2; await Notices.check(model)
@@ -336,7 +424,7 @@ enum NoticeHostError: Error { case failed }
         model.sparing = false; await Notices.resumePhotoSaves(model)
         check(Saving.attempts == 1, "unlocking and restoring unrestricted data cannot revive discarded IDs")
         Choice.values[Choice.lock] = true; Notices.privacyChanged()
-        var queued = AutoSave.Queue(account: "A", since: Choice.photoSaveStart!)
+        var queued = AutoSave.Queue(account: "111", since: Choice.photoSaveStart!)
         queued.pending = [AutoSave.Photo(id: "lifecycle-photo", thread: "chat", at: photoAt)]
         model.keep.saved.photoSaves = queued
         NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)

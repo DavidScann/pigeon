@@ -33,6 +33,7 @@ struct Shelf: View {
     @State private var more = false
     @State private var busy = true
     @State private var failed = false
+    @State private var stickerSending: Task<Void, Never>?
 
     struct Item: Identifiable, Hashable { let id: Int; let name: String }
 
@@ -69,6 +70,10 @@ struct Shelf: View {
             if !query.isEmpty { try? await Task.sleep(nanoseconds: 400_000_000) }
             if !Task.isCancelled { await load(next: false) }
         }
+        .onDisappear { stickerSending?.cancel() }
+        .onChange(of: model.hidden) { if $0 { stickerSending?.cancel() } }
+        .onChange(of: model.sendingAllowed) { if !$0 { stickerSending?.cancel() } }
+        .onChange(of: model.accountGeneration) { _ in stickerSending?.cancel() }
     }
 
     private var packRow: some View {
@@ -87,7 +92,7 @@ struct Shelf: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], spacing: 8) {
             ForEach(displayed, id: \.pair) { one in
                 let pair = one.pair
-                Button { post(Outbox.Item(thread: spot.id, copied: [one.thread, one.id]), replyingTo: reply) } label: {
+                Button { sendRecent(thread: one.thread, message: one.id) } label: {
                     StickerView(message: Message(["id": one.id, "thread": one.thread, "kind": "Sticker"], me: "")).scaleEffect(0.55).frame(width: 72, height: 72)
                 }
                 .buttonStyle(.plain).accessibilityLabel(favorites.contains(pair) ? "Favorite sticker" : "Sticker")
@@ -129,7 +134,7 @@ struct Shelf: View {
             return
         }
         if query.isEmpty && !loadedTray {
-            let saved = (try? await model.ask("sticker_recents", ["catalog_only": false, "favorites": favorites]))?.rows("rows") ?? []
+            let saved = (try? await model.ask("sticker_recents", ["catalog_only": !encrypted, "favorites": favorites]))?.rows("rows") ?? []
             guard turn == mine, !Task.isCancelled else { return }
             history = StickerHistory(saved)
             await loadPacks(next: false)
@@ -159,9 +164,13 @@ struct Shelf: View {
     }
 
     private func send(_ item: Item) {
-        guard !busy, model.requireSending() else { return }
+        guard !busy, stickerSending == nil, model.requireSending() else { return }
         let reply = reply
-        if !gifs { post(Outbox.Item(thread: spot.id, sticker: item.id), replyingTo: reply); return }
+        if !gifs {
+            if encrypted { sendSticker(.catalog(item.id), replyingTo: reply) }
+            else { post(Outbox.Item(thread: spot.id, sticker: item.id), replyingTo: reply) }
+            return
+        }
         busy = true
         Task {
             defer { busy = false }
@@ -179,6 +188,32 @@ struct Shelf: View {
             case (false, let ending): file = OutFile(path: to.path, name: "Animation." + (ending ?? "gif"), mime: ending == "webp" ? "image/webp" : ending == "mp4" ? "video/mp4" : "image/gif")
             }
             post(Outbox.Item(thread: spot.id, file: file), replyingTo: reply)
+        }
+    }
+
+    private func sendRecent(thread: String, message: String) {
+        guard !busy, stickerSending == nil, model.requireSending() else { return }
+        let reply = reply
+        if encrypted { sendSticker(.recent(thread: thread, message: message), replyingTo: reply) }
+        else { post(Outbox.Item(thread: spot.id, copied: [thread, message]), replyingTo: reply) }
+    }
+
+    private func sendSticker(_ source: StickerSend.Source, replyingTo reply: AttachmentReply?) {
+        guard let driver = StickerSendBridge.driver(model: model, outbox: outbox, thread: spot.id) else { return }
+        busy = true
+        stickerSending = Task {
+            defer { busy = false; stickerSending = nil }
+            do {
+                let prepared = try await StickerSend.prepare(source, using: driver)
+                // post owns the selected WebP on acceptance and discards it on refusal.
+                defer { prepared.discard(keepingFile: true) }
+                guard !Task.isCancelled, prepared.current() else { prepared.discard(); return }
+                post(Outbox.Item(thread: spot.id, file: prepared.file), replyingTo: reply)
+            } catch is CancellationError {
+                // Closing the picker, locking or switching accounts abandons this pick.
+            } catch {
+                if !Task.isCancelled, driver.current() { Toast.say((error as? StickerSend.Trouble)?.words ?? "Couldn’t load this sticker.") }
+            }
         }
     }
 

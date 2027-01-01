@@ -11,6 +11,6 @@ export CLANG_MODULE_CACHE_PATH="$out/modules"
     -module-cache-path "$out/modules" "$ios/HostTests/OfflineSendSwiftUIHost.swift" -o "$out/libSwiftUI.so"
 "$compiler" -swift-version 5 -warnings-as-errors -D OFFLINE_SEND_HOST -I "$out" -L "$out" -lSwiftUI \
     -Xlinker -rpath -Xlinker "$out" -module-cache-path "$out/modules" \
-    "$ios/Pigeon/LinkDraft.swift" "$ios/Pigeon/Outbox.swift" "$ios/Pigeon/ForwardDelivery.swift" \
+    "$ios/Pigeon/LinkDraft.swift" "$ios/Pigeon/PendingAction.swift" "$ios/Pigeon/Outbox.swift" "$ios/Pigeon/ForwardDelivery.swift" \
     "$ios/HostTests/OfflineSendHost.swift" "$ios/HostTests/OfflineSendTests.swift" -o "$out/offline-send"
 "$out/offline-send"

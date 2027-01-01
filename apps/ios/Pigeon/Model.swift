@@ -13,6 +13,9 @@ import SwiftUI
     @Published private(set) var accountBusy = false
     @Published private(set) var accountStorageUnavailable = false
     @Published private(set) var sendingAllowed = false
+    @Published private(set) var activitySharing = false
+    var notificationPreviews: Bool { AccountPrivacy.previews(account) }
+    private var actionRoutes = ActionRoutes()
     @Published var accountError: String?
     let calls = Calls()
     /// Capture before an await; late work must not update a later account, even on a round trip.
@@ -105,7 +108,7 @@ import SwiftUI
     private(set) var demo = false
 
     private init() {
-        outbox.model = self
+        configureOutbox()
         faces.model = self
         media.model = self
         looks.model = self
@@ -126,6 +129,27 @@ import SwiftUI
     }
 
     var online: Bool { phase == "live" }
+
+    private func configureOutbox() {
+        actionRoutes = ActionRoutes()
+        outbox.model = self
+        outbox.actionRoute = { [weak self] thread in
+            guard let self, self.account != nil, !self.accountBusy else { return nil }
+            return self.actionRoutes[thread]
+        }
+        outbox.checkActionRoute = { [weak self] thread in
+            guard let self else { return nil }
+            do {
+                let row = try await self.ask("info", in: thread)
+                return ActionRoutes.route(Info(row))
+            } catch let error as Engine.Refused where error.code == "gone" { return .unavailable }
+            catch { return nil }
+        }
+        outbox.actionOnline = { [weak self] route in
+            guard let self, self.account != nil, !self.accountBusy, !self.expired, self.online, self.session != nil else { return false }
+            return route == .plain || route == .encrypted && self.encryption == "online"
+        }
+    }
 
     func updateDataSaver(_ path: NWPath? = nil) {
         guard !demo else { return }
@@ -161,12 +185,23 @@ import SwiftUI
     func ask(_ what: String, _ fields: [String: Any?] = [:], in thread: String = "", slow: Bool = false) async throws -> Row {
         guard let account, !accountBusy, !Task.isCancelled else { throw Engine.Refused(code: "no_account") }
         guard sendingAllowed || !Sending.requiresPermission(what, fields) else { throw Engine.Refused(code: "sending_off") }
+        // A story or Note may check sharing just as the user turns it off. Never enqueue
+        // a preference write on the concurrent bridge that could undo the later opt-out.
+        if what == "activity" {
+            guard let share = fields["share"] as? Bool, share == activitySharing, let session,
+                  Self.applyActivity(share, session: session, account: account, inbox: inbox) else { throw Engine.Refused(code: "activity") }
+            return ["ok": true]
+        }
+        if what == "story_seen" && (!activitySharing || !sendingAllowed) { throw Engine.Refused(code: "activity") }
         let mine = life
         requestsInFlight += 1
         defer { requestsInFlight -= 1 }
         let answer = try await Engine.ask(["op": "chat", "session": session ?? 0, "inbox": inbox, "account": account, "thread": thread,
                                            "ask": [what: fields.compactMapValues { $0 }]], slow: slow)
         guard mine == life, !accountBusy, !Task.isCancelled else { throw Engine.Refused(code: "no_account") }
+        if what == "info" {
+            actionRoutes.remember(Info(answer), in: thread, pending: outbox.pendingActions)
+        }
         return answer
     }
 
@@ -193,16 +228,44 @@ import SwiftUI
         if allowed { Task { await outbox.pump() } }
     }
 
+    func setNotificationPreviews(_ enabled: Bool) {
+        guard let account, !accountBusy else { return }
+        objectWillChange.send()
+        AccountPrivacy.setPreviews(enabled, account: account)
+        Notices.privacyChanged()
+    }
+
+    func setActivitySharing(_ enabled: Bool) {
+        guard let account, !accountBusy else { return }
+        AccountPrivacy.setActivity(enabled, account: account)
+        activitySharing = enabled
+        guard let session, sendingAllowed || !enabled else { return }
+        guard Self.applyActivity(enabled, session: session, account: account, inbox: inbox) else {
+            _ = Engine.now(["op": "stop", "session": session])
+            Toast.say("The setting was saved. Reconnecting to apply it.")
+            let mine = life
+            Task {
+                guard mine == life, session == self.session else { return }
+                await disconnect()
+                if mine == life { await connect() }
+            }
+            return
+        }
+    }
+
+    private static func applyActivity(_ enabled: Bool, session: Int, account: String, inbox: String) -> Bool {
+        Engine.now(["op": "chat", "session": session, "inbox": inbox, "account": account,
+                    "ask": ["activity": ["share": enabled]]])["ok"] as? Bool == true
+    }
+
     private static func applySending(_ allowed: Bool, session: Int, account: String, inbox: String) -> Bool {
-        var question: Row = ["op": "chat", "session": session, "inbox": inbox, "account": account]
         if allowed {
             // The activity choice can change while sending is off. Stage the latest value before
             // opening the send gate, so an old share_activity flag never revives on re-enable.
-            question["ask"] = ["activity": ["share": Choice.on(Choice.receipts, or: true)]]
-            guard Engine.now(question)["ok"] as? Bool == true else { return false }
+            guard applyActivity(AccountPrivacy.sharesActivity(account), session: session, account: account, inbox: inbox) else { return false }
         }
-        question["ask"] = ["sending": ["allowed": allowed]]
-        return Engine.now(question)["allowed"] as? Bool == allowed
+        return Engine.now(["op": "chat", "session": session, "inbox": inbox, "account": account,
+                           "ask": ["sending": ["allowed": allowed]]])["allowed"] as? Bool == allowed
     }
 
     // MARK: Account
@@ -274,6 +337,7 @@ import SwiftUI
                 try Vault.accounts.migrate(id, cookies: cookies, key: Vault.legacy(.chatKey))
                 Vault.clearLegacy()
             }
+            AccountPrivacy.migrate(activeAccount: try Vault.accounts.selected?.id)
             try accounts.restore()
             accountStorageUnavailable = false
             accountsChanged()
@@ -310,6 +374,7 @@ import SwiftUI
         Notices.accountChanged()
         do {
             try await accounts.remove(id)
+            AccountPrivacy.remove(id)
             Sending.forget(id)
             ChatShortcuts.forget(id)
             // Remove the complete Keychain entry before deleting only this account's files.
@@ -350,9 +415,10 @@ import SwiftUI
         // A retired view or image task can only fill its retired cache object.
         outbox.model = nil; faces.model = nil; media.model = nil; looks.model = nil
         outbox = Outbox(); keep = Keep(); faces = Faces(); media = Media(); looks = Looks(); player = VoicePlayer()
-        outbox.model = self; faces.model = self; media.model = self; looks.model = self
+        configureOutbox(); faces.model = self; media.model = self; looks.model = self
         account = nil
         sendingAllowed = false
+        activitySharing = false
         inbox = ""
         (chats, loaded, expired, phase, encryption, signature, failures) = ([], false, false, "starting", "off", "", 0)
         (name, username, requests, typing, active, path, menu, tab, registered) = ("", nil, 0, [:], [:], [], [], 0, false)
@@ -378,6 +444,7 @@ import SwiftUI
         if !prepared { do { try Self.prepareFolder(id) } catch { return false } }
         let folder = Self.folder(id)
         sendingAllowed = Sending.allowed(id)
+        activitySharing = AccountPrivacy.sharesActivity(id)
         inbox = folder.appendingPathComponent("inbox.sqlite").path
         keep.open(folder)
         faces.open(folder)
@@ -421,8 +488,6 @@ import SwiftUI
     private func resumeWatching() async {
         guard !accountBusy, let session, watching == nil || watching?.isCancelled == true else { return }
         let mine = life
-        _ = try? await ask("activity", ["share": Choice.on(Choice.receipts, or: true)])
-        guard mine == life, session == self.session, !accountBusy else { return }
         watching?.cancel()
         watching = Task { [weak self] in
             while !Task.isCancelled {
@@ -821,12 +886,13 @@ import SwiftUI
         guard mine == life, !accountBusy, !Task.isCancelled else { return }
         if info?.mute == true, online {
             let until = minutes.map { $0 == 0 ? 0 : Int(now * 1000) + $0 * 60_000 } ?? -1
-            if minutes == 0 { keep.mute(thread, until: nil) }
+            if minutes == 0 { keep.mute(thread, until: nil); Notices.muteChanged() }
             await change("mute", ["until_ms": until], in: thread, done: minutes == 0 ? "Unmuted" : "Muted")
         } else {
             var until: Double? = -1
             if let minutes { until = minutes == 0 ? nil : now + Double(minutes) * 60 }
             keep.mute(thread, until: until)
+            Notices.muteChanged()
             Toast.say(minutes == 0 ? "Unmuted" : "Muted on this device")
         }
     }
@@ -857,7 +923,7 @@ import SwiftUI
         Task {
             // Defaults notify observers synchronously. Write them only after Model.init returns.
             UserDefaults.standard.set(false, forKey: "stories")
-            UserDefaults.standard.set(true, forKey: Choice.receipts)
+            AccountPrivacy.setActivity(true, account: "100000000000001")
             Sending.set(true, account: "100000000000001")
             guard use("100000000000001") else { return }
             _ = try? await Engine.ask(["op": "demo", "inbox": inbox, "account": "100000000000001"])

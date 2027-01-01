@@ -1,6 +1,15 @@
 import SwiftUI
 
 typealias Row = [String: Any]
+struct Info {
+    let row: Row
+    init(_ row: Row) { self.row = row }
+    var sendKind: Int { row.number("send_kind") }
+    var encrypted: Bool { row["encrypted"] as? Bool == true }
+    var held: Bool { row["held"] as? Bool == true }
+    var blocked: Bool { row["blocked"] as? Bool == true }
+    var known: Bool { row["known"] as? Bool == true }
+}
 enum Kind { case voice, sticker, gif, image, video, document }
 struct Message {
     let id, thread: String
@@ -87,6 +96,8 @@ enum Choice {
     var account: String? = "100", session: Int? = 1
     var inbox = "/synthetic/inbox.sqlite", phase = "live"
     var sendingAllowed = true, accountBusy = false, hidden = false
+    var activitySharing = false, expired = false, encryption = "off"
+    var actionRoutes = ActionRoutes()
     var life = 1, requestsInFlight = 0, lastChange = 0
     var changing = false, inAudioCall = false
     var online: Bool { phase == "live" }
@@ -94,7 +105,13 @@ enum Choice {
     var whenConnecting: (() -> Void)?
     let outbox = Outbox()
     var viewed: [String] = []
-    init(_ folder: URL) { outbox.model = self; outbox.open(folder) }
+    init(_ folder: URL) {
+        outbox.model = self
+        outbox.actionRoute = { _ in .init(route: .plain, revision: 0) }
+        outbox.checkActionRoute = { _ in .plain }
+        outbox.actionOnline = { [weak self] _ in self?.phase == "live" }
+        outbox.open(folder)
+    }
     static func folder(_ account: String) -> URL { URL(fileURLWithPath: "/synthetic/account-" + account) }
     func isCurrentAccount(_ generation: Int) -> Bool { life == generation && account != nil && !accountBusy }
     func connect() async { connects += 1; whenConnecting?() }

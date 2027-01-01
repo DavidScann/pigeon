@@ -27,7 +27,9 @@ def body(text, start):
 methods = [body(model, token) for token in [
     "    func ask(", "    func requireSending(", "    func setSending(",
     "    func answer(", "    func change(", "    private static func applySending(",
+    "    private static func applyActivity(", "    func setActivitySharing(", "    private func configureOutbox(",
 ]]
+methods = [method.replace("private func configureOutbox(", "func configureOutbox(") for method in methods]
 start = body(model, "        start: { entry in")
 start = start[start.index("entry in") + len("entry in"):-1]
 methods.append("    static func startEntry(_ entry: AccountStore.Entry) async throws -> Int {" + start + "\n    }")
@@ -56,7 +58,7 @@ with tempfile.TemporaryDirectory(prefix=".sending-", dir=host) as folder:
                     "-module-name", "SwiftUI", *cache, str(host / "OfflineSendSwiftUIHost.swift"),
                     "-o", str(folder / "libSwiftUI.so")], check=True, timeout=60)
     sources = [snapshot(ios / "Pigeon" / name) for name in
-               ["Sending.swift", "Outbox.swift", "ForwardDelivery.swift", "LinkDraft.swift", "AttachmentReply.swift"]]
+               ["Sending.swift", "AccountPrivacy.swift", "ActionRoutes.swift", "PendingAction.swift", "Outbox.swift", "ForwardDelivery.swift", "LinkDraft.swift", "AttachmentReply.swift"]]
     subprocess.run([compiler, "-swift-version", "5", "-warnings-as-errors", "-I", str(folder),
                     "-L", str(folder), "-lSwiftUI", "-Xlinker", "-rpath", "-Xlinker", str(folder),
                     *cache, *sources, snapshot(host / "SendingHost.swift"), str(production),
@@ -65,5 +67,5 @@ with tempfile.TemporaryDirectory(prefix=".sending-", dir=host) as folder:
     for flags in [[], ["-D", "DEMO"]]:
         subprocess.run([compiler, "-frontend", "-parse", "-swift-version", "5", *flags,
                         *[str(ios / "Pigeon" / name) for name in
-                          ["Sending.swift", "Model.swift", "Composer.swift", "Outbox.swift", "SettingsView.swift"]]],
+                          ["Sending.swift", "Model.swift", "Composer.swift", "PendingAction.swift", "Outbox.swift", "SettingsView.swift"]]],
                        check=True, timeout=30)

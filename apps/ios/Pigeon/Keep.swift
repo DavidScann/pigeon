@@ -15,6 +15,8 @@ import SwiftUI
         var drafts: [String: Draft]? = [:]
         /// Until when, as Unix seconds; -1 until turned off.
         var muted: [String: Double]? = [:]
+        /// Only explicitly chosen chats may announce mentions and replies while muted.
+        var mentionsWhenMuted: [String: Bool]?
         var emoji: [String: String]? = [:]
         var themes: [String: Int]? = [:]
         /// A color in place of a theme, and the file of a photo behind the messages.
@@ -74,6 +76,13 @@ import SwiftUI
     }
 
     func mute(_ thread: String, until: Double?) { change { $0.muted = Self.set($0.muted, thread, until) } }
+    func mentionsWhenMuted(_ thread: String) -> Bool { saved.mentionsWhenMuted?[thread] == true }
+    func mentionsWhenMuted(_ thread: String, _ enabled: Bool) {
+        guard !thread.isEmpty else { return }
+        change { $0.mentionsWhenMuted = Self.set($0.mentionsWhenMuted, thread, enabled ? true : nil) }
+        // This privacy choice must survive an immediate account switch or app termination.
+        write()
+    }
     func setEmoji(_ emoji: String?, _ thread: String) { change { $0.emoji = Self.set($0.emoji, thread, emoji) } }
 
     /// Whether this device shows a chat in a way of its own.
@@ -97,7 +106,7 @@ import SwiftUI
     }
 }
 
-/// Choices for the whole app.
+/// Choices for the whole app. receipts/previews are legacy migration keys only.
 enum Choice {
     static let receipts = "share_activity", seeActive = "see_active", dataSaver = "data_saver", savePhotos = "save_photos"
     static let savePhotosSince = "save_photos_since"
