@@ -8,9 +8,12 @@ Run these commands from the repository root.
 
 | Command | Requirements and result |
 | --- | --- |
-| `apps/ios/host-tests.sh` | Linux with Bash, Python 3, Swift (tested with 6.1.2 in Swift 5 mode), Rust and the locked Cargo dependencies cached locally. Runs synthetic Swift tests, Rust tests and the Swift/C/Rust call bridge. Set `SWIFTC` to choose a compiler. |
+| `apps/ios/host-tests.sh` | Linux with Bash, Python 3, Swift (tested with 6.1.2 in Swift 5 mode), Rust and the locked Cargo dependencies cached locally. Runs synthetic Swift tests, Rust tests and the Swift/C/Rust demo inbox. Set `SWIFTC` to choose a compiler. Install Pillow for decoded image comparisons. |
+| `bash apps/ios/HostTests/calls.sh --with-bridge` | Also checks native call handles, consent and PCM defaults across Swift, C and Rust. |
 | `apps/ios/HostTests/DemoInbox.sh` | Part of the Linux suite. Runs the production Swift models and C bridge against a disposable Rust inbox, including unread boundaries, delivery status and gallery replies. |
 | `apps/ios/HostTests/HDPhotoTests.sh` | Checks the HD photo size and quality limits. On macOS this also runs ImageIO against synthetic photos with rotation, transparency and embedded private metadata. |
+| `bash apps/ios/HostTests/AppleSticker.sh` | On macOS, converts a transparent PNG with ImageIO and the production Rust WebP encoder, then decodes and checks the pixels. |
+| `python3 apps/ios/HostTests/SoundNoteTests.py --require-apple` | On macOS, encodes generated audio as AAC and checks duration, waveform, decoding, cancellation and file cleanup. |
 | `apps/ios/build.sh device` | Mac with Xcode 26, XcodeGen and the Rust target `aarch64-apple-ios`. Creates the unsigned `apps/ios/Generated/Pigeon.ipa`. |
 | `apps/ios/build.sh simulator` | Same Mac tools with `aarch64-apple-ios-sim`. Builds the arm64 simulator app and UI tests with a synthetic inbox. |
 | `apps/ios/pictures.sh` | After the simulator build, runs XCTest and collects iPhone and iPad screenshots in `apps/ios/Generated/pictures/`. |
@@ -21,20 +24,37 @@ On `feat/ios-parity`, ordinary pushes type-check the phone and demo builds. Incl
 
 Download the **Pigeon-ipa** artifact from a successful iOS workflow run and extract the ZIP. Sign and install the IPA with your usual sideloading tool. For an update, keep the same signing identity and app identifier. Keep credentials and signing material on your own machine.
 
+## Share from other apps
+
+Use **Open in Pigeon** for a document. For an action in the iOS Share Sheet, set up a shortcut once for each input type you want.
+
+1. In Shortcuts, create a shortcut and enable **Show in Share Sheet** in its details.
+2. For text and URLs, add **Share Text or Link with Pigeon**. For images, videos or files, use **Share Files with Pigeon**. Set the action’s input to **Shortcut Input** and choose the matching input types at the top of the shortcut.
+3. Save it, then choose your shortcut in another app’s Share Sheet. Pigeon must be unlocked and signed in. Close any open sheet first.
+4. Review the message or remove unwanted files. You can add a caption to one photo or video. Tap **Choose chats**, then **Send** beside each intended destination. Opening a share never sends it automatically.
+
+Each share accepts up to 20,000 UTF-8 bytes of text or 30 nonempty files up to 100 MB each. A failed import discards the entire selection. Individual chats can have lower send limits. Pigeon clears the review when you lock the app or change accounts. These actions use Shortcuts and require no shared app group. The IPA has no dedicated share extension.
+
 ## Features and limits
 
 - Choose Pigeon or Outline under **Settings → App icon** on devices that support alternate icons.
 - Switch accounts or renew an expired login. Drafts, the outgoing queue and up to 24 favorite sticker references live with the account. Hold a recent sticker to add or remove a favorite.
 - **Allow sending** starts on for each account. Turning it off stops new sends, reactions and notification replies. You can keep typing drafts. Waiting items resume when you turn it back on, subject to the existing expiry and retry limits. Messenger may still deliver messages already handed over.
+- Reactions, edits, unsends, bumps, locations and plain-chat sticker requests can wait offline in memory for up to 24 hours. Open the clock in **Chats** to see or cancel waiting actions before sending starts. Quitting the app clears them. An uncertain send is never retried automatically. Encrypted stickers use the file upload path.
+- **Typing and read receipts** and notification previews are saved per account. Activity sharing starts off for new accounts. An upgrade keeps explicit choices for the previously selected account. Muted chats stay quiet unless you turn on **Mentions and replies** for that chat.
 - Hold a chat for a preview. Opening a chat from the list with more than 60 unread messages starts at the first unread message when its boundary is saved. Open a search hit or a quoted message to read the surrounding history. Return to the latest messages to resume normal read receipts. Tap an outgoing text to see its delivery status.
-- From shared media, choose **Show in chat** or reply to the selected photo or video. Retry a failed download in the viewer. Eligible stills can show more detail when enlarged. HD sends keep up to 16 megapixels within an 8 MB JPEG limit. Compatible H.264 videos can skip re-encoding.
+- In shared media, open older photos, videos or files directly in unencrypted chats. **Show in chat**, **Reply** and **React** require a saved message. Tap your reaction again to remove it. Retry a failed download in the viewer. Eligible stills can show more detail when enlarged. HD sends keep up to 16 megapixels within an 8 MB JPEG limit. Compatible H.264 videos can skip re-encoding.
+- **Send as file** removes private metadata from supported JPEG, PNG, APNG and WebP copies up to 32 MB when it can preserve rendering. Other files may retain location and camera details. Review the filename and content too.
 - **Data saver** limits automatic media downloads on expensive networks. iOS Low Data Mode also works independently on Wi-Fi. Cached media and embedded previews stay available. Tap a photo, video or sticker to load it.
 - **Recent chat shortcuts** is off by default. Enabling it lets iOS display up to four chat names when you hold the app icon. App lock disables shortcuts. The new message screen accepts supported Messenger and Facebook chat links. A received contact card can open the system editor for review before you save it.
 - Review photo batches, reply with attachments, forward messages and retry queued texts. Tap the microphone for hands-free recording or hold and release to send. Slide up to lock or slide across to cancel.
 - VoiceOver can adjust voice playback in ten-second steps. Disconnecting headphones pauses playback.
+- In encrypted chats, compatible audio attachments become playable AAC voice messages with a waveform. **Send as file** keeps the original audio format. Pigeon also uses a file if conversion fails or the recording is too long.
 - Stories and Notes are optional. Automatic photo saving requires an explicit opt-in and Photos access. Up to 128 pending photos can retry after a failed download or when data restrictions lift. Locking the app, disabling saving or changing accounts discards pending saves. View-once media closes when the app becomes inactive or detects recording or mirroring. Still screenshots remain possible.
-- Voice and video calls run in Pigeon for supported chats. Incoming calls depend on a running connection. This build has no PushKit or CallKit delivery to wake a suspended app.
+- Enable **Notes and stories** to search for music, preview and trim a clip, or play music on a received Note. Review the audience and press **Post** to publish.
+- Minimize a call to use Pigeon. Tap the banner to return, or swipe it up or down to move it. Choose an audio route from the call controls and drag your self-view in a video call. In a group audio call, search for people or confirm **Ring everyone** for up to 50 eligible people. A second incoming call shows a quiet alert.
+- Incoming calls depend on a running connection. Ringtone, vibration and ringback work in the foreground subject to system settings. This build has no PushKit or CallKit delivery to wake a suspended app.
 - Message and reaction alerts use local notifications. Background refresh timing is controlled by iOS. This build does not register for remote push.
-- Files can be opened in Pigeon through the system document menu. There is no dedicated share extension or floating chat bubble.
+- iOS does not support Pigeon's Android-style floating chat bubble over other apps.
 
 The demo tests use synthetic data. Check real delivery, calls, camera and audio routes, streaming playback and Photos permissions on a signed device build before relying on them.

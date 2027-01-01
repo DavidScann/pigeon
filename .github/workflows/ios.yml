@@ -43,6 +43,10 @@ jobs:
           command -v xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
       - name: Check HD photo orientation and privacy with ImageIO
         run: bash apps/ios/HostTests/HDPhotoTests.sh
+      - name: Check sticker conversion with ImageIO and Rust
+        run: bash apps/ios/HostTests/AppleSticker.sh
+      - name: Check playable encrypted audio with AVFoundation
+        run: python3 apps/ios/HostTests/SoundNoteTests.py --require-apple
       - name: App for iPhone
         if: ${{ !contains(github.event.head_commit.message, '[test]') }}
         run: apps/ios/build.sh device

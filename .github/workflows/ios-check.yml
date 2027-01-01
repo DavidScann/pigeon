@@ -31,3 +31,7 @@ jobs:
           [ "$(cat phone.end demo.end | sort -u)" = passed ] || { head -c 3000 phone; exit 1; }
       - name: Check HD photo orientation and privacy with ImageIO
         run: bash apps/ios/HostTests/HDPhotoTests.sh
+      - name: Check sticker conversion with ImageIO and Rust
+        run: bash apps/ios/HostTests/AppleSticker.sh
+      - name: Check playable encrypted audio with AVFoundation
+        run: python3 apps/ios/HostTests/SoundNoteTests.py --require-apple
