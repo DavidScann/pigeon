@@ -8,6 +8,8 @@ import SwiftUI
     @Environment(\.scenePhase) private var scene
     @AppStorage("stories") private var enabled = false
     @StateObject private var notes: NoteController
+    @StateObject private var music = NoteSong(output: SongAudio())
+    @State private var choosingMusic = false
     @State private var confirmDelete = false
     @FocusState private var writing: Bool
     private let refresh: () -> Void
@@ -32,6 +34,10 @@ import SwiftUI
                             .font(.subheadline).foregroundStyle(.secondary)
                     } else {
                         if !model.online { offline }
+                        if !model.sendingAllowed {
+                            Text("Turn on Allow sending in Settings to post, delete or reply to a note.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                         if state.composing { composer } else if let target = notes.target { viewer(target) }
                         if let message = state.message { result(message) }
                     }
@@ -44,13 +50,13 @@ import SwiftUI
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(state.busy == nil ? "Close" : "Please wait") { dismiss() }.disabled(state.busy != nil)
+                    Button(state.busy == nil ? "Close" : "Please wait") { music.stop(); notes.close(); dismiss() }.disabled(state.busy != nil)
                 }
                 if enabled && state.composing {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button { writing = false; Task { await notes.share() } } label: {
+                        Button { writing = false; music.stop(); Task { await notes.share() } } label: {
                             if state.busy == .share { ProgressView().accessibilityLabel("Sharing note") }
-                            else { Text("Share").bold() }
+                            else { Text("Post").bold() }
                         }
                         .disabled(!notes.canShare).accessibilityIdentifier("note.share")
                     }
@@ -59,22 +65,23 @@ import SwiftUI
         }
         .tint(Color.pigeon)
         .interactiveDismissDisabled(state.busy != nil)
+        .sheet(isPresented: $choosingMusic) {
+            SongPicker(selection: state.song, music: music) { selection in notes.select(selection) }
+        }
         .confirmationDialog("Delete note?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete note", role: .destructive) { Task { await notes.delete() } }
+            Button("Delete note", role: .destructive) { music.stop(); Task { await notes.delete() } }
         } message: { Text("This removes the note for everyone who can see it.") }
         .task(id: model.online && scene == .active) {
             let source = model
-            notes.configure(environment: {
-                NoteEnvironment(enabled: Choice.on("stories") && !source.hidden, online: source.online, account: source.account,
-                                session: source.session, shareActivity: Choice.on(Choice.receipts, or: true),
-                                foreground: UIApplication.shared.applicationState == .active)
-            }, ask: { operation, fields, thread in
-                try await source.ask(operation, fields.mapValues { Optional<Any>($0) }, in: thread, slow: true)
-            })
+            notes.configure(environment: { SongServices.context(source) }, ask: SongServices.bridge(source))
+            music.configure(environment: { SongServices.context(source) }, ask: SongServices.bridge(source),
+                            takeAudio: { source.player.stop() })
+            if !state.composing, let target = notes.target, let song = SongSource(target) { music.play(song, automatic: true) }
             await notes.prepare()
         }
         .onChange(of: state.completed) { action in
             guard let action else { return }
+            music.stop()
             refresh()
             switch action {
             case .share: Toast.say("Note shared")
@@ -83,9 +90,17 @@ import SwiftUI
             }
             dismiss()
         }
-        .onChange(of: enabled) { if !$0 { dismiss() } }
-        .onChange(of: model.account) { _ in dismiss() }
-        .onChange(of: model.hidden) { if $0 { dismiss() } }
+        .onChange(of: enabled) { if !$0 { music.stop(); notes.close(); dismiss() } }
+        .onChange(of: model.accountGeneration) { _ in music.stop(); notes.close(); dismiss() }
+        .onReceive(model.$hidden) { if $0 { music.stop(); notes.close(); dismiss() } }
+        .onReceive(model.$accountBusy) { if $0 { music.stop(); notes.close(); dismiss() } }
+        .onChange(of: model.session) { _ in music.stop() }
+        .onChange(of: model.online) { if !$0 { music.stop() } }
+        .onChange(of: scene) { if $0 != .active { music.stop() } }
+        .onChange(of: state.composing) { _ in music.stop() }
+        .onReceive(model.calls.$current) { if $0 != nil { music.stop() } }
+        .onReceive(model.player.$playing) { if $0 { music.stop() } }
+        .onDisappear { music.stop(); if !choosingMusic { notes.close() } }
     }
 
     private var offline: some View {
@@ -116,12 +131,37 @@ import SwiftUI
             }
             Text("\(state.remaining) characters left").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 .accessibilityIdentifier("note.remaining")
+            draftMusic
             audience
             Text("Your note is visible for 24 hours.").font(.footnote).foregroundStyle(.secondary)
             if own {
                 Text("Sharing a new note replaces your current note.").font(.footnote).foregroundStyle(.secondary)
                 Button("Back to current note") { writing = false; notes.showNote() }.disabled(!state.mutable)
             }
+        }
+    }
+
+    private var draftMusic: some View {
+        VStack(spacing: 12) {
+            if let song = state.song {
+                HStack(spacing: 12) {
+                    SongPlayButton(music: music, source: SongSource(song), title: song.track.title)
+                        .disabled(!SongServices.context(model).readable || model.calls.active)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(song.track.title).font(.headline)
+                        if !song.track.artist.isEmpty { Text(song.track.artist).font(.subheadline).foregroundStyle(.secondary) }
+                        Text(SongTimeline.range(song)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Button { music.stop(); notes.removeSong() } label: { Image(systemName: "xmark.circle.fill").font(.title2) }
+                        .accessibilityLabel("Remove music").disabled(!state.mutable).accessibilityIdentifier("note.removeMusic")
+                }.padding(14).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                if music.phase == .failed { Text("Couldn’t play the song. Your chosen part is still in the draft.").font(.footnote).foregroundStyle(.secondary) }
+            }
+            Button { writing = false; music.stop(); choosingMusic = true } label: {
+                Label(state.song == nil ? "Add music" : "Change song or part", systemImage: "music.note")
+            }
+            .disabled(!model.online || !state.mutable || !model.sendingAllowed).accessibilityIdentifier("note.music")
         }
     }
 
@@ -177,12 +217,19 @@ import SwiftUI
                 }
                 NoteAvatar(person: target.person, name: own ? model.name : target.name)
                 if !target.title.isEmpty {
-                    VStack(spacing: 5) {
-                        Label(target.title, systemImage: "music.note").font(.headline)
-                        if !target.artist.isEmpty { Text(target.artist).font(.subheadline).foregroundStyle(.secondary) }
+                    HStack(spacing: 12) {
+                        if let song = SongSource(target) {
+                            SongPlayButton(music: music, source: song, title: target.title)
+                                .disabled(!SongServices.context(model).readable || model.calls.active || target.expired(at: Date()))
+                        }
+                        VStack(spacing: 5) {
+                            Label(target.title, systemImage: "music.note").font(.headline)
+                            if !target.artist.isEmpty { Text(target.artist).font(.subheadline).foregroundStyle(.secondary) }
+                        }
                     }
                     .multilineTextAlignment(.center).padding(16)
-                    .accessibilityElement(children: .combine)
+                    .accessibilityElement(children: .contain)
+                    if music.phase == .failed { Text("Couldn’t play the song. Tap Play to try again.").font(.footnote).foregroundStyle(.secondary) }
                 }
             }
             TimelineView(.periodic(from: .now, by: 30)) { clock in
@@ -204,7 +251,7 @@ import SwiftUI
             }
             .buttonStyle(.bordered).disabled(!notes.canDelete).accessibilityIdentifier("note.delete")
             Button("New note") { notes.compose(); Task { await notes.loadAudience() } }
-                .buttonStyle(.borderedProminent).disabled(!state.mutable)
+                .buttonStyle(.borderedProminent).disabled(!state.mutable || !model.sendingAllowed)
                 .accessibilityIdentifier("note.new")
         }
     }

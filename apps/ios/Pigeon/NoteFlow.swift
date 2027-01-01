@@ -25,9 +25,9 @@ enum NoteRules {
 
     static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    static func valid(_ text: String) -> Bool {
+    static func valid(_ text: String, withSong: Bool = false) -> Bool {
         let text = trimmed(text)
-        return !text.isEmpty && text.utf16.count <= limit && !text.unicodeScalars.contains {
+        return (!text.isEmpty || withSong) && text.utf16.count <= limit && !text.unicodeScalars.contains {
             $0.properties.generalCategory == .control && $0 != "\n"
         }
     }
@@ -59,7 +59,7 @@ enum NoteAudience: String, CaseIterable, Identifiable {
     }
 }
 
-/// A copy of the information the Stories tray supplies. No audio or artwork is requested by Notes.
+/// A copy of the information the Stories tray supplies, including a musical note's start time.
 struct NoteTarget: Equatable {
     let id: String
     let person: String
@@ -71,6 +71,7 @@ struct NoteTarget: Equatable {
     let answer: Bool
     var thread: String?
     var seen = false
+    var from: Int? = nil
 
     func own(_ account: String?) -> Bool { account != nil && account == person }
     func expired(at now: Date) -> Bool { at.timeIntervalSince1970 > 0 && now >= at.addingTimeInterval(86_400) }
@@ -80,7 +81,8 @@ extension NoteTarget {
     init(_ entry: NoteEntry) {
         self.init(id: entry.storyID, person: entry.person, name: entry.name, text: entry.text,
                   title: entry.title, artist: entry.artist, at: entry.at, answer: entry.answer,
-                  thread: entry.thread, seen: entry.parts.count == 10 && entry.parts[3] == "1")
+                  thread: entry.thread, seen: entry.parts.count == 10 && entry.parts[3] == "1",
+                  from: entry.from.flatMap { (0...Int(UInt32.max)).contains($0) ? $0 : nil })
     }
 }
 
@@ -91,9 +93,16 @@ struct NoteEnvironment: Equatable {
     var session: Int?
     var shareActivity = true
     var foreground = true
+    var sendingAllowed = false
+    var generation = 0
+    var sparing = true
+    var callActive = false
+    var otherAudio = false
 
     var readable: Bool { enabled && account?.isEmpty == false && online && foreground && session != nil }
-    func sameAccount(as other: NoteEnvironment) -> Bool { enabled && account == other.account && session == other.session }
+    func sameAccount(as other: NoteEnvironment) -> Bool {
+        enabled && account == other.account && session == other.session && generation == other.generation
+    }
 }
 
 enum NoteAction: Equatable { case share, delete, reply }
@@ -113,6 +122,7 @@ enum NoteOutcome: Equatable {
 struct NoteState {
     var composing: Bool
     var text = ""
+    var song: SongSelection?
     var reply = ""
     var audience: NoteAudience?
     var usualAudience: NoteAudience?
@@ -148,7 +158,9 @@ struct NoteState {
     private var audienceChoice = 0
     private var configured = false
     private var initialAccount: String?
+    private var initialGeneration = 0
     private var seenAttempted = false
+    private var closed = false
 
     init(target: NoteTarget?, now: @escaping () -> Date = Date.init) {
         self.target = target
@@ -157,21 +169,31 @@ struct NoteState {
     }
 
     func configure(environment: @escaping () -> NoteEnvironment, ask: @escaping Bridge) {
-        if !configured { initialAccount = environment().account; configured = true }
+        if !configured { initialAccount = environment().account; initialGeneration = environment().generation; configured = true }
         self.environment = environment
         self.ask = ask
     }
 
-    private var connected: Bool { environment().readable && environment().account == initialAccount }
-    var canShare: Bool { connected && state.mutable && state.audience != nil && NoteRules.valid(state.text) }
-    var canDelete: Bool { connected && state.mutable && target?.own(environment().account) == true && target?.id.isEmpty == false }
+    private var connected: Bool { !closed && environment().readable && environment().account == initialAccount && environment().generation == initialGeneration }
+    var canShare: Bool {
+        connected && environment().sendingAllowed && state.composing && state.mutable && state.audience != nil
+            && (state.song == nil || state.song?.valid == true) && NoteRules.valid(state.text, withSong: state.song != nil)
+    }
+    var canDelete: Bool { connected && environment().sendingAllowed && state.mutable && target?.own(environment().account) == true && target?.id.isEmpty == false }
     var canReply: Bool {
-        connected && state.mutable && target?.own(environment().account) == false
+        connected && environment().sendingAllowed && state.mutable && target?.own(environment().account) == false
             && target?.answer == true && target?.id.isEmpty == false && target?.expired(at: now()) == false
             && state.thread?.isEmpty == false && NoteRules.validReply(state.reply)
     }
 
     func text(_ text: String) { guard state.mutable else { return }; state.text = NoteRules.clipped(text); state.message = nil }
+    func select(_ song: SongSelection) {
+        guard connected, state.composing, state.mutable, song.valid else { return }
+        state.song = song
+        state.message = nil
+    }
+    func removeSong() { guard state.mutable else { return }; state.song = nil }
+    func close() { closed = true }
     func reply(_ text: String) { guard state.mutable else { return }; state.reply = NoteRules.clipped(text, to: NoteRules.replyLimit); state.message = nil }
     func choose(_ audience: NoteAudience) {
         guard state.mutable, state.audience != nil, state.choices.contains(audience) else { return }
@@ -239,17 +261,19 @@ struct NoteState {
 
     private func markSeen() async {
         let context = environment()
-        guard connected, context.shareActivity, !seenAttempted, let target, !target.seen,
+        guard connected, context.sendingAllowed, context.shareActivity, !seenAttempted, let target, !target.seen,
               !target.own(context.account), !target.id.isEmpty, !target.expired(at: now()) else { return }
         seenAttempted = true
         guard (try? await ask("activity", ["share": true], "")) != nil,
-              contextIsCurrent(context), environment().online, environment().shareActivity, !Task.isCancelled else { return }
+              contextIsCurrent(context), environment().online, environment().sendingAllowed, environment().shareActivity, !Task.isCancelled else { return }
         _ = try? await ask("story_seen", ["story": target.id], "")
     }
 
     func share() async {
         guard canShare, let audience = state.audience else { return }
-        await perform(.share, operation: "new_note", fields: ["text": NoteRules.trimmed(state.text), "audience": audience.rawValue])
+        var fields: [String: Any] = ["text": NoteRules.trimmed(state.text), "audience": audience.rawValue]
+        if let song = state.song { fields["song"] = song.track.id; fields["from"] = song.from }
+        await perform(.share, operation: "new_note", fields: fields)
     }
 
     func delete() async {
@@ -264,14 +288,14 @@ struct NoteState {
 
     private func perform(_ action: NoteAction, operation: String, fields: [String: Any], thread: String = "") async {
         let context = environment()
-        guard connected, state.mutable else { return }
+        guard connected, environment().sendingAllowed, state.mutable, !Task.isCancelled else { return }
         state.busy = action
         state.message = nil
         defer { state.busy = nil }
         let outcome: NoteOutcome
         do { outcome = NoteOutcome(try await ask(operation, fields, thread)) }
         catch { outcome = .unknown }
-        guard environment().account == initialAccount, environment().enabled else { return }
+        guard !closed, environment().account == initialAccount, environment().generation == initialGeneration, environment().enabled else { return }
         // A new session must reconcile the old one's result before this sheet can submit again.
         switch contextIsCurrent(context) ? outcome : .unknown {
         case .done: state.completed = action
@@ -291,6 +315,6 @@ struct NoteState {
         }
     }
 
-    private func contextIsCurrent(_ context: NoteEnvironment) -> Bool { environment().sameAccount(as: context) && environment().account == initialAccount }
+    private func contextIsCurrent(_ context: NoteEnvironment) -> Bool { connected && environment().sameAccount(as: context) }
     private struct NoteUnavailable: Error {}
 }

@@ -19,7 +19,7 @@ import Foundation
     private enum SyntheticFailure: Error { case unavailable }
 
     @MainActor private final class Fixture {
-        var environment = NoteEnvironment(enabled: true, online: true, account: "111", session: 7)
+        var environment = NoteEnvironment(enabled: true, online: true, account: "111", session: 7, sendingAllowed: true)
         var clock = NoteBehaviorTests.now
         var calls: [Call] = []
         var audience = "FRIENDS"
@@ -105,6 +105,7 @@ import Foundation
         expect(target.id == "synthetic-story-id" && target.person == "222", "the story ID is never replaced by a numeric note ID")
         expect(target.text == parts[9] && target.title == parts[6] && target.artist == parts[7], "note text and song metadata stay intact")
         expect(target.thread == "synthetic-chat" && target.answer && target.seen, "reply and seen metadata travel through the public adapter")
+        expect(target.from == 1_200, "musical note playback keeps the exact Android millisecond offset")
         expect(!target.own("111") && target.own("222"), "ownership uses the current account, not an entry's flag")
         let malformed = NoteTarget(NoteEntry(person: "222", name: "Synthetic Friend", own: false, parts: []))
         expect(malformed.id.isEmpty && !malformed.answer, "an incomplete tray item cannot mutate a card")
