@@ -35,6 +35,7 @@ def declaration(source, signature):
 template = (ios / 'HostTests/IncomingLinkHost.swift').read_text()
 parts = {
     '// INCOMING_LINK_HIDDEN': declaration(model, '@Published var hidden').replace('@Published ', '', 1),
+    '// SHARE_DISCARD': declaration(model, 'private func discardShare()'),
     '// INCOMING_LINK_URL_FOLLOW': declaration(model, 'func follow(_ url: URL)'),
     '// INCOMING_LINK_INVITE_CURRENT': declaration(join_view, 'private var current: Bool').replace('private ', '', 1),
     '// INCOMING_LINK_INVITE_SHOW': declaration(join_view, 'private func showJoined()').replace('private ', '', 1),
@@ -59,7 +60,7 @@ PY
 
 "$compiler" -swift-version 5 -strict-concurrency=complete -warnings-as-errors -parse-as-library \
     -module-cache-path "$incoming_link_dir/cache" \
-    "$ios/Pigeon/IncomingLink.swift" "$ios/Pigeon/IncomingLinkRouting.swift" \
+    "$ios/Pigeon/IncomingLink.swift" "$ios/Pigeon/IncomingLinkRouting.swift" "$ios/Pigeon/IncomingShare.swift" \
     "$incoming_link_dir/IncomingLinkHost.swift" "$ios/HostTests/IncomingLinkTests.swift" \
     -o "$incoming_link_dir/incoming-link"
 "$incoming_link_dir/incoming-link"

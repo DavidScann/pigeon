@@ -178,7 +178,11 @@ import Foundation
         check(invite.follow(URL(string: "https://www.m.me/j/AbCd_-12?join=1&send=1#confirm")!), "Handle invite")
         check(invite.invited == Invite(id: "AbCd_-12"), "Invite opens confirmation")
         check(invite.lookups.isEmpty && !invite.incomingCompose, "Opening invite cannot join or send")
+        invite.given = try! IncomingShare(text: "Review", generation: invite.accountGeneration)
+        let importTask = Task { try IncomingShare(text: "Import", generation: invite.accountGeneration) }
+        invite.shareImport = importTask
         invite.hidden = true
+        check(invite.given == nil && invite.shareImport == nil && importTask.isCancelled, "Lock cancels imports and retires the current share")
         check(invite.invited == nil, "Lock retires invitation")
 
         let opened = UIApplication.shared.opened.count

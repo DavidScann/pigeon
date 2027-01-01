@@ -27,6 +27,9 @@ enum Notices { @MainActor static func privacyChanged() {} }
     var accountBusy = false
     var accountGeneration = 1
     // INCOMING_LINK_HIDDEN
+    var given: IncomingShare?
+    var shareImport: Task<IncomingShare, Error>?
+    // SHARE_DISCARD
     var incomingCompose = false
     var incomingLinkTask: Task<Void, Never>?
     var invited: Invite?
