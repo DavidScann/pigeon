@@ -53,7 +53,7 @@ import Foundation
         try await audio.start(handle: 1)
         expect(audio.routes.current?.id == "receiver" && audio.routes.isActive, "startup publishes the actual receiver")
         expect(device.isProximityMonitoringEnabled, "receiver enables UIKit near-ear touch/display protection")
-        expect(session.category == .playAndRecord && session.mode == .voiceChat && session.categoryOptions == [.allowBluetooth], "call uses iOS 16 HFP and voice processing configuration")
+        expect(session.category == .playAndRecord && session.mode == .voiceChat && session.categoryOptions == [.allowBluetoothHFP], "call uses iOS 16 HFP and voice processing configuration")
         expect(routingEvents.isEmpty, "starting audio does not override an existing device")
         let events = CallAudioHost.events
         try await audio.start(handle: 1)
@@ -337,7 +337,7 @@ import Foundation
         session.categoryOptions = []
         session.changed(.categoryChange)
         await eventually("call options recover after an external configuration change") { CallAudioGraph.instances.count > configuredCount }
-        expect(session.categoryOptions == [.allowBluetooth] && audio.routes.isActive, "a category notification also validates the HFP call options")
+        expect(session.categoryOptions == [.allowBluetoothHFP] && audio.routes.isActive, "a category notification also validates the HFP call options")
         audio.stop()
 
         reset()

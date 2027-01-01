@@ -27,7 +27,7 @@ import UIKit
         override func didMoveToWindow() { super.didMoveToWindow(); changed?() }
     }
 
-    final class Coordinator {
+    @MainActor final class Coordinator {
         private var window: CallWindow?
         private weak var previousKey: UIWindow?
 

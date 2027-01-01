@@ -45,7 +45,7 @@ final class AVAudioSession: NSObject {
     }
     struct CategoryOptions: OptionSet {
         let rawValue: Int
-        static let allowBluetooth = Self(rawValue: 1)
+        static let allowBluetoothHFP = Self(rawValue: 1)
     }
     struct SetActiveOptions: OptionSet {
         let rawValue: Int

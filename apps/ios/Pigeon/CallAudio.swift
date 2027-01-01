@@ -201,9 +201,9 @@ import Combine
 
     private func build(_ ticket: UInt64) throws {
         guard generation == ticket, let handle, !interrupted, !servicesLost else { throw CancellationError() }
-        // allowBluetooth is the public iOS 16 HFP option. A2DP cannot supply
+        // allowBluetoothHFP is the public iOS 16 HFP option. A2DP cannot supply
         // the headset microphone and is deliberately not enabled for calls.
-        let options: AVAudioSession.CategoryOptions = [.allowBluetooth]
+        let options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP]
         if !configured || session.category != .playAndRecord || session.mode != .voiceChat || session.categoryOptions != options {
             try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
             // Preferences only: converters handle actual Bluetooth/USB rates.
@@ -309,7 +309,7 @@ import Combine
             refreshRoutes()
             // Inventory-only updates do not suspend working PCM. Observing a
             // plug/unplug never clears overrides or sets a preferred input.
-            let matches = session.category == .playAndRecord && session.mode == .voiceChat && session.categoryOptions == [.allowBluetooth]
+            let matches = session.category == .playAndRecord && session.mode == .voiceChat && session.categoryOptions == [.allowBluetoothHFP]
             if matches, route == routeSignature() { return }
             rebuild(ticket)
         default: break
