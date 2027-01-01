@@ -7,7 +7,7 @@ final class StoryTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         app = XCUIApplication()
-        app.launchArguments = ["-demo"]
+        app.launchArguments = ["-demo", "-demo-discovery"]
         app.launch()
         XCTAssertTrue(app.staticTexts["Weekend plans"].waitForExistence(timeout: 15))
     }
@@ -30,7 +30,7 @@ final class StoryTests: XCTestCase {
         app.tabBars.buttons["Chats"].tap()
         XCTAssertTrue(app.buttons["Your notes and story"].waitForExistence(timeout: 5))
         app.buttons["Your notes and story"].tap()
-        XCTAssertTrue(app.buttons["New note"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Add photo to story"].exists)
+        XCTAssertTrue(app.buttons["New note"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Add photo to story"].firstMatch.exists)
     }
 }

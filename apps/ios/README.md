@@ -37,6 +37,10 @@ Each share accepts up to 20,000 UTF-8 bytes of text or 30 nonempty files up to 1
 
 ## Features and limits
 
+- Pigeon checks for secure storage when encrypted chats connect. If Messenger reports a PIN and enough attempts, **Restore chat history** opens once per account. Choose **Not now** to skip it. Return through **Menu → Restore chat history** or at the beginning of an encrypted chat. Pigeon only submits a PIN after confirmation. Open a chat and scroll up to load older messages. Empty encrypted chats request their first page automatically after restoration.
+- In a chat, tap its title and choose **Theme** to preview light and dark colors. Choose **Use on this device** for a local override. Where supported, you can change the theme for everyone. **Reset** clears the local override and shows the shared theme again. Saved themes and backgrounds work offline. Data saver can defer background downloads.
+- Tap **Notes & stories** above Chats to load the tray. This keeps your existing read receipt preference. You can hide the tray again in **Settings → Chats**. Tap a note bubble to read it, a ring to open a story or the camera to review a photo before sharing.
+
 - Choose Pigeon or Outline under **Settings → App icon** on devices that support alternate icons.
 - Switch accounts or renew an expired login. Drafts, the outgoing queue and up to 24 favorite sticker references live with the account. Hold a recent sticker to add or remove a favorite.
 - **Allow sending** starts on for each account. Turning it off stops new sends, reactions and notification replies. You can keep typing drafts. Waiting items resume when you turn it back on, subject to the existing expiry and retry limits. Messenger may still deliver messages already handed over.
@@ -50,7 +54,7 @@ Each share accepts up to 20,000 UTF-8 bytes of text or 30 nonempty files up to 1
 - Review photo batches, reply with attachments, forward messages and retry queued texts. Tap the microphone for hands-free recording or hold and release to send. Slide up to lock or slide across to cancel.
 - VoiceOver can adjust voice playback in ten-second steps. Disconnecting headphones pauses playback.
 - In encrypted chats, compatible audio attachments become playable AAC voice messages with a waveform. **Send as file** keeps the original audio format. Pigeon also uses a file if conversion fails or the recording is too long.
-- Stories and Notes are optional. Automatic photo saving requires an explicit opt-in and Photos access. Up to 128 pending photos can retry after a failed download or when data restrictions lift. Locking the app, disabling saving or changing accounts discards pending saves. View-once media closes when the app becomes inactive or detects recording or mirroring. Still screenshots remain possible.
+- Automatic photo saving requires an explicit opt-in and Photos access. Up to 128 pending photos can retry after a failed download or when data restrictions lift. Locking the app, disabling saving or changing accounts discards pending saves. View-once media closes when the app becomes inactive or detects recording or mirroring. Still screenshots remain possible.
 - Enable **Notes and stories** to search for music, preview and trim a clip, or play music on a received Note. Review the audience and press **Post** to publish.
 - Minimize a call to use Pigeon. Tap the banner to return, or swipe it up or down to move it. Choose an audio route from the call controls and drag your self-view in a video call. In a group audio call, search for people or confirm **Ring everyone** for up to 50 eligible people. A second incoming call shows a quiet alert.
 - Incoming calls depend on a running connection. Ringtone, vibration and ringback work in the foreground subject to system settings. This build has no PushKit or CallKit delivery to wake a suspended app.
