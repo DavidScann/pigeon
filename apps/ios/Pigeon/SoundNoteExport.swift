@@ -81,6 +81,9 @@ enum SoundNoteExport {
         catch { throw Failed() }
         let seconds = Double(output.length) / output.processingFormat.sampleRate
         let bytes = (try manager.attributesOfItem(atPath: temporary.path)[.size] as? NSNumber)?.intValue ?? 0
+        #if SOUND_NOTE_APPLE_TESTS
+        FileHandle.standardError.write(Data("Final audio \(seconds)s, \(bytes) bytes at requested \(plan.bitRate) bps, budget \(plan.mostBytes)\n".utf8))
+        #endif
         guard output.fileFormat.streamDescription.pointee.mFormatID == kAudioFormatMPEG4AAC,
               output.processingFormat.channelCount == AVAudioChannelCount(plan.channels),
               output.processingFormat.sampleRate == Double(plan.sampleRate),
@@ -173,7 +176,9 @@ enum SoundNoteExport {
                     do { try writer!.write(from: made) }
                     catch { throw Failed() }
                     let size = (try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.intValue ?? 0
-                    guard size <= plan.mostBytes else { throw Failed() }
+                    // AudioFile can reserve a whole block before it finalizes the container.
+                    // Bound working space separately and check the exact byte cap after close.
+                    guard size <= plan.mostBytes + 256 * 1024 else { throw Failed() }
                     dry = 0
                 } else {
                     dry += 1
