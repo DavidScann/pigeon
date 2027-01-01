@@ -1,10 +1,15 @@
 @preconcurrency import AVFoundation
 import AudioToolbox
 import Foundation
+import os
 
 /// File decoding and AAC encoding only: no player, engine, microphone or audio-session ownership.
 enum SoundNoteExport {
     private struct Failed: Error {}
+    private struct InputStatus: Sendable {
+        var frames: Int64 = 0
+        var failure: Error?
+    }
 
     /// Nil keeps the picked file's original bytes and name. Cancellation must never take that fallback.
     static func prepare(_ source: URL, to file: URL, most: Int) async throws -> [Int]? {
@@ -83,8 +88,9 @@ enum SoundNoteExport {
         ], commonFormat: .pcmFormatFloat32, interleaved: false)
         defer { converter.reset() }
         var shape = SoundNote.Shape(sampleRate: plan.sampleRate)
-        var failure: Error?
-        var readFrames: Int64 = 0, writtenFrames: Int64 = 0
+        // AVAudioConverter's input block is Sendable. Publish its results once per buffer.
+        let reads = OSAllocatedUnfairLock(initialState: InputStatus())
+        var writtenFrames: Int64 = 0
         var dry = 0
         var ended = false
         while !ended {
@@ -98,16 +104,17 @@ enum SoundNoteExport {
                         try Task.checkCancellation()
                         guard requested > 0 else { throw Failed() }
                         try input.read(into: read, frameCount: min(capacity, requested))
-                        readFrames += Int64(read.frameLength)
+                        let count = Int64(read.frameLength)
+                        reads.withLock { $0.frames += count }
                         state.pointee = read.frameLength == 0 ? .endOfStream : .haveData
                         return read.frameLength == 0 ? nil : read
                     } catch {
-                        failure = error
+                        reads.withLock { $0.failure = error }
                         state.pointee = .endOfStream
                         return nil
                     }
                 }
-                if let failure { throw failure }
+                if let failure = reads.withLock({ $0.failure }) { throw failure }
                 try Task.checkCancellation()
                 if status == .error {
                     if let error { throw error }
@@ -143,6 +150,7 @@ enum SoundNoteExport {
                 }
             }
         }
+        let readFrames = reads.withLock { $0.frames }
         guard readFrames > 0, writtenFrames > 0,
               abs(Double(readFrames - input.length) / input.processingFormat.sampleRate) <= SoundNote.timeTolerance else { throw Failed() }
         // iOS 16 finalizes AVAudioFile at release; its newer close() API is deliberately unnecessary.

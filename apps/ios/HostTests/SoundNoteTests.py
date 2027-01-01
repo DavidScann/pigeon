@@ -43,9 +43,12 @@ with tempfile.TemporaryDirectory(prefix="pigeon-sound-note-") as temporary:
     common = [source / "SoundNote.swift", *sorted(source.glob("FilePrivacy*.swift")),
               production, host / "FilePrivacyMakerHost.swift"]
     suite("maker", [*common, host / "SoundNoteMakerTests.swift"])
+    sdk_flags = []
+    if platform.system() == "Darwin":
+        sdk_flags = ["-sdk", subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()]
     for defines in [[], ["-D", "DEMO"]]:
         subprocess.run([compiler, "-frontend", "-parse", "-swift-version", "5", "-target", "arm64-apple-ios16.0",
-                        *defines, *map(str, sorted(source.glob("SoundNote*.swift"))), str(source / "Media.swift"),
+                        *sdk_flags, *defines, *map(str, sorted(source.glob("SoundNote*.swift"))), str(source / "Media.swift"),
                         str(host / "SoundNoteAudioTests.swift")], check=True)
     print("SoundNote: normal/DEMO iOS 16 syntax passed (syntax alone does not typecheck Apple APIs)", flush=True)
     if platform.system() == "Darwin":
