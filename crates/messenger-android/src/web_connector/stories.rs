@@ -304,14 +304,14 @@ impl Shared {
     }
 
     /// The cover of a listed song. One download, kept.
-    fn story_cover(&self, song: &str) -> Option<Vec<u8>> {
+    pub(super) fn story_cover(&self, song: &str) -> Option<Vec<u8>> {
         let cover = lock(&self.stories).songs.get(song)?.cover.clone();
         messenger_e2ee::media::plain_attachment(&cover)
     }
 
     /// A piece of a listed song, of the song of a listed note, or of the video of a listed story: see
     /// [`messenger_e2ee::media::piece`] and `video_piece`.
-    fn story_piece(&self, id: &str, song: bool, index: u32) -> Option<Vec<u8>> {
+    pub(super) fn story_piece(&self, id: &str, song: bool, index: u32) -> Option<Vec<u8>> {
         let (address, sound) = {
             let memory = lock(&self.stories);
             if song { (memory.songs.get(id)?.address.clone(), true) }

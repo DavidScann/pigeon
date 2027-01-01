@@ -220,6 +220,8 @@ pub(crate) enum Ask {
     StickerSearch { query: String },
     /// Its still, or the picture that `moving` ones have besides.
     StickerPicture { sticker: i64, #[serde(default)] moving: bool, to: PathBuf },
+    /// Full original bytes of a saved sticker, as Android's stickerNative reads them. Never a preview.
+    StickerFile { message: String, to: PathBuf },
     StickerRecents { catalog_only: bool, #[serde(default)] favorites: Vec<(String, String)> },
     GifSearch { query: String },
     GifPreview { gif: i64, to: PathBuf },
@@ -236,6 +238,12 @@ pub(crate) enum Ask {
     StoryFile { story: String, still: bool, to: PathBuf },
     /// The song of a note.
     StorySong { story: String, to: PathBuf },
+    /// Android's music picker: an empty search returns suggestions.
+    StorySongs { search: String },
+    StoryHighlights { search: String },
+    StoryCover { song: String, to: PathBuf },
+    /// A 32 KiB audio piece of a catalog song, or of a listed musical note when `song` is false.
+    StoryPiece { id: String, song: bool, index: u32 },
     StoryFace { person: String, to: PathBuf },
     /// Tells its owner, unless read receipts are off.
     StorySeen { story: String },
@@ -244,7 +252,7 @@ pub(crate) enum Ask {
     StoryReply { story: String, text: String, picture: Option<PathBuf>, #[serde(default)] width: u32, #[serde(default)] height: u32 },
     NoteAudience {},
     StoryAudience {},
-    NewNote { text: String, audience: String },
+    NewNote { text: String, audience: String, song: Option<String>, from: Option<u32> },
     NewStoryPhoto { path: PathBuf },
     DeleteStory { story: String },
     // Settings, presence and what goes on
@@ -272,6 +280,17 @@ pub(crate) enum Ask {
 /// Longest answer to a story, and largest picture sent with one, in bytes.
 const MAX_ANSWER: usize = 8 * 1024;
 const MAX_PREVIEW: usize = 1024 * 1024;
+
+/// Keep the same framed audio pieces Android consumes; never fall back to a whole-song download.
+fn note_song_piece(bytes: &[u8], index: u32) -> Answer {
+    let size = messenger_e2ee::media::PIECE;
+    let offset = u64::from(index) * size as u64;
+    let (length, content) = bytes.split_at_checked(4).ok_or("piece")?;
+    let total = u32::from_be_bytes(length.try_into().map_err(|_| "piece")?);
+    if total == 0 || total as usize > messenger_e2ee::media::MAX_BYTES || offset >= u64::from(total)
+        || content.len() != size.min(total as usize - offset as usize) { return Err("piece"); }
+    Ok(json!({ "total": total, "size": size, "bytes": base64(content).as_str() }))
+}
 
 static READER: std::sync::LazyLock<Mutex<InboxReader>> = std::sync::LazyLock::new(Mutex::default);
 
@@ -528,6 +547,9 @@ impl Place<'_> {
         let shared = self.shared()?;
         let Outgoing { path, name, mime, caption, width, height, thumbnail, shape, voice, gif, sticker, once, reply, set } = file;
         if encrypted.is_some() && (once || reply.is_some() || set.is_some()) { return Err("file"); }
+        // Sticker files are picks for encrypted chats. Plain picks retain their catalog/copy routes.
+        // A queued pick must never turn into an unencrypted attachment after a route change.
+        if sticker && self.kind() != SEND_ENCRYPTED { return Err("read_only"); }
         let expected = encrypted.map(|encrypted| if encrypted { SEND_ENCRYPTED } else { SEND_PLAIN });
         if expected.is_some_and(|expected| self.kind() != expected) { return Err("read_only"); }
         // A forward keeps the selected route through disk I/O. Its worker checks the destination again.
@@ -548,7 +570,8 @@ impl Place<'_> {
         let bytes = if small { Zeroizing::new(std::fs::read(&path).map_err(|_| "file")?) } else { Zeroizing::default() };
         if kind() == SEND_PLAIN {
             // Never sent as an ordinary attachment in its place.
-            if once || gif || sticker && mime != "image/webp" || set.is_some() && !pictured { return Err("file"); }
+            if sticker { return Err("read_only"); }
+            if once || gif || set.is_some() && !pictured { return Err("file"); }
             let large = (!small).then(|| plain::Large { source: Box::new(source), length, progress: Arc::default() });
             return requested(shared.queue_plain_part(self.thread, plain::File { name, mime, caption, voice_note: voice, bytes, large }, reply, set));
         }
@@ -568,6 +591,7 @@ impl Place<'_> {
             _ => Vec::new(),
         };
         let meta = Upload { kind, name, mime, width, height, thumbnail: Zeroizing::new(thumbnail), bytes, seconds, gif, voice_note: voice, view_once: once, set };
+        if sticker && self.kind() != SEND_ENCRYPTED { return Err("read_only"); }
         if small {
             return requested(match reply {
                 Some(target) => shared.enqueue_reply(self.thread, &caption, meta, target),
@@ -1007,6 +1031,20 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
             let address = if moving { shared.moving_sticker_address(sticker) } else { shared.sticker_address(sticker) }.ok_or("none")?;
             write(&to, &messenger_e2ee::media::avatar(&address).ok_or("fetch")?)
         }
+        Ask::StickerFile { message, to } => {
+            if !to.is_absolute() { return Err("path"); }
+            let shared = place.shared()?;
+            let (kind, encrypted) = shared.attachment_kind(thread, &message).ok_or("gone")?;
+            if kind != MessageKind::Sticker { return Err("sticker"); }
+            let bytes = if encrypted { shared.download(thread.to_owned(), message.clone()) } else {
+                shared.plain_bytes(thread, &message, kind, None, messenger_e2ee::media::plain_attachment)
+            }.ok_or("fetch")?;
+            if bytes.is_empty() || bytes.len() > messenger_e2ee::media::MAX_BYTES { return Err("file"); }
+            // The message and live handle may have disappeared during the download.
+            place.shared()?;
+            if shared.attachment_kind(thread, &message) != Some((kind, encrypted)) { return Err("gone"); }
+            write(&to, &bytes)
+        }
         Ask::StickerRecents { catalog_only, favorites } => {
             let found = reader().sticker_refs(inbox, account, catalog_only, &favorites).map_err(|_| "read")?;
             Ok(json!({ "rows": found.iter().map(|s| json!({ "thread": s.thread, "id": s.id, "encrypted": s.encrypted, "at": s.time })).collect::<Vec<_>>() }))
@@ -1028,6 +1066,22 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
         Ask::StoryCards { people } => lines(place.shared()?.story_cards(&people.iter().map(String::as_str).collect::<Vec<_>>())),
         Ask::StoryFile { story, still, to } => write(&to, &place.shared()?.story_file(&story, still).ok_or("fetch")?),
         Ask::StorySong { story, to } => write(&to, &place.shared()?.story_song(&story).ok_or("fetch")?),
+        Ask::StorySongs { search } => {
+            if search.len() > 2_048 { return Err("search"); }
+            lines(place.shared()?.story_songs(&search))
+        }
+        Ask::StoryHighlights { search } => {
+            if search.len() > 2_048 { return Err("search"); }
+            lines(place.shared()?.story_highlights(&search))
+        }
+        Ask::StoryCover { song, to } => write(&to, &place.shared()?.story_cover(&song).ok_or("fetch")?),
+        Ask::StoryPiece { id, song, index } => {
+            let size = messenger_e2ee::media::PIECE;
+            if u64::from(index) * size as u64 >= messenger_e2ee::media::MAX_BYTES as u64 { return Err("piece"); }
+            let bytes = place.shared()?.story_piece(&id, song, index).ok_or("piece")?;
+            place.shared()?;
+            note_song_piece(&bytes, index)
+        }
         Ask::StoryFace { person, to } => write(&to, &place.shared()?.story_face(&person).ok_or("fetch")?),
         Ask::StorySeen { story } => Ok(json!({ "told": place.shared()?.story_seen(&story) })),
         Ask::StoryReact { story, emoji } => done(place.shared()?.story_react(&story, &emoji)),
@@ -1045,7 +1099,14 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
             let (name, about) = place.shared()?.story_audience().ok_or("fetch")?;
             Ok(json!({ "name": name, "about": about }))
         }
-        Ask::NewNote { text, audience } => done(place.shared()?.story_new_note(&text, &audience, None)),
+        Ask::NewNote { text, audience, song, from } => {
+            let song = match (song.as_deref(), from) {
+                (None, None) => None,
+                (Some(id), Some(from)) if !id.is_empty() => Some((id, from)),
+                _ => return Err("song"),
+            };
+            done(place.shared()?.story_new_note(&text, &audience, song))
+        }
         Ask::NewStoryPhoto { path } => {
             let limit = messenger_protocol::web_session::upload::MAX_UPLOAD_BYTES as u64;
             if !std::fs::metadata(&path).is_ok_and(|data| (1..=limit).contains(&data.len())) { return Err("file"); }
@@ -1131,6 +1192,109 @@ mod ios_forward_checks;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sticker_file_questions_require_a_message_and_an_absolute_destination() {
+        let request = |fields| serde_json::from_value::<Ask>(json!({ "sticker_file": fields }));
+        assert!(matches!(request(json!({ "message": "m", "to": "/tmp/sticker.webp" })), Ok(Ask::StickerFile { .. })));
+        for invalid in [json!({ "to": "/tmp/sticker.webp" }), json!({ "message": "m" }),
+            json!({ "message": 1, "to": "/tmp/sticker.webp" }),
+            json!({ "message": "m", "to": "/tmp/sticker.webp", "preview": true })] {
+            assert!(request(invalid).is_err());
+        }
+        let place = Place { session: 0, inbox: Path::new(""), account: "100", thread: "11" };
+        assert_eq!(run(&place, request(json!({ "message": "m", "to": "relative" })).unwrap()), Err("path"));
+        assert_eq!(run(&place, request(json!({ "message": "m", "to": "/not-written-sticker.webp" })).unwrap()), Err("no_session"));
+    }
+
+    #[test]
+    fn sticker_files_keep_replies_and_never_fall_back_to_plain_attachments() {
+        use messenger_core::sqlite::inbox::{InboxBatch, InboxMessage, InboxStore, ParticipantChange, ThreadMeta};
+        let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("ios-sticker-{}-{handle}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let mut store = InboxStore::open(&path, "100").unwrap();
+        let thread = |id: &str, encrypted| ThreadMeta { thread_id: id.into(), name: None, kind: if encrypted { 15 } else { 2 }, encrypted,
+            last_activity_ms: 1, unread_count: None, has_messages: true };
+        store.upsert_threads("100", &[thread("11", true), thread("12", false)]).unwrap();
+        store.apply_participants("100", &[ParticipantChange::Add { thread_id: "11".into(), contact_id: "100".into() },
+            ParticipantChange::Add { thread_id: "11".into(), contact_id: "200".into() }]).unwrap();
+        store.apply_batch(&InboxBatch { account: "100".into(), expected_checkpoint: None, next_checkpoint: "synthetic".into(), messages: Vec::new() }).unwrap();
+        let shared = Arc::new(Shared::new(true));
+        shared.inbox.set((path.clone(), "100".into())).unwrap();
+        lock(&shared.status).e2ee.phase = crate::e2ee_connector::E2eePhase::Online;
+        sessions().insert(handle, shared.clone());
+        let place = Place { session: handle, inbox: &path, account: "100", thread: "11" };
+        let source = dir.join("source.webp");
+        std::fs::write(&source, b"RIFFxxxxWEBPVP8Lsynthetic").unwrap();
+        let file = |sticker, reply| serde_json::from_value::<Outgoing>(json!({ "path": source, "name": "Sticker.webp",
+            "mime": "image/webp", "sticker": sticker, "reply": reply, "width": 64, "height": 48 })).unwrap();
+        assert_eq!(place.kind(), SEND_ENCRYPTED);
+        let accepted = place.send_file(file(true, Some("target"))).unwrap();
+        let request = accepted["request"].as_u64().unwrap();
+        assert_eq!(lock(&shared.status).e2ee.send_state(request), Some(crate::e2ee_connector::E2eeSend::Queued));
+        assert!(lock(&shared.outgoing).is_empty(), "a sticker pick queues no plain operation");
+        // Reads reject other attachment kinds before any download is attempted.
+        for (id, kind, error) in [("photo", MessageKind::Image, "sticker"), ("once", MessageKind::OncePhoto, "gone")] {
+            store.insert_attachment("100", &InboxMessage { id: id.into(), thread_id: "11".into(), sender_id: "200".into(), body: String::new(), timestamp_ms: 1 }, kind).unwrap();
+            assert_eq!(run(&place, Ask::StickerFile { message: id.into(), to: dir.join("not-written.webp") }), Err(error), "{id}");
+        }
+        assert_eq!(run(&place, Ask::StickerFile { message: "missing".into(), to: dir.join("not-written.webp") }), Err("gone"));
+        store.apply_participants("100", &[ParticipantChange::Remove { thread_id: "11".into(), contact_id: "100".into() }]).unwrap();
+        assert_eq!(place.kind(), SEND_READ_ONLY);
+        assert_eq!(place.send_file(file(true, Some("target"))), Err("read_only"));
+        let plain = Place { thread: "12", ..place };
+        assert_eq!(plain.kind(), SEND_PLAIN);
+        assert_eq!(plain.send_file(file(true, Some("target"))), Err("read_only"));
+        assert!(lock(&shared.outgoing).is_empty(), "a changed route cannot expose an encrypted sticker pick");
+        assert!(plain.send_file(file(false, Some("target"))).is_ok(), "ordinary plain WebP attachments stay compatible");
+        assert_eq!(lock(&shared.outgoing).len(), 1);
+        assert!(!dir.join("not-written.webp").exists());
+        sessions().remove(&handle);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn note_music_preserves_legacy_text_and_requires_a_complete_clip() {
+        let request = |fields| serde_json::from_value::<Ask>(json!({ "new_note": fields }));
+        assert!(matches!(request(json!({"text":"x","audience":"FRIENDS"})),
+            Ok(Ask::NewNote { song: None, from: None, .. })));
+        assert!(matches!(request(json!({"text":"","audience":"CUSTOM","song":"77","from":45_100})),
+            Ok(Ask::NewNote { song: Some(id), from: Some(45_100), .. }) if id == "77"));
+        for from in [json!(-1), json!(1.2), json!(true), json!("1"), json!(4_294_967_296u64)] {
+            assert!(request(json!({"text":"","audience":"FRIENDS","song":"77","from":from})).is_err());
+        }
+        let place = Place { session: 0, inbox: Path::new(""), account: "100", thread: "" };
+        for (song, from) in [(Some("77".to_owned()), None), (None, Some(0)), (Some(String::new()), Some(0))] {
+            assert_eq!(run(&place, Ask::NewNote { text: String::new(), audience: "FRIENDS".into(), song, from }), Err("song"));
+        }
+        assert_eq!(run(&place, Ask::NewNote { text: "x".into(), audience: "FRIENDS".into(), song: None, from: None }), Err("no_session"));
+    }
+
+    #[test]
+    fn note_music_piece_rejects_wrong_sizes_and_out_of_range_reads() {
+        let size = messenger_e2ee::media::PIECE;
+        let frame = |total: u32, count: usize| [total.to_be_bytes().as_slice(), vec![7; count].as_slice()].concat();
+        let first = note_song_piece(&frame(size as u32 + 3, size), 0).unwrap();
+        assert_eq!(first["total"], size + 3);
+        assert_eq!(first["size"], size);
+        assert_eq!(note_song_piece(&frame(size as u32 + 3, 3), 1).unwrap()["bytes"], "BwcH");
+        for (bytes, index) in [(vec![], 0), (vec![1, 2, 3], 0), (frame(0, 1), 0),
+            (frame(size as u32, size - 1), 0), (frame(size as u32, size + 1), 0),
+            (frame(size as u32, size), 1), (frame(8_388_609, size), 0),
+            (frame(size as u32, size), u32::MAX)] {
+            assert_eq!(note_song_piece(&bytes, index), Err("piece"));
+        }
+        let place = Place { session: 0, inbox: Path::new(""), account: "100", thread: "" };
+        assert_eq!(run(&place, Ask::StoryPiece { id: "77".into(), song: true, index: 256 }), Err("piece"));
+        assert_eq!(run(&place, Ask::StorySongs { search: "x".repeat(2_049) }), Err("search"));
+        assert_eq!(run(&place, Ask::StoryHighlights { search: "x".repeat(2_049) }), Err("search"));
+        for fields in [json!({"id":"77","song":true,"index":-1}), json!({"id":"77","index":0})] {
+            assert!(serde_json::from_value::<Ask>(json!({"story_piece":fields})).is_err());
+        }
+    }
 
     #[test]
     fn ios_sending_switch_updates_only_the_selected_live_handle_without_a_connection() {
