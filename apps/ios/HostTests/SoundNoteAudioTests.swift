@@ -87,6 +87,14 @@ import Foundation
             }
             try noTemporaryFiles(folder)
         }
+        // A smaller caller budget reaches the lower-bitrate path with a short local fixture.
+        let source = folder.appendingPathComponent("Rate limited.wav"), file = folder.appendingPathComponent("Rate limited.m4a")
+        try wav(source, seconds: 19, rate: 48_000, channels: 2)
+        let plan = SoundNote.plan(seconds: 19, sampleRate: 48_000, channels: 2, most: 160_000)!
+        check(plan.bitRate == 64_000, "synthetic budget selects a standard lower AAC bitrate")
+        check(try await SoundNoteExport.prepare(source, to: file, most: plan.mostBytes) != nil, "a real lower-bitrate export fits its smaller budget")
+        check(try (FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.intValue ?? 0 <= plan.mostBytes, "the lower-bitrate MP4 container also fits")
+        try await playbackFacts(file, plan: plan)
     }
 
     private static func playbackFacts(_ file: URL, plan: SoundNote.Plan) async throws {
@@ -142,8 +150,8 @@ import Foundation
         check(try await SoundNoteExport.prepare(valid, to: output, most: 1) == nil && !manager.fileExists(atPath: output.path), "insufficient bitrate budget has no output")
         let tiny = folder.appendingPathComponent("Tiny.wav")
         try wav(tiny, seconds: 0.01, rate: 48_000, channels: 1)
-        check(SoundNote.plan(seconds: 0.01, sampleRate: 48_000, channels: 1, most: 64) != nil, "the tiny fixture passes bitrate preflight")
-        check(try await SoundNoteExport.prepare(tiny, to: output, most: 64) == nil && !manager.fileExists(atPath: output.path), "actual container overhead over budget discards the complete temporary output")
+        check(SoundNote.plan(seconds: 0.01, sampleRate: 48_000, channels: 1, most: 128)?.bitRate == 96_000, "the tiny fixture passes preflight with a standard encoder bitrate")
+        check(try await SoundNoteExport.prepare(tiny, to: output, most: 128) == nil && !manager.fileExists(atPath: output.path), "actual container overhead over budget discards the complete temporary output")
         let long = folder.appendingPathComponent("Overlong.wav")
         try wav(long, seconds: SoundNote.maximumSeconds + 1, rate: 8_000, channels: 1, sparse: true)
         check(try await SoundNoteExport.prepare(long, to: output, most: Maker.sealedMost) == nil && !manager.fileExists(atPath: output.path), "overlong source is refused before decoding or allocating an envelope")
