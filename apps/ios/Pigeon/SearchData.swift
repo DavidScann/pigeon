@@ -24,6 +24,12 @@ struct SearchKey: Hashable {
         ["op": "chat", "account": account, "inbox": inbox, "session": session ?? 0,
          "thread": thread, "ask": [operation: fields]]
     }
+
+    /// Resolving a recent destination never needs a live session or searches another account.
+    func savedChatInfo(_ thread: String) -> [String: Any] {
+        ["op": "chat", "account": account, "inbox": inbox, "session": 0,
+         "thread": thread, "ask": ["info": [String: Any]()]]
+    }
 }
 
 /// All I/O is injected so the actual paging and cancellation paths run in offline host tests.
@@ -38,6 +44,113 @@ struct SearchKey: Hashable {
 }
 
 private enum SearchFailure: Error { case answer, unavailable }
+
+/// The same ten destinations as Android's RecentSearches, stored as IDs only in this account's Keep.
+enum SearchChatHistory {
+    static let limit = 10
+
+    static func valid(_ id: String) -> Bool {
+        !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && id.utf8.count <= 512
+            && !id.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+    }
+
+    static func ids(_ saved: [String]?) -> [String] {
+        var seen = Set<String>(), result: [String] = []
+        for id in saved ?? [] where valid(id) && seen.insert(id).inserted {
+            result.append(id)
+            if result.count == limit { break }
+        }
+        return result
+    }
+
+    static func adding(_ id: String, to saved: [String]?) -> [String] {
+        valid(id) ? ids([id] + (saved ?? [])) : ids(saved)
+    }
+
+    static func removing(_ id: String, from saved: [String]?) -> [String] { ids(saved).filter { $0 != id } }
+}
+
+/// A name from the current local chat info, never from query history, stored labels or a server hit.
+struct SearchRecentChat: Identifiable, Equatable {
+    let id, name: String
+    let encrypted, group: Bool
+
+    init?(_ id: String, info: [String: Any]) {
+        guard SearchChatHistory.valid(id), let encrypted = info["encrypted"] as? Bool, let kind = info["kind"] as? Int,
+              encrypted ? [15, 16].contains(kind) : [1, 2].contains(kind),
+              info["blocked"] as? Bool == false, info["restricted"] as? Bool == false,
+              let folder = info["folder"] as? String, ["inbox", "archived"].contains(folder),
+              let listed = info["listed"] as? Bool, let member = info["member"] as? Bool,
+              member || !listed && [1, 15].contains(kind) else { return nil }
+        let peer = info["peer"] as? String ?? ""
+        let other = (info["members"] as? [[String: Any]])?.first { !peer.isEmpty && $0["id"] as? String == peer }
+        let name = [other?["nickname"], other?["name"], info["name"]].compactMap { $0 as? String }
+            .map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+            .first { !$0.isEmpty && !$0.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) } }
+        guard let name else { return nil }
+        self.id = id
+        self.name = name
+        self.encrypted = encrypted
+        group = kind == 2 || kind == 16
+    }
+}
+
+/// Only a bounded set of saved IDs is read. Revision and owner checks hide old names synchronously.
+@MainActor final class SearchRecents: ObservableObject {
+    struct Request: Hashable {
+        let key: SearchKey
+        let ids: [String]
+        let revision: Int
+
+        init(key: SearchKey, chats: [String]?, revision: Int) {
+            self.key = key
+            ids = SearchChatHistory.ids(chats)
+            self.revision = revision
+        }
+    }
+
+    @Published private(set) var rows: [SearchRecentChat] = []
+    @Published private(set) var busy = false
+    private var request: Request?
+    private var bridge: SearchBridge?
+    private var ticket = UUID()
+    private var work: Task<Void, Never>?
+
+    func shows(_ request: Request?) -> Bool { request != nil && request == self.request && bridge?.current() == true }
+    func shown(_ request: Request?) -> [SearchRecentChat] { shows(request) ? rows : [] }
+
+    func clear() {
+        work?.cancel()
+        ticket = UUID()
+        request = nil
+        bridge = nil
+        rows = []
+        busy = false
+    }
+
+    @discardableResult func start(_ request: Request, _ bridge: SearchBridge) -> Task<Void, Never>? {
+        clear()
+        guard bridge.current(), request.key.query.isEmpty, request.key.thread.isEmpty, request.key.tab == nil else { return nil }
+        self.request = request
+        self.bridge = bridge
+        let mine = ticket
+        busy = !request.ids.isEmpty
+        work = Task {
+            let wanted = { mine == self.ticket && !Task.isCancelled && bridge.current() }
+            var found: [SearchRecentChat] = []
+            for id in request.ids {
+                guard wanted() else { return }
+                let info = try? await bridge.ask("info", [:], id)
+                guard wanted() else { return }
+                if let info, let chat = SearchRecentChat(id, info: info) { found.append(chat) }
+            }
+            guard wanted() else { return }
+            self.rows = found
+            self.busy = false
+        }
+        return work
+    }
+}
 
 enum SearchMedia {
     /// Every plain gallery can reach its first server page, irrespective of the saved result count.
@@ -330,10 +443,14 @@ private func searchUnique(_ rows: [[String: Any]]) -> [[String: Any]] {
 
 /// A server chat hit keeps the query; a message hit keeps its exact message ID.
 struct SearchTarget: Equatable {
+    enum Destination: Equatable { case results, chat, recent }
     let thread: String
     let message: String?
     let query: String
     let saved: Bool
+    /// Filtered chats and recent destinations open the chat itself, without a retained query.
+    var destination: Destination = .results
+    var direct: Bool { destination != .results }
 }
 
 /// Resolve unsaved server hits through the existing history lookup before leaving the results.
@@ -345,8 +462,10 @@ struct SearchTarget: Equatable {
     func clear() { work?.cancel(); ticket = UUID(); busy = false }
 
     @discardableResult func start(_ target: SearchTarget, _ bridge: SearchBridge,
+                                 remember: ((String) -> Void)? = nil,
                                  done: @escaping (SearchTarget, [String: Any]?) -> Void) -> Task<Void, Never>? {
         guard !busy, bridge.current(), !target.thread.isEmpty,
+              !target.direct || target.message == nil && target.saved && SearchChatHistory.valid(target.thread),
               target.message == nil || target.saved || bridge.online() else { return nil }
         clear()
         let mine = ticket
@@ -357,6 +476,7 @@ struct SearchTarget: Equatable {
             do {
                 let info = try await bridge.ask("info", [:], target.thread)
                 guard wanted() else { return }
+                if target.destination == .recent && SearchRecentChat(target.thread, info: info) == nil { throw SearchFailure.unavailable }
                 if let id = target.message {
                     // The native reader throws when a server hit has no local anchor yet.
                     let local = (try? await bridge.ask("from", ["message": id, "limit": 1], target.thread)) ?? [:]
@@ -379,6 +499,7 @@ struct SearchTarget: Equatable {
                 }
                 guard wanted() else { return }
                 self.busy = false
+                if SearchRecentChat(target.thread, info: info) != nil { remember?(target.thread) }
                 done(target, info)
             } catch {
                 guard wanted() else { return }

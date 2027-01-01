@@ -36,6 +36,15 @@ extension SearchKey {
     })
 }
 
+/// Destination names and direct chat opens are resolved against this account's local inbox only.
+@MainActor private func searchChatBridge(_ key: SearchKey, _ model: Model, current: @escaping () -> Bool) -> SearchBridge {
+    let active = searchBridge(key, model, current: current).current
+    return SearchBridge(current: active, online: { false }, ask: { operation, fields, thread in
+        guard active(), operation == "info", fields.isEmpty else { throw CancellationError() }
+        return try await Engine.ask(key.savedChatInfo(thread))
+    }, close: { _, _, _ in })
+}
+
 /// A failed page keeps its rows and cursor, so an explicit retry resumes at the same place.
 struct SearchSavedFooter: View {
     @ObservedObject var pages: SearchPages
@@ -53,14 +62,20 @@ struct SearchSavedFooter: View {
 }
 
 @MainActor private func openSearch(_ target: SearchTarget, key: SearchKey?, model: Model, opening: SearchOpening,
+                                  keep: Keep? = nil, listed: Spot? = nil,
                                   current: @escaping () -> Bool) {
     guard let key else { return }
-    let bridge = searchBridge(key, model, current: current)
-    opening.start(target, bridge) { target, row in
+    let bridge = target.direct ? searchChatBridge(key, model, current: current) : searchBridge(key, model, current: current)
+    opening.start(target, bridge, remember: { thread in
+        keep?.change { $0.recentChats = SearchChatHistory.adding(thread, to: $0.recentChats) }
+    }) { target, row in
         guard let row else { Toast.say("Couldn’t load this message or chat."); return }
         let info = Info(row)
-        let spot = Spot(id: target.thread, name: info.title, encrypted: info.encrypted, group: info.group, jump: target.message)
-        if target.message == nil { model.way.append(.search(spot, query: target.query)) }
+        let recent = SearchRecentChat(target.thread, info: row)
+        let list = target.destination == .chat && listed?.id == target.thread ? listed : nil
+        let spot = Spot(id: target.thread, name: recent?.name ?? info.title, encrypted: info.encrypted, group: info.group,
+                        jump: target.message ?? list?.jump, firstUnread: list?.firstUnread)
+        if target.message == nil && !target.direct { model.way.append(.search(spot, query: target.query)) }
         else { model.leaveChat(); model.way.append(.chat(spot)) }
     }
 }
@@ -72,18 +87,25 @@ struct SearchResults: View {
     @StateObject private var server = SearchRemote()
     @StateObject private var saved = SearchPages()
     @StateObject private var opening = SearchOpening()
+    @StateObject private var recent = SearchRecents()
     @Binding var query: String
 
     private var key: SearchKey? { SearchKey(model, query: query) }
     private var messages: [Message] { saved.shows(key) ? saved.rows.map { Message($0, me: key?.account ?? "") } : [] }
     private var hits: [Hit] { server.shows(key) ? server.rows.map(Hit.init) : [] }
     private var canSearch: Bool { key?.canSearchServer == true && model.online && !opening.busy && !server.busy }
+    private var recentRequest: SearchRecents.Request? {
+        guard let key, key.query.isEmpty else { return nil }
+        return SearchRecents.Request(key: key, chats: keep.saved.recentChats, revision: model.revision)
+    }
 
     var body: some View {
         let displayed = key
         Group {
             if SearchKey.words(query).isEmpty { recents } else {
-                ChatPages(list: .chats, query: query, title: "Chats", empty: "No matching chats") { ChatLink(chat: $0, list: .chats) }
+                ChatPages(list: .chats, query: query, title: "Chats", empty: "No matching chats") { chat in
+                    ChatLink(chat: chat, list: .chats, searchOpen: { open(chat, from: displayed) }).disabled(opening.busy)
+                }
                 Section("Messages") {
                     ForEach(messages) { message in
                         Button { open(message.thread, message.id, saved: true, from: displayed) } label: {
@@ -122,17 +144,85 @@ struct SearchResults: View {
             let bridge = searchBridge(key, model) { self.key == key }
             await saved.start(key, bridge).value
         }
+        .task(id: recentRequest) {
+            guard let request = recentRequest else { recent.clear(); return }
+            await recent.start(request, searchChatBridge(request.key, model) { self.recentRequest == request })?.value
+        }
         .onSubmit(of: .search) { search() }
-        .onDisappear { saved.clear(); server.clear(); opening.clear() }
+        .onDisappear { saved.clear(); server.clear(); opening.clear(); recent.clear() }
     }
 
     @ViewBuilder private var recents: some View {
+        let owner = key
+        let request = recentRequest
+        let chats = recent.shown(request)
         let words = keep.saved.searches ?? []
-        if !words.isEmpty {
+        if let request, !request.ids.isEmpty {
             Section {
-                ForEach(words, id: \.self) { word in Button { query = word } label: { Label(word, systemImage: "clock") }.tint(.primary) }
-            } header: { HStack { Text("Recent searches"); Spacer(); Button("Clear") { keep.change { $0.searches = [] } }.font(.caption) } }
+                ForEach(chats) { chat in
+                    HStack(spacing: 8) {
+                        Button { openRecent(chat, from: request) } label: {
+                            Label { Text(verbatim: chat.name) } icon: { Image(systemName: "clock.arrow.circlepath") }
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Open \(chat.name)")
+                        .accessibilityIdentifier("search-recent-open-" + chat.id)
+                        Button { forget(chat.id, from: request) } label: {
+                            Image(systemName: "xmark").font(.subheadline)
+                                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Remove \(chat.name) from recent chats")
+                        .accessibilityHint("Only removes this recent destination.")
+                        .accessibilityIdentifier("search-recent-remove-" + chat.id)
+                    }.buttonStyle(.plain).disabled(opening.busy)
+                }
+                if recent.busy || !recent.shows(request) { ProgressView().frame(maxWidth: .infinity) }
+                else if chats.isEmpty { Text("No recent chats available").foregroundStyle(.secondary) }
+            } header: {
+                HStack {
+                    Text("Recent chats"); Spacer()
+                    Button("Clear") {
+                        guard self.recentRequest == request else { return }
+                        keep.change { $0.recentChats = [] }
+                    }
+                    .font(.caption).disabled(opening.busy)
+                    .accessibilityLabel("Clear recent chats").accessibilityIdentifier("search-recents-clear")
+                }
+            }
         }
+        if let owner, !words.isEmpty {
+            Section {
+                ForEach(words, id: \.self) { word in
+                    Button { guard self.key == owner else { return }; query = word } label: { Label(word, systemImage: "clock") }.tint(.primary)
+                }
+            } header: {
+                HStack {
+                    Text("Recent searches"); Spacer()
+                    Button("Clear") { guard self.key == owner else { return }; keep.change { $0.searches = [] } }.font(.caption)
+                        .accessibilityLabel("Clear recent searches").accessibilityIdentifier("search-queries-clear")
+                }
+            }
+        }
+    }
+
+    private func openRecent(_ chat: SearchRecentChat, from request: SearchRecents.Request) {
+        guard recentRequest == request, recent.shown(request).contains(chat) else { return }
+        openSearch(SearchTarget(thread: chat.id, message: nil, query: "", saved: true, destination: .recent),
+                   key: request.key, model: model, opening: opening, keep: keep) { self.recentRequest == request }
+    }
+
+    private func forget(_ thread: String, from request: SearchRecents.Request) {
+        guard recentRequest == request, recent.shown(request).contains(where: { $0.id == thread }) else { return }
+        keep.change { $0.recentChats = SearchChatHistory.removing(thread, from: $0.recentChats) }
+    }
+
+    private func open(_ chat: Chat, from displayed: SearchKey?) {
+        guard let key = displayed, key == self.key, !key.query.isEmpty else { return }
+        keep.searched(key.query)
+        openSearch(SearchTarget(thread: chat.id, message: nil, query: key.query, saved: true, destination: .chat),
+                   key: key, model: model, opening: opening, keep: keep, listed: chat.listSpot) { self.key == key }
     }
 
     private func search() {
@@ -146,7 +236,8 @@ struct SearchResults: View {
         if let message { guard messages.contains(where: { $0.thread == thread && $0.id == message }) else { return } }
         else { guard hits.contains(where: { $0.id == thread }) else { return } }
         keep.searched(key.query)
-        openSearch(SearchTarget(thread: thread, message: message, query: key.query, saved: saved), key: key, model: model, opening: opening) { self.key == key }
+        openSearch(SearchTarget(thread: thread, message: message, query: key.query, saved: saved),
+                   key: key, model: model, opening: opening, keep: keep) { self.key == key }
     }
 }
 
