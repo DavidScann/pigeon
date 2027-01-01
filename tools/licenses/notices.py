@@ -3,7 +3,7 @@
 
     python3 tools/licenses/notices.py [--check]
 
-Reads the Rust packages of all three Android builds from Cargo's local copies, offline. With --check nothing is
+Reads the Rust packages of the Android and iOS device builds from Cargo's local copies, offline. With --check nothing is
 written, and a file that is out of date ends it with an error.
 """
 import argparse
@@ -16,7 +16,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "THIRD-PARTY-NOTICES.txt"
-TARGETS = ("aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android")
+BUILDS = (
+    ("messenger-android", "aarch64-linux-android"),
+    ("messenger-android", "armv7-linux-androideabi"),
+    ("messenger-android", "x86_64-linux-android"),
+    ("messenger-ios", "aarch64-apple-ios"),
+)
 NAMES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE")
 # Packages published without the text of their licence: their authors, and a package with the same licence's text.
 MISSING = {"cesu8": "Copyright (c) Eric Kidd and contributors", "jni-sys-macros": "Copyright (c) the jni-rs contributors",
@@ -35,9 +40,9 @@ def output(*args):
 def packages():
     """(name, version, licence, folder) of every package by others that is built into the app."""
     found = {}
-    for target in TARGETS:
+    for crate, target in BUILDS:
         used = {tuple(line.split()[:2]) for line in output(
-            "cargo", "tree", "--offline", "--locked", "-p", "messenger-android", "--target", target,
+            "cargo", "tree", "--offline", "--locked", "-p", crate, "--target", target,
             "-e", "normal", "--prefix", "none", "-f", "{p}").splitlines() if line}
         known = json.loads(output("cargo", "metadata", "--offline", "--locked", "--format-version", "1",
                                   "--filter-platform", target))["packages"]

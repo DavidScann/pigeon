@@ -1,8 +1,7 @@
-#if canImport(CoreGraphics) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+#if canImport(CoreGraphics) && canImport(ImageIO)
 import Foundation
 import CoreGraphics
 import ImageIO
-import UniformTypeIdentifiers
 
 enum StickerSendImageIO {
     static func picture(_ url: URL) async -> StickerSend.Picture? {
@@ -19,26 +18,56 @@ enum StickerSendImageIO {
         }.value
     }
 
-    /// Some systems decode WebP but cannot encode it. Keep the sticker unsent on those systems.
+    /// ImageIO supplies oriented, bounded pixels. Rust writes the still WebP on every OS.
+    /// Existing WebP (including animation) bypasses conversion in StickerSend.prepare.
     static func convert(_ source: URL, _ destination: URL) async throws {
-        let made = await Task.detached(priority: .userInitiated) {
-            autoreleasepool { () -> Bool in
-                guard (CGImageDestinationCopyTypeIdentifiers() as? [String])?.contains(UTType.webP.identifier) == true,
-                      let input = CGImageSourceCreateWithURL(source as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-                      let image = pixels(input) else { return false }
-                let bytes = NSMutableData()
-                guard let output = CGImageDestinationCreateWithData(bytes as CFMutableData, UTType.webP.identifier as CFString, 1, nil) else { return false }
-                CGImageDestinationAddImage(output, image, [kCGImageDestinationLossyCompressionQuality: 1.0] as CFDictionary)
-                guard CGImageDestinationFinalize(output), bytes.length > 0, bytes.length <= StickerSend.mostBytes else { return false }
-                return (try? (bytes as Data).write(to: destination, options: .atomic)) != nil
+        try Task.checkCancellation()
+        let work = Task.detached(priority: .userInitiated) {
+            try autoreleasepool {
+                try Task.checkCancellation()
+                guard let input = CGImageSourceCreateWithURL(source as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+                      let image = pixels(input), let raster = rgba(image) else {
+                    throw StickerSend.Trouble(words: "This sticker can’t be converted to WebP.")
+                }
+                try Task.checkCancellation()
+                guard let bytes = StickerPixels.webp(raster, width: image.width, height: image.height, premultiplied: true),
+                      bytes.count <= StickerSend.mostBytes else {
+                    throw StickerSend.Trouble(words: "This sticker can’t be converted to WebP.")
+                }
+                try Task.checkCancellation()
+                try bytes.write(to: destination, options: .atomic)
             }
-        }.value
-        guard made else { throw StickerSend.Trouble(words: "This device can’t convert this sticker to WebP.") }
+        }
+        do {
+            try await withTaskCancellationHandler(operation: {
+                try await work.value
+                try Task.checkCancellation()
+            }, onCancel: { work.cancel() })
+        } catch {
+            // Wait for the worker before deleting, so a cancelled conversion cannot write late.
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
+    }
+
+    private static func rgba(_ image: CGImage) -> [UInt8]? {
+        guard let count = StickerPixels.byteCount(width: image.width, height: image.height),
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        var bytes = [UInt8](repeating: 0, count: count)
+        let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
+            let layout = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            guard let context = CGContext(data: buffer.baseAddress, width: image.width, height: image.height,
+                bitsPerComponent: 8, bytesPerRow: image.width * 4, space: space, bitmapInfo: layout) else { return false }
+            context.setBlendMode(.copy)
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return true
+        }
+        return drawn ? bytes : nil
     }
 
     private static func pixels(_ source: CGImageSource) -> CGImage? {
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 480,
+            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: StickerPixels.mostSide,
             kCGImageSourceShouldCache: false, kCGImageSourceShouldAllowFloat: false]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }

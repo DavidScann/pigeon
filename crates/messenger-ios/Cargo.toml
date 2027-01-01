@@ -13,6 +13,7 @@ crate-type = ["staticlib", "rlib"]
 demo-inbox = ["messenger-android/demo-inbox"]
 
 [dependencies]
+image-webp = "=0.2.5"
 messenger-android = { path = "../messenger-android", features = ["app-bridge", "calls"] }
 messenger-call = { path = "../messenger-call" }
 messenger-protocol = { path = "../messenger-protocol" }

@@ -7,6 +7,15 @@
 char *_Nullable pigeon_ask(const uint8_t *_Nonnull question, size_t length);
 void pigeon_free(char *_Nullable answer);
 
+enum { PIGEON_STICKER_MAX_SIDE = 480, PIGEON_STICKER_MAX_WEBP_BYTES = 8 * 1024 * 1024 };
+// Lossless still WebP from tightly packed RGBA8888, exactly width * height * 4 bytes.
+// Both sides must be 1...480. Set premultiplied for CoreGraphics RGBA; RGB must not exceed A.
+// The caller owns both buffers, which must not overlap and are borrowed only until return.
+// Capacity must be 1...PIGEON_STICKER_MAX_WEBP_BYTES. Returns the written byte count, or 0
+// for invalid input, too little room or encoding failure. Discard output on 0. No file access.
+size_t pigeon_sticker_webp(const uint8_t *_Nullable rgba, size_t length, uint32_t width, uint32_t height,
+                           bool premultiplied, uint8_t *_Nullable out, size_t capacity);
+
 // JSON controls: outgoing open / enter require consent:true and return a nonzero handle.
 // open with calls:null only listens; no PCM is accepted before answer with consent:true.
 // Other controls require that exact handle: news, people, invite, answer, mute, camera, moved, leave.
