@@ -24,16 +24,34 @@ struct PageView: View {
 
 struct ChatsView: View {
     @EnvironmentObject private var model: Model
+    @EnvironmentObject private var outbox: Outbox
     @State private var query = ""
     @State private var writing = false
+    @State private var queued: PendingActionsViewScope?
 
     var body: some View {
         ChatList(query: $query)
             .navigationTitle("Chats")
             .searchable(text: $query, prompt: "Search")
             .autocorrectionDisabled()
-            .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button { writing = true } label: { Image(systemName: "square.and.pencil") }.accessibilityLabel("New message") } }
+            .toolbar {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    if !outbox.pendingActions.isEmpty {
+                        Button { queued = PendingActionsViewScope(generation: model.accountGeneration, context: outbox.fileContext) } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "clock.arrow.circlepath")
+                                Text("\(outbox.pendingActions.count)").font(.caption.monospacedDigit())
+                            }
+                        }
+                        .accessibilityLabel("Queued actions, \(outbox.pendingActions.count) waiting")
+                        .accessibilityHint("See and cancel queued actions across all chats.")
+                        .accessibilityIdentifier("pending-actions-open")
+                    }
+                    Button { writing = true } label: { Image(systemName: "square.and.pencil") }.accessibilityLabel("New message")
+                }
+            }
             .sheet(isPresented: $writing) { NewMessage() }
+            .sheet(item: $queued) { PendingActionsView(scope: $0) }
             .onChange(of: model.online) { if $0 { Notices.ask() } }
     }
 }

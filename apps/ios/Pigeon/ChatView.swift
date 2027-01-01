@@ -14,10 +14,12 @@ struct ChatView: View {
     @State private var held: Message?
     @State private var viewed: Message?
     @State private var sheet: ChatSheet?
+    @State private var queued: PendingActionsViewScope?
     @State private var asked: Question?
     @State private var tapped: String?
     @State private var atEnd = false
     @State private var readPresented = false
+    @State private var expandedCall = false
     @State private var readLayoutGeneration = 0
     @State private var readSpace = UUID()
     @State private var readJumping: Bool
@@ -46,7 +48,8 @@ struct ChatView: View {
     private var writable: Bool { model.sendingAllowed && chat.canReply }
     private var readContext: ReadVisibility.Context {
         .init(presented: readPresented, foreground: scene == .active, unlocked: !model.hidden,
-              shown: model.shows(spot.id), covered: held != nil || viewed != nil || sheet != nil || asked != nil
+              shown: model.shows(spot.id), covered: held != nil || viewed != nil || sheet != nil || asked != nil || queued != nil
+                || expandedCall || model.calls.presented != nil
                 || chat.people != nil || tagged != nil || chat.editingContact || model.incomingCompose
                 || model.invited != nil || model.recipient != nil || !model.given.isEmpty,
               jumping: readJumping)
@@ -86,6 +89,7 @@ struct ChatView: View {
             }
         }
         .task(id: chat.theme) { await looks.load(needing: keep.saved.themes?[spot.id] ?? chat.theme) }
+        .onReceive(model.calls.$presented) { expandedCall = $0 != nil }
         .onChange(of: readContext) { context in
             trackReadPresentation()
             if context.allowed { Task { await chat.read(model) } }
@@ -102,6 +106,7 @@ struct ChatView: View {
         }
         .sheet(item: $chat.people) { ReactionPeople(message: $0) }
         .sheet(item: $sheet) { ChatSheets(sheet: $0, spot: spot, chat: chat, draft: draft) }
+        .sheet(item: $queued) { PendingActionsView(scope: $0, thread: spot.id, name: title) }
         .asking($asked)
         .environment(\.openURL, OpenURLAction { url in
             if let id = TextStyle.person(in: url) { Task { await tag(id) }; return .handled }
@@ -291,22 +296,27 @@ struct ChatView: View {
     }
 
     @ViewBuilder private func bottom(_ look: Look, _ proxy: ScrollViewProxy) -> some View {
-        if let info = chat.info, info.held { RequestBar(spot: spot, info: info, ask: $asked) }
-        else if let kind = chat.kind, let closed = Words.closed(kind) {
-            VStack(spacing: 6) {
-                Text(closed).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                if chat.info?.unblock == true { Button("Unblock") { Task { await model.change("block", ["block": false], in: spot.id, done: "Unblocked") } } }
+        VStack(spacing: 0) {
+            PendingActionsChatStatus(thread: spot.id) {
+                queued = PendingActionsViewScope(generation: model.accountGeneration, context: outbox.fileContext)
             }
-            .frame(maxWidth: .infinity).padding().background(.bar)
-        } else {
-            VStack(spacing: 0) {
-                if !model.sendingAllowed {
-                    Button { model.way.append(.settings) } label: {
-                        Label("Sending is off. Open Settings", systemImage: "pause.circle")
-                            .font(.footnote).padding(8).frame(maxWidth: .infinity).background(.bar)
-                    }
+            if let info = chat.info, info.held { RequestBar(spot: spot, info: info, ask: $asked) }
+            else if let kind = chat.kind, let closed = Words.closed(kind) {
+                VStack(spacing: 6) {
+                    Text(closed).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    if chat.info?.unblock == true { Button("Unblock") { Task { await model.change("block", ["block": false], in: spot.id, done: "Unblocked") } } }
                 }
-                Composer(spot: spot, chat: chat, draft: draft, look: look, sheet: $sheet) { showLatest(proxy) }
+                .frame(maxWidth: .infinity).padding().background(.bar)
+            } else {
+                VStack(spacing: 0) {
+                    if !model.sendingAllowed {
+                        Button { model.way.append(.settings) } label: {
+                            Label("Sending is off. Open Settings", systemImage: "pause.circle")
+                                .font(.footnote).padding(8).frame(maxWidth: .infinity).background(.bar)
+                        }
+                    }
+                    Composer(spot: spot, chat: chat, draft: draft, look: look, sheet: $sheet) { showLatest(proxy) }
+                }
             }
         }
     }

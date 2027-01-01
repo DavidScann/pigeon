@@ -857,12 +857,25 @@ struct TypingRow: View {
 
 /// A message on its way, or one that did not leave.
 struct PendingRow: View {
+    @EnvironmentObject private var model: Model
     @EnvironmentObject private var outbox: Outbox
+    @Environment(\.scenePhase) private var scene
     let item: Outbox.Item, look: Look
     @State private var image: UIImage?
     @State private var asking = false
+    private var waitingAction: PendingAction? { outbox.waitingActions(in: item.thread).first { $0.rowID == item.id } }
+    private var dialogTitle: String {
+        switch item.state {
+        case .waiting: return "Waiting to send"
+        case .sending: return "Sending…"
+        case .unsure: return "This message may or may not have been sent."
+        case .sent: return "Sent"
+        case .failed: return "Not sent"
+        }
+    }
 
     var body: some View {
+        let scope = PendingActionsViewScope(generation: model.accountGeneration, context: outbox.fileContext)
         VStack(alignment: .trailing, spacing: 2) {
             if let quote = item.replyText {
                 Text(quote).font(.footnote).lineLimit(2).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.top, 7).padding(.bottom, 14)
@@ -873,7 +886,8 @@ struct PendingRow: View {
                 content
             }
             switch item.state {
-            case .waiting, .sending: Text(item.part.map { "Sending… \(Int($0 * 100)) %" } ?? "Sending…").font(.caption2).foregroundStyle(look.groundInk)
+            case .waiting: Text(PendingActionsViewState.status(sendingAllowed: model.sendingAllowed)).font(.caption2).foregroundStyle(look.groundInk)
+            case .sending: Text(item.part.map { "Sending… \(Int($0 * 100)) %" } ?? "Sending…").font(.caption2).foregroundStyle(look.groundInk)
             case .sent: Text("Sent").font(.caption2).foregroundStyle(look.groundInk)
             case .unsure: Text("May not have been sent").font(.caption2).foregroundStyle(.orange)
             case .failed: Text("Not sent. Tap to try again.").font(.caption2).foregroundStyle(.red)
@@ -881,12 +895,45 @@ struct PendingRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 56).padding(.bottom, 4)
         .contentShape(Rectangle())
-        .onTapGesture { if item.state == .failed { outbox.again(item) } else { asking = true } }
-        .confirmationDialog(item.state == .unsure ? "This message may or may not have been sent." : "Sending…", isPresented: $asking, titleVisibility: .visible) {
-            if item.state == .unsure { Button("Send again") { outbox.again(item) } }
-            Button(item.state == .sending || item.state == .waiting ? "Cancel sending" : "Remove from this screen", role: .destructive) { outbox.forget(item) }
+        .onTapGesture { tapped(scope) }
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+        .accessibilityAction { tapped(scope) }
+        .accessibilityHint(item.state == .failed ? "Tries sending this message again."
+                           : waitingAction == nil ? "Shows outgoing message options." : "Shows options to cancel this queued action.")
+        .confirmationDialog(dialogTitle, isPresented: $asking, titleVisibility: .visible) {
+            if item.state == .unsure { Button("Send again") { if allowed(scope) { outbox.again(item) } } }
+            if let action = waitingAction {
+                Button("Cancel queued action", role: .destructive) {
+                    guard allowed(scope) else { return }
+                    if !outbox.cancelAction(action.id) { Toast.say("This action is no longer waiting.") }
+                }
+            } else if item.isAction && (item.state == .sending || item.state == .waiting) {
+                Button("OK", role: .cancel) {}
+            } else {
+                Button(item.state == .sending || item.state == .waiting ? "Cancel sending" : "Remove from this screen", role: .destructive) { remove(scope) }
+            }
+        } message: {
+            if item.isAction && item.state == .sending { Text("Sending has already started. This action can no longer be cancelled.") }
+            else if waitingAction != nil { Text(PendingActionsViewState.lifetime) }
         }
         .task { if let file = item.file, file.kind.pictured || file.kind == .sticker { image = await Pictures.load(URL(fileURLWithPath: file.thumbnail ?? file.path), edge: 600) } }
+    }
+
+    private func allowed(_ scope: PendingActionsViewScope) -> Bool {
+        scene == .active && scope.allows(generation: model.accountGeneration, context: outbox.fileContext,
+                                        signedIn: model.account != nil, switching: model.accountBusy, hidden: model.hidden)
+    }
+
+    private func tapped(_ scope: PendingActionsViewScope) {
+        guard allowed(scope) else { return }
+        if item.state == .failed { outbox.again(item) } else { asking = true }
+    }
+
+    private func remove(_ scope: PendingActionsViewScope) {
+        guard allowed(scope), let current = outbox.items.first(where: { $0.id == item.id }) else { return }
+        // The dialog can outlive a transition from failed/unsure to a new queued attempt.
+        guard !current.isAction || (current.state != .waiting && current.state != .sending) else { return }
+        outbox.forget(current)
     }
 
     @ViewBuilder private var content: some View {

@@ -143,6 +143,10 @@ struct Composer: View {
     @Environment(\.scenePhase) private var linkScene
 
     private var sealed: Bool { chat.kind == 2 }
+    private var editingBlocked: Bool {
+        guard let message = draft.editing else { return false }
+        return !outbox.canQueueAction(in: spot.id) || outbox.changing(message.id, in: spot.id)
+    }
 
     private var linkCandidate: LinkDraft.Candidate? {
         LinkDraft.Candidate(text: draft.text,
@@ -264,8 +268,9 @@ struct Composer: View {
             .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
             .padding(.vertical, 1)
             if draft.words.isEmpty && draft.editing == nil { quick } else {
-                Button(action: send) { icon(draft.editing == nil ? "paperplane.fill" : "checkmark.circle.fill") }.disabled(draft.words.isEmpty || chat.kind == nil)
+                Button(action: send) { icon(draft.editing == nil ? "paperplane.fill" : "checkmark.circle.fill") }.disabled(draft.words.isEmpty || chat.kind == nil || editingBlocked)
                     .accessibilityLabel(draft.editing == nil ? "Send" : "Save")
+                    .accessibilityHint(editingBlocked ? "A change is already waiting or this chat can’t queue another action." : "")
             }
         }
         .tint(look.accent).padding(.horizontal, 8).padding(.vertical, 6)
