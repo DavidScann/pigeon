@@ -25,6 +25,7 @@ import Foundation
     }
     static func main() async throws {
         try wireAndColors()
+        try composerColors()
         try await cachedAndLazy()
         try await refreshAndFailures()
         try await coalescingAndAccounts()
@@ -32,6 +33,69 @@ import Foundation
         try await pictures()
         try await queuedPictures()
         print("Themes: \(checks) wire, palette, lifecycle, retry, privacy and media-policy checks passed")
+    }
+
+    static func composerColors() throws {
+        func side(_ parts: [Int], back: [Int] = []) -> String {
+            func wire(_ values: [Int]) -> String { values.map { String(Int32(truncatingIfNeeded: $0)) }.joined(separator: ",") }
+            return ["-15569409", "-15064194", "", wire(back), "", wire(parts)].joined(separator: "\t")
+        }
+        func theme(_ light: [Int], _ dark: [Int], back: [Int] = []) -> ThemeData {
+            ThemeData("7\tComposer\t" + side(light, back: back) + "\t" + side(dark, back: back))!
+        }
+        func palette(_ parts: [Int], dark: Bool = false, back: [Int] = []) -> ThemePalette {
+            let source = theme(parts, parts, back: back)
+            return ThemePalette(dark ? source.dark : source.light, dark: dark)
+        }
+        // The same pale header, white composer and translucent field as Android's ThemeViewTest.
+        let lightParts = [0xffebf0a8, 0xff112211, 0xffecf0b0, 0xff6b9f4b, 0xffffffff, 0xff0000c0, 0x0d000000, 0xffffffff, 0]
+        let darkParts = [-10323060, -1, -8336129, -8336129, -10326644, -8336129, -16777216, -1, -1]
+        let source = theme(lightParts, darkParts, back: [0xffd7f5dd])
+        let light = ThemePalette(source.light, dark: false), dark = ThemePalette(source.dark, dark: true)
+        try expect(light.foot == 0xffffffff && light.footKeys == 0xff0000c0 && light.field == 0xfff2f2f2, "parts 4–6 match Android's composer, controls and alpha-composited field")
+        try expect(dark.foot == 0xff626d8c && dark.footKeys == 0xff80ccff && dark.field == ThemePalette.black, "the shared Slate fixture keeps its named composer controls and black field")
+        try expect(light.footInk == ThemePalette.black && light.fieldInk == ThemePalette.black && dark.fieldInk == ThemePalette.white, "typed text follows each field's ground, independent of the app appearance")
+        let day = Look(source, dark: false), night = Look(source, dark: true)
+        try expect(day.foot == light.foot && day.footKeys == light.footKeys && day.field == light.field && day.fieldInk == light.fieldInk, "the production composer and preview adapter carries the light palette")
+        try expect(night.foot == dark.foot && night.field == dark.field && night.fieldHint == dark.fieldHint && night.mention == dark.mention, "the adapter also carries dark hints and mention colors")
+        try expect(day.footScheme == .light && day.fieldScheme == .light && night.footScheme == .dark && night.fieldScheme == .dark, "embedded controls follow the appearance of their own surface")
+        try expect(day.footKeyColor.argb == light.footKeys && day.fieldInkColor.argb == light.fieldInk && night.fieldHintColor.argb == dark.fieldHint, "SwiftUI receives the resolved composer and field colors")
+
+        let empty = Array(repeating: 0, count: 9)
+        for night in [false, true] {
+            let bare = palette(empty, dark: night)
+            try expect(bare.foot == (night ? 0xff1f1f1f : ThemePalette.white) && bare.field != bare.foot, "an unnamed field remains distinct in light and dark themes")
+            let background = palette(empty, dark: night, back: [0xff1a237e, 0xffd7f5dd])
+            try expect(background.foot == 0xff1a237e, "an unnamed composer follows the shared background fallback")
+            let named = palette([-16777216, -1, -8355712, -15569409, -16777216, -12754433, -13619152, -1, -1], dark: night)
+            try expect(named.foot == ThemePalette.black && named.field == 0xff303030, "Messenger Default's grey field remains visible on its black composer")
+        }
+        let translucent = palette([0, 0, 0, 0, 0x80000000, 0, 0x80ffffff, 0, 0], back: [ThemePalette.white])
+        try expect(translucent.foot == 0xff7f7f7f && translucent.field == 0xffbfbfbf, "composer alpha is laid over the background before field alpha is laid over the composer")
+        let opposite = theme([0, 0, 0, 0, ThemePalette.black, ThemePalette.white, ThemePalette.white, 0, 0], empty)
+        let contrast = ThemePalette(opposite.light, dark: false), adapted = Look(opposite, dark: false)
+        try expect(contrast.footKeys == ThemePalette.white && contrast.fieldKeys != contrast.footKeys && contrast.mention != contrast.footKeys, "controls and names inside an opposite field cannot disappear into it")
+        try expect(adapted.bar == nil && adapted.footScheme == .dark && adapted.fieldScheme == .light, "composer-only components do not recolor the header or force the field into the bar's appearance")
+        let photo = night.over(photo: "synthetic.jpg")
+        try expect(photo.foot == night.foot && photo.field == night.field && photo.footKeys == night.footKeys, "a personal background keeps an already chosen theme's composer")
+        for usual in [Look.usual, Look(color: 0x7436c9), Look.usual.over(photo: "synthetic.jpg")] {
+            try expect(usual.foot == nil && usual.field == nil && usual.footScheme == nil && usual.fieldScheme == nil && usual.footKeyColor == usual.accent, "unthemed and local-color chats keep their system composer surfaces and accent")
+        }
+
+        // Deterministic named, transparent and absent components, beyond the curated examples.
+        var seed: UInt64 = 19
+        func next() -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int(Int32(truncatingIfNeeded: seed >> 32))
+        }
+        for trial in 0..<128 {
+            let parts = (0..<9).map { _ in let value = next(); return value & 3 == 0 ? 0 : value }
+            let value = palette(parts, dark: trial % 2 == 0, back: [next()])
+            try expect([value.foot, value.field].allSatisfy { $0 >> 24 & 255 == 255 }, "composer and field grounds are opaque, trial \(trial)")
+            try expect(ThemePalette.contrast(value.footInk, value.foot) >= 4.5 && ThemePalette.contrast(value.footDetail, value.foot) >= 4.5, "composer titles and quiet text remain readable, trial \(trial)")
+            try expect(ThemePalette.contrast(value.fieldInk, value.field) >= 4.5 && ThemePalette.contrast(value.fieldHint, value.field) >= 4.5 && ThemePalette.contrast(value.mention, value.field) >= 4.5, "typed text, hints and mentions remain readable, trial \(trial)")
+            try expect(ThemePalette.contrast(value.footKeys, value.foot) >= (parts[5] == 0 ? 3 : 1.5) && ThemePalette.contrast(value.fieldKeys, value.field) >= (parts[5] == 0 ? 3 : 1.5), "named and fallback controls meet the shared contrast rules on each surface, trial \(trial)")
+        }
     }
 
     static func wireAndColors() throws {

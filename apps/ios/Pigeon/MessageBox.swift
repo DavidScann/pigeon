@@ -9,6 +9,9 @@ struct MessageBox: UIViewRepresentable {
     @Binding var query: String?
     @Binding var focused: Bool
     let accent: UIColor
+    var ink: UIColor = .label
+    var mentionInk: UIColor? = nil
+    var scheme: ColorScheme? = nil
     let pasted: ([URL]) -> Void
 
     /// Puts a name in the place of what was typed after the "@".
@@ -30,6 +33,7 @@ struct MessageBox: UIViewRepresentable {
         box.font = .preferredFont(forTextStyle: .body)
         box.adjustsFontForContentSizeCategory = true
         box.backgroundColor = .clear
+        box.textColor = ink
         box.textContainerInset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
         box.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         box.accessibilityLabel = "Message"
@@ -45,7 +49,16 @@ struct MessageBox: UIViewRepresentable {
         minder.parent = self
         hand.box = box
         hand.minder = minder
-        if box.text != text || minder.shown != mentions || minder.accent != accent { minder.show(text, mentions) }
+        if box.text != text || minder.shown != mentions || minder.accent != accent || minder.ink != ink || minder.mentionInk != (mentionInk ?? accent) {
+            minder.show(text, mentions)
+        }
+        box.tintColor = accent
+        box.overrideUserInterfaceStyle = scheme.map { $0 == .dark ? .dark : .light } ?? .unspecified
+        let keyboard: UIKeyboardAppearance = scheme.map { $0 == .dark ? .dark : .light } ?? .default
+        if box.keyboardAppearance != keyboard {
+            box.keyboardAppearance = keyboard
+            if box.isFirstResponder { box.reloadInputViews() }
+        }
         if focused != box.isFirstResponder {
             // Not while SwiftUI is updating.
             DispatchQueue.main.async { if focused { box.becomeFirstResponder() } else if box.isFirstResponder { box.resignFirstResponder() } }
@@ -106,6 +119,8 @@ struct MessageBox: UIViewRepresentable {
         weak var box: Box?
         fileprivate(set) var shown: [Keep.Mention] = []
         fileprivate var accent: UIColor?
+        fileprivate var ink: UIColor?
+        fileprivate var mentionInk: UIColor?
 
         init(_ parent: MessageBox) { self.parent = parent }
 
@@ -133,20 +148,21 @@ struct MessageBox: UIViewRepresentable {
             box.selectedRange = NSRange(location: cursor, length: 0)
         }
 
-        private var usual: [NSAttributedString.Key: Any] { [.font: UIFont.preferredFont(forTextStyle: .body), .foregroundColor: UIColor.label] }
+        private var usual: [NSAttributedString.Key: Any] { [.font: UIFont.preferredFont(forTextStyle: .body), .foregroundColor: parent.ink] }
 
         /// Shows this text with its names.
         func show(_ text: String, _ mentions: [Keep.Mention]) {
             guard let box, box.markedTextRange == nil else { return }
             let drawn = NSMutableAttributedString(string: text, attributes: usual)
             for one in mentions where one.at >= 0 && one.at + one.length <= drawn.length {
-                drawn.addAttributes([.foregroundColor: parent.accent, .font: UIFont.preferredFont(forTextStyle: .headline)], range: NSRange(location: one.at, length: one.length))
+                drawn.addAttributes([.foregroundColor: parent.mentionInk ?? parent.accent, .font: UIFont.preferredFont(forTextStyle: .headline)], range: NSRange(location: one.at, length: one.length))
             }
             let place = box.selectedRange, whole = box.text != text
             box.attributedText = drawn
-            box.selectedRange = whole ? NSRange(location: drawn.length, length: 0) : NSRange(location: min(place.location, drawn.length), length: 0)
+            let start = min(place.location, drawn.length)
+            box.selectedRange = whole ? NSRange(location: drawn.length, length: 0) : NSRange(location: start, length: min(place.length, drawn.length - start))
             box.typingAttributes = usual
-            (shown, accent) = (mentions, parent.accent)
+            (shown, accent, ink, mentionInk) = (mentions, parent.accent, parent.ink, parent.mentionInk ?? parent.accent)
         }
 
         /// Keeps the names whose words an edit left alone, and moves those behind it.

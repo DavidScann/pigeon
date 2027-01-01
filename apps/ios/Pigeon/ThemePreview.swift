@@ -14,6 +14,7 @@ struct ThemePreviewSheet: View {
     @State private var applying = false
     @State private var failure = false
     @State private var downloading = false
+    @State private var message = ""
 
     private var shown: ThemeData { looks.theme(theme.id) ?? theme }
     private var look: Look { Look(shown, dark: dark ?? (scheme == .dark)) }
@@ -97,12 +98,22 @@ struct ThemePreviewSheet: View {
             .padding(18).frame(maxWidth: .infinity, minHeight: 245)
             .background { Backdrop(look: look, preview: true) }
             HStack {
-                Image(systemName: "plus.circle.fill").foregroundStyle(look.keyColor)
-                Text("Message").foregroundStyle(.secondary).padding(9).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.tertiarySystemFill), in: Capsule())
+                Image(systemName: "plus.circle.fill").foregroundStyle(look.footKeyColor)
+                HStack(spacing: 6) {
+                    TextField("Message", text: $message, prompt: Text("Message").foregroundColor(look.fieldHintColor))
+                        .foregroundStyle(look.fieldInkColor).tint(look.fieldKeyColor)
+                        .accessibilityLabel("Preview message").accessibilityIdentifier("theme.preview.message")
+                    Image(systemName: "face.smiling").foregroundStyle(look.fieldKeyColor)
+                }
+                .padding(9).frame(maxWidth: .infinity, alignment: .leading)
+                .background(look.field.map { Color(argb: $0) } ?? Color(.secondarySystemFill), in: Capsule())
+                .environment(\.colorScheme, look.fieldScheme ?? ((dark ?? (scheme == .dark)) ? .dark : .light))
                 Text("👍")
             }
-            .padding(12).background(.regularMaterial)
+            .padding(12).background {
+                if let foot = look.foot { Color(argb: foot) }
+                else { Rectangle().fill(.regularMaterial) }
+            }
         }
         .background(Color(.systemBackground)).clipShape(RoundedRectangle(cornerRadius: 20))
         .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(Color(.separator).opacity(0.4)) }

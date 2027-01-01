@@ -90,6 +90,9 @@ struct ThemePalette: Equatable {
     let back: [Int]
     let picture: String
     let bar, barInk, barDetail, keys: Int
+    /// Composer bar, its text and controls, then the field and its text, hint and controls.
+    let foot, footInk, footDetail, footKeys: Int
+    let field, fieldInk, fieldHint, fieldKeys, mention: Int
     let groundInk: Int
     let coloredBar: Bool
 
@@ -114,6 +117,16 @@ struct ThemePalette: Equatable {
         barInk = named(1, bar, Self.better([bar]), 4.5)
         barDetail = named(2, bar, Self.over(barInk, bar, 180), 4.5)
         keys = named(3, bar, own.colors[0], 3)
+        foot = part(4, behind, behind)
+        footInk = Self.better([foot])
+        footDetail = Self.legible(Self.over(footInk, foot, 160), on: foot, enough: 4.5)
+        footKeys = named(5, foot, keys, 3)
+        field = part(6, foot, Self.over(footInk, foot, 20))
+        fieldInk = Self.better([field])
+        fieldHint = Self.legible(Self.over(fieldInk, field, 160), on: field, enough: 4.5)
+        // A field can have a different ground from its bar. Names are text, even when they use the controls' hue.
+        fieldKeys = Self.legible(footKeys, on: field, enough: colors.parts[5] == 0 ? 3 : 1.5)
+        mention = Self.legible(footKeys, on: field, enough: 4.5)
         coloredBar = !back.isEmpty || !picture.isEmpty || colors.parts[0] != 0
         let title = colors.parts[1]
         let preferred = Self.luminance(title) > 0.18 ? Self.white : Self.black

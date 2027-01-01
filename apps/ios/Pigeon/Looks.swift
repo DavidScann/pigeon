@@ -319,6 +319,15 @@ struct Look: Equatable {
     var barInk: Int?
     var barDetail: Int?
     var keys: Int?
+    var foot: Int?
+    var footInk: Int?
+    var footDetail: Int?
+    var footKeys: Int?
+    var field: Int?
+    var fieldInk: Int?
+    var fieldHint: Int?
+    var fieldKeys: Int?
+    var mention: Int?
     private var ground: Int?
 
     var accent: Color { Color(argb: own.colors[0]) }
@@ -327,7 +336,16 @@ struct Look: Equatable {
     /// Words straight on the background.
     var groundInk: Color { ground.map { Color(argb: $0) } ?? .secondary }
     var keyColor: Color { keys.map { Color(argb: $0) } ?? accent }
+    var footInkColor: Color { footInk.map { Color(argb: $0) } ?? .primary }
+    var footDetailColor: Color { footDetail.map { Color(argb: $0) } ?? .secondary }
+    var footKeyColor: Color { footKeys.map { Color(argb: $0) } ?? accent }
+    var fieldInkColor: Color { fieldInk.map { Color(argb: $0) } ?? .primary }
+    var fieldHintColor: Color { fieldHint.map { Color(argb: $0) } ?? .secondary }
+    var fieldKeyColor: Color { fieldKeys.map { Color(argb: $0) } ?? accent }
+    var mentionColor: Color { mention.map { Color(argb: $0) } ?? accent }
     var barScheme: ColorScheme? { bar.map { ThemePalette.better([$0]) == Self.white ? .dark : .light } }
+    var footScheme: ColorScheme? { foot.map { ThemePalette.better([$0]) == Self.white ? .dark : .light } }
+    var fieldScheme: ColorScheme? { field.map { ThemePalette.better([$0]) == Self.white ? .dark : .light } }
     var plain: Bool { back.isEmpty && picture.isEmpty }
 
     static let usual = Look(own: Fill(colors: [0xff0064e0], ink: white))
@@ -346,6 +364,15 @@ struct Look: Equatable {
         barInk = colors.coloredBar ? colors.barInk : nil
         barDetail = colors.coloredBar ? colors.barDetail : nil
         keys = colors.keys
+        foot = colors.foot
+        footInk = colors.footInk
+        footDetail = colors.footDetail
+        footKeys = colors.footKeys
+        field = colors.field
+        fieldInk = colors.fieldInk
+        fieldHint = colors.fieldHint
+        fieldKeys = colors.fieldKeys
+        mention = colors.mention
         ground = colors.groundInk
     }
 

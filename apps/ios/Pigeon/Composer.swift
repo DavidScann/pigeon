@@ -142,6 +142,7 @@ struct Composer: View {
     @State private var asked: Question?
     @State private var linkDraft = LinkDraft.State()
     @Environment(\.scenePhase) private var linkScene
+    @Environment(\.colorScheme) private var scheme
 
     private var sealed: Bool { chat.kind == 2 }
     private var editingBlocked: Bool {
@@ -159,14 +160,17 @@ struct Composer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let info = chat.info, info.restricted { Text("You restricted \(info.who)").font(.caption).foregroundStyle(.secondary).padding(.top, 8) }
-            if let query = draft.query, spot.group { People(query: query, members: chat.info?.members ?? [], me: model.account ?? "") { draft.hand.name($0, $1) } }
+            if let info = chat.info, info.restricted { Text("You restricted \(info.who)").font(.caption).foregroundStyle(look.footDetailColor).padding(.top, 8) }
+            if let query = draft.query, spot.group { People(query: query, members: chat.info?.members ?? [], me: model.account ?? "", look: look) { draft.hand.name($0, $1) } }
             above
-            LinkDraftView(candidate: linkCandidate, current: { linkCandidate }, state: $linkDraft, accent: look.accent)
+            LinkDraftView(candidate: linkCandidate, current: { linkCandidate }, state: $linkDraft, accent: look.mentionColor)
+                .foregroundStyle(look.fieldInkColor, look.fieldHintColor)
+                .background { if let field = look.field { Color(argb: field) } }
+                .environment(\.colorScheme, look.fieldScheme ?? scheme)
             ZStack {
                 // The recording bar covers the row; its live microphone is mounted in the overlay below.
                 bar.opacity(recorder.showing ? 0 : 1).accessibilityHidden(recorder.showing)
-                if recorder.showing { recording.background(.bar).contentShape(Rectangle()) }
+                if recorder.showing { recording.background { composerBackground }.contentShape(Rectangle()) }
             }
         }
         .frame(maxWidth: 820).frame(maxWidth: .infinity)
@@ -174,13 +178,13 @@ struct Composer: View {
             GeometryReader { space in
                 if let at {
                     let rect = space[at]
-                    VoiceRecordButton(recorder: recorder, available: chat.kind != nil && !model.hidden && !callMedia.blocked, tint: UIColor(look.accent),
+                    VoiceRecordButton(recorder: recorder, available: chat.kind != nil && !model.hidden && !callMedia.blocked, tint: UIColor(look.footKeyColor),
                                       start: record, released: releaseRecording)
                         .frame(width: rect.width, height: rect.height).position(x: rect.midX, y: rect.midY)
                 }
             }
         }
-        .background { ZStack { if look.plain { Rectangle().fill(.bar) } else { Rectangle().fill(.regularMaterial) } }.ignoresSafeArea() }
+        .background { composerBackground.ignoresSafeArea() }
         .onChange(of: draft.text) { text in
             if !text.isEmpty { withAnimation(.easeOut(duration: 0.15)) { open = false } } else { withAnimation(.easeOut(duration: 0.15)) { open = true } }
             draft.composing(!text.isEmpty && draft.editing == nil, model, spot.id)
@@ -206,6 +210,12 @@ struct Composer: View {
         .onDisappear { recorder.discard() }
     }
 
+    @ViewBuilder private var composerBackground: some View {
+        if let foot = look.foot { Color(argb: foot) }
+        else if look.plain { Rectangle().fill(.bar) }
+        else { Rectangle().fill(.regularMaterial) }
+    }
+
     private func pick(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         draft.picked = urls
@@ -228,13 +238,15 @@ struct Composer: View {
         HStack {
             if let message = draft.replying { QuoteThumbnail(thread: spot.id, id: message.id) }
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.footnote.bold())
-                Text(text).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                Text(title).font(.footnote.bold()).foregroundStyle(look.fieldInkColor)
+                Text(text).font(.footnote).foregroundStyle(look.fieldHintColor).lineLimit(1)
             }
             Spacer()
             Button(action: close) { Image(systemName: "xmark").font(.footnote.bold()).padding(8) }.accessibilityLabel("Cancel")
         }
         .padding(.horizontal, 16).padding(.top, 8)
+        .tint(look.fieldKeyColor)
+        .background { if let field = look.field { Color(argb: field) } }
     }
 
     private var bar: some View {
@@ -259,14 +271,16 @@ struct Composer: View {
                 }
             }
             HStack(alignment: .bottom, spacing: 0) {
-                MessageBox(text: $draft.text, mentions: $draft.mentions, query: $draft.query, focused: $draft.focused, accent: UIColor(look.accent),
+                MessageBox(text: $draft.text, mentions: $draft.mentions, query: $draft.query, focused: $draft.focused, accent: UIColor(look.fieldKeyColor),
+                           ink: look.fieldInk.map { UIColor(Color(argb: $0)) } ?? .label, mentionInk: UIColor(look.mentionColor), scheme: look.fieldScheme,
                            pasted: { pick($0) }, hand: draft.hand)
-                    .background(alignment: .leading) { if draft.text.isEmpty { Text("Message").foregroundStyle(.secondary).padding(.leading, 13).allowsHitTesting(false).accessibilityHidden(true) } }
+                    .background(alignment: .leading) { if draft.text.isEmpty { Text("Message").foregroundStyle(look.fieldHintColor).padding(.leading, 13).allowsHitTesting(false).accessibilityHidden(true) } }
                 if draft.editing == nil {
                     Button { sheet = .stickers(gifs: false) } label: { Image(systemName: "face.smiling").font(.system(size: 21)).frame(width: 34, height: 36) }.accessibilityLabel("Stickers and GIFs")
                 }
             }
-            .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+            .tint(look.fieldKeyColor)
+            .background(look.field.map { Color(argb: $0) } ?? Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
             .padding(.vertical, 1)
             if draft.words.isEmpty && draft.editing == nil { quick } else {
                 Button(action: send) { icon(draft.editing == nil ? "paperplane.fill" : "checkmark.circle.fill") }.disabled(draft.words.isEmpty || chat.kind == nil || editingBlocked)
@@ -274,7 +288,7 @@ struct Composer: View {
                     .accessibilityHint(editingBlocked ? "A change is already waiting or this chat can’t queue another action." : "")
             }
         }
-        .tint(look.accent).padding(.horizontal, 8).padding(.vertical, 6)
+        .tint(look.footKeyColor).padding(.horizontal, 8).padding(.vertical, 6)
     }
 
     private func icon(_ name: String) -> some View { Image(systemName: name).font(.system(size: 21)).frame(width: 36, height: 38).contentShape(Rectangle()) }
@@ -325,7 +339,8 @@ struct Composer: View {
     }
 
     private var recording: some View {
-        VoiceRecordBar(recorder: recorder, accent: look.accent, ink: look.ownInk, play: {
+        let look = self.look.footKeys.map { Look(own: ThemePalette.fill([$0])) } ?? self.look
+        return VoiceRecordBar(recorder: recorder, accent: look.accent, ink: look.ownInk, play: {
             guard !model.calls.active else { return }
             model.player.stop()
             recorder.togglePlayback()
@@ -334,6 +349,8 @@ struct Composer: View {
             guard model.requireSending() else { return }
             if let file = recorder.finish() { postAttachment(file) }
         })
+        .foregroundStyle(self.look.footInkColor, self.look.footDetailColor)
+        .environment(\.colorScheme, self.look.footScheme ?? scheme)
     }
 
     private func record(_ mode: VoiceRecordState.Mode) {
@@ -410,6 +427,7 @@ struct Composer: View {
     /// Who can be named after an "@".
     private struct People: View {
         let query: String, members: [Info.Member], me: String
+        let look: Look
         let choose: (String, String) -> Void
 
         var body: some View {
@@ -423,6 +441,7 @@ struct Composer: View {
                     }
                 }
                 .frame(maxHeight: 200).fixedSize(horizontal: false, vertical: true)
+                .background { if let field = look.field { Color(argb: field) } }
             }
         }
 
@@ -432,10 +451,10 @@ struct Composer: View {
         private func row(_ name: String, _ under: String, _ written: String, _ id: String, _ image: Image?) -> some View {
             Button { choose(id, written) } label: {
                 HStack {
-                    if let image { image.font(.system(size: 30)).frame(width: 32, height: 32) } else { Face(person: id, name: name, size: 32) }
+                    if let image { image.font(.system(size: 30)).foregroundStyle(look.fieldKeyColor).frame(width: 32, height: 32) } else { Face(person: id, name: name, size: 32) }
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(name)
-                        if !under.isEmpty { Text(under).font(.caption).foregroundStyle(.secondary) }
+                        Text(name).foregroundStyle(look.fieldInkColor)
+                        if !under.isEmpty { Text(under).font(.caption).foregroundStyle(look.fieldHintColor) }
                     }
                     .lineLimit(1)
                     Spacer()
