@@ -289,11 +289,6 @@ extension Model {
     let refresh: Int
     let contacts: [RecentContact]
 
-    private var otherContacts: [RecentContact] {
-        let shown = Set(people.map(\.id))
-        return contacts.filter { !shown.contains($0.id) }
-    }
-
     private struct NotePresentation: Identifiable { let id = UUID(); let entry: NoteEntry? }
     private var visible: Bool { scene == .active && !model.hidden && model.tab == 0 && model.path.isEmpty }
     private var ready: Bool { model.storyEnvironment.readable && visible && viewing == nil && note == nil && !writingPhoto }
@@ -329,8 +324,12 @@ extension Model {
             .foregroundStyle(Color.pigeon)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
-                    ForEach(people) { person in personTile(person) }
-                    ForEach(otherContacts) { RecentContactView(contact: $0, inTray: true) }
+                    ForEach(StoryTile.row(people, contacts: contacts)) { tile in
+                        switch tile {
+                        case .updates(let person, let contact): personTile(person, contact: contact)
+                        case .shortcut(let contact): RecentContactView(contact: contact, inTray: true)
+                        }
+                    }
                     if people.allSatisfy(\.own) && contacts.isEmpty {
                         VStack(alignment: .leading, spacing: 7) {
                             Image(systemName: feed.loading ? "bubble.left.and.bubble.right" : "sparkles")
@@ -392,9 +391,8 @@ extension Model {
         .fullScreenCover(isPresented: $writingPhoto, onDismiss: { reload() }) { StoryComposer(refresh: { changed() }) }
     }
 
-    private func personTile(_ person: StoryPerson) -> some View {
-        let contact = contacts.first { $0.id == person.id }
-        return VStack(spacing: 6) {
+    private func personTile(_ person: StoryPerson, contact: RecentContact?) -> some View {
+        VStack(spacing: 6) {
             noteButton(person)
                 .frame(width: 82, height: 46)
                 .background(person.note == nil ? Color(.tertiarySystemFill) : Color.pigeon.opacity(0.09), in: RoundedRectangle(cornerRadius: 13))

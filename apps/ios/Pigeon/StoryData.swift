@@ -68,6 +68,32 @@ struct StoryPerson: Identifiable, Equatable {
     var start: Int { stories.firstIndex { !$0.seen } ?? 0 }
 }
 
+/// Presence is available before the tray arrives. A chat shortcut and the same
+/// person's note have different tap targets, so a lazy row must not reuse their views.
+enum StoryTile<Contact: Identifiable>: Identifiable where Contact.ID == String {
+    case updates(StoryPerson, Contact?)
+    case shortcut(Contact)
+
+    enum ID: Hashable { case updates(String), shortcut(String) }
+    var id: ID {
+        switch self {
+        case .updates(let person, _): return .updates(person.id)
+        case .shortcut(let contact): return .shortcut(contact.id)
+        }
+    }
+
+    static func row(_ people: [StoryPerson], contacts: [Contact]) -> [Self] {
+        let activity = Dictionary(contacts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var shown = Set<String>()
+        var tiles: [Self] = []
+        for person in people where shown.insert(person.id).inserted {
+            tiles.append(.updates(person, activity[person.id]))
+        }
+        for contact in contacts where shown.insert(contact.id).inserted { tiles.append(.shortcut(contact)) }
+        return tiles
+    }
+}
+
 enum StoryLines {
     static let together = 5, most = 40
 

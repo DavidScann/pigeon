@@ -19,6 +19,7 @@ import Foundation
         try parsing()
         try fillingAndLimits()
         try partialReads()
+        try contactsBeforeNotes()
         try navigation()
         try receipts()
         try timingAndGeometry()
@@ -26,6 +27,20 @@ import Foundation
         try commands()
         try await transport()
         print("Stories: \(checks) synthetic regression checks passed")
+    }
+
+    private static func contactsBeforeNotes() throws {
+        struct Contact: Identifiable { let id: String }
+        let contacts = ["7", "12", "14"].map(Contact.init)
+        let people = StoryLines.people(["self\tMe\t0\t1", "7\tMaya\t1\t0", "9\tAlex\t1\t0", "12\tSofia\t1\t0"], account: "self")
+        let before = StoryTile.row([people[0]], contacts: contacts)
+        let loaded = StoryTile.row(people, contacts: contacts)
+        try expect(before.map(\.id) == [.updates("self"), .shortcut("7"), .shortcut("12"), .shortcut("14")], "presence can arrive first")
+        try expect(loaded.map(\.id) == [.updates("self"), .updates("7"), .updates("9"), .updates("12"), .shortcut("14")], "notes replace shortcuts and keep unrelated people")
+        try expect(before[1].id != loaded[1].id && before[2].id != loaded[3].id, "transition to a note replaces the entire chat-only tile")
+        guard case .updates(let person, let contact) = loaded[1] else { throw Failed(description: "missing update") }
+        try expect(person.id == "7" && contact?.id == person.id, "note tile retains the correct activity badge")
+        try expect(StoryTile.row(people, contacts: contacts + contacts).count == loaded.count, "duplicate contacts never duplicate tiles")
     }
 
     private static func parsing() throws {
