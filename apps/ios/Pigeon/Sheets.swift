@@ -193,6 +193,7 @@ struct RemindView: View {
                     Button("Set reminder") { set(date) }
                 }
             }
+            .pigeonGroups()
             .navigationTitle("Set a reminder").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
@@ -288,10 +289,10 @@ struct ReactionPeople: View {
                             Text(one.emoji).font(.title2)
                         }
                     }
-                    .buttonStyle(.plain).disabled(!own)
+                    .buttonStyle(.plain).disabled(!own).pigeonPhotoRow()
                 }
             }
-            .listStyle(.plain)
+            .pigeonList()
             .overlay { if people == nil { ProgressView() } else if people!.isEmpty { Text("No reactions to show").foregroundStyle(.secondary) } }
             .navigationTitle("Reactions").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -329,6 +330,7 @@ struct EarlierTexts: View {
                     Text("Until " + Words.divider(row.date("replaced_ms"))).font(.caption).foregroundStyle(.secondary)
                 }
             }
+            .pigeonGroups()
             .navigationTitle("Edit history").navigationBarTitleDisplayMode(.inline)
         }
         .task { texts = (try? await model.ask("earlier", ["message": message.id], in: message.thread))?.rows("texts") ?? [] }
@@ -354,6 +356,7 @@ struct NewPoll: View {
                     if options.count < 100 { Button("Add option") { options.append("") } }
                 }
             }
+            .pigeonGroups()
             .navigationTitle("Create poll").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -639,6 +642,7 @@ struct SendFiles: View {
             }
             .disabled(busy || importing)
             .overlay { if busy || importing { ProgressView("Preparing…").padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) } }
+            .pigeonGroups()
             .navigationTitle(files.count == 1 ? "Send" : "Send \(files.count)").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { sending?.cancel(); done(); dismiss() } }
@@ -723,14 +727,13 @@ struct Forward: View {
     @StateObject private var flow = ForwardFlow()
 
     var body: some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 10))
         NavigationStack {
             List {
                 if !model.sendingAllowed { Text("Turn on Allow sending in Settings to forward messages.").font(.footnote) }
                 ChatPages(list: .chats, query: query, empty: "No matching chats") { chat in
-                    layout {
+                    PigeonLine {
                         HStack(spacing: 10) {
-                            Face(chat: chat.id, name: chat.name, size: 42)
+                            Face(chat: chat.id, name: chat.name, size: 40)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(chat.name).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                                 if !flow.line(chat.id).isEmpty {
@@ -740,14 +743,15 @@ struct Forward: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         Button { flow.press(chat.id, encrypted: chat.encrypted) } label: {
-                            Text(flow.button(chat.id)).frame(minWidth: 44, minHeight: 28)
+                            Text(flow.button(chat.id)).frame(minWidth: 44, minHeight: 32)
                         }
                             .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(Color.pigeon).disabled(!model.sendingAllowed || !flow.canSend(chat.id))
                             .accessibilityLabel(flow.button(chat.id) + " to " + chat.name)
                     }
+                    .pigeonPhotoRow()
                 }
             }
-            .listStyle(.plain)
+            .pigeonList()
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
             .onAppear { flow.configure(model: model, outbox: outbox, message: message, files: files, text: text, asFiles: asFiles, caption: caption) }
             .onDisappear { flow.close() }

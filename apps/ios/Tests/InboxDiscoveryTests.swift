@@ -25,6 +25,49 @@ final class InboxDiscoveryTests: XCTestCase {
         }
     }
 
+    func testInboxRowsStayCompactWithSeparateUpdateTargets() {
+        launch("-demo-tray")
+        let first = app.buttons["chat-link-101"]
+        let second = app.buttons["chat-link-102"]
+        let note = app.buttons["Share a note"]
+        let photo = app.buttons["Add photo to story"]
+        require(first, "first-chat")
+        require(second, "second-chat")
+        require(note, "note-target")
+        require(photo, "story-target")
+        for target in [note, photo, first, second] {
+            XCTAssertGreaterThanOrEqual(target.frame.height, 44, target.identifier)
+            XCTAssertGreaterThanOrEqual(target.frame.width, 44, target.identifier)
+        }
+        XCTAssertLessThanOrEqual(note.frame.maxY, photo.frame.minY)
+        XCTAssertLessThanOrEqual(photo.frame.maxY, first.frame.minY)
+        // Measure row pitch so extra padding outside a button is also counted.
+        let pitch = second.frame.midY - first.frame.midY
+        XCTAssertGreaterThanOrEqual(pitch, 50)
+        XCTAssertLessThanOrEqual(pitch, 76)
+    }
+
+    func testAccessibilityTextLeavesRoomForChatNamesAndComposer() {
+        launch("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL")
+        let first = app.buttons["chat-link-101"]
+        let second = app.buttons["chat-link-102"]
+        require(first, "large-first-chat")
+        require(second, "large-second-chat")
+        XCTAssertGreaterThan(first.frame.height, 76)
+        XCTAssertLessThanOrEqual(first.frame.maxY, second.frame.minY)
+        XCTAssertTrue(first.label.contains("Maya Chen"))
+        XCTAssertTrue(first.label.contains("Unread"))
+        first.tap()
+        let field = app.textViews.firstMatch
+        let stickers = app.buttons["Stickers and GIFs"]
+        require(field, "large-composer")
+        require(stickers, "large-stickers")
+        XCTAssertGreaterThanOrEqual(field.frame.width, 100)
+        XCTAssertGreaterThanOrEqual(stickers.frame.width, 44)
+        XCTAssertLessThanOrEqual(field.frame.maxX, stickers.frame.minX + 0.5)
+        capture("composer-large")
+    }
+
     func testEligibleAccountOffersRecoveryOnceAndCanReturnFromMenu() {
         launch("-demo-pin")
         let field = app.secureTextFields.firstMatch

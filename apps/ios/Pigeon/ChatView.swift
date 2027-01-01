@@ -7,6 +7,7 @@ struct ChatView: View {
     @EnvironmentObject private var looks: Looks
     @EnvironmentObject private var keep: Keep
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scene
     let spot: Spot
     @StateObject private var chat: Conversation
@@ -315,20 +316,22 @@ struct ChatView: View {
 
     @ViewBuilder private var themeNotice: some View {
         if let id = themeLoadKey.id, id > 0, looks.theme(id) == nil, let issue = looks.themeIssues[id] {
-            HStack(spacing: 10) {
-                Image(systemName: "paintpalette")
-                Text(issue).frame(maxWidth: .infinity, alignment: .leading)
-                Button("Retry") { Task { await looks.load(needing: id, retry: true) } }.disabled(!model.online)
+            PigeonLine {
+                Label(issue, systemImage: "paintpalette").frame(maxWidth: .infinity, alignment: .leading)
+                Button { Task { await looks.load(needing: id, retry: true) } } label: {
+                    Text("Retry").frame(minWidth: 44, minHeight: 44)
+                }.disabled(!model.online)
                     .accessibilityIdentifier("chat.theme.retry")
             }
-            .font(.caption).padding(8).background(.regularMaterial)
+            .font(.footnote).padding(.horizontal, 16).padding(.vertical, 4).background(.regularMaterial)
         } else if !look.picture.isEmpty, looks.pictures[look.picture] == nil, let issue = looks.pictureIssues[look.picture] {
-            HStack(spacing: 10) {
+            PigeonLine {
                 Text(issue).frame(maxWidth: .infinity, alignment: .leading)
-                Button("Load background") { Task { await looks.want(look.picture, theme: look.theme, automatic: false) } }
-                    .disabled(!model.online).accessibilityIdentifier("chat.theme.background.load")
+                Button { Task { await looks.want(look.picture, theme: look.theme, automatic: false) } } label: {
+                    Text("Load background").frame(minHeight: 44)
+                }.disabled(!model.online).accessibilityIdentifier("chat.theme.background.load")
             }
-            .font(.caption).padding(8).background(.regularMaterial)
+            .font(.footnote).padding(.horizontal, 16).padding(.vertical, 4).background(.regularMaterial)
         }
     }
 
@@ -345,16 +348,16 @@ struct ChatView: View {
         ToolbarItem(placement: .principal) {
             NavigationLink(value: Page.details(spot)) {
                 HStack(spacing: 8) {
-                    Face(chat: spot.id, name: title, size: 32, dot: true)
+                    if !typeSize.isAccessibilitySize { Face(chat: spot.id, name: title, size: 32, dot: true) }
                     VStack(alignment: .leading, spacing: 0) {
                         Text(title).font(.subheadline.bold()).lineLimit(1).foregroundStyle(look.barInk.map { Color(argb: $0) } ?? .primary)
-                        if !under.isEmpty { Text(under).font(.caption2).foregroundStyle(look.barDetail.map { Color(argb: $0) } ?? .secondary).lineLimit(1) }
+                        if !under.isEmpty && !typeSize.isAccessibilitySize { Text(under).font(.caption2).foregroundStyle(look.barDetail.map { Color(argb: $0) } ?? .secondary).lineLimit(1) }
                     }
                     Spacer(minLength: 0)
                 }
-                .frame(maxWidth: 260, alignment: .leading)
+                .frame(maxWidth: 260, minHeight: 44, alignment: .leading).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).accessibilityHint("Chat info")
+            .buttonStyle(.plain).accessibilityValue(typeSize.isAccessibilitySize ? under : "").accessibilityHint("Chat info")
         }
         ToolbarItemGroup(placement: .navigationBarTrailing) {
             if let info = chat.info, info.single || info.plainGroup || info.sealedGroup, !info.held, !info.blocked, !info.restricted {
@@ -524,21 +527,36 @@ struct RequestBar: View {
     @Binding var ask: Question?
 
     var body: some View {
-        VStack(spacing: 10) {
+        ViewThatFits(in: .vertical) {
+            request.fixedSize(horizontal: false, vertical: true)
+            ScrollView { request }.frame(maxHeight: 240)
+        }
+        .background(.bar)
+    }
+
+    private var request: some View {
+        VStack(spacing: 6) {
             Text("If you reply, \(info.who) will also be able to see info like your Active Status and when you’ve read messages.")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            HStack {
+            PigeonLine {
                 if info.block {
-                    Button("Block", role: .destructive) { ask = Question(title: "Block \(info.who)?", text: "They are blocked on your account, on all your devices.", button: "Block", danger: true) {
-                        await model.change("block", ["block": true], in: spot.id, done: "Blocked") } }.frame(maxWidth: .infinity)
+                    Button(role: .destructive) { ask = Question(title: "Block \(info.who)?", text: "They are blocked on your account, on all your devices.", button: "Block", danger: true) {
+                        await model.change("block", ["block": true], in: spot.id, done: "Blocked") } } label: { action("Block") }
                 }
                 if info.delete {
-                    Button("Delete", role: .destructive) { ask = Question(title: "Delete this chat?", text: "It cannot be undone. Other people keep their copy.", button: "Delete", danger: true) {
-                        await model.delete(spot.id, encrypted: spot.encrypted) } }.frame(maxWidth: .infinity)
+                    Button(role: .destructive) { ask = Question(title: "Delete this chat?", text: "It cannot be undone. Other people keep their copy.", button: "Delete", danger: true) {
+                        await model.delete(spot.id, encrypted: spot.encrypted) } } label: { action("Delete") }
                 }
-                if info.accept { Button("Accept") { Task { await model.change("accept", in: spot.id, done: "Accepted") } }.bold().frame(maxWidth: .infinity) }
+                if info.accept {
+                    Button { Task { await model.change("accept", in: spot.id, done: "Accepted") } } label: { action("Accept").bold() }
+                }
             }
         }
-        .padding().frame(maxWidth: .infinity).background(.bar)
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .frame(maxWidth: 580).frame(maxWidth: .infinity)
+    }
+
+    private func action(_ title: String) -> some View {
+        Text(title).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
     }
 }

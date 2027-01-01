@@ -20,6 +20,17 @@ Run these commands from the repository root.
 
 On `feat/ios-parity`, ordinary pushes type-check the phone and demo builds. Include `[build]` in the tip commit message for the unsigned IPA and simulator suite, or `[test]` for the simulator alone. These two triggers also work on `feat/ios`. CI adds 11 to the workflow run number to keep new builds above the original repository’s build 11. Numbered `ios-` tags request a full build and `ios-check-` tags request a type check.
 
+## Layout and accessibility
+
+The interface follows Apple’s guidance on [layout](https://developer.apple.com/design/human-interface-guidelines/layout), [lists](https://developer.apple.com/design/human-interface-guidelines/lists-and-tables), [typography](https://developer.apple.com/design/human-interface-guidelines/typography) and [buttons](https://developer.apple.com/design/human-interface-guidelines/buttons). The row spacing and maximum widths below are Pigeon design choices.
+
+- Chats, search, folders and contact pickers share plain list margins. At the default text size, a 50-point photo with 7 points above and below gives a conversation row about 64 points of height. The row grows with text. At larger sizes, the timestamp and status move below the preview.
+- Menu, settings, profiles, account management and share sheets keep system sections. On iOS 17 and later they use compact section spacing. iOS 16 keeps the system spacing between groups.
+- Welcome, lock and invitation screens keep actions near the prompt and scroll when space runs out. The PIN screen keeps its actions above the keyboard.
+- The composer measures available space and moves attachments above the field when needed. The conversation and composer share a 720-point maximum width. Notes, music, stories, calls and media use scrollable controls or adaptive grids where labels need more room.
+
+When adjusting spacing, check the simulator pictures in light and dark mode, at accessibility text sizes and on iPad. Check that note and story taps stay separate, previews and timestamps remain legible, and the keyboard leaves the active field reachable. The host suite exercises composer geometry. The simulator suite checks default row spacing, 44-point targets, and large-text layout using the demo inbox.
+
 ## Install a test build
 
 Download the **Pigeon-ipa** artifact from a successful iOS workflow run and extract the ZIP. Sign and install the IPA with your usual sideloading tool. For an update, keep the same signing identity and app identifier. Keep credentials and signing material on your own machine.
@@ -40,7 +51,7 @@ Each share accepts up to 20,000 UTF-8 bytes of text or 30 nonempty files up to 1
 - In **Chats**, tap the top-left menu to open message requests, Archive, Spam, history recovery or Settings. Tap your name in Menu to switch accounts. Use the filter button next to the compose button to show only unread chats. Tap it again for all chats.
 - Pigeon checks for secure storage when encrypted chats connect. If Messenger reports a PIN and enough attempts, **Restore chat history** opens once per account. Choose **Not now** to skip it. Return through **Menu → Restore chat history** or at the beginning of an encrypted chat. Pigeon only submits a PIN after confirmation. Open a chat and scroll up to load older messages. Empty encrypted chats request their first page automatically after restoration.
 - In a chat, tap its title and choose **Theme** to preview light and dark colors. Choose **Use on this device** for a local override. Where supported, you can change the theme for everyone. **Reset** clears the local override and shows the shared theme again. Saved themes and backgrounds work offline. Data saver can defer background downloads.
-- Tap **Show updates** above your chats to enable Notes and Stories. Tap a note bubble to read it, a ring to open a story or the plus on your photo to add a story. **Menu → Settings → Notes and stories** hides the row’s updates. **Typing and read receipts** also controls story views. Enabling the row leaves that choice unchanged.
+- Tap **Show updates** above your chats to enable Notes and Stories. With no active contacts, the button reads **Show notes and stories**. Tap a note bubble to read it, a ring to open a story or the plus on your photo to add a story. **Menu → Settings → Notes and stories** hides the row’s updates. **Typing and read receipts** also controls story views. Enabling the row leaves that choice unchanged.
 - When **See when others are active** is on, the row includes people active in the last hour. A green dot means active now. A minute badge shows how long ago they were active. Open Search with an empty field to revisit up to ten recent chat destinations. You can remove a chat without deleting its messages or your earlier searches.
 - **Mute** lets you choose this device or, where supported, your Messenger account. The two settings are independent. Open chats indicate when messages disappear, including after being seen.
 - If Pigeon can’t read the inbox or save a draft, use **Retry**. While a save is failing, pending edits only stay in memory. Keep Pigeon open until the warning clears.
