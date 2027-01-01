@@ -674,8 +674,7 @@ impl Place<'_> {
         let shared = self.shared()?;
         let typing: Vec<Value> = shared.typing_threads().into_iter()
             .map(|thread| { let names = shared.typing_now(&thread).unwrap_or_default(); json!({ "thread": thread, "names": names }) }).collect();
-        let active: Vec<Value> = groups(&shared.presence_snapshot(), 3).into_iter()
-            .map(|three| json!({ "id": three[0], "until_ms": three[1].parse::<i64>().unwrap_or(0), "last_ms": three[2].parse::<i64>().unwrap_or(0) })).collect();
+        let active = shared.app_presence();
         Ok(json!({ "typing": typing, "active": active, "pin_refused": shared.take_chat_pin_refusal() }))
     }
 }

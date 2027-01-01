@@ -32,6 +32,7 @@ struct ChatsView: View {
 
     var body: some View {
         ChatList(query: $query, presenting: writing || accounts || queued != nil)
+            .safeAreaInset(edge: .top, spacing: 0) { KeepWarning() }
             .navigationTitle("Chats")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
             .autocorrectionDisabled()
@@ -77,7 +78,7 @@ private struct ChatList: View {
     @State private var storyRefresh = 0
     @State private var unreadOnly = false
 
-    private var active: [Chat] { model.chats.filter { !$0.group && model.isActive($0.id) } }
+    @AppStorage(Choice.seeActive) private var seeActive = true
 
     private var mayOfferRestore: Bool {
         restore.status?.asksPIN == true && keep.saved.offeredRestore != true && model.historyReady &&
@@ -92,8 +93,13 @@ private struct ChatList: View {
             if searching || !query.isEmpty { SearchResults(query: $query) } else {
                 if let notice = model.notice { Text(notice).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity).listRowSeparator(.hidden) }
                 if !unreadOnly {
-                    if stories { StoryTray(refresh: storyRefresh) }
-                    if !stories || !active.isEmpty { activeRow }
+                    TimelineView(.periodic(from: .now, by: 30)) { clock in
+                        let contacts = RecentContact.visible(chats: model.chats, active: model.active,
+                            now: clock.date, enabled: seeActive && model.online && !model.hidden)
+                        if stories { StoryTray(refresh: storyRefresh, contacts: contacts) }
+                        else { activeRow(contacts) }
+                    }
+                    .listRowSeparator(.hidden)
                     if model.online && !model.catalogReady {
                         Button { Task { await model.reconnectEncryptedChats() } } label: {
                             Label("Themes, notes and stories didn’t connect. Reconnect", systemImage: "arrow.clockwise")
@@ -109,7 +115,9 @@ private struct ChatList: View {
                 if unreadOnly {
                     ChatPages(list: .unread, empty: "No unread chats") { ChatLink(chat: $0, list: .chats) }
                 } else {
-                    if !model.loaded { ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden) }
+                    if model.inboxReadFailed || !model.loaded && (model.phase == "failed" || model.phase == "stopped") {
+                        ReadRetry(title: "Couldn’t load chats", action: model.hurry).listRowSeparator(.hidden)
+                    } else if !model.loaded { ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden) }
                     else if model.chats.isEmpty { Nothing().padding(.vertical, 40).frame(maxWidth: .infinity).listRowSeparator(.hidden) }
                     ForEach(model.chats) { chat in
                         ChatLink(chat: chat, list: .chats).task { await model.moreChats(after: chat) }
@@ -159,35 +167,24 @@ private struct ChatList: View {
         }.listRowSeparator(.hidden)
     }
 
-    private var activeRow: some View {
+    private func activeRow(_ contacts: [RecentContact]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 16) {
-                if !stories {
-                    Button { stories = true } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: "plus.bubble.fill").font(.title2)
-                                .foregroundStyle(Color.pigeon).frame(width: 58, height: 58)
-                                .background(Color.pigeon.opacity(0.11), in: Circle())
-                            Text("Notes & stories").font(.caption.weight(.medium)).foregroundStyle(Color.pigeon)
-                        }
+            HStack(alignment: .top, spacing: 12) {
+                Button { stories = true } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "plus.bubble.fill").font(.title2)
+                            .foregroundStyle(Color.pigeon).frame(width: 58, height: 58)
+                            .background(Color.pigeon.opacity(0.11), in: Circle())
+                        Text("Notes & stories").font(.caption.weight(.medium)).foregroundStyle(Color.pigeon)
                     }
-                    .buttonStyle(.plain).accessibilityIdentifier("story.enable.inbox")
-                    .accessibilityLabel("Show notes and stories")
-                    .accessibilityHint("Turns on the tray above your chats. Keeps your current read receipt setting.")
                 }
-                ForEach(active) { chat in
-                    Button { model.way.append(.chat(chat.spot)) } label: {
-                        VStack(spacing: 4) {
-                            Face(chat: chat.id, name: chat.name, size: 58, dot: true)
-                            Text(chat.name.split(separator: " ").first.map(String.init) ?? "").font(.caption).lineLimit(1).frame(width: 64)
-                        }
-                    }
-                    .buttonStyle(.plain).accessibilityLabel("\(chat.name), active now")
-                }
+                .buttonStyle(.plain).accessibilityIdentifier("story.enable.inbox")
+                .accessibilityLabel("Show notes and stories")
+                .accessibilityHint("Turns on the tray above your chats. Keeps your current read receipt setting.")
+                ForEach(contacts) { RecentContactView(contact: $0) }
             }
             .padding(.vertical, 4)
         }
-        .listRowSeparator(.hidden)
     }
 }
 
@@ -214,14 +211,16 @@ struct ChatLink: View {
     @EnvironmentObject private var model: Model
     @EnvironmentObject private var keep: Keep
     let chat: Chat, list: Lists
+    var searchOpen: (() -> Void)? = nil
     @State private var asked: Question?
+    @State private var muting = false
 
     @State private var previewing = false
 
     private var muted: Bool { chat.muted || keep.muted(chat.id) }
 
     var body: some View {
-        Button { model.way.append(.chat(chat.listSpot)) } label: { ChatRow(chat: chat) }
+        Button(action: openChat) { ChatRow(chat: chat) }
             .accessibilityIdentifier("chat-link-" + chat.id)
             .asking($asked)
             .swipeActions(edge: .leading) {
@@ -231,19 +230,15 @@ struct ChatLink: View {
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 Button(action: delete) { Label("Delete", systemImage: "trash") }.tint(.red)
                 if list == .chats || list == .archived { archive.tint(.purple) }
-                if list == .chats { Button { Task { await model.mute(chat.id, minutes: muted ? 0 : nil) } } label: { Label(muted ? "Unmute" : "Mute", systemImage: muted ? "bell" : "bell.slash") }.tint(.gray) }
+                if list == .chats { Button { muting = true } label: { Label(muted ? "Unmute" : "Mute", systemImage: muted ? "bell" : "bell.slash") }.tint(.gray) }
             }
             .contextMenu {
-                Button { model.way.append(.chat(chat.listSpot)) } label: { Label("Open chat", systemImage: "bubble.left") }
+                Button(action: openChat) { Label("Open chat", systemImage: "bubble.left") }
                 Button { previewing = true } label: { Label("Preview messages", systemImage: "eye") }
                 if list != .requests && list != .spam { read }
                 if list == .chats { pin }
-                if muted { Button { Task { await model.mute(chat.id, minutes: 0) } } label: { Label("Unmute", systemImage: "bell") } }
-                else if list == .chats {
-                    Menu {
-                        ForEach([(15, "For 15 minutes"), (60, "For 1 hour"), (480, "For 8 hours"), (1440, "For 24 hours")], id: \.0) { minutes, name in Button(name) { Task { await model.mute(chat.id, minutes: minutes) } } }
-                        Button("Until I turn it back on") { Task { await model.mute(chat.id, minutes: nil) } }
-                    } label: { Label("Mute", systemImage: "bell.slash") }
+                if muted || list == .chats {
+                    Button { muting = true } label: { Label(muted ? "Unmute" : "Mute", systemImage: muted ? "bell" : "bell.slash") }
                 }
                 if list == .chats || list == .archived { archive }
                 Button { model.way += [.chat(chat.spot), .details(chat.spot)] } label: { Label("Chat info", systemImage: "info.circle") }
@@ -257,6 +252,12 @@ struct ChatLink: View {
             .sheet(isPresented: $previewing) {
                 ChatPreviewSheet(spot: chat.spot, account: model.account, inbox: model.inbox)
             }
+            .sheet(isPresented: $muting) { ChatMutePicker(spot: chat.spot) }
+    }
+
+    private func openChat() {
+        if let searchOpen { searchOpen() }
+        else { model.way.append(.chat(chat.listSpot)) }
     }
 
     private var read: some View {

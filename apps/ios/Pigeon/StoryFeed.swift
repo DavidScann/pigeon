@@ -287,6 +287,12 @@ extension Model {
     @State private var openingTask: Task<Void, Never>?
     @State private var followup: Task<Void, Never>?
     let refresh: Int
+    let contacts: [RecentContact]
+
+    private var otherContacts: [RecentContact] {
+        let shown = Set(people.map(\.id))
+        return contacts.filter { !shown.contains($0.id) }
+    }
 
     private struct NotePresentation: Identifiable { let id = UUID(); let entry: NoteEntry? }
     private var visible: Bool { scene == .active && !model.hidden && model.tab == 0 && model.path.isEmpty }
@@ -324,7 +330,8 @@ extension Model {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(people) { person in personTile(person) }
-                    if people.allSatisfy(\.own) {
+                    ForEach(otherContacts) { RecentContactView(contact: $0, inTray: true) }
+                    if people.allSatisfy(\.own) && contacts.isEmpty {
                         VStack(alignment: .leading, spacing: 7) {
                             Image(systemName: feed.loading ? "bubble.left.and.bubble.right" : "sparkles")
                                 .font(.title3).foregroundStyle(Color.pigeon)
@@ -386,7 +393,8 @@ extension Model {
     }
 
     private func personTile(_ person: StoryPerson) -> some View {
-        VStack(spacing: 6) {
+        let contact = contacts.first { $0.id == person.id }
+        return VStack(spacing: 6) {
             noteButton(person)
                 .frame(width: 82, height: 46)
                 .background(person.note == nil ? Color(.tertiarySystemFill) : Color.pigeon.opacity(0.09), in: RoundedRectangle(cornerRadius: 13))
@@ -408,13 +416,13 @@ extension Model {
                             } else if feed.problems.people.contains(person.id) {
                                 Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.white, Color.orange)
                                     .font(.system(size: 17)).background(.background, in: Circle())
-                            }
+                            } else if let contact { PresenceBadge(contact: contact) }
                         }
                     Text(person.own ? "Your story" : person.name).font(.caption).foregroundStyle(.primary).lineLimit(1)
                         .frame(width: 82)
                 }
             }
-            .accessibilityLabel(person.own ? "Your notes and story" : person.name + (person.note != nil && person.stories.isEmpty ? ", note" : person.unseen ? ", unread story" : person.ring ? ", story" : ""))
+            .accessibilityLabel(person.own ? "Your notes and story" : person.name + (person.note != nil && person.stories.isEmpty ? ", note" : person.unseen ? ", unread story" : person.ring ? ", story" : "") + (contact.map { ", " + $0.spoken } ?? ""))
             .accessibilityHint(feed.problems.people.contains(person.id) ? "Try loading notes and stories again." : person.own ? "View your updates or share a new note or photo." : "Open this person’s updates.")
             .accessibilityIdentifier("story.open." + person.id)
             .disabled(!ready || opening)

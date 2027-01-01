@@ -57,10 +57,7 @@ struct DetailsView: View {
             }
         }
         .asking($asked)
-        .confirmationDialog("Mute", isPresented: $muting) {
-            ForEach([(15, "For 15 minutes"), (60, "For 1 hour"), (480, "For 8 hours"), (1440, "For 24 hours")], id: \.0) { minutes, name in Button(name) { mute(minutes) } }
-            Button("Until I turn it back on") { mute(nil) }
-        }
+        .sheet(isPresented: $muting) { ChatMutePicker(spot: spot) }
         .alert("Edit group name", isPresented: $naming) {
             TextField("Group name", text: $name)
             Button("Cancel", role: .cancel) {}
@@ -78,7 +75,7 @@ struct DetailsView: View {
             case .nicknames: Nicknames(spot: spot)
             case .code: CodeView(title: title, link: info?.invite ?? "")
             case .group: PeoplePicker(title: "New group", button: "Create", chosen: info.flatMap { info in info.members.first { $0.id == info.peer }.map { Person(["id": $0.id, "name": $0.shown]) } }.map { [$0] } ?? []) { await Groups.create(model, $0) }
-            case .timer: TimerPicker(spot: spot, now: info?.timer ?? -1).presentationDetents([.medium])
+            case .timer: TimerPicker(spot: spot, now: info?.timer ?? -1).presentationDetents([.medium, .large])
             case .forward: Forward(message: nil, files: [], text: info?.invite)
             }
         }
@@ -89,12 +86,15 @@ struct DetailsView: View {
             Face(chat: spot.id, name: title, size: 96, dot: true)
             Text(title).font(.title2.bold()).multilineTextAlignment(.center)
             if spot.encrypted { Label("End-to-end encrypted", systemImage: "lock.fill").font(.footnote).foregroundStyle(.secondary) }
+            if let line = ChatMuteScope.summary(device: keep.muted(spot.id), account: info?.muted == true) {
+                Text(line).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
             HStack(spacing: 22) {
                 if let info, info.single || info.plainGroup || info.sealedGroup, !info.held, !info.blocked, !info.restricted {
                     round("Audio", "phone.fill") { asked = .call(model: model, spot: spot, info: info, video: false, name: title) }
                     round("Video", "video.fill") { asked = .call(model: model, spot: spot, info: info, video: true, name: title) }
                 }
-                round(muted ? "Unmute" : "Mute", muted ? "bell.slash.fill" : "bell.fill") { if muted { mute(0) } else { muting = true } }
+                round(muted ? "Unmute" : "Mute", muted ? "bell.slash.fill" : "bell.fill") { muting = true }
                 round("Search", "magnifyingglass") { model.way.append(.search(spot)) }
             }
             .padding(.top, 8)
@@ -110,8 +110,6 @@ struct DetailsView: View {
             Text(name).font(.caption)
         }
     }
-
-    private func mute(_ minutes: Int?) { Task { await model.mute(spot.id, minutes: minutes) } }
 
     private func customization(_ info: Info) -> some View {
         Section("Customization") {
@@ -169,7 +167,7 @@ struct DetailsView: View {
                 }) { Label("Read receipts", systemImage: "eye.fill") }
                     .disabled(!model.activitySharing)
             }
-            if info.encrypted && info.single && !info.held && !info.blocked { row("Disappearing messages", "timer", note: info.timer >> 1 > 0 ? Words.length(info.timer >> 1) : "Off") { sheet = .timer } }
+            if info.timed { row("Disappearing messages", "timer", note: ChatExpiry(info.timer).label) { sheet = .timer } }
             if info.pinnable { row(pinned ? "Unpin" : "Pin", pinned ? "pin.slash" : "pin") { Task { await model.pin(spot.id, !pinned) } } }
             if info.accept { row("Accept request", "checkmark.circle") { Task { await model.change("accept", in: spot.id, done: "Accepted") } } }
             if info.archive { row("Archive", "archivebox") { Task { if await model.change("archive", ["archive": true], in: spot.id, done: "Chat archived") { model.leaveChat() } } } }
@@ -430,28 +428,47 @@ struct Nicknames: View {
 }
 
 struct TimerPicker: View {
+    @EnvironmentObject private var model: Model
     @EnvironmentObject private var outbox: Outbox
     @Environment(\.dismiss) private var dismiss
     let spot: Spot, now: Int
+    private var current: ChatExpiry { ChatExpiry(now) }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    choice("Off", 0)
-                    choice("24 hours", 86_400)
-                } footer: { Text("New messages disappear for everyone in the chat. People can still save or copy them before.") }
+                    ForEach(current.choices) { option in
+                        if let seconds = option.secondsToSend {
+                            Button {
+                                if option != current {
+                                    Task { await outbox.act("timer", ["seconds": seconds], message: "", in: spot.id, failed: "Couldn’t change this.") }
+                                }
+                                dismiss()
+                            } label: { choice(option) }.tint(.primary)
+                                .disabled(option != current && !model.sendingAllowed)
+                        } else {
+                            choice(option).accessibilityAddTraits(.isSelected)
+                        }
+                    }
+                } footer: {
+                    Text("New messages disappear for everyone in the chat. People can still save or copy them before.")
+                    if current.secondsToSend == nil {
+                        Text("Your current setting is shown above. You can keep it, turn disappearing messages off, or change to 24 hours.")
+                    }
+                }
             }
             .navigationTitle("Disappearing messages").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }
 
-    private func choice(_ name: String, _ seconds: Int) -> some View {
-        Button {
-            Task { await outbox.act("timer", ["seconds": seconds], message: "", in: spot.id, failed: "Couldn’t change this.") }
-            dismiss()
-        } label: { HStack { Text(name); Spacer(); if max(0, now >> 1) == seconds { Image(systemName: "checkmark") } } }.tint(.primary)
+    private func choice(_ option: ChatExpiry) -> some View {
+        HStack {
+            Text(option.label)
+            Spacer()
+            if option == current { Image(systemName: "checkmark").accessibilityLabel("Current setting") }
+        }
     }
 }
 

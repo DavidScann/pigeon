@@ -36,6 +36,7 @@ enum Toast { static func say(_ text: String) {} }
     var saved: [Message] = []
     var beforeViewed: (() async -> Void)?
     var beforeMessages: (() async -> Void)?
+    var failMessages = false
     var answer: ((String, [String: Any?]) -> Row)?
     private(set) var receipts: [Receipt] = []
 
@@ -45,6 +46,7 @@ enum Toast { static func say(_ text: String) {} }
     func messages(_ thread: String, count: Int) async -> (rows: [Message], more: Bool)? {
         let snapshot = saved
         if let beforeMessages { await beforeMessages() }
+        if failMessages { return nil }
         return (Array(snapshot.prefix(count)), snapshot.count > count)
     }
 

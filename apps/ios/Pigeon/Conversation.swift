@@ -10,6 +10,7 @@ import SwiftUI
     @Published private(set) var loaded = false
     @Published private(set) var fetching = false
     @Published private(set) var historyUnavailable = false
+    @Published private(set) var readFailed = false
     private var restoredSession: Int?
     /// The message just jumped to.
     @Published var marked: String?
@@ -107,10 +108,14 @@ import SwiftUI
                 continue
             }
             guard current(model, revision) else { continue }
-            guard let page = await model.messages(spot.id, count: count) else { continue }
+            guard let page = await model.messages(spot.id, count: count) else {
+                if current(model, revision) && !model.hidden { readFailed = true }
+                continue
+            }
             guard current(model, revision) else { continue }
             let edge = (try? await model.ask("edges", in: spot.id))?.number("from_ms") ?? 0
             guard current(model, revision) else { continue }
+            if readFailed { readFailed = false }
             more = page.more
             floor = edge
             var fresh = page.rows
@@ -313,6 +318,7 @@ import SwiftUI
     }
 
     private func display(_ page: Window) {
+        if readFailed { readFailed = false }
         if page.gap != window?.gap { failedGap = nil }
         window = page
         if rows != page.rows {
@@ -356,6 +362,7 @@ import SwiftUI
         let edge = (try? await model.ask("edges", in: spot.id))?.number("from_ms") ?? 0
         guard current(model, revision), !model.hidden else { return false }
         count = Spot.pageSize; floor = edge; askedAt = nil; complete = false
+        if readFailed { readFailed = false }
         rows = edge > 0 && model.online ? page.rows.filter { milliseconds($0) >= edge } : page.rows
         more = page.more && rows.count == page.rows.count
         lines = Self.lines(rows, firstUnread: firstUnread)

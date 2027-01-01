@@ -110,6 +110,16 @@ struct ChatView: View {
         }
         .task(id: themeLoadKey) { if themeLoadKey.active { await looks.load(needing: themeLoadKey.id) } }
         .safeAreaInset(edge: .top, spacing: 0) { themeNotice }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                KeepWarning()
+                if chat.readFailed {
+                    ReadRetry(title: "Couldn’t load messages") { await chat.read(model) }
+                        .padding(.horizontal, 12).background(.regularMaterial)
+                }
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) { expiryNotice }
         .onReceive(model.calls.$presented) { expandedCall = $0 != nil }
         .onChange(of: readContext) { context in
             trackReadPresentation()
@@ -213,7 +223,7 @@ struct ChatView: View {
             chat.readLayout(layout, model)
         }
         .turned()
-        .overlay { if !chat.loaded { ProgressView() } }
+        .overlay { if !chat.loaded && !chat.readFailed { ProgressView() } }
     }
 
     private var beginning: some View {
@@ -318,6 +328,15 @@ struct ChatView: View {
                     .disabled(!model.online).accessibilityIdentifier("chat.theme.background.load")
             }
             .font(.caption).padding(8).background(.regularMaterial)
+        }
+    }
+
+    @ViewBuilder private var expiryNotice: some View {
+        if let info = chat.info, let line = ChatExpiry.notice(setting: info.timer, disappearing: info.disappearing) {
+            Label(line, systemImage: "timer")
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .padding(8).frame(maxWidth: .infinity).background(.regularMaterial)
+                .accessibilityIdentifier("chat.expiry.notice")
         }
     }
 

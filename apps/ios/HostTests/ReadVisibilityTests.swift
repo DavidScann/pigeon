@@ -54,6 +54,8 @@ import Foundation
         await onlineHistory()
         await recovery()
         await restoredChats()
+        presence()
+        await retryMessages()
         print("Read visibility: \(checks) regression checks passed")
     }
 
@@ -535,6 +537,42 @@ import Foundation
         await chat.fill(remaining, model)
         expect(chat.gap == nil && chat.olderAnchor == "1" && chat.newerAnchor == "10", "both sides of a joined range are reachable")
         expect(chat.readHead == nil && model.receipts.isEmpty, "gap loading cannot send receipts")
+    }
+
+    private static func presence() {
+        let now = Date(timeIntervalSince1970: 1800000000)
+        let live = InboxPresence(until: now.addingTimeInterval(20), last: nil, person: "friend")
+        let recent = InboxPresence(until: .distantPast, last: now.addingTimeInterval(-900))
+        let old = InboxPresence(until: .distantPast, last: now.addingTimeInterval(-3600))
+        let active = ["room": live, "friend": live, "recent": recent, "team": live, "old": old]
+        let chats = ["recent", "team", "room", "friend", "old"].map { Chat(["id": $0, "group": $0 == "team"], me: "me") }
+        let people = RecentContact.visible(chats: chats, active: active, now: now, enabled: true)
+        expect(people.map(\.id) == ["friend", "recent"] && people.first?.chat.id == "room", "encrypted thread maps to one person, excludes groups and stale contacts")
+        expect(people.map(\.spoken) == ["active now", "active 15 minutes ago"], "active and recent labels")
+        expect(RecentContact.visible(chats: chats, active: active, now: now, enabled: false).isEmpty, "hidden presence takes immediate effect")
+        expect(RecentContact.visible(chats: chats, active: active, now: now.addingTimeInterval(3600), enabled: true).isEmpty, "presence disappears as the clock advances")
+        expect(InboxPresence(until: now, last: now).minutes(at: now) == 1, "just inactive shows one minute")
+    }
+
+    private static func retryMessages() async {
+        let model = Model(), chat = Conversation(.init(id: room, name: "Retry"))
+        model.failMessages = true
+        await chat.read(model)
+        expect(!chat.loaded && chat.readFailed, "an initial read failure ends the loading indicator")
+        model.failMessages = false
+        model.saved = [message("kept")]
+        await chat.read(model)
+        expect(chat.loaded && !chat.readFailed && chat.rows.first?.id == "kept", "retry fills the same screen")
+        model.failMessages = true
+        await chat.read(model)
+        expect(chat.readFailed && chat.rows.first?.id == "kept", "a refresh failure preserves visible content")
+        model.failMessages = false
+        await chat.read(model)
+        expect(!chat.readFailed && model.receipts.isEmpty, "successful retry clears the error and never marks unseen content")
+        model.failMessages = true
+        model.beforeMessages = { model.accountGeneration += 1 }
+        await chat.read(model)
+        expect(!chat.readFailed, "a superseded account's failure cannot publish into the new account")
     }
 
     private static func recovery() async {

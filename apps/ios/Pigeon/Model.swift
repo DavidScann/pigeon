@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor final class Model: ObservableObject {
     static let shared = Model()
 
-    struct Active: Equatable { let until: Date; let last: Date? }
+    typealias Active = InboxPresence
     enum Outcome { case done, partial, failed, unknown, gone, refused }
 
     @Published private(set) var account: String?
@@ -29,6 +29,8 @@ import SwiftUI
     @Published private(set) var chats: [Chat] = []
     @Published private(set) var requests = 0
     @Published private(set) var loaded = false
+    @Published private(set) var inboxReadFailed = false
+    private var inboxRead = UUID()
     @Published private(set) var phase = "starting"
     @Published private(set) var encryption = "off"
     @Published private(set) var catalogReady = false
@@ -406,6 +408,7 @@ import SwiftUI
             ChatShortcuts.forget(id)
             // Remove the complete Keychain entry before deleting only this account's files.
             let folder = Self.folder(id)
+            Keep.forget(folder)
             if FileManager.default.fileExists(atPath: folder.path) {
                 do { try FileManager.default.removeItem(at: folder) } catch {
                     accountError = "The account was removed, but iOS couldn’t remove all of its local files."
@@ -449,6 +452,8 @@ import SwiftUI
         sendingAllowed = false
         activitySharing = false
         inbox = ""
+        inboxReadFailed = false
+        inboxRead = UUID()
         (chats, loaded, expired, phase, encryption, signature, failures) = ([], false, false, "starting", "off", "", 0)
         (name, username, requests, typing, active, path, menu, tab, registered) = ("", nil, 0, [:], [:], [], [], 0, false)
         recipient = nil
@@ -555,7 +560,7 @@ import SwiftUI
         let nowPhase = status.words("phase") ?? "failed", nowSealed = sealed.words("phase") ?? "off"
         if phase != nowPhase {
             phase = nowPhase
-            if nowPhase == "live" { looksTaken = 0; faces.changed(); media.changed(); looks.changed() }
+            if nowPhase == "live" { signature = ""; looksTaken = 0; faces.changed(); media.changed(); looks.changed() }
         }
         if catalogReady != status.flag("catalog_ready") { catalogReady = status.flag("catalog_ready") }
         if historyReady != status.flag("history_ready") { historyReady = status.flag("history_ready") }
@@ -617,16 +622,18 @@ import SwiftUI
         let typing = Dictionary(now.rows("typing").map { ($0.text("thread"), $0["names"] as? [String] ?? []) }) { $1 }
         if typing != self.typing { self.typing = typing }
         let active = Dictionary(now.rows("active").map { row in
-            (row.text("id"), Active(until: row.date("until_ms"), last: row.number("last_ms") > 0 ? row.date("last_ms") : nil))
+            (row.text("id"), Active(until: row.date("until_ms"), last: row.number("last_ms") > 0 ? row.date("last_ms") : nil, person: row.words("person")))
         }) { $1 }
-        if active != self.active { self.active = active }
+        let shown = Choice.on(Choice.seeActive, or: true) ? active : [:]
+        if shown != self.active { self.active = shown }
         if now.flag("pin_refused") { Toast.say("Messenger didn’t take the pin.") }
     }
 
     func tellPresence() async {
         let on = Choice.on(Choice.seeActive, or: true)
+        if !on { active = [:] }
         let threads = (open.map { [$0] } ?? []) + chats.prefix(40).map(\.id)
-        _ = try? await ask("presence", ["enabled": on, "may_ask": on && online && !sparing && UIApplication.shared.applicationState == .active, "threads": threads])
+        _ = try? await ask("presence", ["enabled": on, "may_ask": on && online && !hidden && !sparing && UIApplication.shared.applicationState == .active, "threads": threads])
     }
 
     func isActive(_ id: String) -> Bool { (active[id]?.until ?? .distantPast) > Date() }
@@ -770,17 +777,25 @@ import SwiftUI
             try? Vault.accounts.name(account, name)
             accountsChanged()
         }
-        let waiting = await rows(.requests)?.rows.filter(\.unread).count ?? 0
+        let waiting = await rows(.requests)?.rows.filter(\.unread).count
         guard mine == life, !accountBusy, !Task.isCancelled else { return }
-        if requests != waiting { requests = waiting }
+        if let waiting, requests != waiting { requests = waiting }
         revision += 1
         await Notices.check(self)
     }
 
     private func readChats(keeping count: Int) async {
-        // There is no inbox before the first sync.
-        let mine = life
-        guard let page = await rows(.chats, count: count), mine == life, account != nil, !accountBusy, !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return }
+        let mine = life, ticket = UUID()
+        inboxRead = ticket
+        let result = await rows(.chats, count: count)
+        guard inboxRead == ticket, isCurrentAccount(mine), !Task.isCancelled else { return }
+        guard let page = result else {
+            // A new account has no file before the first sync. Keep old rows on later failures.
+            inboxReadFailed = loaded || online || phase == "failed" || phase == "stopped"
+            return
+        }
+        if inboxReadFailed { inboxReadFailed = false }
         cursor = page.more
         loaded = true
         if page.rows != chats { chats = page.rows }
@@ -803,8 +818,10 @@ import SwiftUI
             if let next { question["cursor"] = next }
             if let query { question["query"] = query }
             guard let page = try? await Engine.ask(question), mine == life, !accountBusy, !Task.isCancelled else { return nil }
-            rows += page.rows("rows").map { Chat($0, me: account) }
-            next = page["cursor"] as? String
+            guard let batch = page["rows"] as? [Row], batch.allSatisfy({ !$0.text("id").isEmpty }) else { return nil }
+            rows += batch.map { Chat($0, me: account) }
+            if let cursor = page.words("cursor"), cursor == next || batch.isEmpty { return nil }
+            next = page.words("cursor")
         } while next != nil && rows.count < count
         var seen = Set<String>()
         return (rows.filter { seen.insert($0.id).inserted }, next)
@@ -819,8 +836,10 @@ import SwiftUI
             var question: Row = ["op": "messages", "inbox": inbox, "account": account, "thread": thread, "limit": min(100, max(20, count - rows.count))]
             if let next { question["cursor"] = next }
             guard let page = try? await Engine.ask(question), mine == life, !accountBusy, !Task.isCancelled else { return nil }
-            rows += page.rows("rows").map { Message($0, me: account) }
-            next = page["cursor"] as? String
+            guard let batch = page["rows"] as? [Row], batch.allSatisfy({ $0.text("thread") == thread && !$0.text("id").isEmpty }) else { return nil }
+            rows += batch.map { Message($0, me: account) }
+            if let cursor = page.words("cursor"), cursor == next || batch.isEmpty { return nil }
+            next = page.words("cursor")
         } while next != nil && rows.count < count
         var seen = Set<String>()
         return (rows.filter { seen.insert($0.id).inserted }, next != nil)
@@ -936,23 +955,29 @@ import SwiftUI
         await reload()
     }
 
-    /// On the account where it can, else on this device. `minutes` is nil until turned off, 0 for not at all.
-    func mute(_ thread: String, minutes: Int?) async {
+    /// Change only the chosen scope. `minutes` is nil until turned off, 0 to unmute.
+    func mute(_ thread: String, minutes: Int?, scope: ChatMuteScope) async {
         guard account != nil, !accountBusy, !Task.isCancelled else { return }
         let mine = life
         let now = Date().timeIntervalSince1970
-        let info = await info(thread)
-        guard mine == life, !accountBusy, !Task.isCancelled else { return }
-        if info?.mute == true, online {
-            let until = minutes.map { $0 == 0 ? 0 : Int(now * 1000) + $0 * 60_000 } ?? -1
-            if minutes == 0 { keep.mute(thread, until: nil); Notices.muteChanged() }
-            await change("mute", ["until_ms": until], in: thread, done: minutes == 0 ? "Unmuted" : "Muted")
-        } else {
+        let milliseconds = Int(now * 1000)
+        guard minutes.map({ $0 >= 0 && $0 <= (Int.max - milliseconds) / 60_000 }) ?? true else { return }
+        switch scope {
+        case .account:
+            guard online else { Toast.say("Connect to change mute on your account."); return }
+            let info = await info(thread)
+            guard mine == life, !accountBusy, !Task.isCancelled else { return }
+            guard let info else { Toast.say("Account mute settings couldn’t be read."); return }
+            guard info.mute else { Toast.say("Account mute isn’t available for this chat."); return }
+            guard online else { Toast.say("Connect to change mute on your account."); return }
+            let until = minutes.map { $0 == 0 ? 0 : milliseconds + $0 * 60_000 } ?? -1
+            await change("mute", ["until_ms": until], in: thread, done: minutes == 0 ? "Unmuted on your account (all devices)" : "Muted on your account (all devices)")
+        case .device:
             var until: Double? = -1
             if let minutes { until = minutes == 0 ? nil : now + Double(minutes) * 60 }
             keep.mute(thread, until: until)
             Notices.muteChanged()
-            Toast.say(minutes == 0 ? "Unmuted" : "Muted on this device")
+            Toast.say(minutes == 0 ? "Unmuted on this device only" : "Muted on this device only")
         }
     }
 
@@ -995,7 +1020,7 @@ import SwiftUI
             catalogReady = true
             historyReady = true
             typing = ["106": [""]]
-            active = ["101": Active(until: .distantFuture, last: nil), "105": Active(until: .distantPast, last: Date().addingTimeInterval(-900))]
+            active = ["101": Active(until: .distantFuture, last: nil, person: "7"), "105": Active(until: .distantPast, last: Date().addingTimeInterval(-900), person: "12")]
             await reload()
             if demoDiscovery {
                 Task {

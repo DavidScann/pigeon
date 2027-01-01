@@ -13,7 +13,7 @@ export CLANG_MODULE_CACHE_PATH="$build/cache"
 "$compiler" -swift-version 5 -I "$build" -L "$build" -lSwiftUI \
     -Xlinker -rpath -Xlinker "$build" -module-cache-path "$build/cache" \
     "$ios/Pigeon/Engine.swift" "$ios/Pigeon/PhotoRuns.swift" "$ios/Pigeon/ReadVisibility.swift" \
-    "$ios/Pigeon/HistoryRestore.swift" "$ios/Pigeon/Conversation.swift" "$ios/HostTests/ReadVisibilityHost.swift" \
+    "$ios/Pigeon/HistoryRestore.swift" "$ios/Pigeon/InboxPresence.swift" "$ios/Pigeon/Conversation.swift" "$ios/HostTests/ReadVisibilityHost.swift" \
     "$ios/HostTests/ReadVisibilityTests.swift" -o "$build/read-visibility"
 "$build/read-visibility"
 "$compiler" -frontend -parse -swift-version 5 "$ios/Pigeon/ReadVisibilityGeometry.swift" "$ios/Pigeon/ChatView.swift" \

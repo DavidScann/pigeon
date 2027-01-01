@@ -335,6 +335,18 @@ impl Shared {
     pub(crate) fn presence_snapshot(&self) -> Vec<String> {
         lock(&self.presence).snapshot()
     }
+
+    /// A sealed thread's ID differs from its participant's tray ID. Resolve both
+    /// from one presence snapshot, without an inbox lookup per visible person.
+    #[cfg(any(feature = "app-bridge", test))]
+    pub(super) fn app_presence(&self) -> Vec<serde_json::Value> {
+        let presence = lock(&self.presence);
+        presence.snapshot().chunks_exact(3).map(|row| serde_json::json!({
+            "id": row[0], "until_ms": row[1].parse::<i64>().unwrap_or(0),
+            "last_ms": row[2].parse::<i64>().unwrap_or(0),
+            "person": presence.chats.get(&row[0]).map(i64::to_string),
+        })).collect()
+    }
 }
 
 #[cfg(test)]
@@ -549,6 +561,9 @@ mod tests {
         ]);
         let version = shared.tell_presence(true, false, Vec::new(), Instant::now());
         assert!(version > before);
+        let visible = shared.app_presence();
+        assert!(visible.iter().any(|row| row["id"] == SEALED && row["person"] == SEALED_PEER.to_string()));
+        assert!(visible.iter().all(|row| row["id"] != GROUP || row["person"].is_null()));
         // The same rows again change nothing.
         shared.observe_presence(&store, ACCOUNT, &rows[..2], now);
         assert_eq!(shared.tell_presence(true, false, Vec::new(), Instant::now()), version);
@@ -565,6 +580,7 @@ mod tests {
         assert!(!read(&shared).is_empty());
         let held = shared.tell_presence(true, false, Vec::new(), Instant::now());
         assert!(shared.tell_presence(false, false, Vec::new(), Instant::now()) > held);
+        assert!(shared.app_presence().is_empty());
         assert!(read(&shared).is_empty());
         shared.observe_presence(&store, ACCOUNT, &rows, now);
         assert!(read(&shared).is_empty());

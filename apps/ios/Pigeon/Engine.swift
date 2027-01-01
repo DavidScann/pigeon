@@ -326,7 +326,7 @@ struct Info: Equatable {
         var shown: String { !nickname.isEmpty ? nickname : !name.isEmpty ? name : "Messenger user" }
     }
 
-    let encrypted, group, member, listed, blocked, restricted, admin, receiptsOff: Bool
+    let encrypted, group, member, listed, blocked, restricted, admin, receiptsOff, disappearing: Bool
     let kind, sendKind, removal: Int
     let folder, peer, name, invite: String
     let mutedUntil: Double
@@ -344,6 +344,7 @@ struct Info: Equatable {
         restricted = row.flag("restricted")
         admin = row.flag("admin")
         receiptsOff = row.flag("receipts_off")
+        disappearing = row.flag("disappearing")
         kind = row.number("kind")
         sendKind = row.number("send_kind")
         removal = row.number("removal")
@@ -378,6 +379,7 @@ struct Info: Equatable {
     var theme: Bool { known && !held && inside && !blocked && (!encrypted || sealed.contains(16)) }
     /// The account can mute it. Otherwise only this device can.
     var mute: Bool { known && !held && !encrypted && inside }
+    var timed: Bool { encrypted && kind == 15 && !held && !blocked }
     var archive: Bool { known && folder == "inbox" && (!encrypted || sealed.contains(19)) }
     var unarchive: Bool { known && folder == "archived" && (!encrypted || sealed.contains(20)) }
     var leave: Bool { manageGroup }
