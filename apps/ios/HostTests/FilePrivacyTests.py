@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix=".file-privacy-", dir=ios / "HostTests")
         sources.append(str(snapshot))
     binary = work / "tests"
     subprocess.run([compiler, "-swift-version", "5", "-O", "-strict-concurrency=complete", "-warnings-as-errors",
-                    "-module-cache-path", str(work / "modules"), *sources, str(production),
+                    "-module-cache-path", str(work / "modules"), *sources, str(ios / "Pigeon/SoundNote.swift"), str(production),
                     str(ios / "HostTests/FilePrivacyMakerHost.swift"), str(ios / "HostTests/FilePrivacyTests.swift"),
                     "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True, cwd=work)

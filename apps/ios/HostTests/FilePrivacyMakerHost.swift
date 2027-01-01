@@ -7,6 +7,8 @@ func CGImageSourceCreateWithURL(_ url: CFURL, _ options: Int?) -> String? { url.
 
 struct OutFile: Sendable {
     let path, name, mime: String
+    var shape: [Int] = []
+    var voice = false
 }
 struct UTType: Equatable, Sendable {
     let value: String
@@ -14,18 +16,19 @@ struct UTType: Equatable, Sendable {
     init(value: String) { self.value = value }
     init?(filenameExtension: String) {
         let ending = filenameExtension.lowercased()
-        guard ["gif", "jpg", "jpeg", "png", "webp", "heic", "mp4", "mov", "m4a", "pdf"].contains(ending) else { return nil }
+        guard ["gif", "jpg", "jpeg", "png", "webp", "heic", "mp4", "mov", "m4a", "mp3", "wav", "flac", "opus", "pdf"].contains(ending) else { return nil }
         value = ending
     }
     func conforms(to type: UTType) -> Bool {
         if type == .image { return ["gif", "jpg", "jpeg", "png", "webp", "heic"].contains(value) }
         if type == .movie { return ["mp4", "mov"].contains(value) }
-        if type == .audio { return value == "m4a" }
+        if type == .audio { return ["m4a", "mp3", "wav", "flac", "opus"].contains(value) }
         return self == type
     }
     var preferredMIMEType: String? {
         ["gif": "image/gif", "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp",
-         "heic": "image/heic", "mp4": "video/mp4", "mov": "video/quicktime", "m4a": "audio/mp4", "pdf": "application/pdf"][value]
+         "heic": "image/heic", "mp4": "video/mp4", "mov": "video/quicktime", "m4a": "audio/mp4",
+         "mp3": "audio/mpeg", "wav": "audio/wav", "flac": "audio/flac", "opus": "audio/ogg", "pdf": "application/pdf"][value]
     }
 }
 enum FileType {
@@ -49,3 +52,18 @@ enum Maker {
         conversions.append("gif"); return OutFile(path: file.path, name: "Animation.mp4", mime: "video/mp4")
     }
 }
+
+#if !SOUND_NOTE_APPLE_TESTS
+/// Only the platform boundary is replaced. SoundNote policy and Maker.file run unchanged.
+@MainActor enum SoundNoteExport {
+    static var result: [Int]?
+    static var cancel = false
+    static func prepare(_ source: URL, to file: URL, most: Int) async throws -> [Int]? {
+        Maker.conversions.append("audio")
+        if cancel { throw CancellationError() }
+        guard let result else { return nil }
+        try Data("synthetic AAC boundary".utf8).write(to: file)
+        return result
+    }
+}
+#endif

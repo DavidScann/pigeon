@@ -396,6 +396,9 @@ enum Maker {
                 return try await photo(CGImageSourceCreateWithURL(source as CFURL, nil), to: to, hd: hd)
             } else if type.conforms(to: .movie), let to = room("mp4") {
                 return try await video(source, to: to, most: most)
+            } else if encrypted, type.conforms(to: .audio), let to = room("m4a"),
+                      let shape = try await SoundNoteExport.prepare(source, to: to, most: most) {
+                return OutFile(path: to.path, name: SoundNote.name(source.lastPathComponent), mime: "audio/mp4", shape: shape, voice: true)
             }
         }
         // Work only on this outbox copy. A cancellation or failed limit check must not leave a sendable

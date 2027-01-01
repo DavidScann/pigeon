@@ -1,0 +1,152 @@
+@preconcurrency import AVFoundation
+import AudioToolbox
+import Foundation
+
+/// File decoding and AAC encoding only: no player, engine, microphone or audio-session ownership.
+enum SoundNoteExport {
+    private struct Failed: Error {}
+
+    /// Nil keeps the picked file's original bytes and name. Cancellation must never take that fallback.
+    static func prepare(_ source: URL, to file: URL, most: Int) async throws -> [Int]? {
+        try Task.checkCancellation()
+        let work = Task.detached(priority: .userInitiated) { () throws -> [Int]? in
+            do { return try convert(source, to: file, most: most) }
+            catch is CancellationError { throw CancellationError() }
+            catch { try Task.checkCancellation(); return nil }
+        }
+        return try await withTaskCancellationHandler(operation: {
+            let shape = try await work.value
+            do { try Task.checkCancellation() }
+            catch {
+                // The worker may have completed just as its caller was cancelled.
+                if shape != nil { try? FileManager.default.removeItem(at: file) }
+                throw error
+            }
+            return shape
+        }, onCancel: { work.cancel() })
+    }
+
+    private static func convert(_ source: URL, to file: URL, most: Int) throws -> [Int] {
+        try Task.checkCancellation()
+        let manager = FileManager.default
+        guard source.isFileURL, file.isFileURL, file.pathExtension.lowercased() == "m4a",
+              source.resolvingSymlinksInPath().standardizedFileURL != file.resolvingSymlinksInPath().standardizedFileURL,
+              !manager.fileExists(atPath: file.path),
+              let attributes = try? manager.attributesOfItem(atPath: source.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              (attributes[.size] as? NSNumber)?.int64Value ?? 0 > 0 else { throw Failed() }
+        let input = try AVAudioFile(forReading: source, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let format = input.processingFormat
+        guard let plan = SoundNote.plan(seconds: Double(input.length) / format.sampleRate, sampleRate: format.sampleRate,
+                                        channels: Int(format.channelCount), most: most),
+              let pcm = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(plan.sampleRate),
+                                      channels: AVAudioChannelCount(plan.channels), interleaved: false),
+              let converter = AVAudioConverter(from: format, to: pcm) else { throw Failed() }
+        try Task.checkCancellation()
+        // Only our unique temporary directory is ever cleaned up. An existing destination, symlink,
+        // or accidental source alias cannot be overwritten or deleted, even on failure.
+        let directory = file.deletingLastPathComponent().appendingPathComponent(".sound-note-" + UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+        var ownsFile = false, retained = false
+        defer {
+            try? manager.removeItem(at: directory)
+            if ownsFile && !retained { try? manager.removeItem(at: file) }
+        }
+        let temporary = directory.appendingPathComponent("Audio.m4a")
+        var shape = try encode(input, converter: converter, pcm: pcm, plan: plan, to: temporary)
+        try Task.checkCancellation()
+        // Reopen only after AVAudioFile has closed and finalized the AAC packet table and MP4 header.
+        let output = try AVAudioFile(forReading: temporary)
+        let seconds = Double(output.length) / output.processingFormat.sampleRate
+        let bytes = (try manager.attributesOfItem(atPath: temporary.path)[.size] as? NSNumber)?.intValue ?? 0
+        guard output.fileFormat.streamDescription.pointee.mFormatID == kAudioFormatMPEG4AAC,
+              output.processingFormat.channelCount == AVAudioChannelCount(plan.channels),
+              output.processingFormat.sampleRate == Double(plan.sampleRate),
+              SoundNote.accepts(seconds: seconds, bytes: bytes, plan: plan), shape.count > 1 else { throw Failed() }
+        shape[0] = Int(seconds.rounded(.up))
+        try Task.checkCancellation()
+        try manager.moveItem(at: temporary, to: file)
+        ownsFile = true
+        try Task.checkCancellation()
+        retained = true
+        return shape
+    }
+
+    private static func encode(_ input: AVAudioFile, converter: AVAudioConverter, pcm: AVAudioFormat,
+                               plan: SoundNote.Plan, to file: URL) throws -> [Int] {
+        let capacity = AVAudioFrameCount(SoundNote.bufferFrames)
+        guard let read = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: capacity),
+              let made = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: capacity) else { throw Failed() }
+        var writer: AVAudioFile? = try AVAudioFile(forWriting: file, settings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: plan.sampleRate, AVNumberOfChannelsKey: plan.channels,
+            AVEncoderBitRateKey: plan.bitRate, AVEncoderBitRateStrategyKey: AVAudioBitRateStrategy_Constant
+        ], commonFormat: .pcmFormatFloat32, interleaved: false)
+        defer { converter.reset() }
+        var shape = SoundNote.Shape(sampleRate: plan.sampleRate)
+        var failure: Error?
+        var readFrames: Int64 = 0, writtenFrames: Int64 = 0
+        var dry = 0
+        var ended = false
+        while !ended {
+            // Core Audio and Foundation temporaries must be released after every PCM chunk.
+            try autoreleasepool {
+                try Task.checkCancellation()
+                made.frameLength = 0
+                var error: NSError?
+                let status = converter.convert(to: made, error: &error) { requested, state in
+                    do {
+                        try Task.checkCancellation()
+                        guard requested > 0 else { throw Failed() }
+                        try input.read(into: read, frameCount: min(capacity, requested))
+                        readFrames += Int64(read.frameLength)
+                        state.pointee = read.frameLength == 0 ? .endOfStream : .haveData
+                        return read.frameLength == 0 ? nil : read
+                    } catch {
+                        failure = error
+                        state.pointee = .endOfStream
+                        return nil
+                    }
+                }
+                if let failure { throw failure }
+                try Task.checkCancellation()
+                if status == .error {
+                    if let error { throw error }
+                    throw Failed()
+                }
+                if made.frameLength > 0 {
+                    guard let channels = made.floatChannelData else { throw Failed() }
+                    for frame in 0..<Int(made.frameLength) {
+                        // The louder channel represents stereo without cancelling opposite-phase audio.
+                        var loudest: Float = 0
+                        for channel in 0..<plan.channels {
+                            let sample = channels[channel][frame]
+                            guard sample.isFinite else { throw Failed() }
+                            loudest = max(loudest, abs(sample))
+                        }
+                        guard shape.add(loudest) else { throw Failed() }
+                    }
+                    writtenFrames += Int64(made.frameLength)
+                    guard Double(writtenFrames) / Double(plan.sampleRate) <= plan.seconds + SoundNote.timeTolerance else { throw Failed() }
+                    try writer!.write(from: made)
+                    let size = (try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.intValue ?? 0
+                    guard size <= plan.mostBytes else { throw Failed() }
+                    dry = 0
+                } else {
+                    dry += 1
+                    guard dry <= 8 else { throw Failed() }
+                }
+                switch status {
+                case .endOfStream: ended = true
+                case .haveData, .inputRanDry: break
+                case .error: throw Failed()
+                @unknown default: throw Failed()
+                }
+            }
+        }
+        guard readFrames > 0, writtenFrames > 0,
+              abs(Double(readFrames - input.length) / input.processingFormat.sampleRate) <= SoundNote.timeTolerance else { throw Failed() }
+        // iOS 16 finalizes AVAudioFile at release; its newer close() API is deliberately unnecessary.
+        writer = nil
+        return shape.finished()
+    }
+}
