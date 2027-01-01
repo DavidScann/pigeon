@@ -8,7 +8,7 @@ import SwiftUI
         Toggle(isOn: $stories) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Notes and stories")
-                Text("Show notes and stories above your chats. Off by default.").font(.caption).foregroundStyle(.secondary)
+                Text("See friends’ notes and daily moments above Chats, or share your own. Off by default.").font(.caption).foregroundStyle(.secondary)
             }
         }
         .accessibilityIdentifier("story.enabled")
@@ -21,6 +21,8 @@ import SwiftUI
             }
             .accessibilityIdentifier("story.receipts")
             .disabled(model.account == nil || model.accountBusy)
+            Text("Tap a note bubble to read or reply. Tap a story ring to watch. You choose who can see each note before sharing.")
+                .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("story.help")
             Text("Sharing a photo adds it to your story on Facebook and Messenger for 24 hours. You’ll see its audience before you share.").font(.caption).foregroundStyle(.secondary)
         }
     }

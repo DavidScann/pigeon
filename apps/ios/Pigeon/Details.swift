@@ -10,6 +10,7 @@ struct DetailsView: View {
     let spot: Spot
     @State private var info: Info?
     @State private var look: Row = [:]
+    @State private var currentTheme: Int?
     @State private var asked: Question?
     @State private var sheet: Part?
     @State private var muting = false
@@ -49,8 +50,11 @@ struct DetailsView: View {
             }
         }
         .navigationTitle("").navigationBarTitleDisplayMode(.inline)
-        .task(id: model.revision) {
-            if let row = try? await model.ask("info", in: spot.id) { (info, look) = (Info(row), row.row("look") ?? [:]) }
+        .task(id: [model.revision, looks.revision]) {
+            if let row = try? await model.ask("info", in: spot.id) {
+                (info, look) = (Info(row), row.row("look") ?? [:])
+                currentTheme = model.serverTheme(look["theme"] as? Int, in: spot.id)
+            }
         }
         .asking($asked)
         .confirmationDialog("Mute", isPresented: $muting) {
@@ -69,7 +73,7 @@ struct DetailsView: View {
         .onChange(of: photo) { item in if let item { photo = nil; Task { await setPhoto(item) } } }
         .sheet(item: $sheet) { part in
             switch part {
-            case .theme: ThemePicker(spot: spot, everyone: info?.theme == true, current: look["theme"] as? Int)
+            case .theme: ThemePicker(spot: spot, everyone: info?.theme == true, current: currentTheme)
             case .emoji: QuickEmoji(spot: spot, everyone: info?.emoji == true, current: emoji).presentationDetents([.medium])
             case .nicknames: Nicknames(spot: spot)
             case .code: CodeView(title: title, link: info?.invite ?? "")
@@ -111,10 +115,17 @@ struct DetailsView: View {
 
     private func customization(_ info: Info) -> some View {
         Section("Customization") {
-            row("Theme", "paintpalette.fill") { sheet = .theme }
+            row("Theme", "paintpalette.fill", note: themeName) { sheet = .theme }
             Button { sheet = .emoji } label: { HStack { Label("Quick reaction", systemImage: "hand.thumbsup.fill"); Spacer(); Text(emoji) } }.tint(.primary)
             if info.nicknames || info.manageGroup { row("Nicknames", "textformat") { sheet = .nicknames } }
         }
+    }
+
+    private var themeName: String {
+        if keep.saved.photos?[spot.id] != nil { return "Photo" }
+        if let color = keep.saved.colors?[spot.id] { return Look.colors.first { $0.0 == color }?.1 ?? "Custom color" }
+        let id = keep.saved.themes?[spot.id] ?? currentTheme ?? 0
+        return looks.theme(id)?.label ?? (id > 0 ? "Chat theme" : "Default")
     }
 
     private func about(_ info: Info) -> some View {
@@ -217,6 +228,7 @@ struct ThemePicker: View {
     @EnvironmentObject private var looks: Looks
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scene
     let spot: Spot, everyone: Bool, current: Int?
     @State private var chosen: Looks.Theme?
     @State private var photo: PhotosPickerItem?
@@ -225,11 +237,17 @@ struct ThemePicker: View {
     private var color: Int? { keep.saved.colors?[spot.id] }
     private var worn: Int? { color == nil ? keep.saved.themes?[spot.id] ?? current : nil }
     private var behind: String? { keep.saved.photos?[spot.id] }
+    private var loadKey: ThemeLoadKey {
+        ThemeLoadKey(id: worn, revision: looks.revision, session: model.session, online: model.online,
+                     sparing: model.sparing, active: scene == .active && !model.hidden)
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    Text("Preview a theme, then choose who sees it. Colors and photos stay on this device.")
+                        .font(.subheadline).foregroundStyle(.secondary)
                     heading("On this device only")
                     HStack(spacing: 20) {
                         PhotosPicker(selection: $photo, matching: .images) { Label(behind == nil ? "Choose a photo" : "Change photo", systemImage: "photo") }
@@ -239,37 +257,66 @@ struct ThemePicker: View {
                     .disabled(taking).frame(minHeight: 44)
                     grid {
                         ForEach(Look.colors, id: \.0) { value, name in
-                            choice(Look(color: value), name, on: value == color) { keep.dress(spot.id, color: value); dismiss() }
+                            choice(Look(color: value), name, id: "color.\(value)", on: value == color) { keep.dress(spot.id, color: value); dismiss() }
+                        }
+                    }
+                    if !looks.unlisted.isEmpty {
+                        heading("Custom themes on this device")
+                        grid {
+                            ForEach(looks.unlisted) { theme in
+                                choice(Look(theme, dark: scheme == .dark), theme.label, id: String(theme.id), on: theme.id == worn) { chosen = theme }
+                            }
                         }
                     }
                     heading("Themes")
+                    if let worn, let issue = looks.themeIssues[worn] {
+                        Text(issue).font(.footnote).foregroundStyle(.secondary)
+                        Button("Retry chat theme") { Task { await looks.load(needing: worn, retry: true) } }
+                            .disabled(!model.online || looks.reading)
+                    }
                     grid {
                         ForEach(looks.themes) { theme in
-                            choice(Look(theme, dark: scheme == .dark), theme.name, on: theme.id == worn) { chosen = theme }
+                            // Individually resolved themes may have newer artwork than the saved list.
+                            let shown = looks.theme(theme.id) ?? theme
+                            choice(Look(shown, dark: scheme == .dark), shown.label, id: String(theme.id), on: theme.id == worn) { chosen = shown }
                         }
                     }
-                    if looks.themes.isEmpty {
-                        if looks.reading { ProgressView().frame(maxWidth: .infinity) }
-                        else { Text("Couldn’t load the themes.").foregroundStyle(.secondary).frame(maxWidth: .infinity) }
+                    if looks.reading { ProgressView("Loading themes…").frame(maxWidth: .infinity) }
+                    if let issue = looks.issue {
+                        Text(issue).font(.footnote).foregroundStyle(.secondary)
+                    } else if looks.themes.isEmpty && !looks.reading {
+                        Text("No themes are available yet. Refresh to try again.").font(.footnote).foregroundStyle(.secondary)
                     }
+                    Button(looks.themes.isEmpty ? "Load themes" : "Refresh themes") { Task { await looks.load(needing: worn, choosing: true, retry: true) } }
+                        .disabled(looks.reading || !model.online).accessibilityIdentifier("theme.retry")
                 }
                 .padding()
             }
+            .accessibilityIdentifier("theme.catalog")
+            .refreshable { await looks.load(needing: worn, choosing: true, retry: true) }
             .navigationTitle("Theme").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-                if keep.dressed(spot.id) { ToolbarItem(placement: .cancellationAction) { Button("Reset") { reset() } } }
+                if keep.dressed(spot.id) { ToolbarItem(placement: .cancellationAction) { Button("Reset") { reset() }.accessibilityIdentifier("theme.reset") } }
             }
-            .confirmationDialog(chosen?.name ?? "", isPresented: Binding { chosen != nil } set: { if !$0 { chosen = nil } }, titleVisibility: .visible, presenting: chosen) { theme in
-                if everyone {
-                    Button("For everyone in the chat") { Task { if await model.change("theme", ["theme": theme.id], in: spot.id, done: "Theme changed") { reset(); dismiss() } } }
+            .sheet(item: $chosen) { theme in
+                ThemePreviewSheet(theme: theme, title: spot.name, everyone: everyone && looks.themes.contains { $0.id == theme.id },
+                                  deviceOverride: keep.dressed(spot.id)) { shared in
+                    if shared {
+                        guard await model.change("theme", ["theme": theme.id], in: spot.id, done: "Theme changed") else { return false }
+                    } else {
+                        // A full theme replaces this device's photo and color. A shared change preserves them.
+                        removePhoto()
+                        keep.dress(spot.id, theme: theme.id)
+                    }
+                    chosen = nil
+                    dismiss()
+                    return true
                 }
-                // A theme brings its own background.
-                Button("This device only") { removePhoto(); keep.dress(spot.id, theme: theme.id); dismiss() }
             }
             .onChange(of: photo) { item in if let item { photo = nil; Task { await take(item) } } }
         }
-        .task { await looks.load(choosing: true) }
+        .task(id: loadKey) { if loadKey.active { await looks.load(needing: worn, choosing: true) } }
     }
 
     private func heading(_ words: String) -> some View { Text(words).font(.headline).accessibilityAddTraits(.isHeader) }
@@ -278,11 +325,11 @@ struct ThemePicker: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 14)], spacing: 16, content: content)
     }
 
-    private func choice(_ look: Look, _ name: String, on: Bool, act: @escaping () -> Void) -> some View {
+    private func choice(_ look: Look, _ name: String, id: String, on: Bool, act: @escaping () -> Void) -> some View {
         Button(action: act) {
             VStack {
                 ZStack {
-                    if look.plain { Color(.secondarySystemFill) } else { Backdrop(look: look) }
+                    if look.plain { Color(.secondarySystemFill) } else { Backdrop(look: look, preview: true) }
                     VStack(alignment: .trailing, spacing: 5) {
                         Capsule().fill(look.other.map { Color(argb: $0.colors[0]) } ?? Color.incoming).frame(width: 40, height: 14).frame(maxWidth: .infinity, alignment: .leading)
                         Capsule().fill(LinearGradient(colors: look.own.colors.map { Color(argb: $0) }, startPoint: .top, endPoint: .bottom)).frame(width: 48, height: 14)
@@ -291,10 +338,11 @@ struct ThemePicker: View {
                 }
                 .frame(width: 92, height: 92).clipShape(RoundedRectangle(cornerRadius: 18))
                 .overlay { if on { RoundedRectangle(cornerRadius: 18).strokeBorder(Color.pigeon, lineWidth: 3) } }
-                Text(name).font(.caption).lineLimit(1)
+                Text(name).font(.caption).lineLimit(2).multilineTextAlignment(.center)
             }
         }
-        .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+        .buttonStyle(.plain).accessibilityLabel(name).accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityIdentifier("theme.choice.\(id)")
     }
 
     private func take(_ item: PhotosPickerItem) async {

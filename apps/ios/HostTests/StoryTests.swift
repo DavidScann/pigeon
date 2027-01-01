@@ -18,6 +18,7 @@ import Foundation
     static func main() async throws {
         try parsing()
         try fillingAndLimits()
+        try partialReads()
         try navigation()
         try receipts()
         try timingAndGeometry()
@@ -92,6 +93,33 @@ import Foundation
         try expect(StoryCursor(people: people, start: "note") == nil && StoryCursor(people: [], start: "a") == nil, "note-only and empty selections cannot create a viewer")
         let own = StoryPerson(id: "self", name: "You", up: true, seenFirst: true, own: true, cards: [StoryCard(line("self", "own", seen: true))!])
         try expect(StoryCursor(people: [own], start: "self")?.shown.id == "own", "all-seen own stories start at the beginning")
+    }
+
+    private static func partialReads() throws {
+        let empty = StoryRead(["lines": [String]()])
+        try expect(empty.lines == [] && empty.notesLoaded && empty.storiesLoaded, "legacy successful empty reads still confirm no updates")
+        for response: [String: Any]? in [nil, [:], ["lines": NSNull()], ["lines": 3]] {
+            let failed = StoryRead(response)
+            try expect(failed.lines == nil && !failed.notesLoaded && !failed.storiesLoaded, "missing or malformed line arrays cannot pretend notes are empty")
+        }
+        let malformedFlags = StoryRead(["lines": [String](), "notes_loaded": NSNull(), "stories_loaded": "yes"])
+        try expect(!malformedFlags.notesLoaded && !malformedFlags.storiesLoaded, "explicit malformed completeness flags cannot confirm missing notes or stories")
+        var people = StoryLines.people(["a\tAlice\t1\t0"], account: "self")
+        StoryLines.fill(&people, asked: ["a"], lines: [line("a", "kept-note", kind: "note", text: "Still here"), line("a", "old-photo")], opened: [])
+        let partial = StoryRead(["lines": [line("a", "new-photo")], "notes_loaded": false, "stories_loaded": true])
+        StoryLines.fill(&people, asked: ["a"], lines: partial.lines!, opened: [], notesLoaded: partial.notesLoaded, storiesLoaded: partial.storiesLoaded)
+        try expect(people[0].note?.id == "kept-note" && people[0].stories.map(\.id) == ["new-photo"], "a missing note read retains words while replacing successfully loaded stories")
+        var problems = StoryProblems()
+        problems.record(partial, for: ["a"])
+        try expect(problems.message == "Some notes couldn’t load." && problems.people == ["a"], "a notes-only failure names notes and remains individually retryable")
+        let storiesFailed = StoryRead(["lines": [line("a", "new-note", kind: "note", text: "Updated")], "notes_loaded": true, "stories_loaded": false])
+        StoryLines.fill(&people, asked: ["a"], lines: storiesFailed.lines!, opened: [], notesLoaded: storiesFailed.notesLoaded, storiesLoaded: storiesFailed.storiesLoaded)
+        problems.record(storiesFailed, for: ["a"])
+        try expect(people[0].note?.id == "new-note" && people[0].stories.map(\.id) == ["new-photo"], "a missing story read retains stories while replacing successfully loaded notes")
+        try expect(problems.message == "Some stories couldn’t load.", "story-only failure leaves the successful notes available")
+        StoryLines.fill(&people, asked: ["a"], lines: [], opened: [])
+        problems.record(empty, for: ["a"])
+        try expect(people[0].cards == [] && problems.message.isEmpty && problems.people.isEmpty, "a complete successful retry can clear genuinely empty content and its warning")
     }
 
     private static func receipts() throws {

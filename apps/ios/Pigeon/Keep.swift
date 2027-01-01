@@ -12,6 +12,8 @@ import SwiftUI
     struct Mention: Codable, Equatable { var person: String; var at: Int; var length: Int }
 
     struct Saved: Codable, Equatable {
+        /// Set only once the account's PIN prompt has actually appeared.
+        var offeredRestore: Bool?
         var drafts: [String: Draft]? = [:]
         /// Until when, as Unix seconds; -1 until turned off.
         var muted: [String: Double]? = [:]
@@ -19,6 +21,8 @@ import SwiftUI
         var mentionsWhenMuted: [String: Bool]?
         var emoji: [String: String]? = [:]
         var themes: [String: Int]? = [:]
+        /// Last shared choice, independent of a color or theme picked only on this device.
+        var serverThemes: [String: Int]?
         /// A color in place of a theme, and the file of a photo behind the messages.
         var colors: [String: Int]? = [:]
         var photos: [String: String]? = [:]
@@ -84,6 +88,16 @@ import SwiftUI
         write()
     }
     func setEmoji(_ emoji: String?, _ thread: String) { change { $0.emoji = Self.set($0.emoji, thread, emoji) } }
+
+    /// Rust returns zero until sync learns this chat, and -1 for an explicit reset.
+    func serverTheme(_ received: Int?, in thread: String) -> Int? {
+        guard !thread.isEmpty else { return nil }
+        let savedID = saved.serverThemes?[thread]
+        guard let received, received > 0 || received == -1 else { return savedID }
+        let next = received > 0 ? received : nil
+        if next != savedID { change { $0.serverThemes = Self.set($0.serverThemes, thread, next) } }
+        return next
+    }
 
     /// Whether this device shows a chat in a way of its own.
     func dressed(_ thread: String) -> Bool { saved.themes?[thread] != nil || saved.colors?[thread] != nil || saved.photos?[thread] != nil }

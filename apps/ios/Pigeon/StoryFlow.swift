@@ -13,6 +13,44 @@ struct StoryEnvironment: Equatable {
     }
 }
 
+/// A successful bridge envelope may still contain an incomplete note or story read.
+/// Older bridges omit these flags; their existing all-or-nothing contract still works.
+struct StoryRead {
+    let lines: [String]?
+    let notesLoaded: Bool
+    let storiesLoaded: Bool
+
+    init(_ answer: [String: Any]?) {
+        lines = answer?["lines"] as? [String]
+        notesLoaded = lines != nil && (answer?["notes_loaded"] == nil || answer?["notes_loaded"] as? Bool == true)
+        storiesLoaded = lines != nil && (answer?["stories_loaded"] == nil || answer?["stories_loaded"] as? Bool == true)
+    }
+}
+
+struct StoryProblems: Equatable {
+    var tray = false
+    var own = false
+    var notes = Set<String>()
+    var stories = Set<String>()
+
+    var people: Set<String> { notes.union(stories) }
+    var message: String {
+        if tray { return "Couldn’t load notes and stories." }
+        if own { return "Your notes and stories couldn’t load." }
+        if !notes.isEmpty && !stories.isEmpty { return "Some notes and stories couldn’t load." }
+        if !notes.isEmpty { return "Some notes couldn’t load." }
+        if !stories.isEmpty { return "Some stories couldn’t load." }
+        return ""
+    }
+
+    mutating func record(_ read: StoryRead, for owners: [String]) {
+        for owner in owners {
+            if read.notesLoaded { notes.remove(owner) } else { notes.insert(owner) }
+            if read.storiesLoaded { stories.remove(owner) } else { stories.insert(owner) }
+        }
+    }
+}
+
 enum StoryRules {
     static let reactions = ["👍", "❤️", "😆", "😮", "😢", "😡", "🤗"]
     static let replyBytes = 8 * 1024

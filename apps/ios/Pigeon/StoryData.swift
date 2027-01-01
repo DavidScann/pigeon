@@ -84,7 +84,8 @@ enum StoryLines {
     }
 
     /// An empty successful response clears the requested cards; failed reads never call this.
-    static func fill(_ people: inout [StoryPerson], asked: [String], lines: [String], opened: Set<String>) {
+    static func fill(_ people: inout [StoryPerson], asked: [String], lines: [String], opened: Set<String>,
+                     notesLoaded: Bool = true, storiesLoaded: Bool = true) {
         let wanted = Set(asked)
         var groups: [String: [StoryCard]] = [:], ids = Set<String>()
         for line in lines {
@@ -93,7 +94,10 @@ enum StoryLines {
             groups[card.person, default: []].append(card)
         }
         for index in people.indices where wanted.contains(people[index].id) {
-            people[index].cards = groups[people[index].id] ?? []
+            let held = people[index].cards
+            var found = (groups[people[index].id] ?? []).filter { $0.kind == .note ? notesLoaded : storiesLoaded }
+            found += (held ?? []).filter { $0.kind == .note ? !notesLoaded : !storiesLoaded }
+            if notesLoaded || storiesLoaded || held != nil { people[index].cards = found }
         }
     }
 

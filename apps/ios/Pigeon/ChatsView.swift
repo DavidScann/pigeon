@@ -27,15 +27,23 @@ struct ChatsView: View {
     @EnvironmentObject private var outbox: Outbox
     @State private var query = ""
     @State private var writing = false
+    @State private var accounts = false
     @State private var queued: PendingActionsViewScope?
 
     var body: some View {
-        ChatList(query: $query)
+        ChatList(query: $query, presenting: writing || accounts || queued != nil)
             .navigationTitle("Chats")
-            .searchable(text: $query, prompt: "Search")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
             .autocorrectionDisabled()
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button { accounts = true } label: {
+                        Face(person: model.account ?? "", name: model.name.isEmpty ? "Me" : model.name, size: 32)
+                    }.accessibilityLabel("Switch account").accessibilityIdentifier("inbox.accounts")
+                }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button { model.path.append(.settings) } label: { Image(systemName: "gearshape") }
+                        .accessibilityLabel("Settings").accessibilityIdentifier("inbox.settings")
                     if !outbox.pendingActions.isEmpty {
                         Button { queued = PendingActionsViewScope(generation: model.accountGeneration, context: outbox.fileContext) } label: {
                             HStack(spacing: 4) {
@@ -50,6 +58,7 @@ struct ChatsView: View {
                     Button { writing = true } label: { Image(systemName: "square.and.pencil") }.accessibilityLabel("New message")
                 }
             }
+            .sheet(isPresented: $accounts) { AccountView() }
             .sheet(isPresented: $writing) { NewMessage() }
             .sheet(item: $queued) { PendingActionsView(scope: $0) }
             .onChange(of: model.online) { if $0 { Notices.ask() } }
@@ -60,23 +69,48 @@ private struct ChatList: View {
     @EnvironmentObject private var model: Model
     @EnvironmentObject private var keep: Keep
     @Environment(\.isSearching) private var searching
+    @EnvironmentObject private var restore: HistoryRestore
+    @Environment(\.scenePhase) private var scene
     @Binding var query: String
+    let presenting: Bool
     @AppStorage("stories") private var stories = false
     @State private var storyRefresh = 0
     @State private var unreadOnly = false
 
     private var active: [Chat] { model.chats.filter { !$0.group && model.isActive($0.id) } }
 
+    private var mayOfferRestore: Bool {
+        restore.status?.asksPIN == true && keep.saved.offeredRestore != true && model.historyReady &&
+            model.online && model.encryption == "online" && scene == .active && !model.hidden &&
+            !model.accountBusy && !model.opening && model.tab == 0 && model.path.isEmpty &&
+            !searching && query.isEmpty && !presenting && model.invited == nil && model.recipient == nil &&
+            !model.incomingCompose && model.given == nil && model.accountError == nil
+    }
+
     var body: some View {
         List {
             if searching || !query.isEmpty { SearchResults(query: $query) } else {
                 if let notice = model.notice { Text(notice).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity).listRowSeparator(.hidden) }
-                if stories && !unreadOnly { StoryTray(refresh: storyRefresh) }
-                if !active.isEmpty && !unreadOnly { activeRow }
+                if !unreadOnly {
+                    if stories { StoryTray(refresh: storyRefresh) }
+                    if !stories || !active.isEmpty { activeRow }
+                    if model.online && !model.catalogReady {
+                        Button { Task { await model.reconnectEncryptedChats() } } label: {
+                            Label("Themes, notes and stories didn’t connect. Reconnect", systemImage: "arrow.clockwise")
+                        }.font(.subheadline).listRowSeparator(.hidden)
+                    } else if model.online && (!model.historyReady || model.encryption == "failed" ||
+                                restore.status?.stage == .failed || restore.status?.stage == .unsettled) {
+                        Button { model.path.append(.restore) } label: {
+                            Label("Check encrypted chat history", systemImage: "lock.shield")
+                        }.font(.subheadline).listRowSeparator(.hidden)
+                    }
+                }
                 filter
                 if unreadOnly {
                     ChatPages(list: .unread, empty: "No unread chats") { ChatLink(chat: $0, list: .chats) }
                 } else {
+                    if !model.loaded { ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden) }
+                    else if model.chats.isEmpty { Nothing().padding(.vertical, 40).frame(maxWidth: .infinity).listRowSeparator(.hidden) }
                     ForEach(model.chats) { chat in
                         ChatLink(chat: chat, list: .chats).task { await model.moreChats(after: chat) }
                     }
@@ -85,28 +119,62 @@ private struct ChatList: View {
         }
         .listStyle(.plain)
         .refreshable { await model.hurry(); storyRefresh += 1 }
-        .overlay {
-            if !searching && query.isEmpty {
-                if !model.loaded { ProgressView() }
-                else if !unreadOnly && model.chats.isEmpty && !stories { Nothing() }
+        .task(id: mayOfferRestore) {
+            // Defer until the login sheet, system permission prompt or a call has gone away.
+            // A suspended or cancelled transition never consumes the account's offer.
+            while mayOfferRestore {
+                do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+                guard !Task.isCancelled, mayOfferRestore else { return }
+                guard !model.calls.active, model.calls.presented == nil, model.shareReady,
+                      let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                          .flatMap(\.windows).first(where: \.isKeyWindow),
+                      let root = window.rootViewController, root.presentedViewController == nil else { continue }
+                model.path.append(.restore)
+                return
             }
         }
     }
 
     private var filter: some View {
-        HStack {
-            ForEach([false, true], id: \.self) { only in
-                Button(only ? "Unread" : "All") { unreadOnly = only }
-                    .font(.subheadline.weight(.medium)).buttonStyle(.bordered).buttonBorderShape(.capsule)
-                    .tint(unreadOnly == only ? Color.pigeon : .secondary).accessibilityAddTraits(unreadOnly == only ? .isSelected : [])
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach([false, true], id: \.self) { only in
+                    Button(only ? "Unread" : "All") { unreadOnly = only }
+                        .tint(unreadOnly == only ? Color.pigeon : .secondary)
+                        .accessibilityAddTraits(unreadOnly == only ? .isSelected : [])
+                }
+                Button { model.path.append(.list(.requests)) } label: {
+                    HStack(spacing: 5) {
+                        Text("Requests")
+                        if model.requests > 0 {
+                            Text("\(model.requests)").font(.caption.bold()).monospacedDigit().foregroundStyle(Color.pigeon)
+                        }
+                    }
+                }.tint(.secondary).accessibilityIdentifier("inbox.requests")
+                Button("Archive") { model.path.append(.list(.archived)) }
+                    .tint(.secondary).accessibilityIdentifier("inbox.archive")
             }
-        }
-        .listRowSeparator(.hidden)
+            .font(.subheadline.weight(.semibold)).buttonStyle(.bordered).buttonBorderShape(.capsule)
+            .padding(.vertical, 3)
+        }.listRowSeparator(.hidden)
     }
 
     private var activeRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .top, spacing: 16) {
+                if !stories {
+                    Button { stories = true } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: "plus.bubble.fill").font(.title2)
+                                .foregroundStyle(Color.pigeon).frame(width: 58, height: 58)
+                                .background(Color.pigeon.opacity(0.11), in: Circle())
+                            Text("Notes & stories").font(.caption.weight(.medium)).foregroundStyle(Color.pigeon)
+                        }
+                    }
+                    .buttonStyle(.plain).accessibilityIdentifier("story.enable.inbox")
+                    .accessibilityLabel("Show notes and stories")
+                    .accessibilityHint("Turns on the tray above your chats. Keeps your current read receipt setting.")
+                }
                 ForEach(active) { chat in
                     Button { model.way.append(.chat(chat.spot)) } label: {
                         VStack(spacing: 4) {
@@ -223,7 +291,7 @@ private struct ChatRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Face(chat: chat.id, name: chat.name, size: 56, dot: true)
+            Face(chat: chat.id, name: chat.name, size: 56, dot: true, group: chat.group)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
                     Text(chat.name).font(chat.unread ? .body.bold() : .body).foregroundStyle(Color.primary).lineLimit(1)
@@ -237,7 +305,14 @@ private struct ChatRow: View {
                 .font(.subheadline.weight(chat.unread ? .semibold : .regular))
             }
             Spacer(minLength: 0)
-            if chat.unread { Circle().fill(Color.pigeon).frame(width: 11, height: 11).accessibilityLabel("Unread") }
+            if chat.unread {
+                if chat.unreadCount > 0 {
+                    Text(chat.unreadCount > 99 ? "99+" : String(chat.unreadCount))
+                        .font(.caption.bold().monospacedDigit()).foregroundStyle(.white)
+                        .padding(.horizontal, 6).frame(minWidth: 22, minHeight: 22).background(Color.pigeon, in: Capsule())
+                        .accessibilityLabel("Unread, \(chat.unreadCount)")
+                } else { Circle().fill(Color.pigeon).frame(width: 11, height: 11).accessibilityLabel("Unread") }
+            }
             else if chat.own && chat.seen { Image(systemName: "eye.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Seen") }
             else if chat.own { Image(systemName: chat.delivered ? "checkmark.circle.fill" : "checkmark.circle").font(.caption).foregroundStyle(.secondary).accessibilityLabel(chat.delivered ? "Delivered" : "Sent") }
         }
@@ -301,6 +376,7 @@ struct MenuView: View {
                 NavigationLink(value: Page.list(.spam)) { Label("Spam", systemImage: "xmark.bin") }
             }
             Section {
+                NavigationLink(value: Page.restore) { Label("Restore chat history", systemImage: "lock.shield") }
                 Button { accounts = true } label: { Label("Switch account", systemImage: "person.2") }
                 NavigationLink(value: Page.settings) { Label("Settings", systemImage: "gearshape") }
             }

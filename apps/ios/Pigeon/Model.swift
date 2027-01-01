@@ -18,6 +18,7 @@ import SwiftUI
     private var actionRoutes = ActionRoutes()
     @Published var accountError: String?
     let calls = Calls()
+    let restore = HistoryRestore()
     /// Capture before an await; late work must not update a later account, even on a round trip.
     var accountGeneration: Int { life }
     func isCurrentAccount(_ generation: Int) -> Bool { generation == life && account != nil && !accountBusy }
@@ -30,6 +31,8 @@ import SwiftUI
     @Published private(set) var loaded = false
     @Published private(set) var phase = "starting"
     @Published private(set) var encryption = "off"
+    @Published private(set) var catalogReady = false
+    @Published private(set) var historyReady = false
     /// Facebook no longer accepts the saved session.
     @Published private(set) var expired = false
     /// Moves whenever something saved changed, so an open screen reads itself again.
@@ -64,7 +67,12 @@ import SwiftUI
     @Published private(set) var player = VoicePlayer()
 
     private(set) var inbox = ""
-    var session: Int? { accounts.session }
+    var session: Int? {
+        #if DEMO
+        if demoDiscovery { return 0 }
+        #endif
+        return accounts.session
+    }
     /// The chat on screen.
     var open: String? {
         for case .chat(let spot) in way.reversed() { return spot.id }
@@ -167,6 +175,7 @@ import SwiftUI
         sparing = next
         faces.changed()
         media.changed()
+        looks.changed()
         if !next {
             let generation = life
             Task {
@@ -201,6 +210,9 @@ import SwiftUI
             return ["ok": true]
         }
         if what == "story_seen" && (!activitySharing || !sendingAllowed) { throw Engine.Refused(code: "activity") }
+        #if DEMO
+        if demoDiscovery, let fixture = try Demo.read(what, fields, account: account) { return fixture }
+        #endif
         let mine = life
         requestsInFlight += 1
         defer { requestsInFlight -= 1 }
@@ -208,6 +220,9 @@ import SwiftUI
                                            "ask": [what: fields.compactMapValues { $0 }]], slow: slow)
         guard mine == life, !accountBusy, !Task.isCancelled else { throw Engine.Refused(code: "no_account") }
         if what == "info" {
+            #if DEMO
+            if demoDiscovery, thread == "101" { return answer.merging(["look": ["theme": 778]]) { _, fresh in fresh } }
+            #endif
             actionRoutes.remember(Info(answer), in: thread, pending: outbox.pendingActions)
         }
         return answer
@@ -326,6 +341,10 @@ import SwiftUI
         accountBusy = accounts.busy
         savedAccounts = ((try? Vault.accounts.all) ?? []).map { AccountSummary(id: $0.id, name: $0.name) }
         if observedSession != session {
+            restore.reset()
+            faces.changed()
+            catalogReady = false
+            historyReady = false
             observedSession = session
             phase = session == nil ? "stopped" : "starting"
             registered = false
@@ -405,6 +424,7 @@ import SwiftUI
     }
 
     private func invalidateAccount() {
+        restore.reset()
         ChatShortcuts.accountChanged()
         cancelIncomingLink()
         discardShare()
@@ -535,13 +555,16 @@ import SwiftUI
         let nowPhase = status.words("phase") ?? "failed", nowSealed = sealed.words("phase") ?? "off"
         if phase != nowPhase {
             phase = nowPhase
-            if nowPhase == "live" { looksTaken = 0 }
+            if nowPhase == "live" { looksTaken = 0; faces.changed(); media.changed(); looks.changed() }
         }
+        if catalogReady != status.flag("catalog_ready") { catalogReady = status.flag("catalog_ready") }
+        if historyReady != status.flag("history_ready") { historyReady = status.flag("history_ready") }
         if encryption != nowSealed { encryption = nowSealed }
         if nowPhase == "live" {
             failures = 0
             // Encrypted chats are on without asking, as in Messenger: this device joins the account once.
             if nowSealed == "not_registered", !registered { registered = true; _ = await turnOnEncryption() }
+            if nowSealed == "online" && historyReady { await restore.check(self, history: status.number("history")) }
         }
         guard mine == life, !accountBusy, session == self.session else { return }
         await outbox.settle(status.rows("sends") + sealed.rows("sends"))
@@ -558,6 +581,7 @@ import SwiftUI
             appearance = status.number("appearance")
             faces.changed()
             media.changed()
+            looks.changed()
         }
         await outbox.pump()
         guard mine == life, !accountBusy, session == self.session else { return }
@@ -704,6 +728,30 @@ import SwiftUI
         guard !accountBusy, let session, let answer = try? await Engine.ask(["op": "register", "session": session]),
               mine == life, !accountBusy, session == self.session else { return false }
         return answer.flag("started")
+    }
+
+    /// A failed encrypted connection can outlive the failure while ordinary chats remain live.
+    /// Never interrupt an active call or change to retry a read service.
+    func reconnectEncryptedChats() async {
+        guard account != nil, !accountBusy, !expired, !hidden, !demo, shareReady else { return }
+        if online, encryption == "not_registered", historyReady {
+            if !(await turnOnEncryption()) { Toast.say("Couldn’t enable encrypted chats. Try again when connected.") }
+            return
+        }
+        if session != nil {
+            guard !calls.active, !outbox.busy, !changing, requestsInFlight == 0, restore.status?.stage != .working else {
+                Toast.say("Wait for the current call, upload or request to finish, then try again.")
+                return
+            }
+            let mine = life
+            await disconnect()
+            guard isCurrentAccount(mine), !hidden, shareReady else { return }
+        }
+        await hurry()
+    }
+
+    func serverTheme(_ received: Int?, in thread: String) -> Int? {
+        keep.serverTheme(received, in: thread)
     }
 
     // MARK: Reading
@@ -923,6 +971,7 @@ import SwiftUI
     }
 
     #if DEMO
+    private var demoDiscovery = false
     // Each UI test starts with its own inbox, drafts and outbox, even on a reused simulator.
     private static let demoFolder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
 
@@ -931,17 +980,29 @@ import SwiftUI
         demo = true
         Task {
             // Defaults notify observers synchronously. Write them only after Model.init returns.
-            UserDefaults.standard.set(false, forKey: "stories")
+            let arguments = ProcessInfo.processInfo.arguments
+            demoDiscovery = arguments.contains("-demo-discovery") || arguments.contains("restore")
+            observedSession = session
+            UserDefaults.standard.set(arguments.contains("-demo-tray"), forKey: "stories")
             AccountPrivacy.setActivity(true, account: "100000000000001")
             Sending.set(true, account: "100000000000001")
             guard use("100000000000001") else { return }
             _ = try? await Engine.ask(["op": "demo", "inbox": inbox, "account": "100000000000001"])
             phase = "live"
             encryption = "online"
+            catalogReady = true
+            historyReady = true
             typing = ["106": [""]]
             active = ["101": Active(until: .distantFuture, last: nil), "105": Active(until: .distantPast, last: Date().addingTimeInterval(-900))]
             await reload()
-            let arguments = ProcessInfo.processInfo.arguments
+            if demoDiscovery {
+                Task {
+                    while !Task.isCancelled && (self.restore.status == nil || self.restore.status?.stage == .working) {
+                        await self.restore.check(self, history: 0)
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                    }
+                }
+            }
             if arguments.contains("-demo-call"), let chat = chats.first(where: { $0.id == "101" }) {
                 calls.demoPresentation(self, chat: chat)
             }

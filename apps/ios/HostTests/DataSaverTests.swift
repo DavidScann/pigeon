@@ -19,6 +19,9 @@ extension URLResourceValues { var volumeAvailableCapacityForImportantUsage: Int6
 @MainActor final class Model {
     var sparing = true
     var session: Int? = 1
+    var online = true
+    var accountGeneration = 0
+    func isCurrentAccount(_ generation: Int) -> Bool { generation == accountGeneration }
     let media = Media()
     var local: [Bool] = []
     var fetches = 0, portraits = 0, ended = 0

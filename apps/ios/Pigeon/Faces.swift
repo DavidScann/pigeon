@@ -4,76 +4,233 @@ import SwiftUI
 /// Profile and group pictures. Each stays in memory while the app runs and on disk after that, and the
 /// one shown stays until its successor is there, so none ever blinks.
 @MainActor final class Faces: ObservableObject {
+    private struct Work { let token: UUID; let task: Task<Void, Never> }
+    private struct Miss { let version: String; let at: Date }
+    private static let batchSize = 64, downloads = 4
+    private static let lifetime: TimeInterval = 24 * 60 * 60
+
     weak var model: Model?
     @Published private(set) var images: [String: UIImage] = [:]
     /// The version on disk by key, as in the file names.
     private var held: [String: String] = [:]
+    private var saved: [String: Date] = [:]
     private var folder: URL?
-    private var wanted = Set<String>(), loading = Set<String>(), failed: [String: Date] = [:]
-    private var asking: Task<Void, Never>?
+    private var wanted: [String: Int] = [:], expected: [String: String] = [:], pending: [String: String] = [:]
+    private var reading: [String: Work] = [:], loading: [String: Work] = [:], failed: [String: Miss] = [:]
+    private var asking: Work?, retrying: Task<Void, Never>?
+    private var generation = 0, revision = 0
+    private var session: Int?
+    private let now: () -> Date
+
+    init(now: @escaping () -> Date = Date.init) { self.now = now }
 
     func open(_ account: URL) {
+        close()
         let folder = account.appendingPathComponent("faces", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         self.folder = folder
-        for file in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] {
-            let parts = file.split(separator: ".")
-            if parts.count == 2 { held[Self.key(String(parts[0]))] = String(parts[1]) }
+        let fields: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
+        for file in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(fields))) ?? [] {
+            let parts = file.lastPathComponent.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count == 2, let key = Self.key(String(parts[0])), Self.version(String(parts[1])),
+                  let values = try? file.resourceValues(forKeys: fields), values.isRegularFile == true else { continue }
+            let date = values.contentModificationDate ?? .distantPast
+            // Interrupted older refreshes can leave two files. Use the newest saved picture.
+            if held[key] == nil || date > (saved[key] ?? .distantPast) {
+                held[key] = String(parts[1]); saved[key] = date
+            }
         }
     }
 
     func close() {
-        asking?.cancel()
-        (images, held, folder, wanted, loading, failed) = ([:], [:], nil, [], [], [:])
+        generation += 1; revision += 1
+        asking?.task.cancel(); retrying?.cancel()
+        for work in reading.values { work.task.cancel() }
+        for work in loading.values { work.task.cancel() }
+        asking = nil; retrying = nil; reading = [:]; loading = [:]
+        images = [:]; held = [:]; saved = [:]; folder = nil
+        wanted = [:]; expected = [:]; pending = [:]; failed = [:]; session = nil
     }
 
     private static func name(_ key: String) -> String { key.replacingOccurrences(of: ":", with: "_") }
-    private static func key(_ name: String) -> String { name.replacingOccurrences(of: "_", with: ":") }
+    private static func key(_ name: String) -> String? {
+        let key = name.replacingOccurrences(of: "_", with: ":")
+        return validKey(key) ? key : nil
+    }
+
+    private static func validKey(_ key: String) -> Bool {
+        let id = key.hasPrefix("c:") ? String(key.dropFirst(2)) : key
+        return !id.isEmpty && id.utf8.allSatisfy { $0 >= 48 && $0 <= 57 } && (Int64(id) ?? 0) > 0
+    }
+
+    private static func version(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.allSatisfy { $0 >= 48 && $0 <= 57 } && (Int64(value) ?? 0) > 0
+    }
 
     private func file(_ key: String, _ version: String) -> URL? { folder?.appendingPathComponent(Self.name(key) + "." + version) }
 
     /// Someone's picture is on screen. `key` is a chat, or `c:` and a person.
     func want(_ key: String) {
-        guard wanted.insert(key).inserted else { return }
-        if images[key] == nil, let version = held[key], let file = file(key, version) {
-            Task { if let image = await Pictures.load(file, edge: 240) { images[key] = images[key] ?? image } }
-        }
-        changed()
+        guard Self.validKey(key), folder != nil else { return }
+        wanted[key, default: 0] += 1
+        read(key)
+        if session != model?.session { changed() } else if wanted[key] == 1 { schedule() }
     }
 
-    /// Asks which pictures are new, once for all that came into view together.
-    func changed() {
-        asking?.cancel()
-        asking = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 120_000_000)
-            if !Task.isCancelled { await self?.look() }
+    /// Several visible views can share a picture. Only the last one releases its work.
+    func unwant(_ key: String) {
+        guard let count = wanted[key] else { return }
+        if count > 1 { wanted[key] = count - 1; return }
+        wanted[key] = nil; expected[key] = nil; pending[key] = nil
+        reading[key]?.task.cancel(); reading[key] = nil
+        loading[key]?.task.cancel()
+        if wanted.isEmpty { asking?.task.cancel(); asking = nil; retrying?.cancel(); retrying = nil }
+    }
+
+    private func current(_ mine: Int, _ account: Int, _ model: Model) -> Bool {
+        mine == generation && folder != nil && self.model === model && model.isCurrentAccount(account) && !Task.isCancelled
+    }
+
+    private func read(_ key: String) {
+        guard images[key] == nil, reading[key] == nil, let model, let version = held[key], let file = file(key, version) else { return }
+        let mine = generation, account = model.accountGeneration, token = UUID()
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { if reading[key]?.token == token { reading[key] = nil } }
+            let image = await Pictures.load(file, edge: 240)
+            guard current(mine, account, model), wanted[key] != nil, held[key] == version else { return }
+            if let image { images[key] = images[key] ?? image }
+            else {
+                // A corrupt file is a cache miss, not a reason to skip the same version forever.
+                held[key] = nil; saved[key] = nil
+                try? FileManager.default.removeItem(at: file)
+                schedule()
+            }
         }
+        reading[key] = Work(token: token, task: task)
+    }
+
+    /// Fresh appearance, connection or Data saver state. Saved pictures stay while work is renewed.
+    func changed() {
+        revision += 1
+        session = model?.session
+        failed = [:]; expected = [:]; pending = [:]
+        for work in loading.values { work.task.cancel() }
+        retrying?.cancel(); retrying = nil
+        schedule()
+    }
+
+    /// Coalesce the visible keys, keeping the bridge question and download queue bounded.
+    private func schedule() {
+        asking?.task.cancel()
+        guard !wanted.isEmpty, folder != nil else { asking = nil; return }
+        let token = UUID()
+        let task = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard let self, !Task.isCancelled else { return }
+            await look()
+            if asking?.token == token { asking = nil; retry() }
+        }
+        asking = Work(token: token, task: task)
     }
 
     private func look() async {
-        guard let model, !model.sparing, model.session != nil, !wanted.isEmpty,
-              let versions = (try? await model.ask("picture_versions", ["keys": Array(wanted)]))?.row("versions") else { return }
-        guard !Task.isCancelled, !model.sparing else { return }
-        for (key, value) in versions {
-            guard let version = value as? String, version != held[key] || images[key] == nil, !loading.contains(key),
-                  (failed[key + version] ?? .distantPast) < Date().addingTimeInterval(-60) else { continue }
-            loading.insert(key)
-            Task {
-                await fetch(key, version)
-                loading.remove(key)
+        guard let model, !model.sparing, let session = model.session, !wanted.isEmpty else { return }
+        let mine = generation, account = model.accountGeneration, revision = revision, keys = wanted.keys.sorted()
+        for start in stride(from: 0, to: keys.count, by: Self.batchSize) {
+            guard current(mine, account, model), model.session == session, self.revision == revision, !model.sparing else { return }
+            let batch = Array(keys[start..<min(start + Self.batchSize, keys.count)]).filter { wanted[$0] != nil }
+            guard !batch.isEmpty else { continue }
+            guard let versions = (try? await model.ask("picture_versions", ["keys": batch]))?.row("versions"),
+                  current(mine, account, model), model.session == session, self.revision == revision, !model.sparing else { return }
+            for key in batch where wanted[key] != nil {
+                // Omission means the session has no link yet, including during an offline start.
+                // It does not establish that a previously saved picture was deleted.
+                guard let version = versions[key] as? String, Self.version(version) else {
+                    expected[key] = nil; pending[key] = nil; continue
+                }
+                expected[key] = version
+                if held[key] == version, images[key] != nil, !stale(key) { continue }
+                if !mayTry(key, version) { continue }
+                pending[key] = version
             }
+            pump()
         }
     }
 
-    private func fetch(_ key: String, _ version: String) async {
-        guard let model, !model.sparing, let to = file(key, version) else { return }
-        if version != held[key] || !FileManager.default.fileExists(atPath: to.path) {
-            guard (try? await model.ask("picture", ["key": key, "to": to.path], slow: true)) != nil else { failed[key + version] = Date(); return }
+    private func stale(_ key: String) -> Bool {
+        guard let date = saved[key] else { return true }
+        let age = now().timeIntervalSince(date)
+        return age < 0 || age >= Self.lifetime
+    }
+
+    private func mayTry(_ key: String, _ version: String) -> Bool {
+        guard let miss = failed[key], miss.version == version else { return true }
+        let age = now().timeIntervalSince(miss.at)
+        return age < 0 || age >= 60
+    }
+
+    private func pump() {
+        guard let model, !model.sparing, model.online, let session = model.session else { return }
+        for key in pending.keys.sorted() where loading[key] == nil {
+            guard loading.count < Self.downloads else { break }
+            guard let version = pending.removeValue(forKey: key), wanted[key] != nil, mayTry(key, version) else { continue }
+            let mine = generation, account = model.accountGeneration, revision = revision, token = UUID()
+            let task = Task { [weak self] in
+                guard let self else { return }
+                defer {
+                    if loading[key]?.token == token { loading[key] = nil; pump() }
+                }
+                await fetch(key, version, model, mine: mine, account: account, session: session, revision: revision)
+            }
+            loading[key] = Work(token: token, task: task)
         }
-        guard let image = await Pictures.load(to, edge: 240) else { failed[key + version] = Date(); return }
-        images[key] = image
-        if let old = held[key], old != version, let file = file(key, old) { try? FileManager.default.removeItem(at: file) }
-        held[key] = version
+    }
+
+    private func fetch(_ key: String, _ version: String, _ model: Model, mine: Int, account: Int, session: Int, revision: Int) async {
+        func valid() -> Bool {
+            current(mine, account, model) && model.session == session && self.revision == revision
+                && wanted[key] != nil && expected[key] == version && !model.sparing && model.online
+        }
+        if let work = reading[key] { await work.task.value }
+        guard valid(), let folder, let to = file(key, version) else { return }
+        if held[key] == version, images[key] != nil, !stale(key) { return }
+        // The bridge cannot cancel a synchronous CDN request. A unique staging file prevents a
+        // late answer from overwriting a newer version or recreating a usable cache after close.
+        let temporary = folder.appendingPathComponent(UUID().uuidString + ".download")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        do {
+            _ = try await model.ask("picture", ["key": key, "to": temporary.path], slow: true)
+            guard valid() else { return }
+            guard let image = await Pictures.load(temporary, edge: 240) else { throw Engine.Refused(code: "image") }
+            guard valid() else { return }
+            // The link may have changed between the first lookup and the download starting.
+            let versions = try await model.ask("picture_versions", ["keys": [key]])
+            guard valid() else { return }
+            guard versions.row("versions")?[key] as? String == version else { schedule(); return }
+            try Data(contentsOf: temporary).write(to: to, options: .atomic)
+            let date = now()
+            try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: to.path)
+            let old = held[key]
+            held[key] = version; saved[key] = date; images[key] = image; failed[key] = nil
+            if let old, old != version, let file = file(key, old) { try? FileManager.default.removeItem(at: file) }
+        } catch {
+            if valid() { failed[key] = Miss(version: version, at: now()) }
+        }
+    }
+
+    /// A missing initial link or a transient failure must recover without requiring a new row.
+    private func retry() {
+        retrying?.cancel()
+        guard !wanted.isEmpty, model?.session != nil, model?.sparing == false else { retrying = nil; return }
+        retrying = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            if !Task.isCancelled { self?.schedule() }
+        }
+    }
+
+    nonisolated static func initials(_ name: String) -> String {
+        name.split(whereSeparator: { $0.isWhitespace }).prefix(2).compactMap(\.first).map(String.init).joined().uppercased()
     }
 }
 
@@ -141,19 +298,24 @@ struct Moving: UIViewRepresentable {
 struct Face: View {
     @EnvironmentObject private var faces: Faces
     @EnvironmentObject private var model: Model
+    @State private var showing: [String] = []
+    @State private var owner: Faces?
     /// The first of these with a picture is shown.
     let keys: [String]
     let name: String
     var size = 52.0
     /// Whose activity the dot shows; nil for none.
     var dot: String?
+    private var group = false
 
-    init(chat: String, name: String, size: Double = 52, dot: Bool = false) {
+    init(chat: String, name: String, size: Double = 52, dot: Bool = false, group: Bool = false) {
         (keys, self.name, self.size, self.dot) = ([chat], name, size, dot ? chat : nil)
+        self.group = group
     }
 
     init(person: String, name: String, size: Double = 52, dot: Bool = false) {
-        (keys, self.name, self.size, self.dot) = (["c:" + person, person], name, size, dot ? person : nil)
+        // The bridge resolves a person's contact and one-to-one chat pictures together.
+        (keys, self.name, self.size, self.dot) = (["c:" + person], name, size, dot ? person : nil)
     }
 
     var body: some View {
@@ -161,8 +323,12 @@ struct Face: View {
             if let image = keys.lazy.compactMap({ faces.images[$0] }).first {
                 Image(uiImage: image).resizable().scaledToFill().frame(width: size, height: size).clipShape(Circle())
             } else {
-                Text(initials).font(.system(size: size * 0.36, weight: .semibold)).foregroundStyle(.white)
-                    .frame(width: size, height: size).background(tint, in: Circle())
+                Group {
+                    if initials.isEmpty { Image(systemName: group ? "person.2.fill" : "person.fill") }
+                    else { Text(initials) }
+                }
+                .font(.system(size: size * 0.36, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: size, height: size).background(tint, in: Circle())
             }
         }
         .overlay(alignment: .bottomTrailing) {
@@ -171,11 +337,21 @@ struct Face: View {
                     .overlay(Circle().strokeBorder(Color(.systemBackground), lineWidth: 2).padding(-2))
             }
         }
-        .onAppear { keys.forEach(faces.want) }
+        .onAppear { watch() }
+        .onChange(of: keys) { _ in watch() }
+        .onChange(of: ObjectIdentifier(faces)) { _ in watch() }
+        .onDisappear { showing.forEach { owner?.unwant($0) }; showing = []; owner = nil }
         .accessibilityHidden(true)
     }
 
-    private var initials: String { name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased() }
+    private func watch() {
+        if owner !== faces { showing.forEach { owner?.unwant($0) }; showing = []; owner = faces }
+        for key in showing where !keys.contains(key) { faces.unwant(key) }
+        for key in keys where !showing.contains(key) { faces.want(key) }
+        showing = keys
+    }
+
+    private var initials: String { Faces.initials(name) }
 
     /// From the name, so that a person and the chat with them look alike. The letters are stirred well (FNV-1a).
     private var tint: Color {

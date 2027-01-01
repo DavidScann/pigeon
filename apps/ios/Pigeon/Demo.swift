@@ -3,6 +3,51 @@ import SwiftUI
 
 /// Made-up pictures and lengths for the made-up inbox.
 enum Demo {
+    /// Additional fixtures for simulator tests only. No real session is created and
+    /// no PIN, post or change to anyone else's chat can be submitted here.
+    @MainActor static func read(_ operation: String, _ fields: [String: Any?], account: String) throws -> Row? {
+        let args = ProcessInfo.processInfo.arguments
+        switch operation {
+        case "restore_state":
+            if args.contains("-demo-pin") || args.contains("restore") { return ["stage": 2, "tries": 8] }
+            return ["stage": 3]
+        case "restore_pin", "restore_settle", "restore_look": return ["started": false]
+        case "older": return ["state": 3]
+        case "story_tray":
+            return ["lines": ["7\tMaya Chen\t1\t0", "9\tAlex Rivera\t1\t0", "12\tSofia Martins\t1\t0"]]
+        case "story_own": return ["lines": ["\(account)\tRobin Hale\t0\t1"], "stories_loaded": true, "notes_loaded": true]
+        case "story_cards":
+            let asked = fields["people"] as? [String] ?? []
+            let at = Int(Date().timeIntervalSince1970) - 480
+            let cards = ["7\tcoffee\t\(at)\t0\t0\tnote\t\t\t\tCoffee at ten? ☕️",
+                         "9\thills\t\(at)\t0\t0\tphoto\t\t\t\t",
+                         "12\tweekend\t\(at)\t0\t0\tnote\t\t\t\tWeekend mode 🌻"]
+            return ["lines": cards.filter { line in asked.contains(where: { line.hasPrefix($0 + "\t") }) }]
+        case "story_file":
+            guard fields["story"] as? String == "hills", let file = fields["to"] as? String else { return nil }
+            let photo = picture(Message(["id": "story", "kind": "Image"], me: account))
+            try photo.jpegData(compressionQuality: 0.9)?.write(to: URL(fileURLWithPath: file))
+            return ["ok": true]
+        case "note_audience": return ["audience": "FRIENDS"]
+        case "worn_themes": return ["lines": [String]()]
+        case "themes":
+            guard fields["refresh"] as? Bool == true else { return ["lines": [String]()] }
+            return ["lines": [theme(777, "Blue hour", 0x284dbf, 0x6539bb, 0xdeeaff, 0xf5e9ff),
+                              theme(779, "Rose garden", 0xa3205c, 0x933747, 0xffeeee, 0xffe2ed)]]
+        case "one_theme":
+            guard fields["theme"] as? Int == 778 else { return nil }
+            return ["lines": [theme(778, "Sea glass", 0x007670, 0x175da3, 0xd0f2ec, 0xe6edff)]]
+        default: return nil
+        }
+    }
+
+    private static func theme(_ id: Int, _ name: String, _ a: Int, _ b: Int, _ c: Int, _ d: Int) -> String {
+        func color(_ rgb: Int) -> String { String(Int32(truncatingIfNeeded: 0xff000000 | rgb)) }
+        let bubble = color(a) + "," + color(b)
+        return [String(id), name, color(a), bubble, "-1", color(c) + "," + color(d), "", "",
+                color(b), bubble, color(0x303642), color(0x17222c) + "," + color(0x221d2f), "", ""].joined(separator: "\t")
+    }
+
     static func facts(_ message: Message) -> Media.Facts {
         Media.Facts(encrypted: true, gif: false, size: 48_000, seconds: message.kind == .video ? 14 : 9,
                     bars: (0..<48).map { 18 + Int(70 * abs(sin(Double($0) * 0.55) * cos(Double($0) * 0.17))) }, parts: [])

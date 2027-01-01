@@ -58,6 +58,12 @@ protocol ObservableObject: AnyObject {}
         try await loadAndRead()
         try await ownChanges()
         try await failureAndCancellation()
+        try await partialFailuresAndRetry()
+        try await forcedRefreshWhileBusy()
+        try await slowOwnDoesNotBlockFriends()
+        try await concurrentCards()
+        try await cardLimitWithOwn()
+        try await ownUpdateWins()
         print("Stories feed: \(checks) production-controller regression checks passed")
     }
 
@@ -131,8 +137,8 @@ protocol ObservableObject: AnyObject {}
         try expect(feed.people.map(\.id) == ["self", "friend", "empty"], "real loader inserts the own row before the server's people")
         try expect(feed.people[1].note?.text == "Synthetic note" && feed.people[1].stories.first?.id == "friend-photo", "real loader supplies both the note handoff and story cards")
         try expect(feed.people[2].cards == [] && !feed.loading && feed.problem.isEmpty, "successful completion settles the tray and empty owners")
-        let cardCall = model.calls.first { $0.operation == "story_cards" }!
-        try expect(cardCall.fields["people"] as? [String] == ["self", "friend"], "card reads contain only owners with something up")
+        let owners = model.calls.filter { $0.operation == "story_cards" }.flatMap { $0.fields["people"] as? [String] ?? [] }
+        try expect(Set(owners) == ["self", "friend"] && owners.count == 2, "card reads contain only owners with something up")
         try expect(!model.calls.contains { ["story_file", "story_face", "story_seen"].contains($0.operation) }, "loading a tray neither prefetches story media nor sends receipts")
         let count = model.calls.count
         await feed.refresh(model)
@@ -191,5 +197,201 @@ protocol ObservableObject: AnyObject {}
         let count = model.calls.count
         await feed.viewed(held[1].stories[0], own: false, model: model)
         try expect(model.calls.count == count, "a previous account's displayed story cannot send a receipt through the new session")
+    }
+
+    @MainActor private static func partialFailuresAndRetry() async throws {
+        Choice.values = ["stories": true]
+        let model = Model(), feed = StoryFeed()
+        fixture(model)
+        await feed.refresh(model)
+        model.handler = { operation, _, _ in
+            switch operation {
+            case "story_tray": return ["lines": ["friend\tSynthetic Friend\t1\t0"]]
+            case "story_own": return ["lines": [String]()]
+            case "story_cards": return ["lines": [card("friend", "new-friend-note", kind: "note")]]
+            default: throw Model.Failure.unavailable
+            }
+        }
+        await feed.refresh(model, force: true)
+        try expect(feed.problem == "Your notes and stories couldn’t load." && feed.people[1].note?.id == "new-friend-note", "an empty own response is a visible failure even when friends load successfully")
+        try expect(feed.people[0].stories.first?.id == "own-photo", "failed own listing preserves the last own cards")
+        model.handler = { operation, _, _ in
+            switch operation {
+            case "story_tray": return ["lines": ["friend\tSynthetic Friend\t1\t0"]]
+            case "story_own": return ["lines": ["self\tSynthetic Self\t1\t0"], "notes_loaded": false, "stories_loaded": true]
+            case "story_cards": return ["lines": [card("self", "updated-own-photo"), card("friend", "friend-note", kind: "note")]]
+            default: throw Model.Failure.unavailable
+            }
+        }
+        await feed.refresh(model, force: true)
+        try expect(feed.problem == "Some notes couldn’t load." && feed.problems.notes == ["self"], "a failed separate own-note lookup survives successful cards and names notes")
+        try expect(feed.people[0].stories.first?.id == "updated-own-photo", "an own-note failure still allows the newly fetched photo")
+        let playable = await feed.cards(for: "self", model: model)
+        try expect(playable?.stories.first?.id == "updated-own-photo" && feed.problem == "Some notes couldn’t load.", "a notes-only failure stays visible while the successfully loaded own story can open")
+        let held = feed.people
+        model.handler = { operation, _, _ in
+            if operation == "story_tray" { return ["lines": ["friend\tSynthetic Friend\t1\t0"]] }
+            if operation == "story_own" { return ["lines": ["self\tSynthetic Self\t1\t0"]] }
+            return ["lines": ["malformed card"]]
+        }
+        await feed.refresh(model, force: true)
+        try expect(feed.people == held && feed.problem == "Some notes and stories couldn’t load.", "malformed card responses cannot clear existing words or photos as if empty")
+        model.calls = []
+        model.handler = { operation, fields, _ in
+            if operation == "story_cards", fields["people"] as? [String] == ["friend"] {
+                return ["lines": [card("friend", "retried-note", kind: "note")]]
+            }
+            throw Model.Failure.unavailable
+        }
+        let opened = await feed.cards(for: "friend", model: model)
+        try expect(opened?.note?.id == "retried-note" && !feed.problems.people.contains("friend"), "tapping an owner retries failed cards even when stale cards are already present")
+        try expect(model.calls.map(\.operation) == ["story_cards"], "an individual retry repeats only that owner’s read")
+        fixture(model)
+        await feed.refresh(model, force: true)
+        try expect(feed.problem.isEmpty && feed.settled, "a complete successful refresh clears all previous read failures")
+        model.calls = []
+        feed.cancel()
+        await feed.refresh(model)
+        try expect(model.calls.isEmpty, "returning to an already settled tray preserves the ten-minute read cadence")
+        var pending: CheckedContinuation<Void, Never>?
+        model.handler = { operation, _, _ in
+            if operation == "story_tray" {
+                await withCheckedContinuation { pending = $0 }
+                return ["lines": [String]()]
+            }
+            if operation == "story_own" { return ["lines": ["self\tSynthetic Self\t0\t1"]] }
+            throw Model.Failure.unavailable
+        }
+        let interrupted = Task { @MainActor in await feed.refresh(model, force: true) }
+        for _ in 0..<1000 where pending == nil { await Task.yield() }
+        try expect(pending != nil, "a manual reload of the previously fresh tray is in flight")
+        feed.cancel(); model.calls = []
+        fixture(model)
+        await feed.refresh(model)
+        pending?.resume()
+        await interrupted.value
+        try expect(!model.calls.isEmpty && feed.people.contains(where: { $0.id == "friend" }), "resuming an interrupted reload does not wait behind the old freshness deadline or accept its late response")
+        model.online = false; model.account = "next-account"; model.session = nil
+        feed.synchronize(model)
+        try expect(feed.people.isEmpty && !feed.settled && feed.matches(model), "a disconnected account switch immediately removes the old account’s notes")
+    }
+
+    @MainActor private static func forcedRefreshWhileBusy() async throws {
+        Choice.values = ["stories": true]
+        let model = Model(), feed = StoryFeed()
+        var pending: CheckedContinuation<Void, Never>?
+        var listings = 0
+        model.handler = { operation, _, _ in
+            if operation == "story_tray" {
+                listings += 1
+                if listings == 1 { await withCheckedContinuation { pending = $0 } }
+                return ["lines": [String]()]
+            }
+            if operation == "story_own" { return ["lines": ["self\tSynthetic Self\t0\t1"]] }
+            throw Model.Failure.unavailable
+        }
+        let loading = Task { @MainActor in await feed.refresh(model) }
+        for _ in 0..<1000 where pending == nil { await Task.yield() }
+        try expect(pending != nil && feed.loading, "the first tray request is suspended")
+        await feed.refresh(model, force: true)
+        await feed.refresh(model, force: true)
+        pending?.resume()
+        await loading.value
+        try expect(listings == 2 && !feed.loading && feed.settled, "manual retries during a load coalesce into one real follow-up instead of being dropped")
+        try expect(model.calls.filter { $0.operation == "story_own" }.count == 2, "a coalesced retry refreshes the own-note lookup too")
+    }
+
+    @MainActor private static func concurrentCards() async throws {
+        Choice.values = ["stories": true]
+        let model = Model(), feed = StoryFeed()
+        var pending: CheckedContinuation<Void, Never>?
+        var active = 0, most = 0
+        model.handler = { operation, fields, _ in
+            if operation == "story_tray" { return ["lines": (0..<11).map { "p-\($0)\tPerson \($0)\t1\t0" }] }
+            if operation == "story_own" { return ["lines": ["self\tSynthetic Self\t0\t1"]] }
+            guard operation == "story_cards", let ids = fields["people"] as? [String] else { throw Model.Failure.unavailable }
+            active += 1; most = max(most, active)
+            defer { active -= 1 }
+            if ids.first == "p-0" { await withCheckedContinuation { pending = $0 } }
+            else { await Task.yield() }
+            return ["lines": ids.map { card($0, "note-" + $0, kind: "note") }]
+        }
+        let loading = Task { @MainActor in await feed.refresh(model) }
+        for _ in 0..<2000 where feed.people.first(where: { $0.id == "p-10" })?.note == nil { await Task.yield() }
+        let following = feed.people.first(where: { $0.id == "p-10" })?.note
+        pending?.resume()
+        await loading.value
+        try expect(pending != nil && following != nil, "later owners become readable while the first card group is still suspended")
+        try expect(most == 2, "the tray uses at most Android’s two background card lanes")
+        let groups = model.calls.filter { $0.operation == "story_cards" }.compactMap { $0.fields["people"] as? [String] }
+        try expect(groups.count == 3 && groups.allSatisfy { $0.count <= 5 }, "parallel loading preserves Rust’s five-owner request limit")
+        try expect(feed.people.filter { $0.note != nil }.count == 11 && feed.problem.isEmpty, "every successful lane contributes its actual note contents")
+    }
+
+    @MainActor private static func slowOwnDoesNotBlockFriends() async throws {
+        Choice.values = ["stories": true]
+        let model = Model(), feed = StoryFeed()
+        var pending: CheckedContinuation<Void, Never>?
+        model.handler = { operation, _, _ in
+            if operation == "story_tray" { return ["lines": ["friend\tSynthetic Friend\t1\t0"]] }
+            if operation == "story_own" {
+                await withCheckedContinuation { pending = $0 }
+                throw Model.Failure.unavailable
+            }
+            if operation == "story_cards" { return ["lines": [card("friend", "early-friend-note", kind: "note"), card("friend", "early-friend-photo")]] }
+            throw Model.Failure.unavailable
+        }
+        let loading = Task { @MainActor in await feed.refresh(model) }
+        for _ in 0..<2000 where feed.people.first(where: { $0.id == "friend" })?.note == nil { await Task.yield() }
+        let early = feed.people.first(where: { $0.id == "friend" })
+        pending?.resume()
+        await loading.value
+        try expect(pending != nil && early?.note?.id == "early-friend-note" && early?.stories.first?.id == "early-friend-photo", "friends' actual notes and stories load while the separate own lookup is still suspended")
+        try expect(feed.problem == "Your notes and stories couldn’t load." && feed.people.contains(where: \.own), "the late own failure exposes its warning and a compose row without losing friends")
+    }
+
+    @MainActor private static func cardLimitWithOwn() async throws {
+        Choice.values = ["stories": true]
+        for hasOwn in [false, true] {
+            let model = Model(), feed = StoryFeed()
+            model.handler = { operation, fields, _ in
+                if operation == "story_tray" { return ["lines": (0..<52).map { "p-\($0)\tPerson \($0)\t1\t0" }] }
+                if operation == "story_own" { return ["lines": ["self\tSynthetic Self\t\(hasOwn ? 1 : 0)\t1"]] }
+                guard operation == "story_cards", let ids = fields["people"] as? [String] else { throw Model.Failure.unavailable }
+                return ["lines": ids.map { card($0, "photo-" + $0) }]
+            }
+            await feed.refresh(model)
+            let groups = model.calls.filter { $0.operation == "story_cards" }.compactMap { $0.fields["people"] as? [String] }
+            let owners = groups.flatMap { $0 }
+            try expect(owners.count == 40 && Set(owners).count == 40 && groups.allSatisfy { $0.count <= 5 }, "the complete pipeline caps reads at forty unique owners, with own up=\(hasOwn)")
+            try expect(owners.contains("self") == hasOwn, "the own owner gets its reserved slot only when something is up")
+        }
+    }
+
+    @MainActor private static func ownUpdateWins() async throws {
+        Choice.values = ["stories": true]
+        let model = Model(), feed = StoryFeed()
+        var pending: CheckedContinuation<Void, Never>?
+        var ownReads = 0
+        model.handler = { operation, fields, _ in
+            if operation == "story_tray" { return ["lines": ["friend\tSynthetic Friend\t1\t0"]] }
+            if operation == "story_own" { return ["lines": ["self\tSynthetic Self\t1\t0"]] }
+            guard operation == "story_cards", let ids = fields["people"] as? [String] else { throw Model.Failure.unavailable }
+            guard ids.contains("self") else { return ["lines": ids.map { card($0, "before-" + $0, kind: "note") }] }
+            ownReads += 1
+            if ownReads == 1 {
+                await withCheckedContinuation { pending = $0 }
+                return ["lines": ids.map { card($0, "before-" + $0, kind: "note") }]
+            }
+            return ["lines": [card("self", "after-own-change", kind: "note")]]
+        }
+        let loading = Task { @MainActor in await feed.refresh(model) }
+        for _ in 0..<1000 where pending == nil { await Task.yield() }
+        await feed.refreshOwn(model)
+        try expect(feed.people.first?.note?.id == "after-own-change", "own change can settle while the initial tray is still fetching cards")
+        pending?.resume()
+        await loading.value
+        try expect(feed.people.first?.note?.id == "after-own-change", "the older row response cannot overwrite a newly settled own note")
+        try expect(feed.people.first(where: { $0.id == "friend" })?.note?.id == "before-friend", "the unaffected peer cards from the older row still arrive")
     }
 }

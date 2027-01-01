@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ChatView: View {
     @EnvironmentObject private var model: Model
+    @EnvironmentObject private var restore: HistoryRestore
     @EnvironmentObject private var outbox: Outbox
     @EnvironmentObject private var looks: Looks
     @EnvironmentObject private var keep: Keep
@@ -37,7 +38,7 @@ struct ChatView: View {
         let theme = keep.saved.themes?[spot.id] ?? chat.theme ?? 0
         var look = Look.usual
         if let color = keep.saved.colors?[spot.id] { look = Look(color: color) }
-        else if theme > 0, let found = looks.themes.first(where: { $0.id == theme }) { look = Look(found, dark: scheme == .dark) }
+        else if theme > 0, let found = looks.theme(theme) { look = Look(found, dark: scheme == .dark) }
         else if let color = chat.color, color != 0 { look = Look(color: color) }
         if let photo = keep.saved.photos?[spot.id] { look = look.over(photo: photo) }
         look.emoji = keep.saved.emoji?[spot.id] ?? chat.emoji ?? "👍"
@@ -46,6 +47,11 @@ struct ChatView: View {
 
     private var title: String { chat.info?.title ?? spot.name }
     private var writable: Bool { model.sendingAllowed && chat.canReply }
+    private var themeLoadKey: ThemeLoadKey {
+        ThemeLoadKey(id: keep.saved.colors?[spot.id] == nil ? keep.saved.themes?[spot.id] ?? chat.theme : nil,
+                     revision: looks.revision, session: model.session, online: model.online, sparing: model.sparing,
+                     active: scene == .active && !model.hidden)
+    }
     private var readContext: ReadVisibility.Context {
         .init(presented: readPresented, foreground: scene == .active, unlocked: !model.hidden,
               shown: model.shows(spot.id), covered: held != nil || viewed != nil || sheet != nil || asked != nil || queued != nil
@@ -57,6 +63,13 @@ struct ChatView: View {
 
     private var historyGap: Conversation.Gap? {
         readPresented && !readJumping && scene == .active && model.online && model.shows(spot.id) ? chat.gap : nil
+    }
+
+    private var restoredSession: Int? {
+        guard (chat.info?.encrypted ?? spot.encrypted), chat.loaded, !chat.inHistory,
+              restore.status?.stage == .joined, model.online, model.encryption == "online",
+              readContext.allowed, model.historyReady else { return nil }
+        return model.session
     }
 
     var body: some View {
@@ -72,12 +85,19 @@ struct ChatView: View {
         }
         .overlay { if let held { MessageActions(message: held, chat: chat, look: look, close: { self.held = nil }, act: act) } }
         .toolbar { heading }
+        .toolbarBackground(look.bar.map { Color(argb: $0) } ?? Color(.systemBackground), for: .navigationBar)
+        .toolbarBackground(look.bar == nil ? .automatic : .visible, for: .navigationBar)
+        .toolbarColorScheme(look.barScheme, for: .navigationBar)
+        .tint(look.keyColor)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .environmentObject(touches)
         .environmentObject(chat)
-        .task(id: model.revision) { await chat.read(model) }
+        .task(id: [model.revision, looks.revision]) { await chat.read(model) }
         .task(id: historyGap) { if let gap = historyGap { await chat.fill(gap, model) } }
+        .task(id: restoredSession) {
+            if let session = restoredSession { await chat.openRestoredHistory(model, session: session) }
+        }
         .safeAreaInset(edge: .top) {
             if let gap = historyGap {
                 Group {
@@ -88,7 +108,8 @@ struct ChatView: View {
                 .font(.footnote).padding(8).frame(maxWidth: .infinity).background(.regularMaterial)
             }
         }
-        .task(id: chat.theme) { await looks.load(needing: keep.saved.themes?[spot.id] ?? chat.theme) }
+        .task(id: themeLoadKey) { if themeLoadKey.active { await looks.load(needing: themeLoadKey.id) } }
+        .safeAreaInset(edge: .top, spacing: 0) { themeNotice }
         .onReceive(model.calls.$presented) { expandedCall = $0 != nil }
         .onChange(of: readContext) { context in
             trackReadPresentation()
@@ -177,6 +198,9 @@ struct ChatView: View {
                     if chat.inHistory { Text("This message is unavailable.").padding().turned() }
                     else if waiting.isEmpty { beginning.turned() }
                 }
+                if chat.loaded && !chat.inHistory && (chat.info?.encrypted ?? spot.encrypted) {
+                    historyAction.turned()
+                }
             }
             .padding(.horizontal, 10)
             .frame(maxWidth: 820).frame(maxWidth: .infinity)
@@ -196,10 +220,24 @@ struct ChatView: View {
         VStack(spacing: 8) {
             Face(chat: spot.id, name: title, size: 88)
             Text(title).font(.title3.bold())
-            Text(spot.encrypted ? "Messages are end-to-end encrypted. Older ones appear once your chat history is restored in Settings." : "No messages here yet")
+            Text((chat.info?.encrypted ?? spot.encrypted) ? "Messages and calls are end-to-end encrypted." : "No messages here yet")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .padding(32).frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private var historyAction: some View {
+        if restore.status?.needsAttention == true || model.encryption == "failed" ||
+            (model.online && !model.historyReady) || (chat.lines.isEmpty && restore.status?.stage != .joined) {
+            Button { model.way.append(.restore) } label: {
+                Label("Restore chat history", systemImage: "lock.shield")
+            }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(Color.pigeon)
+                .accessibilityIdentifier("chat.restore").padding(.vertical, 16)
+        } else if chat.historyUnavailable, let session = restoredSession {
+            Button("Retry loading older messages") {
+                Task { await chat.openRestoredHistory(model, session: session, retry: true) }
+            }.buttonStyle(.bordered).buttonBorderShape(.capsule).padding(.vertical, 16)
+        }
     }
 
     @ViewBuilder private func latest(_ proxy: ScrollViewProxy) -> some View {
@@ -264,14 +302,33 @@ struct ChatView: View {
 
     // MARK: Around them
 
+    @ViewBuilder private var themeNotice: some View {
+        if let id = themeLoadKey.id, id > 0, looks.theme(id) == nil, let issue = looks.themeIssues[id] {
+            HStack(spacing: 10) {
+                Image(systemName: "paintpalette")
+                Text(issue).frame(maxWidth: .infinity, alignment: .leading)
+                Button("Retry") { Task { await looks.load(needing: id, retry: true) } }.disabled(!model.online)
+                    .accessibilityIdentifier("chat.theme.retry")
+            }
+            .font(.caption).padding(8).background(.regularMaterial)
+        } else if !look.picture.isEmpty, looks.pictures[look.picture] == nil, let issue = looks.pictureIssues[look.picture] {
+            HStack(spacing: 10) {
+                Text(issue).frame(maxWidth: .infinity, alignment: .leading)
+                Button("Load background") { Task { await looks.want(look.picture, theme: look.theme, automatic: false) } }
+                    .disabled(!model.online).accessibilityIdentifier("chat.theme.background.load")
+            }
+            .font(.caption).padding(8).background(.regularMaterial)
+        }
+    }
+
     @ToolbarContentBuilder private var heading: some ToolbarContent {
         ToolbarItem(placement: .principal) {
             NavigationLink(value: Page.details(spot)) {
                 HStack(spacing: 8) {
                     Face(chat: spot.id, name: title, size: 32, dot: true)
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(title).font(.subheadline.bold()).lineLimit(1).foregroundStyle(Color.primary)
-                        if !under.isEmpty { Text(under).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                        Text(title).font(.subheadline.bold()).lineLimit(1).foregroundStyle(look.barInk.map { Color(argb: $0) } ?? .primary)
+                        if !under.isEmpty { Text(under).font(.caption2).foregroundStyle(look.barDetail.map { Color(argb: $0) } ?? .secondary).lineLimit(1) }
                     }
                     Spacer(minLength: 0)
                 }
@@ -406,12 +463,21 @@ extension View {
 
 /// What lies behind the messages of a chat with a theme.
 struct Backdrop: View {
+    @EnvironmentObject private var model: Model
     @EnvironmentObject private var looks: Looks
     @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.scenePhase) private var scene
     let look: Look
+    var preview = false
+
+    private var loadKey: ThemeLoadKey {
+        ThemeLoadKey(id: look.theme, revision: looks.revision, session: model.session, online: model.online,
+                     sparing: model.sparing, active: scene == .active && !model.hidden)
+    }
 
     var body: some View {
         ZStack {
+            Color(.systemBackground)
             if look.back.count > 1 { LinearGradient(colors: look.back.map { Color(argb: $0) }, startPoint: .top, endPoint: .bottom) }
             else if let one = look.back.first { Color(argb: one) }
             if let picture = looks.pictures[look.picture] {
@@ -423,10 +489,11 @@ struct Backdrop: View {
             }
         }
         .animation(still ? nil : .easeInOut(duration: 0.2), value: look)
-        .ignoresSafeArea()
+        .ignoresSafeArea(edges: preview ? [] : .all)
         .task(id: look.photo) { await looks.showPhoto(look.photo) }
-        .onAppear { looks.want(look.picture) }
-        .onChange(of: look.picture) { looks.want($0) }
+        .task(id: ThemePictureKey(address: look.picture, load: loadKey)) {
+            if loadKey.active { await looks.want(look.picture, theme: look.theme) }
+        }
         .accessibilityHidden(true)
     }
 }

@@ -17,6 +17,7 @@ import SwiftUI
     @State private var resting = false
     @State private var deleting = false
     @State private var busy = false
+    @State private var retrying = false
     @State private var noticed = false
     @State private var loadedStory: String?
     @State private var reply = ""
@@ -47,7 +48,9 @@ import SwiftUI
                         else if let image = playback.image { Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("Story photo") }
                         if callMedia.blocked && cursor.shown.kind == .video {
                             Label("Video paused during call", systemImage: "phone.fill").padding().background(.black.opacity(0.7), in: Capsule())
-                        } else if !playback.ready && !playback.failed { ProgressView().tint(.white) }
+                        } else if !playback.ready && !playback.failed {
+                            ProgressView("Loading story…").tint(.white).accessibilityIdentifier("story.viewer.loading")
+                        }
                         StoryTouchSurface(tapped: { move($0 ? -1 : 1) }, held: { held = $0 }, pulled: { pulled = $0 }, swiped: { direction in
                             withAnimation { pulled = 0 }
                             if let direction { if direction != 0 { move(direction) } } else { dismiss() }
@@ -59,8 +62,10 @@ import SwiftUI
                         .accessibilityAction(named: Text(paused ? "Play" : "Pause")) { resting.toggle() }
                         if playback.failed {
                             VStack(spacing: 12) {
-                                Text("Couldn’t load story")
-                                Button("Try again") { Task { await load() } }.buttonStyle(.bordered)
+                                Label("Couldn’t load story", systemImage: "exclamationmark.circle")
+                                    .accessibilityIdentifier("story.viewer.problem")
+                                Button("Try again") { retry() }.buttonStyle(.bordered)
+                                    .disabled(retrying || !model.storyEnvironment.readable).accessibilityIdentifier("story.viewer.retry")
                             }
                         }
                     }
@@ -82,6 +87,7 @@ import SwiftUI
         .onChange(of: paused) { playback.pause($0) }
         .onChange(of: enabled) { if !$0 { dismiss() } }
         .onChange(of: model.account) { if $0 != account { dismiss() } }
+        .onChange(of: model.session) { if $0 != session { dismiss() } }
         .onChange(of: model.hidden) { if $0 { dismiss() } }
         .onChange(of: model.online) { _ in if model.session != session { dismiss() } }
         .onAppear { account = model.account; session = model.session; model.player.stop() }
@@ -114,7 +120,8 @@ import SwiftUI
                 Spacer(minLength: 0)
                 Button { resting.toggle() } label: { Image(systemName: resting ? "play.fill" : "pause.fill").frame(width: 40, height: 44) }.accessibilityLabel(resting ? "Play story" : "Pause story")
                 if cursor.who.own { Button { deleting = true } label: { Image(systemName: "trash").frame(width: 40, height: 44) }.accessibilityLabel("Delete from your story").disabled(busy || !model.online) }
-                Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 40, height: 44) }.accessibilityLabel("Close stories")
+                Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 40, height: 44) }
+                    .accessibilityLabel("Close stories").accessibilityIdentifier("story.viewer.close")
             }
         }
         .padding(.horizontal, 12).buttonStyle(.plain)
@@ -152,18 +159,26 @@ import SwiftUI
 
     private func load(preserveContext: Bool = false) async {
         guard let cursor else { return }
+        let origin = model.storyEnvironment
+        guard origin.readable else { return }
         let card = cursor.shown
         clock = StoryClock(); progress = 0; lastTick = Date()
         // A call may interrupt and reload only the video. Keep the draft and receipt decision.
         if !preserveContext { noticed = false; reply = ""; thread = nil; writing = false; held = false }
         loadedStory = card.id
         await playback.load(card, model: model)
-        guard !Task.isCancelled, self.cursor?.shown.id == card.id else { return }
+        guard !Task.isCancelled, origin.accepts(model.storyEnvironment), self.cursor?.shown.id == card.id else { return }
         playback.pause(paused)
         if !cursor.who.own {
             let found = (try? await model.ask("chat_with", ["person": cursor.who.id]))?.words("thread")
-            if !Task.isCancelled, self.cursor?.shown.id == card.id { thread = found }
+            if !Task.isCancelled, origin.accepts(model.storyEnvironment), self.cursor?.shown.id == card.id { thread = found }
         }
+    }
+
+    private func retry() {
+        guard !retrying else { return }
+        retrying = true
+        Task { await load(preserveContext: true); retrying = false }
     }
 
     private func tick(_ now: Date) {
@@ -235,13 +250,18 @@ import SwiftUI
     }
 
     private func message(_ who: StoryPerson) async {
-        guard !busy else { return }
+        guard !busy, model.account == account, model.session == session else { return }
+        let origin = model.storyEnvironment
         busy = true
         defer { busy = false }
         var route = thread
         if route == nil { route = (try? await model.ask("chat_with", ["person": who.id]))?.words("thread") }
-        if let route, let spot = await model.spot(route) { dismiss(); model.show(spot) }
-        else { dismiss(); model.way.append(.person(who.id, who.name)) }
+        guard !Task.isCancelled, origin.accepts(model.storyEnvironment) else { return }
+        let spot = if let route { await model.spot(route) } else { nil as Spot? }
+        guard !Task.isCancelled, origin.accepts(model.storyEnvironment) else { return }
+        dismiss()
+        if let spot { model.show(spot) }
+        else { model.way.append(.person(who.id, who.name)) }
     }
 }
 
@@ -255,6 +275,7 @@ import SwiftUI
     private let playback = CallMediaPlayback()
 
     func load(_ card: StoryCard, model: Model) async {
+        if failed { files.discard(card) }
         playback.stop(); player = nil; image = nil; ready = false; failed = false
         turn = UUID()
         let mine = turn

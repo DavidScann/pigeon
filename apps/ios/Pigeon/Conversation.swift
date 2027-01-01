@@ -9,6 +9,8 @@ import SwiftUI
     @Published private(set) var info: Info?
     @Published private(set) var loaded = false
     @Published private(set) var fetching = false
+    @Published private(set) var historyUnavailable = false
+    private var restoredSession: Int?
     /// The message just jumped to.
     @Published var marked: String?
     /// Whose reactions are looked at.
@@ -76,11 +78,13 @@ import SwiftUI
             if let row = try? await model.ask("info", in: spot.id) {
                 let fresh = Info(row)
                 if fresh != info { info = fresh }
-                if let look = row.row("look") {
-                    let next = (look["theme"] as? Int, look["color"] as? Int, look.words("emoji"))
-                    if next.0 != theme { theme = next.0 }
-                    if next.1 != color { color = next.1 }
-                    if next.2 != emoji { emoji = next.2 }
+                let look = row.row("look")
+                let named = model.serverTheme(look?["theme"] as? Int, in: spot.id)
+                if named != theme { theme = named }
+                if let look {
+                    let nextColor = look["color"] as? Int, nextEmoji = look.words("emoji")
+                    if nextColor != color { color = nextColor }
+                    if nextEmoji != emoji { emoji = nextEmoji }
                 }
             }
             guard readVisibility.owner == readScope(model), revision == navigation else { continue }
@@ -187,23 +191,49 @@ import SwiftUI
         await askOlder(model)
     }
 
+    /// Empty chats have no row to trigger reachedTop. For a chat with rows, Int.max
+    /// tells the shared connector to check the saved stretch without paging further.
+    func openRestoredHistory(_ model: Model, session: Int, retry: Bool = false) async {
+        guard (info?.encrypted ?? spot.encrypted), loaded, !inHistory, !fetching, model.online,
+              model.session == session, model.shows(spot.id), !model.hidden, !Task.isCancelled,
+              readVisibility.owner != nil, readVisibility.owner == readScope(model),
+              retry || restoredSession != session else { return }
+        restoredSession = session
+        askedAt = nil
+        complete = false
+        await askOlder(model, opening: !retry && !rows.isEmpty)
+        if Task.isCancelled { restoredSession = nil }
+    }
+
     /// Asks the server for what comes before the newest messages that are here without a hole.
-    private func askOlder(_ model: Model) async {
-        guard !inHistory, loaded, !fetching, !complete || floor > 0, model.online, let oldest = rows.last, askedAt != "\(oldest.id):\(floor)" else { return }
-        askedAt = "\(oldest.id):\(floor)"
-        let shown = floor > 0 ? floor : Int(oldest.at.timeIntervalSince1970 * 1000)
-        guard var state = (try? await model.ask("older", ["shown_ms": shown], in: spot.id))?.number("state") else { askedAt = nil; return }
-        fetching = state == 1
+    private func askOlder(_ model: Model, opening: Bool = false) async {
+        guard !inHistory, loaded, !fetching, !complete || floor > 0, model.online,
+              let session = model.session, readVisibility.owner != nil, readVisibility.owner == readScope(model),
+              model.shows(spot.id), !model.hidden, !Task.isCancelled else { return }
+        let boundary = "\(rows.last?.id ?? ""):\(floor)"
+        guard opening || askedAt != boundary else { return }
+        if !opening { askedAt = boundary }
+        let shown = opening ? Int.max : floor > 0 ? floor : rows.last.map(milliseconds) ?? 0
+        fetching = true
+        historyUnavailable = false
+        defer { fetching = false }
+        func active() -> Bool {
+            !Task.isCancelled && !inHistory && model.online && model.session == session &&
+                readVisibility.owner == readScope(model) && model.shows(spot.id) && !model.hidden
+        }
+        var state = (try? await model.ask("older", ["shown_ms": shown], in: spot.id))?.number("state") ?? 4
+        guard active() else { askedAt = nil; return }
+        if opening && state == 5 { return }
         // The core gives up after 30 seconds, and its word is waited for.
         for _ in 0..<80 where state == 1 {
             try? await Task.sleep(nanoseconds: 500_000_000)
+            guard active() else { askedAt = nil; return }
             state = (try? await model.ask("older_state", in: spot.id))?.number("state") ?? 4
+            guard active() else { askedAt = nil; return }
         }
-        fetching = false
         complete = state == 3
         // Without an answer the same place is asked about again.
-        if ![2, 3, 5].contains(state) { askedAt = nil }
-        guard !inHistory, readVisibility.owner == readScope(model) else { return }
+        if ![2, 3, 5].contains(state) { askedAt = nil; historyUnavailable = true; return }
         if state == 2 || state == 5 { count += 60 }
         await read(model, seen: false)
     }

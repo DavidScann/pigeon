@@ -28,6 +28,10 @@ enum Toast { static func say(_ text: String) {} }
     var shownThread = "generated-room"
     var chats: [Chat] = []
     var online = false
+    var session: Int? = 1
+    var encryption = "online"
+    var shareReady = true
+    func serverTheme(_ received: Int?, in thread: String) -> Int? { received }
     let outbox = ReadVisibilityOutbox()
     var saved: [Message] = []
     var beforeViewed: (() async -> Void)?

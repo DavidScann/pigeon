@@ -52,6 +52,8 @@ import Foundation
         await galleryReplies()
         await historyWindow()
         await onlineHistory()
+        await recovery()
+        await restoredChats()
         print("Read visibility: \(checks) regression checks passed")
     }
 
@@ -533,5 +535,96 @@ import Foundation
         await chat.fill(remaining, model)
         expect(chat.gap == nil && chat.olderAnchor == "1" && chat.newerAnchor == "10", "both sides of a joined range are reachable")
         expect(chat.readHead == nil && model.receipts.isEmpty, "gap loading cannot send receipts")
+    }
+
+    private static func recovery() async {
+        let model = Model(), restore = HistoryRestore()
+        model.online = true
+        var steps: [String] = []
+        var stage = 0
+        model.answer = { operation, fields in
+            steps.append(operation)
+            if operation == "restore_state" { return ["stage": stage, "tries": 8] }
+            if operation == "restore_look" { expect(fields.isEmpty, "lookup never sends a PIN"); stage = 1 }
+            if operation == "restore_pin" { stage = 3 }
+            return ["started": true]
+        }
+        model.encryption = "registering"
+        await restore.check(model, history: 0)
+        model.encryption = "online"; model.hidden = true
+        await restore.check(model, history: 0)
+        model.hidden = false; model.shareReady = false
+        await restore.check(model, history: 0)
+        expect(steps.isEmpty, "no discovery while offline, locked or backgrounded")
+        model.shareReady = true
+        await restore.check(model, history: 0)
+        await restore.check(model, history: 0)
+        expect(steps == ["restore_state", "restore_look", "restore_state"] && restore.status?.checking == true,
+               "only one lookup while secure storage responds")
+        stage = 2
+        await restore.check(model, history: 1)
+        guard let ready = restore.status, let origin = restore.scope else { preconditionFailure("missing restore prompt") }
+        expect(ready.asksPIN && ready.tries == 8, "only safe ready state offers a PIN")
+        await restore.check(model, history: 1)
+        await restore.submit(model, origin: origin, expected: ready, pin: "123")
+        await restore.submit(model, origin: origin, expected: ready, pin: "１２３４５６")
+        model.session = 2
+        await restore.submit(model, origin: origin, expected: ready, pin: "000000")
+        expect(steps.count == 4, "no automatic submit, malformed PIN or earlier session confirmation")
+        await restore.check(model, history: 0)
+        guard let current = restore.scope else { preconditionFailure() }
+        await restore.submit(model, origin: current, expected: ready, pin: "000000")
+        await restore.submit(model, origin: current, expected: ready, pin: "000000")
+        await restore.check(model, history: 2)
+        expect(steps.filter { $0 == "restore_pin" }.count == 1 && restore.status?.stage == .joined, "one explicit submission, followed by joined")
+        stage = 9
+        await restore.check(model, history: 3)
+        expect(restore.status?.stage == .failed, "lost secure storage invalidates joined")
+        for value in [0, 1, 3, 4, 5, 6, 8, 9] {
+            expect(HistoryRestore.Status(["stage": value, "tries": 8], checking: false)?.asksPIN == false, "unsupported stage never prompts")
+        }
+        for code in [2, 7] {
+            for count in [nil, 0, 3] as [Int?] {
+                var row: Row = ["stage": code]; row["tries"] = count
+                expect(HistoryRestore.Status(row, checking: false)?.stage == .fewTries, "reserved attempts cannot be used")
+            }
+        }
+        restore.reset()
+        stage = 8
+        await restore.check(model, history: 0)
+        await restore.check(model, history: 0)
+        expect(restore.status?.stage == .unsettled && !steps.contains("restore_settle"), "no automatic settlement")
+        model.accountGeneration += 1
+        await restore.submit(model, origin: current, expected: .init(.unsettled, tries: 8))
+        expect(!steps.contains("restore_settle"), "confirmation cannot cross account boundaries")
+    }
+
+    private static func restoredChats() async {
+        let model = Model()
+        model.online = true
+        var older: [Int] = []
+        model.answer = { operation, fields in
+            if operation == "info" { return ["encrypted": true] }
+            if operation == "older" {
+                older.append(fields["shown_ms"] as? Int ?? -1)
+                if older.count == 1 { return ["state": 4] }
+                model.saved = [message("returning")]
+                return ["state": 2]
+            }
+            return [:]
+        }
+        let chat = Conversation(.init(id: room, name: "Encrypted", encrypted: true))
+        chat.readPresentation(shown, generation: 1, model)
+        await chat.read(model)
+        await chat.openRestoredHistory(model, session: 1)
+        await chat.openRestoredHistory(model, session: 1)
+        expect(older == [0] && chat.historyUnavailable, "no row needed to load an empty chat, no automatic retry loop")
+        await chat.openRestoredHistory(model, session: 1, retry: true)
+        expect(older == [0, 0] && chat.rows.first?.id == "returning" && !chat.historyUnavailable, "retry shows imported history")
+        model.session = 2
+        await chat.openRestoredHistory(model, session: 1)
+        await chat.openRestoredHistory(model, session: 2)
+        expect(older.last == Int.max && older.count == 3, "compare saved encrypted rows on a new session")
+        expect(model.receipts.isEmpty, "history reads never acknowledge offscreen messages")
     }
 }

@@ -18,6 +18,7 @@ import SwiftUI
                 .callMediaProtection(model.calls)
                 .callFeedback(model.calls, model: model, locked: lock.locked || chooserLocked)
                 .environmentObject(model)
+                .environmentObject(model.restore)
                 .environmentObject(model.outbox)
                 .environmentObject(model.faces)
                 .environmentObject(model.media)

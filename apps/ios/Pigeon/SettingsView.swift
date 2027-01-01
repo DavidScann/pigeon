@@ -71,7 +71,7 @@ struct SettingsView: View {
                 NavigationLink("Restricted profiles", value: Page.people(.restricted))
                 Button { if let url = URL(string: "https://www.facebook.com/settings?tab=how_people_find_and_contact_you") { UIApplication.shared.open(url) } } label: { words("Message delivery", "Choose who can message you. Opens Facebook’s settings.") }.tint(.primary)
             }
-            Section("Experimental") { StorySettings() }
+            Section("Chats") { StorySettings() }
             Section("Encrypted chats") {
                 LabeledContent("End-to-end encryption", value: encryption)
                 NavigationLink(value: Page.restore) { words("Restore chat history", "See older messages of end-to-end encrypted chats on this device") }
@@ -120,7 +120,8 @@ struct SettingsView: View {
     private var encryption: String {
         switch model.encryption {
         case "online": return "On"
-        case "registering", "not_registered": return "Turning on…"
+        case "registering": return "Turning on…"
+        case "not_registered": return "Device not connected"
         case "connecting": return "Connecting…"
         case "failed": return "Couldn’t connect"
         default: return model.online ? "Off" : "Connecting…"
@@ -128,103 +129,125 @@ struct SettingsView: View {
     }
 }
 
-/// Older messages of encrypted chats lie in the account's secure storage, behind its PIN. The PIN is
-/// asked for each time and never kept.
+/// Opened from the inbox, any encrypted chat or Settings. The PIN only lives in this view
+/// until the user confirms, navigates away or the device/session changes.
 struct RestoreView: View {
     @EnvironmentObject private var model: Model
-    @State private var stage: Int?
-    @State private var tries: Int?
-    @State private var why = ""
-    @State private var pin = ""
-    @State private var looking = true
-    @State private var asked: Question?
+    @EnvironmentObject private var restore: HistoryRestore
+    @EnvironmentObject private var keep: Keep
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.dismiss) private var dismiss
     @FocusState private var typing: Bool
+    @State private var pin = ""
+    @State private var asked: Question?
+    @State private var retrying = false
 
-    private var ready: Bool { model.online && model.encryption == "online" }
-    private var asksPin: Bool { stage == 2 || stage == 7 }
+    private var ready: Bool { model.online && model.historyReady && model.encryption == "online" && !model.hidden && !model.accountBusy }
+    private var prompt: Bool { ready && restore.status?.asksPIN == true && scene == .active }
+    private var joined: Bool { restore.status?.stage == .joined }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
-                Image(systemName: "lock.shield").font(.system(size: 46)).foregroundStyle(Color.pigeon).padding(.top, 28)
-                Text("Restore chat history").font(.title2.bold())
-                Text("Personal chats are secured with end-to-end encryption, so you need to restore chat history when you switch devices.")
-                    .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                if !ready { Text("Connect to Messenger, with encrypted chats turned on, to restore.").multilineTextAlignment(.center) } else {
-                    if asksPin {
-                        SecureField("Enter your PIN", text: $pin).keyboardType(.numberPad).textContentType(.oneTimeCode).multilineTextAlignment(.center).font(.title3.monospacedDigit())
-                            .padding(12).background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 12)).frame(maxWidth: 220).focused($typing)
-                            .onChange(of: pin) { text in
-                                let digits = String(text.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                                if digits != text { pin = digits }
-                            }
+                Image(systemName: joined ? "checkmark.shield.fill" : "lock.shield.fill")
+                    .font(.system(size: 42)).foregroundStyle(joined ? Color.green : Color.pigeon)
+                    .frame(width: 88, height: 88).background(Color(.secondarySystemFill), in: Circle())
+                    .padding(.top, 24).accessibilityHidden(true)
+                Text(joined ? "History connected" : "Restore chat history").font(.title.bold())
+                    .accessibilityAddTraits(.isHeader)
+                if !ready { disconnected }
+                else if let status = restore.status {
+                    Text(status.detail).foregroundStyle(.secondary)
+                    if status.asksPIN { entry }
+                    if let tries = status.tries, status.asksPIN || status.stage == .fewTries {
+                        Text(tries == 1 ? "1 PIN attempt left" : "\(max(0, tries)) PIN attempts left")
+                            .font(.subheadline.weight(.medium))
                     }
-                    if !line.isEmpty { Text(line).multilineTextAlignment(.center) }
-                    if stage == 1 { ProgressView() }
-                    if let action {
-                        Button(action: press) { Text(action).font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6) }
-                            .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(Color.pigeon).disabled(asksPin && pin.count != 6)
+                    if restore.submissionError {
+                        Text("Couldn’t start that step. Check your connection. A PIN Messenger already refused won’t be tried again.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
-                }
+                    if status.stage == .working { ProgressView() }
+                    if status.asksPIN || status.stage == .unknown || status.stage == .unsettled || status.stage == .failed {
+                        Button { press(status) } label: {
+                            Text(status.asksPIN ? "Restore now" : status.stage == .unknown ? "Continue" : "Try again")
+                                .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 7)
+                        }
+                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                        .disabled(status.asksPIN && pin.utf8.count != 6).accessibilityIdentifier("restore.submit")
+                    }
+                    if status.asksPIN {
+                        Text("Use the six-digit PIN you set up in Messenger for end-to-end encrypted chats. Pigeon doesn’t save your PIN.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                } else { ProgressView("Checking your secure storage…") }
+                Button(prompt ? "Not now" : "Done") { dismiss() }
+                    .font(.body.weight(.semibold)).frame(minHeight: 44).accessibilityIdentifier("restore.close")
             }
-            .padding(24).frame(maxWidth: 480).frame(maxWidth: .infinity)
+            .multilineTextAlignment(.center).padding(24).frame(maxWidth: 460).frame(maxWidth: .infinity)
         }
-        .navigationBarTitleDisplayMode(.inline)
+        .tint(Color.pigeon).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .asking($asked)
-        .task(id: ready) {
-            while ready && !Task.isCancelled {
-                if let row = try? await model.ask("restore_state") { (stage, tries, why) = (row.number("stage"), row["tries"] as? Int, row.text("why")) }
-                try? await Task.sleep(nanoseconds: 600_000_000)
+        .task(id: prompt) {
+            guard prompt else { clear(); return }
+            if keep.saved.offeredRestore != true {
+                keep.change { $0.offeredRestore = true }
+                keep.write()
+            }
+            typing = true
+        }
+        .onChange(of: model.session) { _ in clear() }
+        .onDisappear { clear() }
+    }
+
+    private var entry: some View {
+        SecureField("Enter your PIN", text: $pin)
+            .keyboardType(.numberPad).textContentType(.oneTimeCode).font(.title.monospacedDigit())
+            .padding(14).background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 16))
+            .frame(maxWidth: 268).focused($typing).privacySensitive()
+            .accessibilityIdentifier("restore.pin")
+            .onChange(of: pin) { value in
+                let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
+                if value != digits { pin = digits }
+            }
+    }
+
+    @ViewBuilder private var disconnected: some View {
+        if model.online && !model.historyReady {
+            Text("Messenger connected to chats but didn’t start the history service. Reconnect to check your secure storage.")
+                .foregroundStyle(.secondary)
+            Button("Reconnect") { Task { await model.reconnectEncryptedChats() } }.buttonStyle(.borderedProminent)
+        } else if model.online && ["connecting", "registering"].contains(model.encryption) {
+            ProgressView("Connecting to encrypted chats…")
+        } else {
+            Text(model.expired ? "Log in again to restore your chat history." : "Connect to Messenger and enable encrypted chats to restore older messages.")
+                .foregroundStyle(.secondary)
+            if !model.expired {
+                Button(model.encryption == "not_registered" ? "Enable encrypted chats" : "Reconnect") {
+                    retrying = true
+                    Task { await model.reconnectEncryptedChats(); retrying = false }
+                }.buttonStyle(.borderedProminent).disabled(retrying)
             }
         }
-        .onDisappear { pin = "" }
     }
 
-    private var left: String { tries.map { $0 == 1 ? "1 PIN try is left." : "\($0) PIN tries are left." } ?? "" }
+    private func clear() { pin = ""; asked = nil; typing = false }
 
-    private var line: String {
-        switch stage {
-        case 1: return looking ? "Checking your secure storage…" : "Restoring… Keep the app open."
-        case 2: return left
-        case 3: return "Chat history can be restored on this device. Older messages load when you scroll up in an end-to-end encrypted chat."
-        case 4: return "This account has no secure storage, so there is nothing to restore."
-        case 5: return "Your secure storage has no PIN. This app can only restore with a PIN."
-        case 6: return (tries == nil ? "Messenger does not say how many PIN tries are left." : left) + " This app stops here so that you are not locked out. Restore in Messenger instead."
-        case 7: return "Incorrect PIN. " + left
-        case 8: return "Messenger did not confirm adding this device. Trying again sends the same request, so the device is not added twice."
-        case 9: return "Couldn’t restore your chats" + (why.isEmpty ? "." : " (\(why)).")
-        default: return ""
-        }
-    }
-
-    private var action: String? {
-        switch stage {
-        case 0: return "Continue"
-        case 2, 7: return "Restore now"
-        case 8, 9: return "Try again"
-        default: return nil
-        }
-    }
-
-    private func press() {
+    private func press(_ status: HistoryRestore.Status) {
+        guard ready, let origin = restore.scope else { clear(); return }
         typing = false
-        if asksPin {
+        if status.asksPIN {
             asked = Question(title: "Add this device to your secure storage?",
-                text: "This uses one of your " + (tries.map { "\($0) " } ?? "") + "PIN tries. If the PIN is right, this device is added to the devices of your secure storage. This app can’t remove it again.",
+                text: "This uses one PIN attempt. If it’s correct, Messenger adds this device to your secure storage. Pigeon can’t remove it again.",
                 button: "Restore now") {
+                guard prompt else { clear(); return }
                 let entered = pin
-                pin = ""
-                looking = false
-                await begin("restore_pin", ["pin": entered])
+                clear()
+                await restore.submit(model, origin: origin, expected: status, pin: entered)
             }
         } else {
-            looking = stage != 8
-            Task { await begin(stage == 8 ? "restore_settle" : "restore_look", [:]) }
+            Task { await restore.submit(model, origin: origin, expected: status) }
         }
-    }
-
-    private func begin(_ what: String, _ fields: [String: Any?]) async {
-        if (try? await model.ask(what, fields))?.flag("started") != true { Toast.say("That could not be started. Check the connection. A PIN that was just refused is not tried again.") }
     }
 }
 
