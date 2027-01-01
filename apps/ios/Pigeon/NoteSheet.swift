@@ -14,8 +14,11 @@ import SwiftUI
     @FocusState private var writing: Bool
     private let refresh: () -> Void
 
-    init(entry: NoteEntry?, refresh: @escaping () -> Void) {
+    let files: StoryFiles
+
+    init(entry: NoteEntry?, files: StoryFiles, refresh: @escaping () -> Void) {
         self.refresh = refresh
+        self.files = files
         let target = entry.map(NoteTarget.init)
         _notes = StateObject(wrappedValue: NoteController(target: target))
     }
@@ -127,7 +130,7 @@ import SwiftUI
                 }
                 .font(.title3).padding(16).background(Color(.secondarySystemGroupedBackground), in: NotePaper())
                 .frame(maxWidth: 320)
-                NoteAvatar(person: model.account ?? "", name: model.name.isEmpty ? "You" : model.name).padding(.top, 8)
+                NoteAvatar(files: files, person: model.account ?? "", name: model.name.isEmpty ? "You" : model.name).padding(.top, 8)
             }
             Text("\(state.remaining) characters left").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 .accessibilityIdentifier("note.remaining")
@@ -215,7 +218,7 @@ import SwiftUI
                         .background(Color(.secondarySystemGroupedBackground), in: NotePaper())
                         .accessibilityIdentifier("note.content")
                 }
-                NoteAvatar(person: target.person, name: own ? model.name : target.name)
+                NoteAvatar(files: files, person: target.person, name: own ? model.name : target.name)
                 if !target.title.isEmpty {
                     HStack(spacing: 12) {
                         if let song = SongSource(target) {
@@ -304,21 +307,12 @@ import SwiftUI
     }
 }
 
-private struct NoteAvatar: View {
-    @EnvironmentObject private var faces: Faces
+@MainActor private struct NoteAvatar: View {
+    let files: StoryFiles
     let person: String, name: String
     var body: some View {
-        Group {
-            if let image = faces.images["c:" + person] ?? faces.images[person] {
-                Image(uiImage: image).resizable().scaledToFill().frame(width: 104, height: 104).clipShape(Circle())
-            } else {
-                Text(name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased())
-                    .font(.system(size: 32, weight: .semibold, design: .rounded)).foregroundStyle(Color.pigeon)
-                    .frame(width: 104, height: 104).background(Color.pigeon.opacity(0.12), in: Circle())
-            }
-        }
-        .overlay(Circle().strokeBorder(Color.pigeon.opacity(0.14), lineWidth: 5))
-        .accessibilityHidden(true)
+        StoryAvatar(person: StoryPerson(id: person, name: name, up: false, seenFirst: true), files: files, size: 104)
+            .overlay(Circle().strokeBorder(Color.pigeon.opacity(0.14), lineWidth: 5))
     }
 }
 

@@ -575,8 +575,10 @@ import Foundation
         guard let current = restore.scope else { preconditionFailure() }
         await restore.submit(model, origin: current, expected: ready, pin: "000000")
         await restore.submit(model, origin: current, expected: ready, pin: "000000")
+        model.encryption = "failed"
         await restore.check(model, history: 2)
         expect(steps.filter { $0 == "restore_pin" }.count == 1 && restore.status?.stage == .joined, "one explicit submission, followed by joined")
+        model.encryption = "online"
         stage = 9
         await restore.check(model, history: 3)
         expect(restore.status?.stage == .failed, "lost secure storage invalidates joined")
@@ -608,10 +610,11 @@ import Foundation
             if operation == "older" {
                 older.append(fields["shown_ms"] as? Int ?? -1)
                 if older.count == 1 { return ["state": 4] }
+                if older.count == 3 { return ["state": 5] }
                 model.saved = [message("returning")]
                 return ["state": 2]
             }
-            return [:]
+            return operation == "older_state" ? ["state": 4] : [:]
         }
         let chat = Conversation(.init(id: room, name: "Encrypted", encrypted: true))
         chat.readPresentation(shown, generation: 1, model)
@@ -625,6 +628,7 @@ import Foundation
         await chat.openRestoredHistory(model, session: 1)
         await chat.openRestoredHistory(model, session: 2)
         expect(older.last == Int.max && older.count == 3, "compare saved encrypted rows on a new session")
+        expect(chat.historyUnavailable, "a failed background comparison exposes retry")
         expect(model.receipts.isEmpty, "history reads never acknowledge offscreen messages")
     }
 }

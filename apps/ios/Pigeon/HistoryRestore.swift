@@ -70,14 +70,14 @@ import SwiftUI
         status = nil
     }
 
-    private func available(_ model: Model, _ origin: Scope) -> Bool {
+    private func available(_ model: Model, _ origin: Scope, observing: Bool = false) -> Bool {
         !Task.isCancelled && model.isCurrentAccount(origin.generation) && model.session == origin.session &&
-            model.online && model.encryption == "online" && !model.hidden && model.shareReady
+            model.online && (model.encryption == "online" || (observing && status?.stage == .working)) && !model.hidden && model.shareReady
     }
 
     /// Called by the status watcher. Settled states need no more bridge traffic.
     func check(_ model: Model, history revision: Int) async {
-        guard let origin = Scope(model), available(model, origin) else { return }
+        guard let origin = Scope(model), available(model, origin, observing: true) else { return }
         if origin != scope { reset(); scope = origin }
         guard !pending, status == nil || status?.stage == .working ||
                 (status?.stage == .joined && history != revision) else { return }
@@ -85,13 +85,14 @@ import SwiftUI
         let mine = ticket
         defer { if mine == ticket { pending = false } }
         let row = try? await model.ask("restore_state")
-        guard mine == ticket, available(model, origin) else { return }
+        guard mine == ticket, available(model, origin, observing: true) else { return }
         history = revision
         guard let row, let read = Status(row, checking: status?.checking ?? true) else {
             status = Status(.failed)
             return
         }
         if read.stage == .unknown {
+            guard available(model, origin) else { status = nil; return }
             await start("restore_look", [:], model, origin)
         } else if status != read {
             status = read

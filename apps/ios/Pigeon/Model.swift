@@ -564,7 +564,9 @@ import SwiftUI
             failures = 0
             // Encrypted chats are on without asking, as in Messenger: this device joins the account once.
             if nowSealed == "not_registered", !registered { registered = true; _ = await turnOnEncryption() }
-            if nowSealed == "online" && historyReady { await restore.check(self, history: status.number("history")) }
+            if historyReady && (nowSealed == "online" || restore.status?.stage == .working) {
+                await restore.check(self, history: status.number("history"))
+            }
         }
         guard mine == life, !accountBusy, session == self.session else { return }
         await outbox.settle(status.rows("sends") + sealed.rows("sends"))

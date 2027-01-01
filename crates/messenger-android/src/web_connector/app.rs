@@ -232,7 +232,7 @@ pub(crate) enum Ask {
     WornThemes {},
     OneTheme { theme: i64 },
     // Notes and stories. The lines are those of `stories.rs`
-    StoryTray {},
+    StoryTray { #[serde(default)] retry: bool },
     StoryOwn {},
     StoryCards { people: Vec<String> },
     StoryFile { story: String, still: bool, to: PathBuf },
@@ -1061,12 +1061,15 @@ pub(crate) fn run(place: &Place<'_>, ask: Ask) -> Answer {
         Ask::WornThemes {} => lines(Some(catalog::cached_unlisted(inbox, account))),
         Ask::OneTheme { theme } => lines(place.shared()?.fetch_theme(theme).map(|line| vec![line])),
 
-        Ask::StoryTray {} => lines(place.shared()?.story_tray(Instant::now())),
+        Ask::StoryTray { retry } => lines(place.shared()?.story_tray_read(Instant::now(), retry)),
         Ask::StoryOwn {} => {
             let (line, notes_loaded, stories_loaded) = place.shared()?.story_own().ok_or("fetch")?;
             Ok(json!({ "lines": [line], "notes_loaded": notes_loaded, "stories_loaded": stories_loaded }))
         }
-        Ask::StoryCards { people } => lines(place.shared()?.story_cards(&people.iter().map(String::as_str).collect::<Vec<_>>())),
+        Ask::StoryCards { people } => {
+            let (lines, missing) = place.shared()?.story_card_read(&people.iter().map(String::as_str).collect::<Vec<_>>()).ok_or("fetch")?;
+            Ok(json!({ "lines": lines, "missing_buckets": missing }))
+        }
         Ask::StoryFile { story, still, to } => write(&to, &place.shared()?.story_file(&story, still).ok_or("fetch")?),
         Ask::StorySong { story, to } => write(&to, &place.shared()?.story_song(&story).ok_or("fetch")?),
         Ask::StorySongs { search } => {

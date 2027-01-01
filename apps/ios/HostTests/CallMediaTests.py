@@ -65,6 +65,7 @@ with tempfile.TemporaryDirectory(prefix="pigeon-call-media-") as directory:
     host = host.replace("spokenAudio, voiceChat", "spokenAudio, voiceChat, moviePlayback")
     (output / "VoiceHardware.swift").write_text(host)
     (output / "Actions.swift").write_text("\n".join(["import Foundation", phase, observer,
+        (ios / "Pigeon/StoryFlow.swift").read_text().split("/// A successful bridge envelope")[0],
         platform_body("CallMediaPlayback.swift"), voice, story, shown_actions, once_actions, story_actions]))
     subprocess.run([
         compiler, "-swift-version", "5", "-warnings-as-errors", "-D", "CALL_MEDIA_HOST",

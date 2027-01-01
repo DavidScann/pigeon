@@ -223,7 +223,12 @@ import SwiftUI
         }
         var state = (try? await model.ask("older", ["shown_ms": shown], in: spot.id))?.number("state") ?? 4
         guard active() else { askedAt = nil; return }
-        if opening && state == 5 { return }
+        if opening && state == 5 {
+            // Stored can also mean a background comparison was queued. Observe it
+            // without issuing a second page request or advancing the scroll boundary.
+            state = (try? await model.ask("older_state", in: spot.id))?.number("state") ?? 4
+            guard active(), state != 5 else { return }
+        }
         // The core gives up after 30 seconds, and its word is waited for.
         for _ in 0..<80 where state == 1 {
             try? await Task.sleep(nanoseconds: 500_000_000)
@@ -234,7 +239,7 @@ import SwiftUI
         complete = state == 3
         // Without an answer the same place is asked about again.
         if ![2, 3, 5].contains(state) { askedAt = nil; historyUnavailable = true; return }
-        if state == 2 || state == 5 { count += 60 }
+        if !opening && (state == 2 || state == 5) { count += 60 }
         await read(model, seen: false)
     }
 

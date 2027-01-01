@@ -19,9 +19,11 @@ struct StoryRead {
     let lines: [String]?
     let notesLoaded: Bool
     let storiesLoaded: Bool
+    let missingBuckets: Set<String>
 
     init(_ answer: [String: Any]?) {
         lines = answer?["lines"] as? [String]
+        missingBuckets = Set(answer?["missing_buckets"] as? [String] ?? [])
         notesLoaded = lines != nil && (answer?["notes_loaded"] == nil || answer?["notes_loaded"] as? Bool == true)
         storiesLoaded = lines != nil && (answer?["stories_loaded"] == nil || answer?["stories_loaded"] as? Bool == true)
     }

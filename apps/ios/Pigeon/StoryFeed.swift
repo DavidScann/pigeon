@@ -55,13 +55,16 @@ extension Model {
         let mine = turn
         loading = true; due = .distantPast
         defer { if turn == mine { loading = false } }
+        var retry = force
         repeat {
+            let retryTray = retry && problems.tray
+            retry = true
             requested = false; problems = StoryProblems()
             let ownTicket = ownTurn
             // Start cards as soon as either listing arrives. The separate own-note lookup can
             // fail or run slowly without holding every friend's note and story behind it.
             await withTaskGroup(of: ReadEvent.self) { work in
-                work.addTask { @MainActor in .tray(await self.read("story_tray", model: model)) }
+                work.addTask { @MainActor in .tray(await self.read("story_tray", retryTray ? ["retry": true] : [:], model: model)) }
                 work.addTask { @MainActor in .own(await self.read("story_own", model: model)) }
                 var pending: [[String]] = [], lanes = 0
                 var trayArrived = false, ownArrived = false
@@ -185,8 +188,9 @@ extension Model {
             guard let lines = result.lines, lines.allSatisfy({ StoryCard($0) != nil }) else {
                 problems.record(StoryRead(nil), for: [id]); continue
             }
-            let notes = result.notesLoaded && (id != account || ownNotesLoaded)
-            let stories = result.storiesLoaded && (id != account || ownStoriesLoaded)
+            let bucket = !result.missingBuckets.contains(id)
+            let notes = result.notesLoaded && (id == account ? ownNotesLoaded : bucket)
+            let stories = bucket && result.storiesLoaded && (id != account || ownStoriesLoaded)
             StoryLines.fill(&people, asked: [id], lines: lines, opened: reads.opened, notesLoaded: notes, storiesLoaded: stories)
             problems.record(StoryRead(["lines": lines, "notes_loaded": notes, "stories_loaded": stories]), for: [id])
         }
@@ -376,7 +380,7 @@ extension Model {
             Button("Add photo to story") { if model.requireSending() { writingPhoto = true } }.disabled(!model.storyEnvironment.readable)
             Button("Cancel", role: .cancel) {}
         }
-        .sheet(item: $note, onDismiss: { reload() }) { shown in NoteSheet(entry: shown.entry, refresh: { changed() }) }
+        .sheet(item: $note, onDismiss: { reload() }) { shown in NoteSheet(entry: shown.entry, files: feed.files, refresh: { changed() }) }
         .fullScreenCover(item: $viewing, onDismiss: { reload() }) { shown in StoryViewer(presentation: shown, feed: feed, changed: { changed() }) }
         .fullScreenCover(isPresented: $writingPhoto, onDismiss: { reload() }) { StoryComposer(refresh: { changed() }) }
     }

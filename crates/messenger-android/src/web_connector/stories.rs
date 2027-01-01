@@ -57,9 +57,15 @@ pub(super) struct Memory {
 
 impl Shared {
     /// A person a line: ID, name, whether something is up, whether it was seen.
+    #[cfg(any(target_os = "android", feature = "host-jni", test))]
     pub(super) fn story_tray(&self, now: Instant) -> Option<Vec<String>> {
+        self.story_tray_read(now, false)
+    }
+
+    /// Only an explicit retry can bypass a recent failure. Successful reads still coalesce.
+    pub(super) fn story_tray_read(&self, now: Instant, retry: bool) -> Option<Vec<String>> {
         if let Some((at, last)) = &lock(&self.stories).tray
-            && now.saturating_duration_since(*at) < TRAY_EVERY {
+            && (!retry || last.is_some()) && now.saturating_duration_since(*at) < TRAY_EVERY {
             return last.as_deref().map(people);
         }
         let found = self.ask(&stories::tray()).and_then(|body| stories::parse_tray(&body));
@@ -93,7 +99,14 @@ impl Shared {
     /// The cards of up to five people of the tray, or of the account itself, a card a line: person,
     /// story, seconds, seen, whether it takes an answer, kind, then the title and artist of a
     /// note's song and where it starts in milliseconds, empty without a recording, then the note's text.
+    #[cfg(any(target_os = "android", feature = "host-jni", test))]
     pub(super) fn story_cards(&self, asked: &[&str]) -> Option<Vec<String>> {
+        let (lines, missing) = self.story_card_read(asked)?;
+        missing.is_empty().then_some(lines)
+    }
+
+    /// Preserve other owners and an independently read own note when a bucket fails.
+    pub(super) fn story_card_read(&self, asked: &[&str]) -> Option<(Vec<String>, Vec<String>)> {
         let owners: HashMap<String, String> = {
             let memory = lock(&self.stories);
             let tray = memory.tray.as_ref().and_then(|(_, tray)| tray.as_deref()).unwrap_or_default();
@@ -106,9 +119,15 @@ impl Shared {
         };
         let mut found = if owners.is_empty() && own.is_some() { Vec::new() } else {
             let query = stories::buckets(&owners.keys().cloned().collect::<Vec<_>>())?;
-            stories::parse_buckets(&self.ask(&query)?)?
+            match self.ask(&query).and_then(|body| stories::parse_buckets(&body)) {
+                Some(answer) => answer,
+                None if own.is_some() => Vec::new(),
+                None => return None,
+            }
         };
         if self.stop.load(Ordering::Acquire) { return None; }
+        let missing = owners.iter().filter(|(id, _)| !found.iter().any(|(bucket, _)| bucket == *id))
+            .map(|(_, person)| person.clone()).collect();
         let mut owners = owners;
         if let Some((person, note)) = own {
             owners.insert(person.bucket.clone(), person.id);
@@ -152,7 +171,7 @@ impl Shared {
                 memory.files.insert(story.id, kept);
             }
         }
-        Some(lines)
+        Some((lines, missing))
     }
 
     /// The photo or video of a listed story, the still of a video, or the cover of a note's song. One download, and
@@ -595,6 +614,11 @@ mod tests {
             assert!(!shared.story_seen("Yg=="));
             assert_eq!(server.asked().len(), 2);
             assert!(shared.story_tray(start + Duration::from_secs(61)).is_none(), "a failure is not the old list");
+            server.answer(tray(&[("1", false)]));
+            assert!(shared.story_tray(start + Duration::from_secs(62)).is_none());
+            assert_eq!(shared.story_tray_read(start + Duration::from_secs(63), true).unwrap(), ["1\tP1\t0\t0"]);
+            assert!(shared.story_tray_read(start + Duration::from_secs(64), true).is_some());
+            assert_eq!(server.asked().len(), 4);
         });
     }
 
@@ -617,6 +641,16 @@ mod tests {
             server.answer(json!({"viewer": null}));
             assert_eq!(shared.story_own().unwrap(), (format!("{account}\tMe\t1\t1"), false, true));
             assert_eq!(shared.story_cards(&[account]).unwrap().len(), 1);
+            server.answer(json!({"node":{"unified_stories_buckets":{"edges":[{"node":{"id":"90",
+                "story_bucket_owner":{"id":account,"name":"Me"}, "unified_stories_with_notes":{"edges":[{}]}}}]}}}));
+            server.answer(json!({"viewer":{"actor":{"id":account, "msgr_user_rich_status":{
+                "id":"77", "description":"hello", "note_type":"TEXT_NOTE", "expiration_time":86500
+            }}}}));
+            let (_, notes, stories) = shared.story_own().unwrap();
+            assert!(notes && stories);
+            let (cards, missing) = shared.story_card_read(&[account]).unwrap();
+            assert_eq!(missing, [account.clone()]);
+            assert_eq!(cards, [format!("{account}\tnote-77\t100\t1\t0\tnote\t\t\t\thello")]);
             server.answer(empty);
             server.answer(json!({"viewer":{"actor":{"id":account,"msgr_user_rich_status":null}}}));
             assert_eq!(shared.story_own().unwrap(), (format!("{account}\tMe\t0\t1"), true, true));

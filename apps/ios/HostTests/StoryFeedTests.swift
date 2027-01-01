@@ -246,8 +246,17 @@ protocol ObservableObject: AnyObject {}
         let opened = await feed.cards(for: "friend", model: model)
         try expect(opened?.note?.id == "retried-note" && !feed.problems.people.contains("friend"), "tapping an owner retries failed cards even when stale cards are already present")
         try expect(model.calls.map(\.operation) == ["story_cards"], "an individual retry repeats only that owner’s read")
+        model.handler = { operation, _, _ in
+            if operation == "story_own" { return ["lines": ["self\tMe\t1\t1"]] }
+            if operation == "story_cards" { return ["lines": [card("self", "mine", kind: "note")], "missing_buckets": ["self"]] }
+            throw Model.Failure.unavailable
+        }
+        await feed.refresh(model, force: true)
+        try expect(feed.people[0].note?.id == "mine" && feed.problems.stories.contains("self"), "an unavailable story bucket preserves the separate note")
+        model.calls = []
         fixture(model)
         await feed.refresh(model, force: true)
+        try expect(model.calls.contains { $0.operation == "story_tray" && $0.fields["retry"] as? Bool == true }, "explicit retry bypasses a cached tray failure")
         try expect(feed.problem.isEmpty && feed.settled, "a complete successful refresh clears all previous read failures")
         model.calls = []
         feed.cancel()

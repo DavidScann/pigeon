@@ -99,6 +99,9 @@ struct Message {
 }
 
 @MainActor final class Model {
+    var storyEnvironment: StoryEnvironment {
+        StoryEnvironment(enabled: true, online: true, foreground: !hidden, account: "demo", session: accountGeneration)
+    }
     var accountGeneration = 1
     var hidden = false
     var demo = false
@@ -148,6 +151,7 @@ struct StoryCard { enum Kind { case video, image }; let kind: Kind; let id = "st
 struct StoryCursor { struct Person { let own = false, id = "person" }; let shown: StoryCard; let who = Person() }
 struct StoryClock {}
 @MainActor final class StoryFiles {
+    func discard(_ card: StoryCard) {}
     var beforeMedia: ((Bool) -> Void)?
     func media(_ card: StoryCard, model: Model, still: Bool = false) async -> URL? {
         beforeMedia?(still)
@@ -194,6 +198,7 @@ struct StoryClock {}
 }
 
 @MainActor struct CallMediaStoryView {
+    @State var retrying = false
     let model: Model
     let playback = StoryPlayback()
     @State var cursor: StoryCursor?
