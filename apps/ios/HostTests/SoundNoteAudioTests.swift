@@ -96,10 +96,11 @@ import Foundation
             }
             try noTemporaryFiles(folder)
         }
-        // A smaller caller budget reaches the lower-bitrate path with a short local fixture.
+        // Exercise the 64 kbps path with enough space for the M4A header. Core Audio
+        // reserves tens of KB even for short clips, independently of the stream bitrate.
         let source = folder.appendingPathComponent("Rate limited.wav"), file = folder.appendingPathComponent("Rate limited.m4a")
-        try wav(source, seconds: 19, rate: 48_000, channels: 2)
-        let plan = SoundNote.plan(seconds: 19, sampleRate: 48_000, channels: 2, most: 160_000)!
+        try wav(source, seconds: 380, rate: 48_000, channels: 2)
+        let plan = SoundNote.plan(seconds: 380, sampleRate: 48_000, channels: 2, most: 3_200_000)!
         check(plan.bitRate == 64_000, "synthetic budget selects a standard lower AAC bitrate")
         check(try await SoundNoteExport.prepare(source, to: file, most: plan.mostBytes) != nil, "a real lower-bitrate export fits its smaller budget")
         check(try (FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.intValue ?? 0 <= plan.mostBytes, "the lower-bitrate MP4 container also fits")
