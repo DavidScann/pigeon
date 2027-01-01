@@ -8,14 +8,22 @@ import Foundation
 @main enum SoundNoteAudioTests {
     private struct Failed: Error {}
     private static let secret = "PRIVATE-source-audio-title"
-    private static func check(_ value: Bool, _ words: String) { precondition(value, words) }
+    private static func check(_ value: Bool, _ words: String, line: Int = #line) {
+        if !value { fatalError("Audio fixture failed on line \(line): \(words)") }
+    }
+
+    private static func report(_ words: String) {
+        FileHandle.standardError.write(Data((words + "\n").utf8))
+    }
 
     @MainActor static func main() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pigeon-sound-apple-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         try await formats(folder)
+        report("Checking original fallback and ownership")
         try await fallbackAndOwnership(folder)
+        report("Checking cancellation")
         try await cancellation(folder)
         try noTemporaryFiles(folder)
         print("SoundNote AVFoundation: real mono/stereo/high-rate/low-rate/surround PCM to AAC, full decoding, player/container duration and format, waveform, metadata, Maker.file fallback, cancellation and cleanup passed; no sound was played")
@@ -64,6 +72,7 @@ import Foundation
                                                   ("High rate", 96_000, 2, false), ("Low rate", 8_000, 1, false),
                                                   ("Surround", 48_000, 6, false)] {
             let source = folder.appendingPathComponent(title + ".wav")
+            report("Checking \(title), \(rate) Hz, \(channels) channels")
             try wav(source, seconds: 1.25, rate: rate, channels: channels, rightOnly: rightOnly)
             let original = try Data(contentsOf: source)
             check(original.range(of: Data(secret.utf8)) != nil, "synthetic source contains the metadata being tested")
@@ -99,6 +108,7 @@ import Foundation
 
     private static func playbackFacts(_ file: URL, plan: SoundNote.Plan) async throws {
         let player = try AVAudioPlayer(contentsOf: file, fileTypeHint: AVFileType.m4a.rawValue)
+        report("AAC playback duration \(player.duration) seconds, \(player.numberOfChannels) channels, expected \(plan.seconds) seconds")
         check(!player.isPlaying && abs(player.duration - plan.seconds) < 0.1, "the native voice player's file initializer accepts the complete AAC duration without playback")
         check(player.numberOfChannels == plan.channels, "native playback channel count matches the output")
         let asset = AVURLAsset(url: file)

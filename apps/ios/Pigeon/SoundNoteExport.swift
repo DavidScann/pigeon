@@ -5,7 +5,10 @@ import os
 
 /// File decoding and AAC encoding only: no player, engine, microphone or audio-session ownership.
 enum SoundNoteExport {
-    private struct Failed: Error {}
+    private struct Failed: Error {
+        let line: Int
+        init(line: Int = #line) { self.line = line }
+    }
     private struct InputStatus: Sendable {
         var frames: Int64 = 0
         var failure: Error?
@@ -17,7 +20,13 @@ enum SoundNoteExport {
         let work = Task.detached(priority: .userInitiated) { () throws -> [Int]? in
             do { return try convert(source, to: file, most: most) }
             catch is CancellationError { throw CancellationError() }
-            catch { try Task.checkCancellation(); return nil }
+            catch {
+                #if SOUND_NOTE_APPLE_TESTS
+                FileHandle.standardError.write(Data("Audio fixture used file fallback: \(error)\n".utf8))
+                #endif
+                try Task.checkCancellation()
+                return nil
+            }
         }
         return try await withTaskCancellationHandler(operation: {
             let shape = try await work.value
