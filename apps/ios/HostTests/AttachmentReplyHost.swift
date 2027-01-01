@@ -27,6 +27,7 @@ struct Message {
 }
 
 @MainActor final class Keep {
+    let scope = UUID()
     struct Mention: Codable, Equatable { var person: String; var at: Int; var length: Int }
     struct Draft: Equatable { var text = ""; var mentions: [Mention] = []; var reply: String? }
     private var saved: [String: Draft] = [:]

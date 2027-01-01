@@ -27,6 +27,7 @@ import SwiftUI
         var colors: [String: Int]? = [:]
         var photos: [String: String]? = [:]
         var searches: [String]? = []
+        var recentChats: [String]?
         var stickerFavorites: [[String]]?
         /// Messages up to here were told of, or were there before there was anything to tell.
         var toldUntil: Double?
@@ -40,31 +41,205 @@ import SwiftUI
     }
 
     @Published private(set) var saved = Saved()
-    private var file: URL?
-    private var writing: Task<Void, Never>?
+    @Published private(set) var problem: Problem?
+    @Published private(set) var dirty = false
+    /// A successful read can restore the composer after a protected-file failure at launch.
+    @Published private(set) var readRevision = 0
+    private(set) var scope = UUID()
 
-    func open(_ folder: URL) {
-        file = folder.appendingPathComponent("keep.json")
-        saved = file.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
-    }
+    enum Problem: Equatable {
+        case reading, writing
 
-    func close() { writing?.cancel(); file = nil; saved = Saved() }
-
-    func change(_ edit: (inout Saved) -> Void) {
-        var next = saved
-        edit(&next)
-        guard next != saved else { return }
-        saved = next
-        writing?.cancel()
-        writing = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            if !Task.isCancelled { self?.write() }
+        var message: String {
+            switch self {
+            case .reading: return "Couldn’t open saved drafts and settings on this device."
+            case .writing: return "Drafts and settings have unsaved changes on this device."
+            }
         }
     }
 
+    /// The optional result means a definitely absent file, never an unreadable one.
+    struct Files {
+        var read: (URL) throws -> Data? = { file in
+            do { return try Data(contentsOf: file) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                // fileExists is false for some access failures, and for broken symlinks.
+                do { _ = try FileManager.default.attributesOfItem(atPath: file.path) }
+                catch let missing as CocoaError where missing.code == .fileReadNoSuchFile { return nil }
+                throw error
+            }
+        }
+        var write: (Data, URL) throws -> Void = { data, file in
+            try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+
+    /// Keep only the fields and dictionary entries actually changed while the file was unavailable.
+    /// Replaying these after a read preserves settings and other chats that were not yet readable.
+    private struct Edits {
+        private var values: [PartialKeyPath<Saved>: (inout Saved) -> Void] = [:]
+        private var entries: [PartialKeyPath<Saved>: [String: (inout Saved) -> Void]] = [:]
+
+        mutating func record(_ old: Saved, _ next: Saved) {
+            value(\.offeredRestore, old, next)
+            map(\.drafts, old, next)
+            map(\.muted, old, next)
+            map(\.mentionsWhenMuted, old, next)
+            map(\.emoji, old, next)
+            map(\.themes, old, next)
+            map(\.serverThemes, old, next)
+            map(\.colors, old, next)
+            map(\.photos, old, next)
+            value(\.searches, old, next)
+            value(\.recentChats, old, next)
+            value(\.stickerFavorites, old, next)
+            value(\.toldUntil, old, next)
+            value(\.toldId, old, next)
+            value(\.noticeRow, old, next)
+            value(\.noticeSince, old, next)
+            value(\.photoSaves, old, next)
+        }
+
+        private mutating func value<T: Equatable>(_ path: WritableKeyPath<Saved, T>, _ old: Saved, _ next: Saved) {
+            guard old[keyPath: path] != next[keyPath: path] else { return }
+            let replacement = next[keyPath: path]
+            values[path] = { $0[keyPath: path] = replacement }
+        }
+
+        private mutating func map<T: Equatable>(_ path: WritableKeyPath<Saved, [String: T]?>, _ old: Saved, _ next: Saved) {
+            let before = old[keyPath: path] ?? [:], after = next[keyPath: path] ?? [:]
+            for key in Set(before.keys).union(after.keys) where before[key] != after[key] {
+                let replacement = after[key]
+                entries[path, default: [:]][key] = { saved in
+                    var all = saved[keyPath: path] ?? [:]
+                    all[key] = replacement
+                    saved[keyPath: path] = all
+                }
+            }
+        }
+
+        func applying(to stored: Saved) -> Saved {
+            var result = stored
+            for apply in values.values { apply(&result) }
+            for map in entries.values { for apply in map.values { apply(&result) } }
+            return result
+        }
+    }
+
+    private struct FolderID: Equatable {
+        let device, inode: UInt64
+        init?(_ folder: URL) {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: folder.path),
+                  let device = attributes[.systemNumber] as? NSNumber,
+                  let inode = attributes[.systemFileNumber] as? NSNumber else { return nil }
+            self.device = device.uint64Value; self.inode = inode.uint64Value
+        }
+    }
+
+    private struct Pending {
+        let saved: Saved
+        let edits: Edits
+        let unread: Bool
+        let folderID: FolderID?
+    }
+
+    // Model retires Keep on account switches. Failed changes stay in memory for this account only.
+    private static var pending: [URL: Pending] = [:]
+    private let files: Files
+    private var file: URL?
+    private var folderID: FolderID?
+    private var unread = false
+    private var accepting = true
+    private var edits = Edits()
+    private var writing: Task<Void, Never>?
+
+    init(files: Files = Files()) { self.files = files }
+
+    func open(_ folder: URL) {
+        let next = folder.appendingPathComponent("keep.json").standardizedFileURL
+        if file == next { retry(); return }
+        close()
+        file = next
+        folderID = FolderID(folder)
+        accepting = true
+        if let pending = Self.pending[next], pending.folderID == nil || folderID == nil || pending.folderID == folderID {
+            saved = pending.saved; edits = pending.edits; unread = pending.unread; dirty = true
+        } else { Self.pending[next] = nil }
+        if read(allowMissing: !unread), dirty { write() }
+    }
+
+    func close() {
+        write()
+        writing?.cancel(); writing = nil
+        scope = UUID()
+        accepting = false
+        file = nil; folderID = nil; saved = Saved(); edits = Edits()
+        unread = false; dirty = false; problem = nil
+    }
+
+    /// After closing an explicitly removed account, discard its pending recovery before deleting the folder.
+    static func forget(_ folder: URL) { pending[folder.appendingPathComponent("keep.json").standardizedFileURL] = nil }
+
+    func change(_ edit: (inout Saved) -> Void) {
+        guard accepting else { return }
+        var next = saved
+        edit(&next)
+        guard next != saved else { return }
+        edits.record(saved, next)
+        saved = next
+        dirty = true
+        retain()
+        writing?.cancel()
+        let scope = scope
+        writing = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }
+            guard !Task.isCancelled, let self, self.scope == scope else { return }
+            self.write()
+        }
+    }
+
+    func retry() { write() }
+
     func write() {
-        guard let file, let data = try? JSONEncoder().encode(saved) else { return }
-        try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        writing?.cancel(); writing = nil
+        guard let file else { return }
+        if unread, !read(allowMissing: false) { return }
+        guard dirty else { return }
+        do {
+            let data = try JSONEncoder().encode(saved)
+            try files.write(data, file)
+            dirty = false; edits = Edits(); problem = nil
+            Self.pending[file] = nil
+        } catch {
+            problem = .writing
+            retain()
+        }
+    }
+
+    @discardableResult private func read(allowMissing: Bool) -> Bool {
+        guard let file else { return false }
+        do {
+            let stored: Saved
+            if let data = try files.read(file) { stored = try JSONDecoder().decode(Saved.self, from: data) }
+            else if allowMissing { stored = Saved() }
+            else { throw CocoaError(.fileReadNoSuchFile) }
+            saved = edits.applying(to: stored)
+            unread = false
+            problem = dirty ? .writing : nil
+            readRevision += 1
+            retain()
+            return true
+        } catch {
+            unread = true
+            problem = .reading
+            retain()
+            return false
+        }
+    }
+
+    private func retain() {
+        guard let file, dirty else { return }
+        Self.pending[file] = Pending(saved: saved, edits: edits, unread: unread, folderID: folderID)
     }
 
     func draft(_ thread: String) -> Draft? { saved.drafts?[thread] }

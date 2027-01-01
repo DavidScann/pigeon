@@ -20,6 +20,10 @@ import UniformTypeIdentifiers
     /// The message that was being answered before an edit began.
     private var answered: Message?
     private var composed = false
+    private weak var owner: Keep?
+    private var ownerScope: UUID?
+    private var ownerThread: String?
+    private var checkpoint: Keep.Draft?
 
     var words: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -69,9 +73,14 @@ import UniformTypeIdentifiers
     }
 
     func load(_ keep: Keep, _ thread: String) {
-        guard text.isEmpty, let saved = keep.draft(thread) else { return }
-        (text, mentions, waitingReply) = (saved.text, saved.mentions, saved.reply)
-        replySelection = UUID()
+        guard bind(keep, thread), editing == nil, text.isEmpty, mentions.isEmpty, replying == nil, waitingReply == nil,
+              checkpoint == nil || checkpoint == kept else { return }
+        if let saved = keep.draft(thread) {
+            (text, mentions, waitingReply) = (saved.text, saved.mentions, saved.reply)
+            replySelection = UUID()
+        }
+        // An untouched empty composer must never erase an unreadable saved draft on disappear.
+        checkpoint = kept
     }
 
     /// The message a kept draft answers, once the chat was read.
@@ -81,8 +90,19 @@ import UniformTypeIdentifiers
     }
 
     func save(_ keep: Keep, _ thread: String) {
-        let kept = editing == nil ? Keep.Draft(text: text, mentions: mentions, reply: replying?.id ?? waitingReply) : before ?? Keep.Draft()
+        guard bind(keep, thread), checkpoint != kept else { return }
+        checkpoint = kept
         keep.setDraft(kept, thread)
+    }
+
+    private var kept: Keep.Draft {
+        editing == nil ? Keep.Draft(text: text, mentions: mentions, reply: replying?.id ?? waitingReply) : before ?? Keep.Draft()
+    }
+
+    private func bind(_ keep: Keep, _ thread: String) -> Bool {
+        if let ownerScope { return owner === keep && ownerScope == keep.scope && ownerThread == thread }
+        owner = keep; ownerScope = keep.scope; ownerThread = thread
+        return true
     }
 
     func clear() { (text, mentions, replying, query, waitingReply, replySelection) = ("", [], nil, nil, nil, UUID()) }
@@ -191,6 +211,13 @@ struct Composer: View {
             draft.save(keep, spot.id)
         }
         .onChange(of: chat.rows) { draft.found($0) }
+        .onAppear { draft.load(keep, spot.id); draft.found(chat.rows) }
+        .onChange(of: draft.mentions) { _ in draft.save(keep, spot.id) }
+        .onChange(of: draft.replying?.id) { _ in draft.save(keep, spot.id) }
+        .onChange(of: keep.readRevision) { _ in draft.load(keep, spot.id); draft.found(chat.rows) }
+        .onChange(of: linkScene) { phase in
+            if phase == .background { draft.save(keep, spot.id); keep.write() }
+        }
         .onChange(of: photos) { items in if !items.isEmpty { photos = []; Task { await take(items) } } }
         .photosPicker(isPresented: $choosing, selection: $photos, maxSelectionCount: 10, matching: .any(of: [.images, .videos]))
         .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { found in
@@ -206,7 +233,10 @@ struct Composer: View {
             if !on { if recorder.pending { recorder.discard() } else { recorder.stop() } }
         }
         .onChange(of: chat.kind) { if $0 == nil { recorder.discard() } }
-        .onChange(of: draft.editing?.id) { if $0 != nil { recorder.discard() } }
+        .onChange(of: draft.editing?.id) {
+            if $0 != nil { recorder.discard() }
+            draft.save(keep, spot.id)
+        }
         .onDisappear { recorder.discard() }
     }
 
@@ -410,6 +440,7 @@ struct Composer: View {
                          reply: reply?.id, replyName: reply?.own == true ? "You" : reply?.senderName, replyText: reply?.short)) else { return }
         linkDraft.clear()
         draft.clear()
+        draft.save(keep, spot.id)
     }
 
     private func place() {

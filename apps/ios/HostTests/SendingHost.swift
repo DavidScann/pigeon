@@ -19,6 +19,7 @@ struct Message {
 struct Spot { var id = "11" }
 enum MessageBox { final class Hand {} }
 @MainActor final class Keep {
+    let scope = UUID()
     struct Mention: Codable, Equatable { var person: String; var at, length: Int }
     struct Draft: Equatable { var text = ""; var mentions: [Mention] = []; var reply: String? }
     private var drafts: [String: Draft] = [:]
