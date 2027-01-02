@@ -1,10 +1,12 @@
+import Combine
 import SwiftUI
 
 /// Swipe to reply, hold and double tap on the messages of a list. They sit on the list's own scroll view, so
 /// scrolling, taps and these never get in each other's way.
 @MainActor final class Touches: NSObject, ObservableObject, UIGestureRecognizerDelegate {
-    /// How far the message under the finger is pulled.
-    @Published private(set) var pulled: (id: String, by: CGFloat)?
+    /// A horizontal drag can update 120 times per second. Only the pulled bubble
+    /// needs a new offset. Leave the chat, composer and other rows untouched.
+    fileprivate let movement = CurrentValueSubject<(id: String, by: CGFloat)?, Never>(nil)
     var reply: (String) -> Void = { _ in }
     var hold: (String) -> Void = { _ in }
     var twice: (String) -> Void = { _ in }
@@ -56,18 +58,18 @@ import SwiftUI
         switch pan.state {
         case .began:
             ready = false
-            if let id = start(pan) { pulled = (id, 0) }
+            if let id = start(pan) { movement.send((id, 0)) }
         case .changed:
-            guard let id = pulled?.id else { return }
+            guard let id = movement.value?.id else { return }
             let way = max(0, pan.translation(in: nil).x), by = way < 72 ? way : 72 + (way - 72) * 0.2
-            pulled = (id, by)
+            movement.send((id, by))
             if (by >= 44) != ready {
                 ready.toggle()
                 if ready { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
             }
         case .ended, .cancelled, .failed:
-            if pan.state == .ended, ready, let id = pulled?.id { reply(id) }
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { pulled = nil }
+            if pan.state == .ended, ready, let id = movement.value?.id { reply(id) }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { movement.send(nil) }
         default: break
         }
     }
@@ -120,7 +122,7 @@ struct Pulled<Content: View>: View {
     let id: String
     @ViewBuilder let content: Content
 
-    private var by: CGFloat { touches.pulled?.id == id ? touches.pulled?.by ?? 0 : 0 }
+    @State private var by: CGFloat = 0
 
     var body: some View {
         content.offset(x: by).background(alignment: .leading) {
@@ -130,5 +132,10 @@ struct Pulled<Content: View>: View {
                     .scaleEffect(min(1, by / 44)).opacity(min(1, by / 44)).padding(.leading, 6)
             }
         }
+        .onReceive(touches.movement) { movement in
+            let offset = movement?.id == id ? movement?.by ?? 0 : 0
+            if offset != by { by = offset }
+        }
+        .onChange(of: id) { _ in by = 0 }
     }
 }

@@ -118,8 +118,8 @@ enum Choice {
     func connect() async { connects += 1; whenConnecting?() }
     func disconnect() async { disconnects += 1 }
     func reload() async {}
-    func messages(_ thread: String, count: Int) async -> (rows: [Message], more: Bool)? {
-        ([Message(id: "newest", thread: thread)], false)
+    func messagePage(_ thread: String, limit: Int) async -> (rows: [Message], cursor: String?)? {
+        ([Message(id: "newest", thread: thread)], nil)
     }
     func viewed(_ thread: String, _ message: String, allowed: () -> Bool = { true }) async { if allowed() { viewed.append(message) } }
 }

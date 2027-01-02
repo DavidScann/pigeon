@@ -713,7 +713,7 @@ import SwiftUI
         if !words.isEmpty, !outbox.send(item) { await Notices.unsent(thread); return }
         for _ in 0..<40 where mine == life && !Task.isCancelled && sendingAllowed && !online { try? await Task.sleep(nanoseconds: 500_000_000) }
         guard mine == life, !accountBusy, !Task.isCancelled else { return }
-        if sendingAllowed, let newest = await messages(thread, count: 1)?.rows.first {
+        if sendingAllowed, let newest = await messagePage(thread, limit: 1)?.rows.first {
             await viewed(thread, newest.id) { self.sendingAllowed && self.isCurrentAccount(mine) && Notices.mayAnswer(self) }
         }
         func state() -> Outbox.State? { outbox.items.first { $0.id == item.id }?.state }
@@ -985,7 +985,7 @@ import SwiftUI
 
     func markRead(_ chat: Chat) async {
         let mine = life
-        if let newest = await messages(chat.id, count: 1)?.rows.first, mine == life { await viewed(chat.id, newest.id) }
+        if let newest = await messagePage(chat.id, limit: 1)?.rows.first, mine == life { await viewed(chat.id, newest.id) }
         guard mine == life, !Task.isCancelled else { return }
         await reload()
     }

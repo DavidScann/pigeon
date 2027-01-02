@@ -64,12 +64,6 @@ enum Toast { static func say(_ text: String) {} }
     func isCurrentAccount(_ generation: Int) -> Bool { account != nil && !accountBusy && accountGeneration == generation }
     func shows(_ thread: String) -> Bool { foreground && !hidden && shownThread == thread }
 
-    func messages(_ thread: String, count: Int) async -> (rows: [Message], more: Bool)? {
-        let snapshot = saved
-        if let beforeMessages { await beforeMessages() }
-        if failMessages { return nil }
-        return (Array(snapshot.prefix(count)), snapshot.count > count)
-    }
 
     func ask(_ operation: String, _ fields: [String: Any?] = [:], in thread: String = "", slow: Bool = false) async throws -> Row {
         if let beforeAsk { await beforeAsk(operation, fields) }

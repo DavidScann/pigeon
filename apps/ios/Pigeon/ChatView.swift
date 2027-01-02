@@ -12,7 +12,8 @@ struct ChatView: View {
     let spot: Spot
     @StateObject private var chat: Conversation
     @StateObject private var touches = Touches()
-    @StateObject private var draft = Draft()
+    // This screen owns the draft. Only the composer and its sheets observe keystrokes.
+    @State private var draft = Draft()
     @State private var held: Message?
     @State private var viewed: Message?
     @State private var sheet: ChatSheet?
@@ -131,6 +132,10 @@ struct ChatView: View {
             trackReadPresentation()
             draft.save(keep, spot.id)
             draft.composing(false, model, spot.id)
+            touches.reply = { _ in }
+            touches.hold = { _ in }
+            touches.twice = { _ in }
+            touches.ground = {}
         }
         .fullScreenCover(item: $viewed) { message in
             Viewer(start: message, chat: chat, reply: { if let target = chat.mediaReply($0.id) { draft.reply(to: target) } })
