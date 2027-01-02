@@ -44,35 +44,17 @@ import Foundation
             Fixture(name: "hdr-hlg", codec: .hevc, hdr: AVVideoTransferFunction_ITU_R_2100_HLG),
             Fixture(name: "hdr-pq", codec: .hevc, hdr: AVVideoTransferFunction_SMPTE_ST_2084_PQ)
         ]
+        var failed = [String]()
         for fixture in fixtures {
-            print("Checking Apple video fixture", fixture.name)
-            let source = work.appendingPathComponent(fixture.name).appendingPathExtension(fixture.type == .mov ? "mov" : "mp4")
-            try await make(fixture, to: source, work: work)
-            let before = try Data(contentsOf: source)
-            let input = try await VideoPreparationExport.facts(source)
-            if fixture.hdr != nil { try require(input.videos.first?.hdr == true, "fixture must really be tagged HDR") }
-            for limit in [25_000_000, 100_000_000] {
-                let output = work.appendingPathComponent(fixture.name + "-\(limit).mp4")
-                let attempt = try await VideoPreparationExport.prepare(source, to: output, most: limit)
-                let facts = try await VideoPreparationExport.facts(output)
-                try require(VideoPreparation.accepts(facts, from: input, attempt: attempt, most: limit), "production validation: " + fixture.name)
-                try await decode(output, from: input)
-                try await privacy(output)
-                if fixture.hdr == nil {
-                    let beforeColors = try imageColors(source), afterColors = try imageColors(output)
-                    try require(beforeColors == afterColors, "decoded pixel orientation/mirroring changed: " + fixture.name)
-                } else {
-                    let colors = try imageBrightness(output)
-                    try require(Set(colors.map { $0 / 8 }).count >= 3 && colors.max()! > 40, "HDR conversion produced black or clipped picture")
-                }
-                if VideoPreparation.canRemux(input, most: limit) {
-                    try require(attempt == .remux, "supported Apple MP4/MOV must keep the passthrough path: " + fixture.name)
-                    try await sameSamples(source, output)
-                } else { try require(attempt != .remux, "HEVC/HDR/high-frame-rate input must be encoded") }
-                print("Apple video \(fixture.name), \(limit) bytes: \(attempt), \(facts.bytes) bytes, complete decode and privacy passed")
+            do {
+                try await check(fixture, work: work)
+            } catch {
+                print("Apple video failed fixture", fixture.name, error)
+                failed.append(fixture.name)
             }
-            try require(try Data(contentsOf: source) == before, "picked input changed")
         }
+        try require(failed.isEmpty, "Failed Apple video fixtures " + failed.joined(separator: ", "))
+
         let noisy = Fixture(name: "budgeted", width: 640, height: 360, frames: 90, noise: true)
         let large = work.appendingPathComponent("budgeted.mov")
         try await make(noisy, to: large, work: work)
@@ -89,6 +71,37 @@ import Foundation
         } catch let failure as VideoPreparation.Failure { try require(failure == .sourceTooLong, "real MOV duration must be checked before exporting") }
         try await failures(work.appendingPathComponent("mp4-stereo.mp4"), work: work)
         print("Apple video: real H.264 MP4/MOV, HEVC Main10 HLG/PQ, rotations/mirror, silent/mono/stereo/delayed audio, 60→30 fps, whole-clip bitrate fallback, privacy, destination ownership and cancellation passed")
+    }
+
+    private static func check(_ fixture: Fixture, work: URL) async throws {
+        print("Checking Apple video fixture", fixture.name)
+        let source = work.appendingPathComponent(fixture.name).appendingPathExtension(fixture.type == .mov ? "mov" : "mp4")
+        try await make(fixture, to: source, work: work)
+        let before = try Data(contentsOf: source)
+        let input = try await VideoPreparationExport.facts(source)
+        print("Apple video input", fixture.name, input)
+        if fixture.hdr != nil { try require(input.videos.first?.hdr == true, "fixture must really be tagged HDR") }
+        for limit in [25_000_000, 100_000_000] {
+            let output = work.appendingPathComponent(fixture.name + "-\(limit).mp4")
+            let attempt = try await VideoPreparationExport.prepare(source, to: output, most: limit)
+            let facts = try await VideoPreparationExport.facts(output)
+            try require(VideoPreparation.accepts(facts, from: input, attempt: attempt, most: limit), "production validation: " + fixture.name)
+            try await decode(output, from: input)
+            try await privacy(output)
+            if fixture.hdr == nil {
+                let beforeColors = try imageColors(source), afterColors = try imageColors(output)
+                try require(beforeColors == afterColors, "decoded pixel orientation/mirroring changed: " + fixture.name)
+            } else {
+                let colors = try imageBrightness(output)
+                try require(Set(colors.map { $0 / 8 }).count >= 3 && colors.max()! > 40, "HDR conversion produced black or clipped picture")
+            }
+            if VideoPreparation.canRemux(input, most: limit) {
+                try require(attempt == .remux, "supported Apple MP4/MOV must keep the passthrough path: " + fixture.name)
+                try await sameSamples(source, output)
+            } else { try require(attempt != .remux, "HEVC/HDR/high-frame-rate input must be encoded") }
+            print("Apple video \(fixture.name), \(limit) bytes: \(attempt), \(facts.bytes) bytes, complete decode and privacy passed")
+        }
+        try require(try Data(contentsOf: source) == before, "picked input changed")
     }
 
     private static func require(_ condition: @autoclosure () throws -> Bool, _ detail: String) throws {

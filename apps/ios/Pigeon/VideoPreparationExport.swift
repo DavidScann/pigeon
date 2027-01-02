@@ -28,8 +28,12 @@ enum VideoPreparationExport {
               source.resolvingSymlinksInPath().standardizedFileURL != file.resolvingSymlinksInPath().standardizedFileURL,
               !exists(file) else { throw Failure.destination }
         try Task.checkCancellation()
+        // AVAssetTrack has a weak link to its asset. Keep the picked movie alive through
+        // composition insertion and export, even in an optimized build.
+        let asset = AVURLAsset(url: source)
+        defer { withExtendedLifetime(asset) {} }
         let read: Read
-        do { read = try await inspect(AVURLAsset(url: source), at: source, source: true) }
+        do { read = try await inspect(asset, at: source, source: true) }
         catch { try Task.checkCancellation(); throw classify(error, fallback: .unreadable) }
         try VideoPreparation.validateSource(read.facts, most: most)
         let work = file.deletingLastPathComponent().appendingPathComponent(".pigeon-video-" + UUID().uuidString, isDirectory: true)
@@ -53,7 +57,12 @@ enum VideoPreparationExport {
         do {
             video = try insert(read.video, type: .video)
             audio = try read.audio.map { try insert($0, type: .audio) }
-        } catch { throw classify(error, fallback: .unsupported) }
+        } catch {
+            #if VIDEO_FIXTURES
+            print("Apple video composition failed", error)
+            #endif
+            throw classify(error, fallback: .unsupported)
+        }
         var failures: [Failure] = [], chosen: VideoPreparation.Attempt?
         let made = try await VideoPreparation.run(read.facts, most: most, discard: {
             try? manager.removeItem(at: output)
@@ -110,9 +119,25 @@ enum VideoPreparationExport {
                 guard bytes.int64Value <= Int64(most) else { throw Failure.tooLarge }
                 // Empty metadata arrays alone do not remove MP4 timestamps, handler or compressor
                 // strings. Scrub newly encoded results as well as passthrough results.
-                guard try VideoPreparationMetadata.clean(output, most: most) else { throw Failure.invalidOutput }
-                return try await inspect(AVURLAsset(url: output), at: output).facts
-            } catch { throw classify(error, fallback: .encoding) }
+                guard try VideoPreparationMetadata.clean(output, most: most) else {
+                    #if VIDEO_FIXTURES
+                    print("Apple video rejected container", attempt, bytes)
+                    #endif
+                    throw Failure.invalidOutput
+                }
+                let facts = try await inspect(AVURLAsset(url: output), at: output).facts
+                #if VIDEO_FIXTURES
+                if !VideoPreparation.accepts(facts, from: read.facts, attempt: attempt, most: most) {
+                    print("Apple video invalid result", facts)
+                }
+                #endif
+                return facts
+            } catch {
+                #if VIDEO_FIXTURES
+                print("Apple video export failed", attempt, error)
+                #endif
+                throw classify(error, fallback: .encoding)
+            }
         })
         guard made != nil, let chosen else {
             if failures.contains(.tooLarge) { throw Failure.tooLarge }
@@ -312,6 +337,9 @@ enum VideoPreparationExport {
                 start: CMTimeGetSeconds(range.start), seconds: CMTimeGetSeconds(range.duration)))
             if selectedAudio == nil {
                 let volume = try await track.load(.preferredVolume)
+                #if VIDEO_FIXTURES
+                if !volume.isFinite || !(0...1).contains(volume) { print("Apple video invalid gain", volume) }
+                #endif
                 guard volume.isFinite, (0...1).contains(volume) else { throw Failure.unsupported }
                 selectedAudio = Track(track: track, range: range, transform: .identity, volume: volume)
             }
