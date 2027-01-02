@@ -331,14 +331,12 @@ enum TextStyle {
             let input = BubbleTextInput(account: generation, id: id, thread: thread, body: plain,
                                         mentions: mentions, mentioned: mentioned, detectsLinks: detectsLinks)
             let request = Request(input: input, size: typeSize, ink: ink)
-            return Group {
-                if let rendered, rendered.request == request { rendered.text }
-                else { Text(verbatim: plain) }
-            }
-            .task(id: request, priority: .utility) {
+            // Keep the same Text (and accessibility element) while detection finishes.
+            let label = rendered.flatMap { $0.request == request ? $0.text : nil } ?? Text(verbatim: plain)
+            return label.task(id: request, priority: .utility) {
                 guard rendered?.request != request,
                       let parts = try? await TextStyle.cache.value(for: input, make: { TextStyle.marked($0) }),
-                      !Task.isCancelled, generation == input.account else { return }
+                      !parts.isEmpty, !Task.isCancelled, generation == input.account else { return }
                 rendered = Rendered(request: request, text: styled(parts, ink: ink, size: typeSize))
             }
         }
@@ -373,7 +371,12 @@ enum TextStyle {
             words[lower..<upper].swiftUI.font = .headline
             if at < input.mentioned.count, let url = person(input.mentioned[at]) { words[lower..<upper].link = url }
         }
-        return DrawnFace.parts(words, plain: input.body)
+        let parts = DrawnFace.parts(words, plain: input.body)
+        // A plain message is already displayed. Cache that result without a second
+        // layout pass or an attributed string in the view's state.
+        if input.mentions.isEmpty, parts.count == 1, case .words = parts[0],
+           !words.runs.contains(where: { $0.link != nil }) { return [] }
+        return parts
     }
 
     private static func url(_ match: NSTextCheckingResult, _ text: String) -> URL? {

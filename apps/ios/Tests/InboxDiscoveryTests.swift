@@ -54,14 +54,20 @@ final class InboxDiscoveryTests: XCTestCase {
         row.tap()
         let latest = app.staticTexts["Anytime! Let's do it again soon."]
         require(latest, "latest-before-scroll")
-        let older = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Older entry ")).firstMatch
-        for _ in 0..<10 where !older.exists { app.swipeDown() }
-        require(older, "older-page")
+        let older = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Older entry "))
+        // SwiftUI can prefetch a row outside the viewport. Require a visible message.
+        let viewport = app.frame.insetBy(dx: 0, dy: 150)
+        func reachedOlderPage() -> Bool {
+            older.allElementsBoundByIndex.contains { viewport.contains($0.frame) && !$0.frame.isEmpty }
+        }
+        for _ in 0..<10 where !reachedOlderPage() { app.swipeDown() }
         capture("older-page")
+        XCTAssertTrue(reachedOlderPage())
         let jump = app.buttons["Jump to latest message"]
         require(jump, "jump-from-older-page")
         jump.tap()
         require(latest, "latest-after-scroll")
+        XCTAssertTrue(latest.isHittable)
         XCTAssertTrue(app.textViews.firstMatch.isHittable)
     }
 

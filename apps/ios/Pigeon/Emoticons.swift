@@ -102,6 +102,7 @@ enum DrawnFace {
 
     /// Assemble prepared pieces only when the input, theme or Dynamic Type changes.
     @MainActor static func text(_ parts: [Part], size: DynamicTypeSize) -> Text {
+        if parts.count == 1, case .words(let words) = parts[0] { return Text(words) }
         let category: UIContentSizeCategory
         switch size {
         case .xSmall: category = .extraSmall
