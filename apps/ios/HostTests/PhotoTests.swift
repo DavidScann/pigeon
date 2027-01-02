@@ -12,6 +12,7 @@ import Foundation
         barriers()
         unreadAndJumps()
         rowDecoration()
+        pagedRows()
         gallery()
         layouts()
         print("PASS \(checks) photo assertions")
@@ -48,6 +49,30 @@ import Foundation
         check(photo("a", fields: ["set": ["id": "S", "index": -1]]).set == nil, "a negative selection index is absent")
         check(one != photo("a", 1), "arrival of corrected set order invalidates the displayed row")
         check(one != photo("a", 2, set: "T"), "a changed set identity invalidates the displayed row")
+    }
+
+    private static func pagedRows() {
+        let rows = [
+            photo("after", at: 9_000_000, kind: .text),
+            photo("text", at: 3_000, kind: .text),
+            photo("third", 0, at: 2_000),
+            photo("second", 1, at: 1_000),
+            photo("first", 1, at: 500),
+            photo("legacy2", at: 30),
+            photo("legacy1", at: 0),
+            photo("event", at: -1, kind: .text, fields: ["event": true]),
+            photo("older", at: -10_000, sender: "other", kind: .text),
+            photo("yesterday", at: -86_400_000, kind: .text)
+        ]
+        for boundary in [nil] + rows.map({ Optional($0.id) }) {
+            let expected = PhotoRuns.lines(rows, firstUnread: boundary)
+            for split in 0...rows.count {
+                let head = Array(rows.prefix(split))
+                let initial = PhotoRuns.lines(head, firstUnread: boundary)
+                let actual = PhotoRuns.extending(initial, rows: head, with: Array(rows.dropFirst(split)), firstUnread: boundary)
+                check(actual == expected, "appending across photos, unread, author and date boundaries matches a full render")
+            }
+        }
     }
 
     private static func explicitSets() {

@@ -41,18 +41,26 @@ enum PhotoRuns {
 
     /// From newest-first history, rows in reading order. Neither filtering nor sorting may bridge a divider.
     static func arrange(_ newestFirst: [Message], firstUnread: String? = nil) -> [Run] {
-        let old = Array(newestFirst.reversed())
         var result: [Run] = [], from = 0
-        while from < old.count {
+        result.reserveCapacity(newestFirst.count)
+        // Reverse the indices once. Avoid a second copy of every message in the chat.
+        func row(_ index: Int) -> Message { newestFirst[newestFirst.count - 1 - index] }
+        while from < newestFirst.count {
+            let first = row(from)
             var end = from + 1
-            while end < old.count, tiled(old[end - 1]), tiled(old[end]), old[end].id != firstUnread,
-                  joins(old[end - 1], old[end]) { end += 1 }
+            while end < newestFirst.count, tiled(row(end - 1)), tiled(row(end)), row(end).id != firstUnread,
+                  joins(row(end - 1), row(end)) { end += 1 }
+            if end == from + 1 {
+                result.append(Run(first: first, newest: first, photos: [first]))
+                from = end
+                continue
+            }
             // Swift's stable tie break is made explicit: old sets can have duplicate indexes.
-            let picked = old[from..<end].enumerated().sorted { a, b in
+            let picked = (from..<end).map(row).enumerated().sorted { a, b in
                 let one = a.element.set?.index ?? 0, next = b.element.set?.index ?? 0
                 return one == next ? a.offset < b.offset : one < next
             }.map(\.element)
-            result.append(Run(first: old[from], newest: old[end - 1], photos: picked))
+            result.append(Run(first: first, newest: row(end - 1), photos: picked))
             from = end
         }
         return result
@@ -60,10 +68,12 @@ enum PhotoRuns {
 
     static func lines(_ rows: [Message], firstUnread: String?) -> [Line] {
         var result: [Line] = []
+        let calendar = Calendar.current
+        result.reserveCapacity(rows.count)
         for run in arrange(rows, firstUnread: firstUnread) {
             var line = Line(id: run.first.id, message: run.newest, photos: run.photos.count > 1 ? run.photos : [])
             if let before = result.last {
-                if run.first.at.timeIntervalSince(before.message.at) > 3600 || !Calendar.current.isDate(run.first.at, inSameDayAs: before.message.at) {
+                if run.first.at.timeIntervalSince(before.message.at) > 3600 || !calendar.isDate(run.first.at, inSameDayAs: before.message.at) {
                     line.time = Words.divider(run.first.at)
                 }
             } else { line.time = Words.divider(run.first.at) }
@@ -77,6 +87,18 @@ enum PhotoRuns {
             result.append(line)
         }
         return result.reversed()
+    }
+
+    /// Only the oldest run can join photos in an earlier page or lose its date divider.
+    /// Rebuild it in timestamp order, keeping its grouping with the next newer bubble.
+    static func extending(_ lines: [Line], rows: [Message], with older: [Message], firstUnread: String?) -> [Line] {
+        guard let edge = lines.last else { return Self.lines(older, firstUnread: firstUnread) }
+        let joined = Array(rows.suffix(max(1, edge.photos.count))) + older
+        var tail = Self.lines(joined, firstUnread: firstUnread)
+        tail[0].last = edge.last
+        var result = lines
+        result.replaceSubrange((lines.count - 1)..., with: tail)
+        return result
     }
 
     /// TabView puts earlier entries on the left, as Android ViewerMath does with older media.

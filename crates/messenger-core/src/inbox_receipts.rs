@@ -527,6 +527,28 @@ pub(super) fn fill(conn: &Connection, account: &str, ids: &[String], found: &mut
     Ok(())
 }
 
+// On an older page, grouping every newer message makes receipt projection grow with the
+// whole chat. If every other current participant wrote in the newest 100 rows, that bounded
+// range already contains each one's exact latest timestamp. Otherwise retain the full
+// range: a quiet member's older answer still counts. Repeating recent rows in the fallback
+// cannot change max(timestamp_ms). Only single-chat pages use this shortcut.
+const RECENT_WRITERS: &str = "
+    WITH recent AS MATERIALIZED (
+        SELECT thread_id,sender_id,timestamp_ms FROM inbox_messages
+        WHERE thread_id=?3 AND timestamp_ms>=CAST(?2 AS INTEGER)
+        ORDER BY timestamp_ms DESC,id DESC LIMIT 100
+    ), source AS (
+        SELECT thread_id,sender_id,timestamp_ms FROM recent
+        UNION ALL
+        SELECT thread_id,sender_id,timestamp_ms FROM inbox_messages
+        WHERE thread_id=?3 AND timestamp_ms>=CAST(?2 AS INTEGER) AND EXISTS(
+            SELECT 1 FROM inbox_participants p WHERE p.thread_id=?3 AND p.contact_id<>?1
+            AND NOT EXISTS(SELECT 1 FROM recent r WHERE r.sender_id=p.contact_id)
+        )
+    )
+    SELECT thread_id,sender_id,max(timestamp_ms) AS at FROM source
+    WHERE sender_id<>?1 GROUP BY thread_id,sender_id";
+
 /// How far each other person has read the chats of `page`, earliest reader first. A group is
 /// read by current members; a one-to-one chat by its one other participant.
 fn readings(conn: &Connection, account: &str, page: &[Placed], seen: bool, groups: bool)
@@ -554,10 +576,15 @@ fn readings(conn: &Connection, account: &str, page: &[Placed], seen: bool, group
                AND EXISTS(SELECT 1 FROM inbox_participants me WHERE me.thread_id=r.thread_id AND me.contact_id=?1)"));
     }
     // Whoever writes has read what stood above it, as Messenger counts it too. Their receipt may never come.
+    let writers = if threads.len() == 1 {
+        RECENT_WRITERS.to_owned()
+    } else {
+        format!("SELECT thread_id,sender_id,max(timestamp_ms) AS at FROM inbox_messages
+                 WHERE thread_id IN ({chats}) AND timestamp_ms>=CAST(?2 AS INTEGER) AND sender_id<>?1 GROUP BY thread_id,sender_id")
+    };
     arms.push(format!(
         "SELECT w.thread_id AS thread_id,w.sender_id AS contact_id,w.at-1 AS at,w.at AS wrote,t.kind IN (2,16) AS grouped FROM
-             (SELECT thread_id,sender_id,max(timestamp_ms) AS at FROM inbox_messages
-              WHERE thread_id IN ({chats}) AND timestamp_ms>=CAST(?2 AS INTEGER) AND sender_id<>?1 GROUP BY thread_id,sender_id) w
+             ({writers}) w
          JOIN inbox_threads t ON t.thread_id=w.thread_id
          JOIN inbox_participants p ON p.thread_id=w.thread_id AND p.contact_id=w.sender_id
          WHERE (t.kind IN (15,16) AND t.encrypted=1) OR (t.kind IN (1,2) AND t.encrypted=0)"));
@@ -584,4 +611,74 @@ fn readings(conn: &Connection, account: &str, page: &[Placed], seen: bool, group
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(readings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::StatementStatus;
+
+    const ALL_WRITERS: &str = "SELECT thread_id,sender_id,max(timestamp_ms) AS at FROM inbox_messages
+        WHERE thread_id=?3 AND timestamp_ms>=CAST(?2 AS INTEGER) AND sender_id<>?1
+        GROUP BY thread_id,sender_id";
+
+    fn history() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(super::super::INBOX_SCHEMA).unwrap();
+        db.execute_batch(super::super::directory::PARTICIPANTS_TABLE).unwrap();
+        db.execute_batch(
+            "INSERT INTO inbox_participants VALUES('room','owner'),('room','peer'),('other','quiet');
+             WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<8192)
+             INSERT INTO inbox_messages SELECT printf('m%05d',i),'room',
+                 CASE WHEN i%2=0 THEN 'owner' ELSE 'peer' END,'synthetic',i FROM seq;
+             INSERT INTO inbox_messages VALUES('outsider','room','left','synthetic',8193);
+             INSERT INTO inbox_messages VALUES('tie-z','room','owner','synthetic',8191);
+             INSERT INTO inbox_messages VALUES('tie-a','room','peer','synthetic',8191);
+             INSERT INTO inbox_messages VALUES('elsewhere','other','quiet','synthetic',9999);"
+        ).unwrap();
+        db
+    }
+
+    fn writers(db: &Connection, sql: &str, oldest: i64) -> (Vec<(String, i64)>, i32) {
+        let mut statement = db.prepare(&format!(
+            "SELECT w.sender_id,w.at FROM ({sql}) w JOIN inbox_participants p
+             ON p.thread_id=w.thread_id AND p.contact_id=w.sender_id ORDER BY w.sender_id"
+        )).unwrap();
+        let rows = statement.query_map(params!["owner", oldest.to_string(), "room"], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap().collect::<Result<_, _>>().unwrap();
+        (rows, statement.get_status(StatementStatus::VmStep))
+    }
+
+    #[test]
+    fn recent_writers_keep_exact_latest_times_with_bounded_deep_page_work() {
+        let db = history();
+        for oldest in [0, 1, 4000, 8150, 8192, 9000] {
+            assert_eq!(writers(&db, RECENT_WRITERS, oldest).0, writers(&db, ALL_WRITERS, oldest).0);
+        }
+        let (latest, deep) = (writers(&db, RECENT_WRITERS, 8094), writers(&db, RECENT_WRITERS, 1));
+        assert_eq!(deep.0, vec![("peer".into(), 8191)]);
+        assert!(deep.1 > 0 && deep.1 <= latest.1 * 2, "{} vs {} instructions", latest.1, deep.1);
+        let full = writers(&db, ALL_WRITERS, 1).1;
+        assert!(deep.1 * 10 < full, "{} vs {full} instructions", deep.1);
+        db.execute("INSERT INTO inbox_participants VALUES('room','left')", []).unwrap();
+        assert_eq!(writers(&db, RECENT_WRITERS, 1).0, vec![("left".into(), 8193), ("peer".into(), 8191)],
+            "a newly current participant counts on the next read");
+        assert_eq!(writers(&db, RECENT_WRITERS, 1).0, writers(&db, ALL_WRITERS, 1).0);
+    }
+
+    #[test]
+    fn a_quiet_member_falls_back_to_the_complete_history_range() {
+        let db = history();
+        db.execute_batch(
+            "INSERT INTO inbox_participants VALUES('room','quiet');
+             INSERT INTO inbox_messages VALUES('old-answer','room','quiet','synthetic',42);"
+        ).unwrap();
+        for oldest in [0, 1, 42, 43, 8150, 9000] {
+            assert_eq!(writers(&db, RECENT_WRITERS, oldest).0, writers(&db, ALL_WRITERS, oldest).0);
+        }
+        assert_eq!(writers(&db, RECENT_WRITERS, 1).0, vec![("peer".into(), 8191), ("quiet".into(), 42)]);
+        db.execute("DELETE FROM inbox_messages WHERE id='old-answer'", []).unwrap();
+        assert_eq!(writers(&db, RECENT_WRITERS, 1).0, writers(&db, ALL_WRITERS, 1).0,
+            "a current member need not have written at all");
+    }
 }

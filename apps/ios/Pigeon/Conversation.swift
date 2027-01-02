@@ -3,7 +3,12 @@ import SwiftUI
 /// What one open chat holds.
 @MainActor final class Conversation: ObservableObject {
     let spot: Spot
-    @Published private(set) var rows: [Message] = []
+    @Published private(set) var rows: [Message] = [] {
+        didSet {
+            head = rows.first(where: { !$0.event })?.thread == spot.id ? ReadVisibility.head(rows) : nil
+        }
+    }
+    private var head: ReadVisibility.Head?
     /// Newest first, as the rows.
     @Published private(set) var lines: [Line] = []
     @Published private(set) var info: Info?
@@ -21,14 +26,18 @@ import SwiftUI
     @Published private(set) var theme: Int?
     @Published private(set) var color: Int?
     @Published private(set) var emoji: String?
-    private var more = false, complete = false
+    private var complete = false
+    /// Continue the saved snapshot instead of reading every preceding page again.
+    private var savedCursor: String?
+    private var paging = false
+    private var liveRevision = UUID()
     private var count = Spot.pageSize
     private var reading = false, again = false
     private var askedAt: String?
     /// When the newest messages start that are here without a hole, in milliseconds, or 0.
     private var floor = 0
     /// A saved window is separate from the live head, even when its newest row is on screen.
-    private struct Window {
+    private struct Window: Equatable {
         let anchor: String
         let rows: [Message]
         let older, newer: Bool
@@ -62,8 +71,8 @@ import SwiftUI
         return row
     }
     var readHead: ReadVisibility.Head? {
-        guard !inHistory, rows.first(where: { !$0.event })?.thread == spot.id else { return nil }
-        return ReadVisibility.head(rows)
+        // Reuse the validated reaction snapshot as the viewport moves.
+        inHistory ? nil : head
     }
 
     /// Reads what is saved now. One that comes while another runs is run after it.
@@ -71,6 +80,7 @@ import SwiftUI
         guard readVisibility.bind(readScope(model)) else { return }
         guard !reading else { again = true; return }
         reading = true
+        liveRevision = UUID()
         repeat {
             again = false
             let revision = navigation
@@ -104,11 +114,11 @@ import SwiftUI
                let page = await history(boundary, model, revision) {
                 guard current(model, revision) else { continue }
                 display(page)
-                loaded = true
+                if !loaded { loaded = true }
                 continue
             }
             guard current(model, revision) else { continue }
-            guard let page = await model.messages(spot.id, count: count) else {
+            guard let page = await savedMessages(model, keeping: count, revision: revision) else {
                 if current(model, revision) && !model.hidden { readFailed = true }
                 continue
             }
@@ -116,20 +126,20 @@ import SwiftUI
             let edge = (try? await model.ask("edges", in: spot.id))?.number("from_ms") ?? 0
             guard current(model, revision) else { continue }
             if readFailed { readFailed = false }
-            more = page.more
+            savedCursor = page.cursor
             floor = edge
             var fresh = page.rows
             if floor > 0, model.online {
                 // Nothing that is on screen goes away when a message comes that leaves a hole before it.
                 let start = min(floor, loaded ? rows.last.map(milliseconds) ?? floor : floor)
                 fresh = fresh.filter { milliseconds($0) >= start }
-                if fresh.count < page.rows.count { more = false }
+                if fresh.count < page.rows.count { savedCursor = nil }
             }
             if fresh != rows {
                 rows = fresh
                 lines = Self.lines(rows, firstUnread: firstUnread)
             }
-            loaded = true
+            if !loaded { loaded = true }
             model.outbox.read(rows)
             if seen { reportVisibleRead(model) }
         } while again && !Task.isCancelled
@@ -185,21 +195,76 @@ import SwiftUI
 
     private func milliseconds(_ row: Message) -> Int { Int((row.at.timeIntervalSince1970 * 1000).rounded()) }
 
-    /// The oldest row is on screen: more of the saved ones, else the server's.
-    func reachedTop(_ model: Model) async {
-        guard !inHistory else { return }
-        if more {
-            count += 80
-            await read(model, seen: false)
+    /// Read one adjoining saved page. A row callback is only valid for the edge it saw.
+    func reachedTop(_ model: Model, after boundary: String? = nil) async {
+        guard loaded, !inHistory, !paging, !reading, !fetching, !model.hidden, model.shows(spot.id),
+              !Task.isCancelled, readVisibility.owner != nil, readVisibility.owner == readScope(model),
+              boundary == nil || boundary == rows.last?.id else { return }
+        if let cursor = savedCursor {
+            paging = true
+            defer { paging = false }
+            let revision = navigation, live = liveRevision
+            let page = await model.messagePage(spot.id, cursor: cursor, limit: 80)
+            guard current(model, revision), live == liveRevision, !inHistory,
+                  !model.hidden, model.shows(spot.id) else { return }
+            guard let page, page.cursor != cursor, page.cursor == nil || !page.rows.isEmpty else {
+                // An expired or removed cursor anchor needs a new snapshot. A failed
+                // continuation is never evidence that the server has no older messages.
+                await read(model, seen: false)
+                return
+            }
+            if appendSaved(page.rows, cursor: page.cursor, model), page.rows.isEmpty {
+                // Expiry may have removed all remaining rows in this snapshot.
+                // No new row will appear to ask for the server's next page.
+                await askOlder(model)
+            }
             return
         }
         await askOlder(model)
     }
 
+    /// Refreshes still recheck the displayed range, including edits and expiry far from its head.
+    private func savedMessages(_ model: Model, keeping count: Int, revision: UUID) async -> (rows: [Message], cursor: String?)? {
+        var fresh: [Message] = [], cursor: String?
+        var ids = Set<String>(), cursors = Set<String>()
+        repeat {
+            guard current(model, revision),
+                  let page = await model.messagePage(spot.id, cursor: cursor, limit: min(100, max(20, count - fresh.count))),
+                  current(model, revision) else { return nil }
+            fresh += page.rows.filter { ids.insert($0.id).inserted }
+            cursor = page.cursor
+            if let cursor, page.rows.isEmpty || !cursors.insert(cursor).inserted { return nil }
+        } while cursor != nil && fresh.count < count
+        return (fresh, cursor)
+    }
+
+    @discardableResult private func appendSaved(_ saved: [Message], cursor: String?, _ model: Model) -> Bool {
+        var known = Set(rows.map(\.id))
+        guard saved.allSatisfy({ $0.thread == spot.id && !$0.id.isEmpty && known.insert($0.id).inserted }) else {
+            if !readFailed { readFailed = true }
+            return false
+        }
+        var fresh = saved
+        savedCursor = cursor
+        if floor > 0, model.online {
+            fresh = fresh.filter { milliseconds($0) >= floor }
+            if fresh.count < saved.count { savedCursor = nil }
+        }
+        if !fresh.isEmpty {
+            let updated = PhotoRuns.extending(lines, rows: rows, with: fresh, firstUnread: firstUnread)
+            rows += fresh
+            count = max(count, rows.count)
+            lines = updated
+            model.outbox.read(rows)
+        }
+        if readFailed { readFailed = false }
+        return true
+    }
+
     /// Empty chats have no row to trigger reachedTop. For a chat with rows, Int.max
     /// tells the shared connector to check the saved stretch without paging further.
     func openRestoredHistory(_ model: Model, session: Int, retry: Bool = false) async {
-        guard (info?.encrypted ?? spot.encrypted), loaded, !inHistory, !fetching, model.online,
+        guard (info?.encrypted ?? spot.encrypted), loaded, !inHistory, !fetching, !paging, model.online,
               model.session == session, model.shows(spot.id), !model.hidden, !Task.isCancelled,
               readVisibility.owner != nil, readVisibility.owner == readScope(model),
               retry || restoredSession != session else { return }
@@ -219,11 +284,12 @@ import SwiftUI
         guard opening || askedAt != boundary else { return }
         if !opening { askedAt = boundary }
         let shown = opening ? Int.max : floor > 0 ? floor : rows.last.map(milliseconds) ?? 0
+        let revision = navigation
         fetching = true
         historyUnavailable = false
         defer { fetching = false }
         func active() -> Bool {
-            !Task.isCancelled && !inHistory && model.online && model.session == session &&
+            current(model, revision) && !inHistory && model.online && model.session == session &&
                 readVisibility.owner == readScope(model) && model.shows(spot.id) && !model.hidden
         }
         var state = (try? await model.ask("older", ["shown_ms": shown], in: spot.id))?.number("state") ?? 4
@@ -235,17 +301,34 @@ import SwiftUI
             guard active(), state != 5 else { return }
         }
         // The core gives up after 30 seconds, and its word is waited for.
-        for _ in 0..<80 where state == 1 {
-            try? await Task.sleep(nanoseconds: 500_000_000)
+        for poll in 0..<80 where state == 1 {
+            do { try await Task.sleep(nanoseconds: poll < 4 ? 100_000_000 : 500_000_000) }
+            catch { askedAt = nil; return }
             guard active() else { askedAt = nil; return }
             state = (try? await model.ask("older_state", in: spot.id))?.number("state") ?? 4
             guard active() else { askedAt = nil; return }
         }
-        complete = state == 3
         // Without an answer the same place is asked about again.
         if ![2, 3, 5].contains(state) { askedAt = nil; historyUnavailable = true; return }
-        if !opening && (state == 2 || state == 5) { count += 60 }
+        let live = liveRevision
+        if !opening, floor == 0, !reading, let anchor = rows.last?.id, let account = model.account,
+           let page = try? await model.ask("from", ["message": anchor, "limit": 81], in: spot.id),
+           active(), live == liveRevision, let saved = page["rows"] as? [Row], saved.first?.text("id") == anchor {
+            var ids = Set<String>()
+            if saved.allSatisfy({ $0.text("thread") == spot.id && !$0.text("id").isEmpty && ids.insert($0.text("id")).inserted }) {
+                // A new snapshot is essential: imported rows are newer than the old
+                // cursor's insertion ceiling even though their timestamps are older.
+                if appendSaved(saved.dropFirst().map { Message($0, me: account) }, cursor: page.words("cursor"), model) {
+                    complete = state == 3
+                    return
+                }
+            }
+        }
+        guard active() else { askedAt = nil; return }
+        if !opening { count = max(count, rows.count + 80) }
         await read(model, seen: false)
+        guard active(), !reading, !readFailed else { askedAt = nil; return }
+        complete = state == 3
     }
 
     private func current(_ model: Model, _ revision: UUID) -> Bool {
@@ -320,7 +403,7 @@ import SwiftUI
     private func display(_ page: Window) {
         if readFailed { readFailed = false }
         if page.gap != window?.gap { failedGap = nil }
-        window = page
+        if window != page { window = page }
         if rows != page.rows {
             rows = page.rows
             lines = Self.lines(rows, firstUnread: firstUnread)
@@ -357,14 +440,15 @@ import SwiftUI
         navigation = UUID()
         let revision = navigation
         guard inHistory else { return true }
-        guard current(model, revision), let page = await model.messages(spot.id, count: Spot.pageSize),
+        guard current(model, revision), let page = await model.messagePage(spot.id),
               current(model, revision), !model.hidden else { return false }
         let edge = (try? await model.ask("edges", in: spot.id))?.number("from_ms") ?? 0
         guard current(model, revision), !model.hidden else { return false }
+        liveRevision = UUID()
         count = Spot.pageSize; floor = edge; askedAt = nil; complete = false
         if readFailed { readFailed = false }
         rows = edge > 0 && model.online ? page.rows.filter { milliseconds($0) >= edge } : page.rows
-        more = page.more && rows.count == page.rows.count
+        savedCursor = rows.count == page.rows.count ? page.cursor : nil
         lines = Self.lines(rows, firstUnread: firstUnread)
         window = nil
         failedGap = nil

@@ -67,9 +67,13 @@ struct AccountSummary: Identifiable, Equatable {
         try write(book)
     }
 
+    static func cleanName(_ name: String) -> String {
+        String(name.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(160))
+    }
+
     func name(_ id: String, _ name: String) throws {
         var book = try read()
-        let clean = String(name.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(160))
+        let clean = Self.cleanName(name)
         guard !clean.isEmpty, let at = book.entries.firstIndex(where: { $0.id == id }), book.entries[at].name != clean else { return }
         book.entries[at].name = clean
         try write(book)

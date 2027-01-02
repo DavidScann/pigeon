@@ -187,20 +187,27 @@ struct ChatView: View {
         let saved = Set(chat.rows.prefix(40).map(\.id))
         let waiting = outbox.items(spot.id).filter { item in !(item.saved.map(saved.contains) ?? false) }
         let readHead = chat.readHead
+        let first = chat.lines.first?.id, last = chat.lines.last?.id
+        let prefetch = chat.lines.isEmpty ? nil : chat.lines[max(0, chat.lines.count - 12)].id
+        let boundary = chat.rows.last?.id
         return ScrollView {
             LazyVStack(spacing: 0) {
                 Color.clear.frame(height: 6).id("end").readVisibilityFrame(.end, in: readSpace)
                 if let id = chat.newerAnchor { historyButton("Newer messages", id, proxy) }
                 if !chat.inHistory, let names = model.typing[spot.id] { TypingRow(names: names, spot: spot).turned() }
                 ForEach((chat.inHistory ? [] : waiting).reversed()) { PendingRow(item: $0, look: look).turned() }
-                ForEach(Array(chat.lines.enumerated()), id: \.element.id) { at, line in
-                    MessageRow(line: line, look: look, group: spot.group, latest: !chat.inHistory && at == 0 && waiting.isEmpty,
+                ForEach(chat.lines) { line in
+                    MessageRow(line: line, look: look, group: spot.group, latest: !chat.inHistory && line.id == first && waiting.isEmpty,
                                shown: tapped == line.id, tap: { tap(line, $0) })
                         .equatable()
                         .turned()
                         .id(line.id)
                         .readVisibilityFrame(readHead.flatMap { line.ids.contains($0.id) ? .head($0) : nil }, in: readSpace)
-                        .onAppear { if at >= chat.lines.count - 3 { Task { await chat.reachedTop(model) } } }
+                        .onAppear {
+                            if line.id == prefetch || line.id == last, let boundary {
+                                Task { await chat.reachedTop(model, after: boundary) }
+                            }
+                        }
                 }
                 if let id = chat.olderAnchor { historyButton("Older messages", id, proxy) }
                 if chat.fetching { ProgressView().padding() }
@@ -219,7 +226,7 @@ struct ChatView: View {
         .readVisibilityViewport(generation: readLayoutGeneration)
         .coordinateSpace(name: readSpace)
         .onPreferenceChange(ReadVisibilityPreference.self) { layout in
-            atEnd = layout.atEnd
+            if atEnd != layout.atEnd { atEnd = layout.atEnd }
             chat.readLayout(layout, model)
         }
         .turned()

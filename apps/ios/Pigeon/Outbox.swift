@@ -754,9 +754,12 @@ struct OutFile: Codable, Equatable {
 
     /// The rows were read again: what they show need not be pretended any more.
     func read(_ rows: [Message]) {
-        let ids = Set(rows.map(\.id))
-        for item in items where item.state == .sent && (item.saved.map(ids.contains) ?? false) { drop(item.id) }
+        if items.contains(where: { $0.state == .sent && $0.saved != nil }) {
+            let ids = Set(rows.map(\.id))
+            for item in items where item.state == .sent && (item.saved.map(ids.contains) ?? false) { drop(item.id) }
+        }
         keep()
+        guard !reactions.isEmpty else { return }
         for row in rows { if let chosen = reactions[row.id], Emoji.same(chosen, row.mine ?? "") { reactions[row.id] = nil } }
     }
 

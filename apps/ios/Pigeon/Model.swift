@@ -31,6 +31,7 @@ import SwiftUI
     @Published private(set) var loaded = false
     @Published private(set) var inboxReadFailed = false
     private var inboxRead = UUID()
+    private var inboxPaging: UUID?
     @Published private(set) var phase = "starting"
     @Published private(set) var encryption = "off"
     @Published private(set) var catalogReady = false
@@ -332,8 +333,9 @@ import SwiftUI
     ))
 
     private func accountsChanged() {
-        accountBusy = accounts.busy
-        savedAccounts = ((try? Vault.accounts.all) ?? []).map { AccountSummary(id: $0.id, name: $0.name) }
+        if accountBusy != accounts.busy { accountBusy = accounts.busy }
+        let saved = ((try? Vault.accounts.all) ?? []).map { AccountSummary(id: $0.id, name: $0.name) }
+        if savedAccounts != saved { savedAccounts = saved }
         if observedSession != session {
             restore.reset()
             faces.changed()
@@ -445,7 +447,7 @@ import SwiftUI
         activitySharing = false
         inbox = ""
         inboxReadFailed = false
-        inboxRead = UUID()
+        inboxRead = UUID(); inboxPaging = nil
         (chats, loaded, expired, phase, encryption, signature, failures) = ([], false, false, "starting", "off", "", 0)
         (name, username, requests, typing, active, path, registered) = ("", nil, 0, [:], [:], [], false)
         recipient = nil
@@ -763,11 +765,20 @@ import SwiftUI
         await readChats(keeping: max(chats.count, 40))
         guard mine == life, !accountBusy, !Task.isCancelled else { return }
         if let me = try? await ask("me") {
-            guard mine == life else { return }
+            guard isCurrentAccount(mine), !Task.isCancelled else { return }
             if let found = me.words("name"), found != name { name = found }
-            username = me.words("username")
-            try? Vault.accounts.name(account, name)
-            accountsChanged()
+            let handle = me.words("username")
+            if username != handle { username = handle }
+            // Sync is frequent. Avoid two synchronous Keychain reads and an app-wide
+            // account refresh for each message when the saved name hasn't changed.
+            let title = AccountStore.cleanName(name)
+            if !title.isEmpty, let index = savedAccounts.firstIndex(where: { $0.id == account }),
+               savedAccounts[index].name != title {
+                do {
+                    try Vault.accounts.name(account, title)
+                    savedAccounts[index] = AccountSummary(id: account, name: title)
+                } catch { /* Retry on a later sync. */ }
+            }
         }
         let waiting = await rows(.requests)?.rows.filter(\.unread).count
         guard mine == life, !accountBusy, !Task.isCancelled else { return }
@@ -784,20 +795,44 @@ import SwiftUI
         guard inboxRead == ticket, isCurrentAccount(mine), !Task.isCancelled else { return }
         guard let page = result else {
             // A new account has no file before the first sync. Keep old rows on later failures.
-            inboxReadFailed = loaded || online || phase == "failed" || phase == "stopped"
+            let failed = loaded || online || phase == "failed" || phase == "stopped"
+            if inboxReadFailed != failed { inboxReadFailed = failed }
             return
         }
         if inboxReadFailed { inboxReadFailed = false }
+        let changed = !loaded || page.rows != chats
         cursor = page.more
-        loaded = true
-        if page.rows != chats { chats = page.rows }
-        ChatShortcuts.refresh(self)
+        if !loaded { loaded = true }
+        if changed {
+            chats = page.rows
+            ChatShortcuts.refresh(self)
+        }
     }
 
     func moreChats(after chat: Chat) async {
-        guard chat.id == chats.last?.id else { return }
-        if cursor != nil { await readChats(keeping: chats.count + 40) } else if online {
-            _ = try? await ask("older_chats", ["shown_ms": Int(chat.at.timeIntervalSince1970 * 1000)])
+        guard chat.id == chats.last?.id, inboxPaging == nil, !Task.isCancelled else { return }
+        let ticket = UUID(), mine = life, snapshot = inboxRead
+        inboxPaging = ticket
+        defer { if inboxPaging == ticket { inboxPaging = nil } }
+        guard let cursor else {
+            if online { _ = try? await ask("older_chats", ["shown_ms": Int(chat.at.timeIntervalSince1970 * 1000)]) }
+            return
+        }
+        guard let account else { return }
+        let result = await Self.chatPage(inbox: inbox, account: account, list: .chats, query: nil, cursor: cursor, limit: 40)
+        guard isCurrentAccount(mine), !Task.isCancelled, inboxPaging == ticket,
+              snapshot == inboxRead, self.cursor == cursor, chats.last?.id == chat.id else { return }
+        guard let result else {
+            // A removed anchor invalidates its cursor. One fresh snapshot can repair it.
+            await readChats(keeping: chats.count + 40)
+            return
+        }
+        var ids = Set(chats.map(\.id))
+        let fresh = result.rows.filter { ids.insert($0.id).inserted }
+        self.cursor = result.more
+        if !fresh.isEmpty {
+            chats.append(contentsOf: fresh)
+            ChatShortcuts.refresh(self)
         }
     }
 
@@ -805,36 +840,52 @@ import SwiftUI
         guard let account, !accountBusy, !Task.isCancelled else { return nil }
         let mine = life
         var rows: [Chat] = [], next: String?
+        var seen = Set<String>(), cursors = Set<String>()
         repeat {
-            var question: Row = ["op": "threads", "inbox": inbox, "account": account, "list": list.rawValue, "limit": 40]
-            if let next { question["cursor"] = next }
-            if let query { question["query"] = query }
-            guard let page = try? await Engine.ask(question), mine == life, !accountBusy, !Task.isCancelled else { return nil }
-            guard let batch = page["rows"] as? [Row], batch.allSatisfy({ !$0.text("id").isEmpty }) else { return nil }
-            rows += batch.map { Chat($0, me: account) }
-            if let cursor = page.words("cursor"), cursor == next || batch.isEmpty { return nil }
-            next = page.words("cursor")
+            let limit = min(100, max(1, count - rows.count))
+            guard let page = await Self.chatPage(inbox: inbox, account: account, list: list, query: query, cursor: next, limit: limit),
+                  isCurrentAccount(mine), !Task.isCancelled else { return nil }
+            rows += page.rows.filter { seen.insert($0.id).inserted }
+            next = page.more
+            if let next, !cursors.insert(next).inserted { return nil }
         } while next != nil && rows.count < count
-        var seen = Set<String>()
-        return (rows.filter { seen.insert($0.id).inserted }, next)
+        return (rows, next)
     }
 
-    /// Newest first.
-    func messages(_ thread: String, count: Int) async -> (rows: [Message], more: Bool)? {
-        guard let account, !accountBusy, !Task.isCancelled else { return nil }
+    // Decode bridge dictionaries on the cooperative executor. Only typed values come
+    // back to the main actor, which rechecks the account before publishing anything.
+    private nonisolated static func chatPage(inbox: String, account: String, list: Lists, query: String?,
+                                             cursor: String?, limit: Int) async -> (rows: [Chat], more: String?)? {
+        var question: Row = ["op": "threads", "inbox": inbox, "account": account, "list": list.rawValue, "limit": limit]
+        if let cursor { question["cursor"] = cursor }
+        if let query { question["query"] = query }
+        guard !Task.isCancelled, let page = try? await Engine.ask(question), !Task.isCancelled,
+              let batch = page["rows"] as? [Row], batch.count <= limit,
+              batch.allSatisfy({ !$0.text("id").isEmpty }) else { return nil }
+        let next = page.words("cursor")
+        if let next, next == cursor || batch.isEmpty { return nil }
+        return (batch.map { Chat($0, me: account) }, next)
+    }
+
+    /// One newest-first page. Cursors are opaque and bound to this thread's saved snapshot.
+    func messagePage(_ thread: String, cursor: String? = nil, limit: Int = Spot.pageSize) async -> (rows: [Message], cursor: String?)? {
+        guard let account, !accountBusy, !Task.isCancelled, (1...100).contains(limit) else { return nil }
         let mine = life
-        var rows: [Message] = [], next: String?
-        repeat {
-            var question: Row = ["op": "messages", "inbox": inbox, "account": account, "thread": thread, "limit": min(100, max(20, count - rows.count))]
-            if let next { question["cursor"] = next }
-            guard let page = try? await Engine.ask(question), mine == life, !accountBusy, !Task.isCancelled else { return nil }
-            guard let batch = page["rows"] as? [Row], batch.allSatisfy({ $0.text("thread") == thread && !$0.text("id").isEmpty }) else { return nil }
-            rows += batch.map { Message($0, me: account) }
-            if let cursor = page.words("cursor"), cursor == next || batch.isEmpty { return nil }
-            next = page.words("cursor")
-        } while next != nil && rows.count < count
-        var seen = Set<String>()
-        return (rows.filter { seen.insert($0.id).inserted }, next != nil)
+        let result = await Self.savedPage(inbox: inbox, account: account, thread: thread, cursor: cursor, limit: limit)
+        guard isCurrentAccount(mine), !Task.isCancelled else { return nil }
+        return result
+    }
+
+    private nonisolated static func savedPage(inbox: String, account: String, thread: String, cursor: String?,
+                                              limit: Int) async -> (rows: [Message], cursor: String?)? {
+        var question: Row = ["op": "messages", "inbox": inbox, "account": account, "thread": thread, "limit": limit]
+        if let cursor { question["cursor"] = cursor }
+        guard !Task.isCancelled, let page = try? await Engine.ask(question), !Task.isCancelled,
+              let batch = page["rows"] as? [Row], batch.count <= limit,
+              batch.allSatisfy({ $0.text("thread") == thread && !$0.text("id").isEmpty }) else { return nil }
+        let next = page.words("cursor")
+        if let next, next == cursor || batch.isEmpty { return nil }
+        return (batch.map { Message($0, me: account) }, next)
     }
 
     func viewed(_ thread: String, _ message: String, allowed: () -> Bool = { true }) async {

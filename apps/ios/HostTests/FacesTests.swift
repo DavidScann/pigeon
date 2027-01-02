@@ -15,11 +15,11 @@ import Foundation
         fatalError("Timed out: \(name)")
     }
 
-    static func fixture(_ name: String) throws -> (Faces, Model, FaceClock, URL) {
+    static func fixture(_ name: String, memoryLimit: Int = 64) throws -> (Faces, Model, FaceClock, URL) {
         Pictures.before = nil
         let folder = root.appendingPathComponent(name, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let clock = FaceClock(), model = Model(), faces = Faces(now: { clock.date })
+        let clock = FaceClock(), model = Model(), faces = Faces(memoryLimit: memoryLimit, now: { clock.date })
         faces.model = model
         faces.open(folder)
         return (faces, model, clock, folder)
@@ -45,15 +45,141 @@ import Foundation
         try await queuedFailure()
         try await cacheRepair()
         try await boundedVisibleWork()
+        try await targetedPublications()
+        try await decodedRetention()
+        try await scrollingRetention()
         try await lateAnswers()
         try await lateDecodesAndReopen()
         try await changedVersionDuringDownload()
         try await keyValidation()
+        try await closingDuringInstall()
         precondition(!Pictures.edges.isEmpty && Pictures.edges.allSatisfy { $0 == 240 })
         precondition(Faces.initials(" \n\t " ).isEmpty)
         precondition(Faces.initials("\nAda\tLovelace  Byron") == "AL")
         precondition(Faces.initials("👨‍👩‍👧‍👦 Member") == "👨‍👩‍👧‍👦M")
         print("Faces passed offline recovery, Data saver, retry throttles, bounded work, stale/corrupt cache repair, lifecycle cancellation, version races and private key routing")
+    }
+
+    static func targetedPublications() async throws {
+        let (faces, model, _, _) = try fixture("targeted")
+        let pictures = (1...128).map { faces.picture(String($0)) }
+        for number in 1...128 {
+            let key = String(number)
+            model.versions[key] = "1"; faces.want(key)
+        }
+        try await until("visible portraits decoded") { faces.images.count == 128 }
+        precondition(pictures.allSatisfy { $0.image != nil && $0.$image.count == 1 })
+        precondition(pictures[0] === faces.picture("1"))
+        model.versions["1"] = "2"
+        faces.changed()
+        try await until("one portrait refreshed") { pictures[0].image?.value == "1-2" }
+        precondition(pictures[0].$image.count == 2)
+        precondition(pictures.dropFirst().allSatisfy { $0.$image.count == 1 })
+        precondition(model.portraits.count == 129)
+        faces.close()
+        precondition(pictures.allSatisfy { $0.image == nil })
+        precondition(pictures[0].$image.count == 3 && pictures.dropFirst().allSatisfy { $0.$image.count == 2 })
+        print("Faces: refreshing one of 128 observed portraits publishes exactly once; 127 unrelated portraits stay unchanged")
+    }
+
+    static func decodedRetention() async throws {
+        let (faces, model, clock, folder) = try fixture("decoded-retention", memoryLimit: 3)
+        model.sparing = true
+        for number in 1...5 {
+            try saved(folder, key: String(number), version: "1", value: "image:cached-\(number)", at: clock.date)
+        }
+        faces.open(folder)
+        let first = faces.picture("1"), second = faces.picture("2")
+        for key in ["1", "2", "3"] {
+            faces.want(key)
+            try await until("retained \(key)") { faces.images[key] != nil }
+            faces.unwant(key)
+        }
+        weak var oldSecond = second.image
+        faces.want("1"); faces.want("1"); faces.unwant("1")
+        faces.want("4")
+        try await until("least recently used picture evicted") { faces.images["4"] != nil }
+        precondition(faces.images.count == 3 && Set(faces.images.keys) == ["1", "3", "4"])
+        precondition(second.image == nil && oldSecond == nil && first.image?.value == "cached-1")
+        faces.want("2")
+        try await until("evicted picture reread from disk") { second.image?.value == "cached-2" }
+        precondition(faces.images.count == 3 && faces.images["3"] == nil && model.portraits.isEmpty)
+        // More visible portraits than the budget must all remain until their final view leaves.
+        faces.want("3"); faces.want("5")
+        try await until("all visible portraits pinned") { faces.images.count == 5 }
+        precondition(first.image?.value == "cached-1")
+        faces.unwant("1")
+        precondition(first.image == nil && faces.images.count == 4)
+        faces.unwant("2")
+        precondition(second.image == nil && faces.images.count == 3)
+        for key in ["3", "4", "5"] { faces.unwant(key) }
+        faces.close()
+        // Live row observations must also receive the new account's picture after reset.
+        let next = folder.appendingPathComponent("next")
+        try saved(next, key: "1", version: "1", value: "image:new-account", at: clock.date)
+        model.accountGeneration += 1
+        faces.open(next); faces.want("1")
+        try await until("observation survives account reset") { first.image?.value == "new-account" }
+        faces.close()
+    }
+
+    static func scrollingRetention() async throws {
+        let (faces, model, clock, folder) = try fixture("scrolling", memoryLimit: 8)
+        model.sparing = true
+        for number in 1...200 {
+            try saved(folder, key: String(number), version: "1", value: "image:scroll-\(number)", at: clock.date)
+        }
+        faces.open(folder)
+        let pinned = faces.picture("1")
+        faces.want("1")
+        try await until("pinned scrolling portrait") { pinned.image != nil }
+        var peak = 0
+        // Retain recycled row objects too, as SwiftUI can keep them alive beyond disappearance.
+        var rows: [Faces.Picture] = []
+        for number in 2...200 {
+            let key = String(number), picture = faces.picture(String(number))
+            rows.append(picture)
+            faces.want(key)
+            try await until("scrolling portrait \(number)") { picture.image != nil }
+            faces.unwant(key)
+            peak = max(peak, faces.images.count)
+            precondition(faces.images.count <= 8 && pinned.image != nil)
+            precondition(rows.filter { $0.image != nil }.count <= 7)
+        }
+        precondition(peak == 8 && files(folder).count == 200 && model.portraits.isEmpty)
+        faces.close()
+        precondition(pinned.image == nil && rows.allSatisfy { $0.image == nil })
+        print("Faces: scrolled 200 disk portraits with 200 live row objects; peak decoded retention 8 at budget 8; visible portrait stayed pinned")
+    }
+
+    static func closingDuringInstall() async throws {
+        for boundary in ["close", "account", "session", "saver", "unwanted"] {
+            let (faces, model, _, folder) = try fixture("install-" + boundary)
+            model.versions["1"] = "1"
+            let finished = FaceGate()
+            model.beforeVersions = { _ in
+                if model.questions.count == 2 {
+                    // Queue the boundary while the final confirmation is returning. Installing
+                    // the cache entry now suspends for off-thread file metadata preparation.
+                    Task { @MainActor in
+                        switch boundary {
+                        case "close": faces.close(); faces.open(folder.appendingPathComponent("next"))
+                        case "account": model.accountGeneration += 1
+                        case "session": model.session = 2
+                        case "saver": model.sparing = true; faces.changed()
+                        default: faces.unwant("1")
+                        }
+                        await finished.hold()
+                    }
+                }
+            }
+            faces.want("1")
+            try await until("install boundary \(boundary)") { finished.arrivals == 1 }
+            finished.release()
+            try await until("cancelled install cleaned up") { files(folder).isEmpty }
+            precondition(faces.images.isEmpty)
+            faces.close()
+        }
     }
 
     static func offlineAndSaver() async throws {

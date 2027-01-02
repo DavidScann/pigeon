@@ -1,34 +1,95 @@
+import Darwin
 import ImageIO
 import SwiftUI
 
-/// Profile and group pictures. Each stays in memory while the app runs and on disk after that, and the
-/// one shown stays until its successor is there, so none ever blinks.
+/// Profile and group pictures. Visible pictures stay decoded; recent ones have a bounded cache.
+/// The one shown stays until its successor is there, so refreshes never blink.
 @MainActor final class Faces: ObservableObject {
+    @MainActor final class Picture: ObservableObject {
+        @Published private(set) var image: UIImage?
+        init(_ image: UIImage?) { _image = Published(wrappedValue: image) }
+        fileprivate func show(_ image: UIImage?) {
+            if self.image !== image { self.image = image }
+        }
+    }
+    private struct Watch { weak var picture: Picture? }
+    private struct Index: Sendable { var held: [String: String] = [:]; var saved: [String: Date] = [:] }
     private struct Work { let token: UUID; let task: Task<Void, Never> }
     private struct Miss { let version: String; let at: Date }
     private static let batchSize = 64, downloads = 4
     private static let lifetime: TimeInterval = 24 * 60 * 60
 
     weak var model: Model?
-    @Published private(set) var images: [String: UIImage] = [:]
+    // Publishing this dictionary would redraw every avatar for each completed picture.
+    private(set) var images: [String: UIImage] = [:]
+    private var watches: [String: Watch] = [:], recent: [String: Int] = [:]
+    private var access = 0
+    private let memoryLimit: Int
     /// The version on disk by key, as in the file names.
     private var held: [String: String] = [:]
     private var saved: [String: Date] = [:]
     private var folder: URL?
     private var wanted: [String: Int] = [:], expected: [String: String] = [:], pending: [String: String] = [:]
     private var reading: [String: Work] = [:], loading: [String: Work] = [:], failed: [String: Miss] = [:]
-    private var asking: Work?, retrying: Task<Void, Never>?
+    private var indexing: Work?, asking: Work?, retrying: Task<Void, Never>?
     private var generation = 0, revision = 0
     private var session: Int?
     private let now: () -> Date
 
-    init(now: @escaping () -> Date = Date.init) { self.now = now }
+    init(memoryLimit: Int = 64, now: @escaping () -> Date = Date.init) {
+        self.memoryLimit = max(0, memoryLimit); self.now = now
+    }
+
+    /// Views observe only their own key. Weak references keep recycled rows from owning the cache.
+    func picture(_ key: String) -> Picture {
+        if let picture = watches[key]?.picture { return picture }
+        let picture = Picture(images[key])
+        watches[key] = Watch(picture: picture)
+        return picture
+    }
+
+    private func touch(_ key: String) {
+        guard images[key] != nil else { return }
+        access += 1; recent[key] = access
+    }
+
+    private func show(_ image: UIImage, for key: String) {
+        images[key] = image; touch(key)
+        watches[key]?.picture?.show(image)
+        trim()
+    }
+
+    private func trim() {
+        let excess = images.count - memoryLimit
+        if excess > 0 {
+            let oldest = recent.filter { wanted[$0.key] == nil }.sorted { $0.value < $1.value }.prefix(excess)
+            for (key, _) in oldest {
+                images[key] = nil; recent[key] = nil
+                // A recycled SwiftUI row can still retain its observable picture offscreen.
+                watches[key]?.picture?.show(nil)
+            }
+        }
+        watches = watches.filter { $0.value.picture != nil }
+    }
 
     func open(_ account: URL) {
         close()
         let folder = account.appendingPathComponent("faces", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         self.folder = folder
+        let mine = generation, token = UUID()
+        let task = Task { [weak self] in
+            let index = await Task.detached(priority: .utility) { Self.index(folder) }.value
+            guard let self, generation == mine, self.folder == folder, !Task.isCancelled else { return }
+            held = index.held; saved = index.saved; indexing = nil
+            for key in wanted.keys { read(key) }
+            schedule()
+        }
+        indexing = Work(token: token, task: task)
+    }
+
+    nonisolated private static func index(_ folder: URL) -> Index {
+        var index = Index()
         let fields: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
         for file in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(fields))) ?? [] {
             let parts = file.lastPathComponent.split(separator: ".", omittingEmptySubsequences: false)
@@ -36,34 +97,37 @@ import SwiftUI
                   let values = try? file.resourceValues(forKeys: fields), values.isRegularFile == true else { continue }
             let date = values.contentModificationDate ?? .distantPast
             // Interrupted older refreshes can leave two files. Use the newest saved picture.
-            if held[key] == nil || date > (saved[key] ?? .distantPast) {
-                held[key] = String(parts[1]); saved[key] = date
+            if index.held[key] == nil || date > (index.saved[key] ?? .distantPast) {
+                index.held[key] = String(parts[1]); index.saved[key] = date
             }
         }
+        return index
     }
 
     func close() {
         generation += 1; revision += 1
-        asking?.task.cancel(); retrying?.cancel()
+        indexing?.task.cancel(); asking?.task.cancel(); retrying?.cancel()
         for work in reading.values { work.task.cancel() }
         for work in loading.values { work.task.cancel() }
-        asking = nil; retrying = nil; reading = [:]; loading = [:]
+        indexing = nil; asking = nil; retrying = nil; reading = [:]; loading = [:]
+        for watch in watches.values { watch.picture?.show(nil) }
+        watches = watches.filter { $0.value.picture != nil }; recent = [:]; access = 0
         images = [:]; held = [:]; saved = [:]; folder = nil
         wanted = [:]; expected = [:]; pending = [:]; failed = [:]; session = nil
     }
 
-    private static func name(_ key: String) -> String { key.replacingOccurrences(of: ":", with: "_") }
-    private static func key(_ name: String) -> String? {
+    nonisolated private static func name(_ key: String) -> String { key.replacingOccurrences(of: ":", with: "_") }
+    nonisolated private static func key(_ name: String) -> String? {
         let key = name.replacingOccurrences(of: "_", with: ":")
         return validKey(key) ? key : nil
     }
 
-    private static func validKey(_ key: String) -> Bool {
+    nonisolated private static func validKey(_ key: String) -> Bool {
         let id = key.hasPrefix("c:") ? String(key.dropFirst(2)) : key
         return !id.isEmpty && id.utf8.allSatisfy { $0 >= 48 && $0 <= 57 } && (Int64(id) ?? 0) > 0
     }
 
-    private static func version(_ value: String) -> Bool {
+    nonisolated private static func version(_ value: String) -> Bool {
         !value.isEmpty && value.utf8.allSatisfy { $0 >= 48 && $0 <= 57 } && (Int64(value) ?? 0) > 0
     }
 
@@ -73,6 +137,7 @@ import SwiftUI
     func want(_ key: String) {
         guard Self.validKey(key), folder != nil else { return }
         wanted[key, default: 0] += 1
+        touch(key)
         read(key)
         if session != model?.session { changed() } else if wanted[key] == 1 { schedule() }
     }
@@ -84,6 +149,7 @@ import SwiftUI
         wanted[key] = nil; expected[key] = nil; pending[key] = nil
         reading[key]?.task.cancel(); reading[key] = nil
         loading[key]?.task.cancel()
+        trim()
         if wanted.isEmpty { asking?.task.cancel(); asking = nil; retrying?.cancel(); retrying = nil }
     }
 
@@ -92,14 +158,14 @@ import SwiftUI
     }
 
     private func read(_ key: String) {
-        guard images[key] == nil, reading[key] == nil, let model, let version = held[key], let file = file(key, version) else { return }
+        guard indexing == nil, images[key] == nil, reading[key] == nil, let model, let version = held[key], let file = file(key, version) else { return }
         let mine = generation, account = model.accountGeneration, token = UUID()
         let task = Task { [weak self] in
             guard let self else { return }
             defer { if reading[key]?.token == token { reading[key] = nil } }
             let image = await Pictures.load(file, edge: 240)
             guard current(mine, account, model), wanted[key] != nil, held[key] == version else { return }
-            if let image { images[key] = images[key] ?? image }
+            if let image { if images[key] == nil { show(image, for: key) } }
             else {
                 // A corrupt file is a cache miss, not a reason to skip the same version forever.
                 held[key] = nil; saved[key] = nil
@@ -135,6 +201,7 @@ import SwiftUI
     }
 
     private func look() async {
+        if let work = indexing { await work.task.value }
         guard let model, !model.sparing, let session = model.session, !wanted.isEmpty else { return }
         let mine = generation, account = model.accountGeneration, revision = revision, keys = wanted.keys.sorted()
         for start in stride(from: 0, to: keys.count, by: Self.batchSize) {
@@ -208,11 +275,17 @@ import SwiftUI
             let versions = try await model.ask("picture_versions", ["keys": [key]])
             guard valid() else { return }
             guard versions.row("versions")?[key] as? String == version else { schedule(); return }
-            try Data(contentsOf: temporary).write(to: to, options: .atomic)
             let date = now()
-            try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: to.path)
+            await Task.detached(priority: .utility) {
+                try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: temporary.path)
+            }.value
+            guard valid() else { return }
+            // The bridge already wrote the bytes. An atomic rename avoids reading and rewriting
+            // the whole file here. Keep this last metadata operation beside the account check,
+            // with no suspension that could install a retired account's download after close.
+            guard rename(temporary.path, to.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
             let old = held[key]
-            held[key] = version; saved[key] = date; images[key] = image; failed[key] = nil
+            held[key] = version; saved[key] = date; show(image, for: key); failed[key] = nil
             if let old, old != version, let file = file(key, old) { try? FileManager.default.removeItem(at: file) }
         } catch {
             if valid() { failed[key] = Miss(version: version, at: now()) }
@@ -297,11 +370,9 @@ struct Moving: UIViewRepresentable {
 /// Someone's picture, or their initials until there is one.
 struct Face: View {
     @EnvironmentObject private var faces: Faces
-    @EnvironmentObject private var model: Model
-    @State private var showing: [String] = []
+    @State private var showing: String?
     @State private var owner: Faces?
-    /// The first of these with a picture is shown.
-    let keys: [String]
+    let key: String
     let name: String
     var size = 52.0
     /// Whose activity the dot shows; nil for none.
@@ -309,18 +380,47 @@ struct Face: View {
     private var group = false
 
     init(chat: String, name: String, size: Double = 52, dot: Bool = false, group: Bool = false) {
-        (keys, self.name, self.size, self.dot) = ([chat], name, size, dot ? chat : nil)
+        (key, self.name, self.size, self.dot) = (chat, name, size, dot ? chat : nil)
         self.group = group
     }
 
     init(person: String, name: String, size: Double = 52, dot: Bool = false) {
         // The bridge resolves a person's contact and one-to-one chat pictures together.
-        (keys, self.name, self.size, self.dot) = (["c:" + person], name, size, dot ? person : nil)
+        (key, self.name, self.size, self.dot) = ("c:" + person, name, size, dot ? person : nil)
     }
 
     var body: some View {
+        FacePortrait(picture: faces.picture(key), name: name, size: size, group: group)
+            .overlay(alignment: .bottomTrailing) {
+                if let dot { FacePresence(person: dot, size: size) }
+            }
+            .onAppear { watch() }
+            .onChange(of: key) { _ in watch() }
+            .onChange(of: ObjectIdentifier(faces)) { _ in watch() }
+            .onDisappear {
+                if let showing { owner?.unwant(showing) }
+                showing = nil; owner = nil
+            }
+            .accessibilityHidden(true)
+    }
+
+    private func watch() {
+        guard owner !== faces || showing != key else { return }
+        if let showing { owner?.unwant(showing) }
+        owner = faces; showing = key; faces.want(key)
+    }
+}
+
+/// Image changes invalidate just the portrait for this key.
+private struct FacePortrait: View {
+    @ObservedObject var picture: Faces.Picture
+    let name: String
+    let size: Double
+    let group: Bool
+
+    var body: some View {
         Group {
-            if let image = keys.lazy.compactMap({ faces.images[$0] }).first {
+            if let image = picture.image {
                 Image(uiImage: image).resizable().scaledToFill().frame(width: size, height: size).clipShape(Circle())
             } else {
                 Group {
@@ -331,24 +431,6 @@ struct Face: View {
                 .frame(width: size, height: size).background(tint, in: Circle())
             }
         }
-        .overlay(alignment: .bottomTrailing) {
-            if let dot, model.isActive(dot) {
-                Circle().fill(Color(red: 0.19, green: 0.75, blue: 0.29)).frame(width: size * 0.27, height: size * 0.27)
-                    .overlay(Circle().strokeBorder(Color(.systemBackground), lineWidth: 2).padding(-2))
-            }
-        }
-        .onAppear { watch() }
-        .onChange(of: keys) { _ in watch() }
-        .onChange(of: ObjectIdentifier(faces)) { _ in watch() }
-        .onDisappear { showing.forEach { owner?.unwant($0) }; showing = []; owner = nil }
-        .accessibilityHidden(true)
-    }
-
-    private func watch() {
-        if owner !== faces { showing.forEach { owner?.unwant($0) }; showing = []; owner = faces }
-        for key in showing where !keys.contains(key) { faces.unwant(key) }
-        for key in keys where !showing.contains(key) { faces.want(key) }
-        showing = keys
     }
 
     private var initials: String { Faces.initials(name) }
@@ -358,5 +440,19 @@ struct Face: View {
         let hash = name.utf8.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }
         let mixed = (hash ^ hash >> 29) &* 0xbf58476d1ce4e5b9
         return Color(hue: Double((mixed ^ mixed >> 32) % 360) / 360, saturation: 0.55, brightness: 0.62)
+    }
+}
+
+/// Only avatars requesting a dot subscribe to the model's presence changes.
+private struct FacePresence: View {
+    @EnvironmentObject private var model: Model
+    let person: String
+    let size: Double
+
+    var body: some View {
+        if model.isActive(person) {
+            Circle().fill(Color(red: 0.19, green: 0.75, blue: 0.29)).frame(width: size * 0.27, height: size * 0.27)
+                .overlay(Circle().strokeBorder(Color(.systemBackground), lineWidth: 2).padding(-2))
+        }
     }
 }

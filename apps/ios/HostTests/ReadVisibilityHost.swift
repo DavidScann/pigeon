@@ -36,9 +36,30 @@ enum Toast { static func say(_ text: String) {} }
     var saved: [Message] = []
     var beforeViewed: (() async -> Void)?
     var beforeMessages: (() async -> Void)?
+    var beforeMessagePage: ((String?, Int) async -> Void)?
+    var pageAnswer: ((String?, Int) -> (rows: [Message], cursor: String?)?)?
     var failMessages = false
+    var beforeAsk: ((String, [String: Any?]) async -> Void)?
     var answer: ((String, [String: Any?]) -> Row)?
     private(set) var receipts: [Receipt] = []
+    struct MessageRequest: Equatable { let cursor: String?; let limit: Int }
+    private(set) var messageRequests: [MessageRequest] = []
+
+    func messagePage(_ thread: String, cursor: String? = nil, limit: Int = Spot.pageSize) async -> (rows: [Message], cursor: String?)? {
+        messageRequests.append(.init(cursor: cursor, limit: limit))
+        let snapshot = saved
+        if let beforeMessages { await beforeMessages() }
+        if let beforeMessagePage { await beforeMessagePage(cursor, limit) }
+        if failMessages { return nil }
+        if let pageAnswer { return pageAnswer(cursor, limit) }
+        let start: Int
+        if let cursor {
+            guard let at = snapshot.firstIndex(where: { $0.id == cursor }) else { return nil }
+            start = at + 1
+        } else { start = 0 }
+        let rows = Array(snapshot.dropFirst(start).prefix(limit))
+        return (rows, start + rows.count < snapshot.count ? rows.last?.id : nil)
+    }
 
     func isCurrentAccount(_ generation: Int) -> Bool { account != nil && !accountBusy && accountGeneration == generation }
     func shows(_ thread: String) -> Bool { foreground && !hidden && shownThread == thread }
@@ -51,6 +72,7 @@ enum Toast { static func say(_ text: String) {} }
     }
 
     func ask(_ operation: String, _ fields: [String: Any?] = [:], in thread: String = "", slow: Bool = false) async throws -> Row {
+        if let beforeAsk { await beforeAsk(operation, fields) }
         if operation == "seen" {
             receipts.append(.init(operation: operation, account: account ?? "", thread: thread, message: fields["message"] as? String ?? ""))
         }

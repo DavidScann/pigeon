@@ -1,7 +1,11 @@
 import Foundation
 
 protocol ObservableObject: AnyObject {}
-@propertyWrapper struct Published<Value> { var wrappedValue: Value }
+final class FacePublications { var count = 0 }
+@propertyWrapper struct Published<Value> {
+    var wrappedValue: Value { didSet { projectedValue.count += 1 } }
+    let projectedValue = FacePublications()
+}
 final class UIImage {
     let value: String
     init(_ value: String) { self.value = value }
