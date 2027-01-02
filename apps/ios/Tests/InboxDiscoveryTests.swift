@@ -47,6 +47,24 @@ final class InboxDiscoveryTests: XCTestCase {
         XCTAssertLessThanOrEqual(pitch, 76)
     }
 
+    func testScrollBeyondInitialSavedPageAndReturnToLatest() {
+        launch("-demo-long-history")
+        let row = app.buttons["chat-link-106"]
+        require(row, "long-chat")
+        row.tap()
+        let latest = app.staticTexts["Anytime! Let's do it again soon."]
+        require(latest, "latest-before-scroll")
+        let older = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Older entry ")).firstMatch
+        for _ in 0..<10 where !older.exists { app.swipeDown() }
+        require(older, "older-page")
+        capture("older-page")
+        let jump = app.buttons["Jump to latest message"]
+        require(jump, "jump-from-older-page")
+        jump.tap()
+        require(latest, "latest-after-scroll")
+        XCTAssertTrue(app.textViews.firstMatch.isHittable)
+    }
+
     func testAccessibilityTextLeavesRoomForChatNamesAndComposer() {
         launch("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL")
         let first = app.buttons["chat-link-101"]

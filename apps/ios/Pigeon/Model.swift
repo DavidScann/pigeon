@@ -1056,7 +1056,8 @@ import SwiftUI
             AccountPrivacy.setActivity(true, account: "100000000000001")
             Sending.set(true, account: "100000000000001")
             guard use("100000000000001") else { return }
-            _ = try? await Engine.ask(["op": "demo", "inbox": inbox, "account": "100000000000001"])
+            _ = try? await Engine.ask(["op": "demo", "inbox": inbox, "account": "100000000000001",
+                                       "long_history": arguments.contains("-demo-long-history")])
             phase = "live"
             encryption = "online"
             catalogReady = true

@@ -58,7 +58,7 @@ const LINES: &[Line] = &[
     ("p1", "108", "14", "Thanks for the notes!", 9000, MessageKind::Text),
 ];
 
-pub(super) fn fill(inbox: &Path, me: &str) -> Result<(), &'static str> {
+pub(super) fn fill(inbox: &Path, me: &str, long_history: bool) -> Result<(), &'static str> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "clock")?.as_millis() as u64;
     let mut store = InboxStore::open(inbox, me).map_err(|_| "store")?;
     let threads: Vec<ThreadMeta> = CHATS.iter().map(|(id, name, kind, encrypted, unread, _)| ThreadMeta {
@@ -69,7 +69,17 @@ pub(super) fn fill(inbox: &Path, me: &str) -> Result<(), &'static str> {
     let message = |l: &Line| InboxMessage { id: l.0.into(), thread_id: l.1.into(), sender_id: if l.2.is_empty() { me } else { l.2 }.into(),
         body: l.3.into(), timestamp_ms: now - l.4 * MINUTE };
     let (texts, files): (Vec<_>, Vec<_>) = LINES.iter().partition(|l| l.5 == MessageKind::Text);
-    let texts: Vec<_> = texts.into_iter().map(message).collect();
+    let mut texts: Vec<_> = texts.into_iter().map(message).collect();
+    if long_history {
+        // Exercise both sides of the iOS 60-row boundary without changing the inbox head.
+        texts.extend((1..=300).map(|i| InboxMessage {
+            id: format!("saved-{i}"),
+            thread_id: "106".into(),
+            sender_id: if i % 2 == 0 { "11" } else { me }.into(),
+            body: format!("{} {i}", if i < 60 { "Recent entry" } else { "Older entry" }),
+            timestamp_ms: now - (2900 + i) * MINUTE,
+        }));
+    }
     web_connector::persist(&mut store, me, &threads, &texts, &mut 0).map_err(|_| "store")?;
     let mut changes: Vec<_> = files.into_iter().map(|l| InboxChange::Attachment { message: message(l), kind: l.5 }).collect();
     changes.extend([("m9", "", "❤️"), ("m4", "", "😮"), ("g5", "8", "❤️"), ("g5", "", "❤️"), ("g5", "12", "😆"), ("a1", "9", "👍")]

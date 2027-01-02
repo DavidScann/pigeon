@@ -13,7 +13,23 @@ enum DrawnFace { static func alone(_ value: String) -> Bool { false } }
         func chat(_ thread: String, _ operation: String, _ fields: Row = [:]) async throws -> Row {
             try await ask("chat", ["thread": thread, "session": 0, "ask": [operation: fields]])
         }
-        _ = try await ask("demo")
+        _ = try await ask("demo", ["long_history": true])
+        var savedIDs: [String] = []
+        var cursor: String?
+        repeat {
+            var request: Row = ["thread": "106", "limit": cursor == nil ? 60 : 80]
+            if let cursor { request["cursor"] = cursor }
+            let page = try await ask("messages", request)
+            savedIDs += page.rows("rows").map { $0.text("id") }
+            cursor = page.words("cursor")
+            precondition(savedIDs.count <= 301)
+        } while cursor != nil
+        precondition(savedIDs == ["o1"] + (1...300).map { "saved-\($0)" })
+        let imported = try await chat("106", "from", ["message": "saved-59", "limit": 81])
+        precondition(imported.rows("rows").map { $0.text("id") } == Array(savedIDs[59...139]))
+        let next = try await ask("messages", ["thread": "106", "cursor": imported.words("cursor")!, "limit": 80])
+        precondition(next.rows("rows").map { $0.text("id") } == Array(savedIDs[140...219]))
+        print("Demo history passed 301 newest-first messages and continuation after an anchored page")
         let unread = try await ask("threads", ["list": "unread", "limit": 40])
         let chats = unread.rows("rows").map { Chat($0, me: account) }
         precondition(chats.map(\.id) == ["101", "104"] && chats.map(\.unreadCount) == [1, 2])

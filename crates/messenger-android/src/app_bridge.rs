@@ -67,7 +67,7 @@ enum Question {
     Drawn { text: String },
     /// A made-up inbox for screenshots. Never in an app for people.
     #[cfg(any(test, feature = "demo-inbox"))]
-    Demo { inbox: PathBuf, account: String },
+    Demo { inbox: PathBuf, account: String, #[serde(default)] long_history: bool },
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -175,7 +175,7 @@ fn run(question: Question) -> Answer {
         }
         Question::Drawn { text } => Ok(json!({ "at": messenger_app::emoticons::drawn_in_units(&text) })),
         #[cfg(any(test, feature = "demo-inbox"))]
-        Question::Demo { inbox, account } => demo::fill(&inbox, &account).map(|()| json!({})),
+        Question::Demo { inbox, account, long_history } => demo::fill(&inbox, &account, long_history).map(|()| json!({})),
     }
 }
 

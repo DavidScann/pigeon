@@ -14,6 +14,8 @@ Run these commands from the repository root.
 | `apps/ios/HostTests/HDPhotoTests.sh` | Checks the HD photo size and quality limits. On macOS this also runs ImageIO against synthetic photos with rotation, transparency and embedded private metadata. |
 | `bash apps/ios/HostTests/AppleSticker.sh` | On macOS, converts a transparent PNG with ImageIO and the production Rust WebP encoder, then decodes and checks the pixels. |
 | `python3 apps/ios/HostTests/SoundNoteTests.py --require-apple` | On macOS, encodes generated audio as AAC and checks duration, waveform, decoding, cancellation and file cleanup. |
+| `python3 apps/ios/HostTests/VideoPreparationTests.py --require-apple` | On macOS, creates and decodes MP4 and MOV clips, including HEVC, HDR, 60 fps, portrait and mirrored video. Checks the full duration, sound, orientation, metadata removal, bitrate fallback and cancellation. |
+| `bash apps/ios/HostTests/ConversationPaging.sh` | Exercises saved and remote continuations, gaps, cancellation, account changes and overlapping refreshes. The simulator's `-demo-long-history` fixture also checks scrolling beyond the first 60 messages and returning to the latest message. |
 | `apps/ios/build.sh device` | Mac with Xcode 26, XcodeGen and the Rust target `aarch64-apple-ios`. Creates the unsigned `apps/ios/Generated/Pigeon.ipa`. |
 | `apps/ios/build.sh simulator` | Same Mac tools with `aarch64-apple-ios-sim`. Builds the arm64 simulator app and UI tests with a synthetic inbox. |
 | `apps/ios/pictures.sh` | After the simulator build, runs XCTest and collects iPhone and iPad screenshots in `apps/ios/Generated/pictures/`. |
@@ -47,6 +49,9 @@ Use **Open in Pigeon** for a document. For an action in the iOS Share Sheet, set
 Each share accepts up to 20,000 UTF-8 bytes of text or 30 nonempty files up to 100 MB each. A failed import discards the entire selection. Individual chats can have lower send limits. Pigeon clears the review when you lock the app or change accounts. These actions use Shortcuts and require no shared app group. The IPA has no dedicated share extension.
 
 ## Features and limits
+
+- Ordinary chats open at the newest saved page. Scrolling toward the top starts loading the previous page about 12 rows before the edge. An initial check for missing encrypted history or a gap in saved messages can still require a network round trip. A live refresh rechecks displayed messages for edits and expiry.
+- For a video attachment, Pigeon can reuse compatible H.264 or convert to H.264 with AAC audio at up to 720p and 30 fps. The source limit is 30 minutes or 4 GB. If the standard exports exceed the chat’s limit, Pigeon tries a lower bitrate based on the full duration. Failed conversion leaves the video unsent. **Send as file** uses the document path and its own limits.
 
 - In **Chats**, tap the top-left menu to open message requests, Archive, Spam, history recovery or Settings. Tap your name in Menu to switch accounts. Use the filter button next to the compose button to show only unread chats. Tap it again for all chats.
 - Pigeon checks for secure storage when encrypted chats connect. If Messenger reports a PIN and enough attempts, **Restore chat history** opens once per account. Choose **Not now** to skip it. Return through **Menu → Restore chat history** or at the beginning of an encrypted chat. Pigeon only submits a PIN after confirmation. Open a chat and scroll up to load older messages. Empty encrypted chats request their first page automatically after restoration.
