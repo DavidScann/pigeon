@@ -337,12 +337,24 @@ import Foundation
             try require(reader.startReading(), "passthrough sample reader failed")
             var result: [Data] = []
             while let sample = output.copyNextSampleBuffer() {
+                // AVAssetReader can return a timing marker with no media samples.
+                let count = CMSampleBufferGetNumSamples(sample)
+                if count == 0 { continue }
                 guard let block = CMSampleBufferGetDataBuffer(sample) else { throw Failed(detail: "compressed sample missing") }
                 var data = Data(repeating: 0, count: CMBlockBufferGetDataLength(block))
                 let status = data.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: $0.count, destination: $0.baseAddress!) }
                 try require(status == kCMBlockBufferNoErr, "compressed sample bytes unavailable")
-                result.append(data)
+                // MOV and MP4 can group the same AAC packets into different buffers.
+                var offset = 0
+                for index in 0..<count {
+                    let size = CMSampleBufferGetSampleSize(sample, at: index)
+                    try require(size > 0 && size <= data.count - offset, "invalid compressed packet size")
+                    result.append(data.subdata(in: offset..<(offset + size)))
+                    offset += size
+                }
+                try require(offset == data.count, "uncompared compressed bytes")
             }
+            try require(!result.isEmpty, "expected coded samples for each track")
             try require(reader.status == .completed, "passthrough samples failed to read completely")
             return result
         }
