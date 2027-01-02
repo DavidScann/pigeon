@@ -57,7 +57,12 @@ enum VideoPreparationExport {
         var failures: [Failure] = [], chosen: VideoPreparation.Attempt?
         let made = try await VideoPreparation.run(read.facts, most: most, discard: {
             try? manager.removeItem(at: output)
-        }, rejected: { failures.append($0) }, attempt: { attempt in
+        }, rejected: { failure in
+            #if VIDEO_FIXTURES
+            print("Apple video attempt", String(describing: chosen), "rejected", failure)
+            #endif
+            failures.append(failure)
+        }, attempt: { attempt in
             chosen = attempt
             do {
                 if attempt == .fit {

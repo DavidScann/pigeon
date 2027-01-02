@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix="pigeon-video-fixtures-") as temporary:
              "-module-cache-path", str(work / "modules")]
     if apple:
         sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
-        flags += ["-sdk", sdk, "-target", platform.machine() + "-apple-macosx13.0"]
+        flags += ["-D", "VIDEO_FIXTURES", "-sdk", sdk, "-target", platform.machine() + "-apple-macosx13.0"]
     media = (source / "Media.swift").read_text()
     start = media.index("    static func video(_ source:")
     end = media.index("    static func frame(_ file:", start)
@@ -47,6 +47,6 @@ with tempfile.TemporaryDirectory(prefix="pigeon-video-fixtures-") as temporary:
         files = [*common, host / "VideoPreparationMakerTests.swift"]
     binary = work / "video-tests"
     subprocess.run([*flags, *map(str, files), "-o", str(binary)], check=True)
-    subprocess.run([str(binary)], check=True, timeout=600 if apple else 60)
+    subprocess.run([str(binary)], check=True, timeout=600 if apple else 60, env={**os.environ, "NSUnbufferedIO": "YES"})
     if not apple:
         print("Video: real MOV/HEVC/HDR encode/decode requires macOS; Apple fixtures were not run on this Linux host.", flush=True)

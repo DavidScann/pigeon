@@ -45,6 +45,7 @@ import Foundation
             Fixture(name: "hdr-pq", codec: .hevc, hdr: AVVideoTransferFunction_SMPTE_ST_2084_PQ)
         ]
         for fixture in fixtures {
+            print("Checking Apple video fixture", fixture.name)
             let source = work.appendingPathComponent(fixture.name).appendingPathExtension(fixture.type == .mov ? "mov" : "mp4")
             try await make(fixture, to: source, work: work)
             let before = try Data(contentsOf: source)
@@ -294,7 +295,7 @@ import Foundation
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file))
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 64, height: 64)
-        let image = try generator.copyCGImage(at: CMTime(seconds: 0.5, preferredTimescale: 600), actualTime: nil)
+        let image = try generator.copyCGImage(at: CMTime(seconds: 0.2, preferredTimescale: 600), actualTime: nil)
         let width = image.width, height = image.height
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
         try bytes.withUnsafeMutableBytes { raw in
@@ -371,7 +372,7 @@ import Foundation
         let cancelled = Task { () -> Bool in
             let destination = work.appendingPathComponent("cancel-preview.mp4")
             do { _ = try await Maker.video(valid, to: destination, most: 25_000_000); return false }
-            catch is CancellationError { return !manager.fileExists(atPath: destination.path) }
+            catch is CancellationError { return !FileManager.default.fileExists(atPath: destination.path) }
             catch { return false }
         }
         let cleanlyCancelled = await cancelled.value
