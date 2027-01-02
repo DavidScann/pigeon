@@ -26,6 +26,7 @@ extension URLResourceValues { var volumeAvailableCapacityForImportantUsage: Int6
     var local: [Bool] = []
     var fetches = 0, portraits = 0, ended = 0
     var before: ((String) -> Void)?
+    var progressObserved: (() -> Bool)?
     init() { media.model = self }
     func ask(_ op: String, _ fields: [String: Any?] = [:], in thread: String = "", slow: Bool = false) async throws -> Row {
         before?(op)
@@ -37,10 +38,15 @@ extension URLResourceValues { var volumeAvailableCapacityForImportantUsage: Int6
             if restricted && fields["message"] as? String != "embedded" { throw Engine.Refused(code: "none") }
         case "begin_transfer": return ["transfer": 1]
         case "end_transfer": ended += 1; return [:]
-        case "fetch": fetches += 1
+        case "fetch":
+            fetches += 1
+            if let progressObserved {
+                for _ in 0..<200 where !progressObserved() { try await Task.sleep(nanoseconds: 10_000_000) }
+                precondition(progressObserved(), "the transfer must publish progress while running")
+            }
         case "picture_versions": return ["versions": ["c:1": "1"]]
         case "picture": portraits += 1
-        case "transfer_progress": return [:]
+        case "transfer_progress": return ["total": 2_000_000, "done": 1_000_000]
         default: fatalError("Unexpected operation \(op)")
         }
         try Data([1, 2, 3]).write(to: URL(fileURLWithPath: fields["to"] as! String))
@@ -92,6 +98,13 @@ extension URLResourceValues { var volumeAvailableCapacityForImportantUsage: Int6
         precondition(allowed != nil && model.fetches == 3)
         for _ in 0..<100 where model.portraits == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
         precondition(model.portraits == 1)
+        let downloading = message("progress")
+        let active = media.meter(for: downloading), idle = media.meter(for: message("idle"))
+        precondition(active === media.meter(for: downloading))
+        model.progressObserved = { active.fraction == 0.5 && idle.fraction == nil }
+        let received = await media.file(downloading)
+        precondition(received != nil && active.fraction == nil && idle.fraction == nil)
+        print("Progress reached only the active download and cleared at completion")
         print("Data saver passed network policy, local previews, explicit load, retry, transfer guards and avatar refresh")
     }
 }

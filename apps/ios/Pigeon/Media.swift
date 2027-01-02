@@ -15,7 +15,30 @@ import UniformTypeIdentifiers
     weak var model: Model?
     /// Moves when the links of older pictures may work again.
     @Published private(set) var version = 0
-    @Published private(set) var progress: [String: Double] = [:]
+    /// Updating one download must not invalidate every tile, voice player and file card.
+    @MainActor final class Meter: ObservableObject {
+        @Published fileprivate(set) var fraction: Double?
+        init(_ value: Double?) { fraction = value }
+    }
+    private struct Observer { weak var meter: Meter? }
+    private var observers: [String: Observer] = [:]
+    private var progress: [String: Double] = [:]
+
+    func meter(for message: Message) -> Meter {
+        let key = Self.key(message)
+        if let existing = observers[key]?.meter { return existing }
+        if observers.count >= 128 { observers = observers.filter { $0.value.meter != nil } }
+        let meter = Meter(progress[key])
+        observers[key] = Observer(meter: meter)
+        return meter
+    }
+
+    private func update(_ key: String, _ fraction: Double?) {
+        guard progress[key] != fraction else { return }
+        progress[key] = fraction
+        observers[key]?.meter?.fraction = fraction
+    }
+
     private let images = NSCache<NSString, UIImage>()
     private var known: [String: Facts] = [:]
     private var running: [String: Task<URL?, Never>] = [:]
@@ -34,6 +57,8 @@ import UniformTypeIdentifiers
     func close() {
         images.removeAllObjects()
         running.values.forEach { $0.cancel() }
+        for observer in observers.values { observer.meter?.fraction = nil }
+        observers = [:]
         (known, running, transfers, progress, folder) = ([:], [:], [:], [:], nil)
     }
 
@@ -159,7 +184,7 @@ import UniformTypeIdentifiers
         running[key] = task
         let found = await task.value
         running[key] = nil
-        progress[key] = nil
+        update(key, nil)
         return found
     }
 
@@ -175,11 +200,17 @@ import UniformTypeIdentifiers
 
     private func leave() { if line.isEmpty { busy -= 1 } else { line.removeFirst().resume() } }
 
+    private nonisolated static func availableRoom(_ folder: URL) async -> Int {
+        let capacity = (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage) ?? 200_000_000
+        return Int(max(0, capacity - 64_000_000))
+    }
+
     private func fetch(_ message: Message, _ token: Int, _ key: String, _ quiet: Bool, _ automatic: Bool) async -> URL? {
         guard let model, let folder, let home = home(key), let real = await real(message, token) else {
             if !quiet { Toast.say("This file isn’t available right now.") }
             return nil
         }
+        let room = await Self.availableRoom(folder)
         guard !Task.isCancelled, model.media === self, !automatic || !model.sparing,
               let transfer = (try? await model.ask("begin_transfer"))?.number("transfer") else { return nil }
         guard model.media === self, !automatic || !model.sparing else {
@@ -189,15 +220,15 @@ import UniformTypeIdentifiers
         transfers[key] = transfer
         let watch = Task {
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 300_000_000)
+                do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }
                 guard let row = try? await model.ask("transfer_progress", ["transfer": transfer]), row.number("total") > 1_000_000 else { continue }
-                progress[key] = Double(row.number("done")) / Double(row.number("total"))
+                guard !Task.isCancelled, transfers[key] == transfer else { return }
+                update(key, min(1, max(0, Double(row.number("done")) / Double(row.number("total")))))
             }
         }
-        let room = (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage) ?? 200_000_000
         let staged = folder.appendingPathComponent(".to-" + UUID().uuidString)
         let answer = try? await model.ask("fetch", ["message": message.id, "token": real, "transfer": transfer, "directory": folder.path,
-            "room": Int(max(0, room - 64_000_000)), "to": staged.path], in: message.thread, slow: true)
+            "room": room, "to": staged.path], in: message.thread, slow: true)
         watch.cancel()
         transfers[key] = nil
         let why = (try? await model.ask("end_transfer", ["transfer": transfer]))?.number("why") ?? 0
@@ -213,6 +244,12 @@ import UniformTypeIdentifiers
         do { try FileManager.default.moveItem(at: staged, to: file) } catch { try? FileManager.default.removeItem(at: staged); return nil }
         return file
     }
+}
+
+struct DownloadProgress<Content: View>: View {
+    @ObservedObject var meter: Media.Meter
+    @ViewBuilder let content: (Double?) -> Content
+    var body: some View { content(meter.fraction) }
 }
 
 extension Media {

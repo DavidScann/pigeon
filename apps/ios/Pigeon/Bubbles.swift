@@ -224,7 +224,7 @@ struct MessageBody: View {
 
     private var words: some View {
         filled {
-            DrawnFace.text(TextStyle.styled(message, own: message.own, ink: ink)).foregroundStyle(ink).tint(message.own || look.other != nil ? ink : Color(.link))
+            TextStyle.Words(message, ink: ink).foregroundStyle(ink).tint(message.own || look.other != nil ? ink : Color(.link))
                 .padding(.horizontal, 12).padding(.vertical, 7)
         }
         .onTapGesture { tap(message) }
@@ -240,9 +240,65 @@ struct MessageBody: View {
     }
 }
 
-/// Text with its links, numbers and names marked.
+// MARK: Text preparation
+
+/// A task's complete input. Equal text can still name different people, or belong to another account.
+struct BubbleTextInput: Hashable, Sendable {
+    let account: Int
+    let id, thread, body: String
+    let mentions: [NSRange]
+    let mentioned: [String]
+    var detectsLinks = true
+
+    /// Budget the retained source, attributes and slices together, including unusually long messages.
+    var cost: Int { body.utf8.count * 4 + mentions.count * 96 + mentioned.reduce(0) { $0 + $1.utf8.count } + id.utf8.count + thread.utf8.count + 128 }
+
+    func range(_ range: NSRange) -> Range<String.Index>? {
+        let length = body.utf16.count
+        guard range.location >= 0, range.length > 0, range.location <= length,
+              range.length <= length - range.location else { return nil }
+        return Range(range, in: body)
+    }
+}
+
+/// Serial preparation keeps detection and the Rust bridge off the main actor, and coalesces duplicate rows.
+actor BubbleTextCache<Value: Sendable> {
+    private struct Entry { let value: Value, cost: Int; var used: UInt64 }
+    private var entries: [BubbleTextInput: Entry] = [:]
+    private var account: Int?, tick: UInt64 = 0, cost = 0
+    private let countLimit, costLimit: Int
+
+    init(countLimit: Int = 256, costLimit: Int = 2 * 1_024 * 1_024) {
+        self.countLimit = countLimit; self.costLimit = costLimit
+    }
+
+    func value(for input: BubbleTextInput, make: @Sendable (BubbleTextInput) -> Value) throws -> Value {
+        try Task.checkCancellation()
+        // Generations only advance. An old row must never refill a newer account's cache.
+        if let account, input.account < account { throw CancellationError() }
+        if account != input.account { entries.removeAll(); cost = 0; account = input.account }
+        tick &+= 1
+        if var found = entries[input] {
+            found.used = tick; entries[input] = found
+            return found.value
+        }
+        let value = make(input)
+        try Task.checkCancellation()
+        let size = input.cost
+        guard countLimit > 0, size <= costLimit else { return value }
+        while entries.count >= countLimit || cost > costLimit - size {
+            guard let oldest = entries.min(by: { $0.value.used < $1.value.used })?.key,
+                  let removed = entries.removeValue(forKey: oldest) else { break }
+            cost -= removed.cost
+        }
+        entries[input] = Entry(value: value, cost: size, used: tick); cost += size
+        return value
+    }
+}
+
+/// Text with its links, numbers and names marked, prepared once outside interactive rendering.
 enum TextStyle {
-    private static let cache = NSCache<NSString, NSAttributedString>()
+    private static let cache = BubbleTextCache<[DrawnFace.Part]>()
     private static let finder = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue | NSTextCheckingResult.CheckingType.phoneNumber.rawValue
         | NSTextCheckingResult.CheckingType.address.rawValue)
 
@@ -251,29 +307,73 @@ enum TextStyle {
     static func person(in url: URL) -> String? { url.scheme == scheme ? String(url.absoluteString.dropFirst(scheme.count + 1)) : nil }
     private static let scheme = "pigeon-person"
 
-    static func styled(_ message: Message, own: Bool, ink: Color) -> AttributedString {
-        var text = marked(message)
-        // A name can be tapped as a link can, but it keeps the color of the text.
-        for run in text.runs where run.link.flatMap(person(in:)) != nil { text[run.range].swiftUI.foregroundColor = ink }
-        return text
+    struct Words: View {
+        @Environment(\.textAccountGeneration) private var generation
+        @Environment(\.dynamicTypeSize) private var typeSize
+        private let id, thread, plain: String
+        private let mentions: [NSRange], mentioned: [String], detectsLinks: Bool
+        let ink: Color
+        @State private var rendered: Rendered?
+
+        private struct Request: Equatable { let input: BubbleTextInput, size: DynamicTypeSize, ink: Color }
+        private struct Rendered { let request: Request, text: Text }
+
+        init(_ message: Message, ink: Color) {
+            id = message.id; thread = message.thread; plain = message.body
+            mentions = message.mentions; mentioned = message.mentioned; detectsLinks = true; self.ink = ink
+        }
+
+        init(_ plain: String, ink: Color) {
+            id = ""; thread = ""; self.plain = plain; mentions = []; mentioned = []; detectsLinks = false; self.ink = ink
+        }
+
+        var body: some View {
+            let input = BubbleTextInput(account: generation, id: id, thread: thread, body: plain,
+                                        mentions: mentions, mentioned: mentioned, detectsLinks: detectsLinks)
+            let request = Request(input: input, size: typeSize, ink: ink)
+            return Group {
+                if let rendered, rendered.request == request { rendered.text }
+                else { Text(verbatim: plain) }
+            }
+            .task(id: request, priority: .utility) {
+                guard rendered?.request != request,
+                      let parts = try? await TextStyle.cache.value(for: input, make: { TextStyle.marked($0) }),
+                      !Task.isCancelled, generation == input.account else { return }
+                rendered = Rendered(request: request, text: styled(parts, ink: ink, size: typeSize))
+            }
+        }
     }
 
-    private static func marked(_ message: Message) -> AttributedString {
-        let key = "\(message.id)#\(message.body.hashValue)#\(UIFont.preferredFont(forTextStyle: .headline).pointSize)" as NSString
-        if let found = cache.object(forKey: key) { return AttributedString(found) }
-        let text = NSMutableAttributedString(string: message.body)
+    @MainActor private static func styled(_ parts: [DrawnFace.Part], ink: Color, size: DynamicTypeSize) -> Text {
+        let parts = parts.map { part -> DrawnFace.Part in
+            guard case .words(var words) = part else { return part }
+            // A name can be tapped as a link can, but it keeps the current theme's text color.
+            for run in words.runs where run.link.flatMap(person(in:)) != nil { words[run.range].swiftUI.foregroundColor = ink }
+            return .words(words)
+        }
+        return DrawnFace.text(parts, size: size)
+    }
+
+    private static func marked(_ input: BubbleTextInput) -> [DrawnFace.Part] {
+        let text = NSMutableAttributedString(string: input.body)
         let whole = NSRange(location: 0, length: text.length)
-        finder?.enumerateMatches(in: message.body, options: [], range: whole) { match, _, _ in
-            guard let match, let url = url(match, message.body) else { return }
-            text.addAttribute(.link, value: url, range: match.range)
-            text.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: match.range)
+        if input.detectsLinks {
+            finder?.enumerateMatches(in: input.body, options: [], range: whole) { match, _, _ in
+                guard let match, let url = url(match, input.body) else { return }
+                text.addAttribute(.link, value: url, range: match.range)
+                text.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: match.range)
+            }
         }
-        for (at, range) in message.mentions.enumerated() where range.location >= 0 && NSMaxRange(range) <= text.length {
-            text.addAttribute(.font, value: UIFont.preferredFont(forTextStyle: .headline), range: range)
-            if at < message.mentioned.count, let url = person(message.mentioned[at]) { text.addAttribute(.link, value: url, range: range) }
+        var words = (try? AttributedString(text, including: \.uiKit)) ?? AttributedString(input.body)
+        for (at, range) in input.mentions.enumerated() {
+            guard let source = input.range(range),
+                  let lower = AttributedString.Index(source.lowerBound, within: words),
+                  let upper = AttributedString.Index(source.upperBound, within: words) else { continue }
+            // A semantic font follows Dynamic Type without rerunning data detection.
+            words[lower..<upper].swiftUI.font = .headline
+            if at < input.mentioned.count, let url = person(input.mentioned[at]) { words[lower..<upper].link = url }
         }
-        cache.setObject(text, forKey: key)
-        return (try? AttributedString(text, including: \.uiKit)) ?? AttributedString(message.body)
+        return DrawnFace.parts(words, plain: input.body)
     }
 
     private static func url(_ match: NSTextCheckingResult, _ text: String) -> URL? {
@@ -328,7 +428,9 @@ struct Tile: View {
             if message.kind == .video && !moves && (shown != nil || !model.sparing) {
                 Image(systemName: "play.fill").font(square == nil ? .title2 : .body).foregroundStyle(.white).padding(square == nil ? 14 : 10).background(.black.opacity(0.45), in: Circle())
             }
-            if let part = media.progress[Media.key(message)] { ProgressView(value: part).progressViewStyle(.circular).tint(.white).padding(8).background(.black.opacity(0.4), in: Circle()) }
+            DownloadProgress(meter: media.meter(for: message)) { part in
+                if let part { ProgressView(value: part).progressViewStyle(.circular).tint(.white).padding(8).background(.black.opacity(0.4), in: Circle()) }
+            }
         }
         .frame(width: size.width, height: size.height)
         .overlay(alignment: .bottomTrailing) {
@@ -347,6 +449,7 @@ struct Tile: View {
 
     private func load() async {
         if image == nil, let small = await media.still(message) { image = small }
+        guard !Task.isCancelled else { return }
         if facts == nil { facts = await media.facts(message) }
         guard !Task.isCancelled else { return }
         if moves, let file = await media.file(message, quiet: true, automatic: true) {
@@ -536,8 +639,10 @@ struct FileCard: View {
             HStack(spacing: 10) {
                 ZStack {
                     Circle().fill(ink.opacity(0.16)).frame(width: 38, height: 38)
-                    if let part = media.progress[Media.key(message)] { ProgressView(value: part).progressViewStyle(.circular) }
-                    else if loading { ProgressView().tint(ink) } else { Image(systemName: "doc.fill") }
+                    DownloadProgress(meter: media.meter(for: message)) { part in
+                        if let part { ProgressView(value: part).progressViewStyle(.circular) }
+                        else if loading { ProgressView().tint(ink) } else { Image(systemName: "doc.fill") }
+                    }
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(name).font(.subheadline.bold()).lineLimit(2).multilineTextAlignment(.leading)
@@ -979,7 +1084,7 @@ struct PendingRow: View {
         else if item.place != nil { bubble(Label("Location", systemImage: "location.fill")).opacity(faded) }
         else if DrawnFace.alone(item.text) { Image(uiImage: DrawnFace.image(item.text, 52)).accessibilityLabel(item.text).opacity(faded) }
         else if item.text.count <= 3 && item.text.allSatisfy(\.isEmoji) { Text(item.text).font(.system(size: item.size > 1 ? 40 + CGFloat(item.size) * 22 : 44)).opacity(faded) }
-        else { bubble(DrawnFace.text(AttributedString(item.text))).opacity(faded) }
+        else { bubble(TextStyle.Words(item.text, ink: look.ownInk)).opacity(faded) }
     }
 
     private func bubble(_ content: some View) -> some View {

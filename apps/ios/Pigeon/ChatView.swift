@@ -222,6 +222,9 @@ struct ChatView: View {
                 }
                 if chat.loaded && !chat.inHistory && (chat.info?.encrypted ?? spot.encrypted) {
                     historyAction.turned()
+                } else if !chat.inHistory && chat.historyUnavailable && model.online {
+                    Button("Retry loading older messages") { Task { await chat.reachedTop(model) } }
+                        .buttonStyle(.bordered).padding(.vertical, 8).turned()
                 }
             }
             .padding(.horizontal, 10)

@@ -30,6 +30,7 @@ import SwiftUI
     /// Continue the saved snapshot instead of reading every preceding page again.
     private var savedCursor: String?
     private var paging = false
+    private var pendingEdge: (id: String, revision: UUID)?
     private var liveRevision = UUID()
     private var count = Spot.pageSize
     private var reading = false, again = false
@@ -146,6 +147,7 @@ import SwiftUI
         reading = false
         // A new SwiftUI revision can arrive while the cancelled read is still unwinding.
         if again { Task { await read(model) }; return }
+        await resumePaging(model)
         // What is missing between the rows on screen comes without being scrolled to.
         if floor > 0, !inHistory, let oldest = rows.last, milliseconds(oldest) < floor { Task { await askOlder(model) } }
     }
@@ -197,9 +199,15 @@ import SwiftUI
 
     /// Read one adjoining saved page. A row callback is only valid for the edge it saw.
     func reachedTop(_ model: Model, after boundary: String? = nil) async {
-        guard loaded, !inHistory, !paging, !reading, !fetching, !model.hidden, model.shows(spot.id),
+        guard loaded, !inHistory, !paging, !model.hidden, model.shows(spot.id),
               !Task.isCancelled, readVisibility.owner != nil, readVisibility.owner == readScope(model),
               boundary == nil || boundary == rows.last?.id else { return }
+        // The last row may appear during a live refresh or the initial encrypted
+        // range comparison. SwiftUI won't call onAppear again for a stationary row.
+        if reading || fetching {
+            if let boundary, !fetching || askedAt == nil { pendingEdge = (boundary, navigation) }
+            return
+        }
         if let cursor = savedCursor {
             paging = true
             defer { paging = false }
@@ -213,14 +221,22 @@ import SwiftUI
                 await read(model, seen: false)
                 return
             }
-            if appendSaved(page.rows, cursor: page.cursor, model), page.rows.isEmpty {
-                // Expiry may have removed all remaining rows in this snapshot.
-                // No new row will appear to ask for the server's next page.
+            let previous = rows.last?.id
+            if appendSaved(page.rows, cursor: page.cursor, model), savedCursor == nil, previous == rows.last?.id {
+                // Expiry or a history gap can hide a whole cached page. No new row
+                // would appear to ask for the server's next page.
                 await askOlder(model)
             }
             return
         }
         await askOlder(model)
+    }
+
+    private func resumePaging(_ model: Model) async {
+        guard !reading, !fetching, !paging, let pendingEdge else { return }
+        self.pendingEdge = nil
+        guard current(model, pendingEdge.revision), !readFailed, !historyUnavailable else { return }
+        await reachedTop(model, after: pendingEdge.id)
     }
 
     /// Refreshes still recheck the displayed range, including edits and expiry far from its head.
@@ -273,6 +289,7 @@ import SwiftUI
         complete = false
         await askOlder(model, opening: !retry && !rows.isEmpty)
         if Task.isCancelled { restoredSession = nil }
+        await resumePaging(model)
     }
 
     /// Asks the server for what comes before the newest messages that are here without a hole.

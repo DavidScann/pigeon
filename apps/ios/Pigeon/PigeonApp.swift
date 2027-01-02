@@ -1,5 +1,14 @@
 import SwiftUI
 
+// A text row needs the current account boundary without observing every presence tick.
+private struct TextAccountGeneration: EnvironmentKey { static let defaultValue = 0 }
+extension EnvironmentValues {
+    var textAccountGeneration: Int {
+        get { self[TextAccountGeneration.self] }
+        set { self[TextAccountGeneration.self] = newValue }
+    }
+}
+
 @main struct PigeonApp: App {
     @UIApplicationDelegateAdaptor(ChatShortcutsAppDelegate.self) private var shortcutsDelegate
     @StateObject private var model = Model.shared
@@ -18,6 +27,7 @@ import SwiftUI
                 .callMediaProtection(model.calls)
                 .callFeedback(model.calls, model: model, locked: lock.locked || chooserLocked)
                 .environmentObject(model)
+                .environment(\.textAccountGeneration, model.accountGeneration)
                 .environmentObject(model.restore)
                 .environmentObject(model.outbox)
                 .environmentObject(model.faces)

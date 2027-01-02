@@ -30,6 +30,8 @@ import Foundation
     static func main() async {
         await cachedPages()
         await overlappingTriggers()
+        await edgeDuringRefresh()
+        await pageBehindGap()
         await rejectedCursorAndFailures()
         await staleContinuations()
         await refreshDuringPaging()
@@ -77,6 +79,36 @@ import Foundation
         await first.value
         await chat.reachedTop(model, after: boundary)
         expect(model.messageRequests.count == 2 && chat.rows.count == 140, "a queued old-boundary callback cannot fetch the following page")
+    }
+
+    private static func edgeDuringRefresh() async {
+        let model = Model(), pause = ReadVisibilityPause()
+        model.saved = messages(1...300)
+        let chat = await open(model)
+        let edge = chat.rows.last!.id
+        model.beforeMessagePage = { cursor, _ in if cursor == nil { await pause.pause() } }
+        let refreshing = Task { await chat.read(model, seen: false) }
+        await pause.started()
+        for _ in 0..<4 { await chat.reachedTop(model, after: edge) }
+        pause.release()
+        await refreshing.value
+        expect(chat.rows.count == 140, "a visible edge survives an overlapping refresh")
+        expect(model.messageRequests.count == 3, "one refresh and one coalesced continuation")
+    }
+
+    private static func pageBehindGap() async {
+        let model = Model()
+        model.online = true
+        model.saved = messages(1...200)
+        var floor = 141_000, asked = 0
+        model.answer = { operation, _ in
+            if operation == "edges" { return ["from_ms": floor] }
+            if operation == "older" { asked += 1; floor = 101_000; return ["state": 2] }
+            return [:]
+        }
+        let chat = await open(model)
+        await chat.reachedTop(model, after: "141")
+        expect(asked == 1 && chat.rows.count == 100, "a saved page entirely behind a hole requests the missing range")
     }
 
     private static func rejectedCursorAndFailures() async {

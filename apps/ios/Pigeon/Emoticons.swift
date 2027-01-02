@@ -30,11 +30,15 @@ enum DrawnFace {
         signs.contains(where: text.contains) ? Engine.now(["op": "drawn", "text": text])["at"] as? [Int] ?? [] : []
     }
 
-    @MainActor private static var drawn: [String: UIImage] = [:]
+    @MainActor private static let drawn: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 32; cache.totalCostLimit = 2 * 1_024 * 1_024
+        return cache
+    }()
 
     @MainActor static func image(_ signs: String, _ side: CGFloat) -> UIImage {
-        let cat = signs.contains("3"), key = "\(cat) \(side)"
-        if let found = drawn[key] { return found }
+        let cat = signs.contains("3"), key = "\(cat) \(side)" as NSString
+        if let found = drawn.object(forKey: key) { return found }
         let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
             let unit = side / 64
             func color(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> UIColor { UIColor(red: red / 255, green: green / 255, blue: blue / 255, alpha: 1) }
@@ -72,23 +76,56 @@ enum DrawnFace {
             (mouth.lineWidth, mouth.lineCapStyle, mouth.lineJoinStyle) = (3.4 * unit, .round, .round)
             mouth.stroke()
         }
-        drawn[key] = image
+        drawn.setObject(image, forKey: key, cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0)
         return image
     }
 
-    /// The words with a face in the place of each.
-    @MainActor static func text(_ words: AttributedString) -> Text {
-        let plain = String(words.characters), places = places(plain)
-        guard !places.isEmpty else { return Text(words) }
-        let font = UIFont.preferredFont(forTextStyle: .body), side = (font.pointSize * 1.2).rounded()
-        var all = Text(""), from = words.startIndex
-        for place in places {
-            let start = plain.distance(from: plain.startIndex, to: String.Index(utf16Offset: place, in: plain))
-            let at = words.characters.index(words.startIndex, offsetBy: start)
-            let end = words.characters.index(at, offsetBy: 2), signs = String(words.characters[at..<end])
-            all = all + Text(AttributedString(words[from..<at])) + Text(Image(uiImage: image(signs, side))).baselineOffset((font.capHeight - side) / 2).accessibilityLabel(signs)
+    enum Part: Sendable { case words(AttributedString), face(String) }
+
+    /// Split once alongside data detection, before the row returns to the main actor.
+    static func parts(_ words: AttributedString, plain: String) -> [Part] {
+        var parts: [Part] = [], from = words.startIndex
+        let length = plain.utf16.count
+        for place in places(plain) {
+            guard place >= 0, place <= length, length - place >= 2,
+                  let range = Range(NSRange(location: place, length: 2), in: plain),
+                  let at = AttributedString.Index(range.lowerBound, within: words),
+                  let end = AttributedString.Index(range.upperBound, within: words), from <= at,
+                  !words[at..<end].runs.contains(where: { $0.link != nil }) else { continue }
+            if from < at { parts.append(.words(AttributedString(words[from..<at]))) }
+            parts.append(.face(String(plain[range])))
             from = end
         }
-        return all + Text(AttributedString(words[from...]))
+        if from < words.endIndex { parts.append(.words(AttributedString(words[from...]))) }
+        return parts
+    }
+
+    /// Assemble prepared pieces only when the input, theme or Dynamic Type changes.
+    @MainActor static func text(_ parts: [Part], size: DynamicTypeSize) -> Text {
+        let category: UIContentSizeCategory
+        switch size {
+        case .xSmall: category = .extraSmall
+        case .small: category = .small
+        case .medium: category = .medium
+        case .large: category = .large
+        case .xLarge: category = .extraLarge
+        case .xxLarge: category = .extraExtraLarge
+        case .xxxLarge: category = .extraExtraExtraLarge
+        case .accessibility1: category = .accessibilityMedium
+        case .accessibility2: category = .accessibilityLarge
+        case .accessibility3: category = .accessibilityExtraLarge
+        case .accessibility4: category = .accessibilityExtraExtraLarge
+        case .accessibility5: category = .accessibilityExtraExtraExtraLarge
+        @unknown default: category = .large
+        }
+        let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: category))
+        let side = (font.pointSize * 1.2).rounded()
+        return parts.reduce(Text("")) { all, part in
+            switch part {
+            case .words(let words): return all + Text(words)
+            case .face(let signs):
+                return all + Text(Image(uiImage: image(signs, side))).baselineOffset((font.capHeight - side) / 2).accessibilityLabel(signs)
+            }
+        }
     }
 }

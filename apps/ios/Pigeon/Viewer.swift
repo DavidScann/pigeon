@@ -335,8 +335,12 @@ struct Viewer: View {
                 } label: { Label("Retry", systemImage: "arrow.clockwise").padding().background(.black.opacity(0.7), in: Capsule()) }
                 .foregroundStyle(.white).accessibilityHint("Couldn’t load this media. Download it again.")
             }
-            else if let part = media.progress[Media.key(message)] { ProgressView(value: part).tint(.white).frame(width: 160) }
-            else { ProgressView().tint(.white) }
+            else {
+                DownloadProgress(meter: media.meter(for: message)) { part in
+                    if let part { ProgressView(value: part).tint(.white).frame(width: 160) }
+                    else { ProgressView().tint(.white) }
+                }
+            }
         }
     }
 }
