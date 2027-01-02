@@ -15,8 +15,16 @@ final class ChatPreviewTests: XCTestCase {
     private func menu(_ thread: String) {
         let row = app.buttons["chat-link-" + thread]
         XCTAssertTrue(row.waitForExistence(timeout: 6))
-        row.press(forDuration: 0.8)
-        XCTAssertTrue(app.buttons["Open chat"].waitForExistence(timeout: 6))
+        // The row enters the accessibility tree before the inbox transition finishes.
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        row.press(forDuration: 1.2)
+        guard app.buttons["Open chat"].waitForExistence(timeout: 8) else {
+            let folder = URL(fileURLWithPath: "/tmp/pigeon-pictures")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: folder.appendingPathComponent("tap-missing-preview-\(thread).png"))
+            XCTFail("Long press did not open the chat menu. \(app.debugDescription.prefix(2000))")
+            return
+        }
         XCTAssertTrue(app.buttons["Preview messages"].exists)
         XCTAssertFalse(app.textViews.firstMatch.exists, "A preview must not mount a conversation or composer")
     }
