@@ -12,6 +12,7 @@ import Foundation
             return
         }
         decisions()
+        budgets()
         results()
         try await fallback()
         try metadata()
@@ -30,7 +31,7 @@ import Foundation
 
     private static func decisions() {
         let source = clip()
-        check(VideoPreparation.plan(source, most: most) == [.remux, .export720, .export540, .export480], "safe H.264/AAC remuxes first")
+        check(VideoPreparation.plan(source, most: most) == VideoPreparation.Attempt.allCases, "safe H.264/AAC remuxes first")
         check(VideoPreparation.canRemux(clip(audio: false), most: most), "silent H.264 remuxes too")
         var edge = source
         edge.bytes = 24_500_000
@@ -42,7 +43,7 @@ import Foundation
         edge.seconds = 1800; edge.videos[0].seconds = 1800; edge.audios[0].seconds = 1799.98
         check(VideoPreparation.canRemux(edge, most: 100_000_000), "thirty-minute bound is inclusive")
         edge.seconds += 0.01
-        check(!VideoPreparation.canRemux(edge, most: 100_000_000), "longer videos use the established presets")
+        check(VideoPreparation.plan(edge, most: 100_000_000).isEmpty, "the thirty-minute bound also applies to encoders")
         for bytes: Int64 in [-1, 0, VideoPreparation.sourceBytes + 1, Int64.max] {
             var bad = source; bad.bytes = bytes
             check(!VideoPreparation.canRemux(bad, most: most), "unknown or unbounded source bytes")
@@ -62,7 +63,7 @@ import Foundation
         var bad = source; bad.videos[0].ordinary = false
         check(!VideoPreparation.canRemux(bad, most: most), "HDR and unusual AVC descriptions use presets")
         bad = source; bad.videos[0].codec = .other
-        check(VideoPreparation.plan(bad, most: most) == [.export720, .export540, .export480], "HEVC and other codecs keep the original preset order")
+        check(VideoPreparation.plan(bad, most: most) == [.export720, .export540, .export480, .fit], "HEVC uses presets and a whole-clip fallback")
         bad = source; bad.videos.append(source.videos[0])
         check(!VideoPreparation.canRemux(bad, most: most), "multiple picture tracks cannot pass through")
         bad = source; bad.audios.append(source.audios[0])
@@ -101,6 +102,42 @@ import Foundation
         var withMetadata = source; withMetadata.extraTracks = 2
         check(VideoPreparation.canRemux(withMetadata, most: most), "timed metadata is excluded by composition, never copied as a track")
         check(!VideoPreparation.canRemux(source, most: 0) && !VideoPreparation.canRemux(source, most: -1), "invalid output limit")
+        for (facts, failure) in [
+            (VideoPreparation.Facts(bytes: 0, seconds: 12, videos: source.videos), VideoPreparation.Failure.unreadable),
+            (VideoPreparation.Facts(bytes: VideoPreparation.sourceBytes + 1, seconds: 12, videos: source.videos), .sourceTooLarge),
+            (VideoPreparation.Facts(bytes: 1, seconds: 1801, videos: source.videos), .sourceTooLong),
+            (VideoPreparation.Facts(bytes: 1, seconds: 12, videos: source.videos, protected: true), .protected)
+        ] {
+            do { try VideoPreparation.validateSource(facts, most: most); preconditionFailure("expected preflight refusal") }
+            catch { check(error as? VideoPreparation.Failure == failure, "preflight keeps a useful error reason") }
+            check(VideoPreparation.plan(facts, most: most).isEmpty, "invalid sources never start an expensive export")
+        }
+    }
+
+    private static func budgets() {
+        let source = clip()
+        let plan = VideoPreparation.encoding(source, most: most)!
+        check(plan.width == 640 && plan.height == 360 && plan.audioBitRate == 96_000, "fallback retains 16:9 and budgets sound")
+        var portrait = source
+        portrait.videos[0].transform = .init(a: 0, b: 1, c: -1, d: 0, tx: 720)
+        let turned = VideoPreparation.encoding(portrait, most: most)!
+        check(turned.width == 360 && turned.height == 640, "fallback budgets the displayed portrait size")
+        check(VideoPreparation.encoding(source, most: 65_536) == nil, "MP4 overhead cannot become an underflowing bitrate")
+        check(VideoPreparation.encoding(source, most: 1_000_000)!.width < 640, "low bitrate reduces pixels as well as nominal encoder bitrate")
+        check(VideoPreparation.encoding(source, most: 0) == nil && VideoPreparation.encoding(source, most: -1) == nil, "nonpositive budgets fail closed")
+        var long = source; long.seconds = 1800; long.videos[0].seconds = 1800; long.audios[0].seconds = 1799.98
+        check(VideoPreparation.encoding(long, most: most) == nil, "impossible whole-clip budgets fail rather than truncate")
+        check(VideoPreparation.encoding(long, most: 100_000_000) != nil, "encrypted limit can fit a full long clip")
+        let silent = VideoPreparation.encoding(clip(audio: false), most: most)!
+        check(silent.audioBitRate == 0, "silent source spends no bandwidth on an invented sound track")
+        var small = source; small.videos[0].width = 320; small.videos[0].height = 180
+        check(VideoPreparation.encoding(small, most: most)?.width == 320, "small videos are never upscaled by the bitrate fallback")
+        for most in [100_000, 250_000, 1_000_000, 25_000_000, 100_000_000, Int.max] {
+            if let budget = VideoPreparation.encoding(source, most: most) {
+                check(budget.width % 2 == 0 && budget.height % 2 == 0 && budget.videoBitRate >= 96_000, "bounded even dimensions and finite bitrate")
+                check(Double(budget.videoBitRate + budget.audioBitRate) * source.seconds / 8 < Double(most), "video plus audio stays below the complete-file budget")
+            }
+        }
     }
 
     private static func results() {
@@ -136,6 +173,10 @@ import Foundation
         check(!accepts(bad) && accepts(bad, .export720), "unfamiliar AVC configuration cannot block a freshly encoded fallback")
         bad = source; bad.videos[0].hdr = true
         check(!accepts(bad, .export720), "fallback cannot send HDR as ordinary AVC")
+        for fps in [0, -1, 60, Double.nan, Double.infinity] {
+            bad = source; bad.videos[0].fps = fps
+            check(!accepts(bad, .export720) && !accepts(bad, .fit), "every encoded output has a known frame rate no greater than 30")
+        }
         bad = source; bad.videos[0].transform = VideoPreparation.Transform(a: -1, d: -1, tx: 1280, ty: 720)
         check(!accepts(bad), "same-size rotation loss refused on remux")
         bad = source; bad.videos[0].width = 960; bad.videos[0].height = 540
@@ -173,7 +214,29 @@ import Foundation
         let absent = try await VideoPreparation.run(source, most: most, discard: { discarded += 1 }) { attempt in
             tried.append(attempt); return nil
         }
-        check(absent == nil && tried == VideoPreparation.Attempt.allCases && discarded == 5, "terminal failure removes the final partial file too")
+        check(absent == nil && tried == VideoPreparation.Attempt.allCases && discarded == VideoPreparation.Attempt.allCases.count + 1, "terminal failure removes the final partial file too")
+        tried = []; discarded = 0
+        var reasons: [VideoPreparation.Failure] = []
+        let fitted = try await VideoPreparation.run(source, most: most, discard: { discarded += 1 }, rejected: { reasons.append($0) }) { attempt in
+            tried.append(attempt)
+            if attempt == .fit { return source }
+            var truncated = source; truncated.seconds = 2; truncated.videos[0].seconds = 2; truncated.audios[0].seconds = 1.98
+            return truncated
+        }
+        check(fitted != nil && tried == VideoPreparation.Attempt.allCases && reasons == Array(repeating: .tooLarge, count: 4), "fileLengthLimit truncations reach a full-duration fallback with specific reasons")
+        tried = []; discarded = 0
+        do {
+            _ = try await VideoPreparation.run(source, most: most, discard: { discarded += 1 }) { attempt in
+                tried.append(attempt); throw VideoPreparation.Failure.storage
+            }
+            preconditionFailure("storage error must propagate")
+        } catch { check(error as? VideoPreparation.Failure == .storage && tried == [.remux] && discarded == 2, "disk-full stops immediately and cleans partial output") }
+        var oversized = source; oversized.bytes = VideoPreparation.sourceBytes + 1
+        tried = []; discarded = 0
+        do {
+            _ = try await VideoPreparation.run(oversized, most: most, discard: { discarded += 1 }) { attempt in tried.append(attempt); return source }
+            preconditionFailure("source limit must propagate")
+        } catch { check(error as? VideoPreparation.Failure == .sourceTooLarge && tried.isEmpty && discarded == 1, "source limits apply before all attempts") }
         let cancelled = Task { () -> Bool in
             var attempts = 0, removed = 0
             do {

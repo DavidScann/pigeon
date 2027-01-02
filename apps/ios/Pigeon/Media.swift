@@ -323,16 +323,37 @@ enum Maker {
     }
 
     static func video(_ source: URL, to file: URL, most: Int) async throws -> OutFile {
+        var owned = false, ownedThumbnail = false, ready = false
+        var small: String?
+        defer {
+            if owned && !ready { try? FileManager.default.removeItem(at: file) }
+            if ownedThumbnail && (!ready || small == nil) { try? FileManager.default.removeItem(at: file.appendingPathExtension("small")) }
+        }
         do {
             try await VideoPreparationExport.prepare(source, to: file, most: most)
+            owned = true
+            try Task.checkCancellation()
+            let facts = try await VideoPreparationExport.facts(file)
+            guard let picture = facts.videos.first else { throw VideoPreparation.Failure.invalidOutput }
+            let shown = picture.shown
+            let still = await frame(file)
+            try Task.checkCancellation()
+            let smallFile = file.appendingPathExtension("small")
+            let existingThumbnail = FileManager.default.fileExists(atPath: smallFile.path)
+                || (try? FileManager.default.destinationOfSymbolicLink(atPath: smallFile.path)) != nil
+            ownedThumbnail = !existingThumbnail && still != nil
+            small = existingThumbnail ? nil : still.flatMap { thumbnail($0, beside: file) }
+            try Task.checkCancellation()
+            ready = true
+            return OutFile(path: file.path, name: "Video.mp4", mime: "video/mp4", width: Int(shown.width.rounded()), height: Int(shown.height.rounded()),
+                           thumbnail: small)
         } catch is CancellationError {
             throw CancellationError()
+        } catch let failure as VideoPreparation.Failure {
+            throw Trouble(words: failure.words)
         } catch {
-            throw Trouble(words: "This video couldn’t be made small enough, so it wasn’t sent.")
+            throw Trouble(words: VideoPreparation.Failure.encoding.words)
         }
-        let still = await frame(file)
-        return OutFile(path: file.path, name: "Video.mp4", mime: "video/mp4", width: still?.cgImage?.width ?? 0, height: still?.cgImage?.height ?? 0,
-                       thumbnail: still.flatMap { thumbnail($0, beside: file) })
     }
 
     static func frame(_ file: URL) async -> UIImage? {
