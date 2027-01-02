@@ -31,6 +31,8 @@ import Foundation
         await cachedPages()
         await overlappingTriggers()
         await edgeDuringRefresh()
+        await scrollDuringComparison()
+        await compareDuringScroll()
         await pageBehindGap()
         await rejectedCursorAndFailures()
         await staleContinuations()
@@ -109,6 +111,63 @@ import Foundation
         let chat = await open(model)
         await chat.reachedTop(model, after: "141")
         expect(asked == 1 && chat.rows.count == 100, "a saved page entirely behind a hole requests the missing range")
+    }
+
+    private static func scrollDuringComparison() async {
+        let model = Model(), pause = ReadVisibilityPause()
+        model.online = true
+        model.saved = messages(1...300)
+        model.answer = { operation, _ in operation == "info" ? ["encrypted": true] : [:] }
+        let chat = await open(model, encrypted: true)
+        var requests = 0
+        model.beforeAsk = { operation, _ in if operation == "older_state" { await pause.pause() } }
+        model.answer = { operation, fields in
+            if operation == "older" {
+                requests += 1
+                expect(fields["shown_ms"] as? Int == Int.max, "opening compares the saved stretch")
+                return ["state": 5]
+            }
+            return operation == "older_state" ? ["state": 4] : [:]
+        }
+        let opening = Task { await chat.openRestoredHistory(model, session: 1) }
+        await pause.started()
+        await chat.reachedTop(model, after: chat.rows.last?.id)
+        expect(chat.fetching && chat.rows.count == 140 && requests == 1, "cached page finishes while network is stalled")
+        pause.release()
+        await opening.value
+        expect(chat.historyUnavailable && chat.rows.count == 140, "failed comparison preserves the cached page")
+        await chat.reachedTop(model, after: chat.rows.last?.id)
+        expect(chat.rows.count == 220 && requests == 1, "offline history stays available after failure")
+    }
+
+    private static func compareDuringScroll() async {
+        let model = Model(), pause = ReadVisibilityPause(), submitted = ReadVisibilityPause()
+        model.online = true
+        model.saved = messages(1...300)
+        model.answer = { operation, _ in operation == "info" ? ["encrypted": true] : [:] }
+        let chat = await open(model, encrypted: true)
+        model.beforeMessagePage = { cursor, _ in if cursor != nil { await pause.pause() } }
+        let local = Task { await chat.reachedTop(model, after: chat.rows.last?.id) }
+        await pause.started()
+        var requests = 0
+        model.beforeAsk = { operation, _ in if operation == "older" { await submitted.pause() } }
+        model.answer = { operation, _ in
+            if operation == "info" { return ["encrypted": true] }
+            if operation == "older" { requests += 1; return ["state": 2] }
+            return [:]
+        }
+        let opening = Task { await chat.openRestoredHistory(model, session: 1) }
+        await submitted.started()
+        submitted.release()
+        for _ in 0..<100 where requests == 0 { await Task.yield() }
+        expect(requests == 1 && chat.fetching, "restore becoming ready during a local read starts the comparison")
+        model.beforeMessagePage = nil
+        pause.release()
+        await local.value
+        await opening.value
+        await chat.openRestoredHistory(model, session: 1)
+        expect(requests == 1 && !chat.fetching, "one comparison per session")
+        expect(chat.rows == messages(161...300) && model.receipts.isEmpty, "comparison did not displace or acknowledge the newly appended rows")
     }
 
     private static func rejectedCursorAndFailures() async {

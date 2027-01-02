@@ -30,6 +30,8 @@ import SwiftUI
     /// Continue the saved snapshot instead of reading every preceding page again.
     private var savedCursor: String?
     private var paging = false
+    /// A completed network comparison waits only for a local append already in flight.
+    private var comparisonWaiter: CheckedContinuation<Void, Never>?
     private var pendingEdge: (id: String, revision: UUID)?
     private var liveRevision = UUID()
     private var count = Spot.pageSize
@@ -197,6 +199,10 @@ import SwiftUI
 
     private func milliseconds(_ row: Message) -> Int { Int((row.at.timeIntervalSince1970 * 1000).rounded()) }
 
+    // A regular fetch is anchored to the current tail. Only the opening comparison
+    // (which uses Int.max and has no requested edge) can run beside a saved page.
+    private var canContinueSaved: Bool { !fetching || (askedAt == nil && savedCursor != nil) }
+
     /// Read one adjoining saved page. A row callback is only valid for the edge it saw.
     func reachedTop(_ model: Model, after boundary: String? = nil) async {
         guard loaded, !inHistory, !paging, !model.hidden, model.shows(spot.id),
@@ -204,13 +210,17 @@ import SwiftUI
               boundary == nil || boundary == rows.last?.id else { return }
         // The last row may appear during a live refresh or the initial encrypted
         // range comparison. SwiftUI won't call onAppear again for a stationary row.
-        if reading || fetching {
+        if reading || !canContinueSaved {
             if let boundary, !fetching || askedAt == nil { pendingEdge = (boundary, navigation) }
             return
         }
         if let cursor = savedCursor {
             paging = true
-            defer { paging = false }
+            defer {
+                paging = false
+                comparisonWaiter?.resume()
+                comparisonWaiter = nil
+            }
             let revision = navigation, live = liveRevision
             let page = await model.messagePage(spot.id, cursor: cursor, limit: 80)
             guard current(model, revision), live == liveRevision, !inHistory,
@@ -225,7 +235,8 @@ import SwiftUI
             if appendSaved(page.rows, cursor: page.cursor, model), savedCursor == nil, previous == rows.last?.id {
                 // Expiry or a history gap can hide a whole cached page. No new row
                 // would appear to ask for the server's next page.
-                await askOlder(model)
+                if fetching, let previous { pendingEdge = (previous, navigation) }
+                else { await askOlder(model) }
             }
             return
         }
@@ -233,9 +244,9 @@ import SwiftUI
     }
 
     private func resumePaging(_ model: Model) async {
-        guard !reading, !fetching, !paging, let pendingEdge else { return }
+        guard !reading, !paging, let pendingEdge, canContinueSaved else { return }
         self.pendingEdge = nil
-        guard current(model, pendingEdge.revision), !readFailed, !historyUnavailable else { return }
+        guard current(model, pendingEdge.revision), !readFailed, !historyUnavailable || savedCursor != nil else { return }
         await reachedTop(model, after: pendingEdge.id)
     }
 
@@ -280,7 +291,7 @@ import SwiftUI
     /// Empty chats have no row to trigger reachedTop. For a chat with rows, Int.max
     /// tells the shared connector to check the saved stretch without paging further.
     func openRestoredHistory(_ model: Model, session: Int, retry: Bool = false) async {
-        guard (info?.encrypted ?? spot.encrypted), loaded, !inHistory, !fetching, !paging, model.online,
+        guard (info?.encrypted ?? spot.encrypted), loaded, !inHistory, !fetching, !retry || !paging, model.online,
               model.session == session, model.shows(spot.id), !model.hidden, !Task.isCancelled,
               readVisibility.owner != nil, readVisibility.owner == readScope(model),
               retry || restoredSession != session else { return }
@@ -327,6 +338,13 @@ import SwiftUI
         }
         // Without an answer the same place is asked about again.
         if ![2, 3, 5].contains(state) { askedAt = nil; historyUnavailable = true; return }
+        // Reading an existing saved cursor is independent of the initial encrypted
+        // comparison. Let that read finish before refreshing the newly imported range,
+        // so the refresh includes the page the user just scrolled to.
+        if opening && paging {
+            await withCheckedContinuation { comparisonWaiter = $0 }
+            guard active() else { askedAt = nil; return }
+        }
         let live = liveRevision
         if !opening, floor == 0, !reading, let anchor = rows.last?.id, let account = model.account,
            let page = try? await model.ask("from", ["message": anchor, "limit": 81], in: spot.id),
